@@ -50,6 +50,11 @@ const checks = {
       'test_store_from_before_read_budgets_opens')],
   P25: [core('test_owner_scoped_retries'), py('test_authorization.ExistingAgentTests.test_receipt_alone_cannot_reissue_a_handle',
     'test_sqlite_approval.SQLiteApprovalTests.test_restart_cannot_rebind_prior_receipt')],
+  P26: [py(...['every_record_is_signed_and_chained', 'a_consistent_rewrite_is_disputed',
+    'rotation_keeps_history_verifiable_and_signs_new_records_with_the_new_key', 'a_key_used_after_its_retirement_is_disputed',
+    'a_superseded_key_cannot_sign_again', 'an_unknown_key_is_reported_unverifiable', 'a_signed_store_opened_without_keys_is_unverifiable',
+    'a_stripped_signature_is_disputed', 'an_edited_restriction_record_is_disputed', 'keyrings_are_validated']
+    .map(name => 'test_sqlite_authorization.SignedSQLiteAuthorizationTests.test_' + name))],
   P27: [sqlite('test_repair_requires_independent_attestation_then_restart', 'test_disagreement_at_release_blocks_pending_result_even_after_repair'),
     py('test_sqlite_approval.SQLiteApprovalTests.test_disputed_record_blocks_new_work_on_startup')],
   P28: [py('test_authorization.ExistingAgentTests.test_receipt_alone_cannot_reissue_a_handle'), sqlite('test_consistent_prefix_is_history_only'),

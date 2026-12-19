@@ -18,6 +18,8 @@ from test_authorization import AuthorizationCases
 
 
 class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
+    keyring = None  # (keys, signing key) for a signed journal; None keeps it unsigned
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -28,8 +30,10 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         return LocalWorker()
 
     def open_authority(self):
+        keys, signing = self.keyring or (None, None)
         authority = _SQLiteApprovals(self.path, self.permissions, self.lab.clock,
-                                     reviewers={"reviewer"}, reconcilers={"reconciler"})
+                                     reviewers={"reviewer"}, reconcilers={"reconciler"},
+                                     keys=keys, signing=signing)
         self.addCleanup(authority.shutdown)
         return authority
 
@@ -381,6 +385,12 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.denied(handle, resource="beta")
         self.change("UPDATE events SET snapshot=json_set(snapshot, '$.reason', 'adapter_unapproved') "
                     "WHERE phase='invoke'")
+        self.assert_disputed()
+
+    def test_store_opened_with_an_unknown_keyring_is_disputed(self):
+        self.approval()
+        self.keyring = ({"other": (b"o" * 32, None)}, "other")
+        self.restart_authority()
         self.assert_disputed()
 
     def test_resumed_row_without_a_record_is_disputed(self):
@@ -748,3 +758,119 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
                        'wrong_recipient') WHERE phase='invoke'""")
         self.denied(handle)
         self.assertEqual(len(self.auth.history("reviewer")), 1)
+
+
+K1, K2 = b"1" * 32, b"2" * 32
+
+
+class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
+    """Every shared and SQLite case again, on a journal the host signs and chains (P26)."""
+    keyring = ({"k1": (K1, None)}, "k1")
+
+    def rows(self, table="events"):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute(f"SELECT key_id, algorithm, signature FROM {table} ORDER BY revision").fetchall()
+
+    def dispute(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT evidence FROM disputes").fetchone()[0]
+
+    def test_every_record_is_signed_and_chained(self):
+        self.auth.stewards = self.STEWARDS
+        self.read(self.approval())
+        self.auth.restrict("organization", "organization", "alpha")
+        for table in ("events", "restriction_events"):
+            rows = self.rows(table)
+            self.assertTrue(rows)
+            self.assertTrue(all(k == "k1" and a == "hmac-sha256" and len(s) == 64 for k, a, s in rows))
+            self.assertEqual(len({s for _, _, s in rows}), len(rows))
+
+    def test_a_consistent_rewrite_is_disputed(self):
+        # PFL-078: turn an uncertain read into a denial that replay alone would accept.
+        handle = self.approval(reads=1)
+        self.tool.provider = lambda resource, request_id: 1 / 0
+        with self.assertRaises(ZeroDivisionError):
+            self.read(handle)
+        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.reason', 'outside_assignment', "
+                    "'$.decision', 'deny') WHERE phase='invoke'")
+        self.assert_disputed()
+        self.assertIn("invalid signature", self.dispute())
+
+    def test_store_from_before_read_budgets_opens(self):
+        # A signed store cannot be migrated by editing its rows.
+        self.approval()
+        self.auth.shutdown()
+        self.change("UPDATE events SET snapshot=json_remove(snapshot, '$.reads') WHERE phase='approve'")
+        self.restart_authority()
+        self.assert_disputed()
+
+    def test_rotation_keeps_history_verifiable_and_signs_new_records_with_the_new_key(self):
+        self.read(self.approval())
+        self.lab.now = 5
+        self.keyring = ({"k1": (K1, 5), "k2": (K2, None)}, "k2")
+        self.restart_authority()
+        self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
+        keys = [k for k, _, _ in self.rows()]
+        self.assertEqual(keys[:3], ["k1"] * 3)
+        self.assertEqual(set(keys[3:]), {"k2"})
+        self.assertEqual(self.auth.history("reviewer"), [])
+
+    def test_a_key_used_after_its_retirement_is_disputed(self):
+        self.lab.now = 5
+        self.read(self.approval())
+        # Records at time 5 cannot carry a key retired at time 3.
+        self.keyring = ({"k1": (K1, 3), "k2": (K2, None)}, "k2")
+        self.restart_authority()
+        self.assert_disputed()
+        self.assertIn("retired key", self.dispute())
+
+    def test_a_superseded_key_cannot_sign_again(self):
+        self.read(self.approval())
+        self.keyring = ({"k1": (K1, None), "k2": (K2, None)}, "k2")
+        self.restart_authority()
+        self.approval(request_key="k2-record")
+        self.keyring = ({"k1": (K1, None), "k2": (K2, None)}, "k1")
+        self.restart_authority()
+        self.approval(request_key="k1-again", resource="beta")
+        self.restart_authority()
+        self.assert_disputed()
+        self.assertIn("superseded key", self.dispute())
+
+    def test_an_unknown_key_is_reported_unverifiable(self):
+        self.approval()
+        self.keyring = ({"k2": (K2, None)}, "k2")
+        self.restart_authority()
+        self.assert_disputed()
+        self.assertIn("unverifiable", self.dispute())
+
+    def test_a_signed_store_opened_without_keys_is_unverifiable(self):
+        self.approval()
+        self.keyring = None
+        self.restart_authority()
+        self.assert_disputed()
+        self.assertIn("unverifiable", self.dispute())
+
+    def signed_history(self):
+        self.auth.stewards = self.STEWARDS
+        self.read(self.approval())
+        self.auth.restrict("organization", "organization", "alpha")
+
+    def test_a_stripped_signature_is_disputed(self):
+        self.signed_history()
+        self.change("UPDATE events SET signature=NULL, key_id=NULL, algorithm=NULL WHERE revision=2")
+        self.assert_disputed()
+
+    def test_an_edited_restriction_record_is_disputed(self):
+        self.signed_history()
+        self.change("UPDATE restriction_events SET actor='organization2'")
+        self.assert_disputed()
+        self.assertIn("invalid signature", self.dispute())
+
+    def test_keyrings_are_validated(self):
+        for keys, signing in (({"k1": (b"short", None)}, "k1"), ({"k1": ("1" * 32, None)}, "k1"),
+                              ({"K1": (K1, None)}, "K1"), ({"k1": (K1, None)}, "k2"),
+                              ({"k1": (K1, 3)}, "k1"), ({"k1": (K1, float("nan"))}, "k2"), ({}, None)):
+            with self.subTest(keys=keys, signing=signing), self.assertRaises(ValueError):
+                _SQLiteApprovals(self.path.with_name("other.db"), self.permissions, self.lab.clock,
+                                 keys=keys, signing=signing)
+

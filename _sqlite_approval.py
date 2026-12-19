@@ -4,7 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 
-from _sqlite_history import replay
+from _sqlite_history import ALGORITHM, event_values, replay, restriction_values, signature
 import json
 import math
 import secrets
@@ -12,7 +12,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 
-from authorization import OPEN, TERMINAL, Assignment, Authority, Request
+from authorization import IDENTIFIER, OPEN, TERMINAL, Assignment, Authority, Request
 
 
 _SCHEMA = """
@@ -61,7 +61,10 @@ CREATE TABLE IF NOT EXISTS restriction_events (
     level TEXT NOT NULL,
     resource TEXT NOT NULL,
     actor TEXT NOT NULL,
-    recorded_at REAL NOT NULL
+    recorded_at REAL NOT NULL,
+    key_id TEXT,
+    algorithm TEXT,
+    signature TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
     revision INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,7 +73,10 @@ CREATE TABLE IF NOT EXISTS events (
     phase TEXT NOT NULL,
     reference TEXT NOT NULL REFERENCES assignments(reference),
     recorded_at REAL NOT NULL,
-    snapshot TEXT NOT NULL
+    snapshot TEXT NOT NULL,
+    key_id TEXT,
+    algorithm TEXT,
+    signature TEXT
 );
 """
 
@@ -82,7 +88,22 @@ class _InvalidTime(ValueError):
 class _SQLiteApprovals(Authority):
     """One instance per host generation. Open a separate connection per operation."""
 
-    def __init__(self, path, permissions, clock, *, reviewers=(), reconcilers=(), **options):
+    def __init__(self, path, permissions, clock, *, reviewers=(), reconcilers=(), keys=None, signing=None,
+                 **options):
+        """keys: key id -> (secret bytes, retired_at or None). signing names the key for new records."""
+        if keys is not None or signing is not None:
+            keys = dict(keys or {})
+            for key_id, entry in keys.items():
+                secret, retired = entry if type(entry) is tuple and len(entry) == 2 else (None, None)
+                if (type(key_id) is not str or not IDENTIFIER.fullmatch(key_id)
+                        or type(secret) is not bytes or len(secret) < 32
+                        or (retired is not None and (type(retired) not in (int, float) or not math.isfinite(retired)))):
+                    raise ValueError("Invalid journal key")
+            # New records need a key that is configured and not retired.
+            if signing not in keys or keys[signing][1] is not None:
+                raise ValueError("Invalid signing key")
+        self._keys, self._signing = keys, signing
+
         def checked_clock():
             now = clock()
             if type(now) not in (float, int) or not math.isfinite(now):
@@ -103,11 +124,14 @@ class _SQLiteApprovals(Authority):
             fcntl.flock(self._lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with closing(self._connect()) as db, db:
                 db.executescript(_SCHEMA)
-                columns = {row[1] for row in db.execute("PRAGMA table_info(assignments)")}
-                for column, kind in (("reads", "INTEGER"), ("requester", "TEXT"),
-                                     ("capability", "TEXT"), ("definition", "TEXT")):
-                    if column not in columns:
-                        db.execute(f"ALTER TABLE assignments ADD COLUMN {column} {kind}")
+                signed = (("key_id", "TEXT"), ("algorithm", "TEXT"), ("signature", "TEXT"))
+                for table, added in (("assignments", (("reads", "INTEGER"), ("requester", "TEXT"),
+                                                      ("capability", "TEXT"), ("definition", "TEXT"))),
+                                     ("events", signed), ("restriction_events", signed)):
+                    columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                    for column, kind in added:
+                        if column not in columns:
+                            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 db.execute("BEGIN IMMEDIATE")
                 self._fenced = not self._consistent(db)
         except BaseException:
@@ -128,13 +152,15 @@ class _SQLiteApprovals(Authority):
         if db.execute("SELECT 1 FROM disputes WHERE resolved_by IS NULL").fetchone():
             return False
         try:
-            replay(db)
-        except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            replay(db, self._keys)
+        except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
             self._fenced = True
             # Preserve both accounts before an operator repairs the working tables.
             evidence = {t: [dict(r) for r in db.execute(f"SELECT * FROM {t}")]
                         for t in ("assignments", "retries", "events", "restrictions",
                                   "restriction_events", "sqlite_sequence")}
+            # Say why, so unverifiable evidence is reported as such, not as a plain conflict.
+            evidence["reason"] = str(error) or type(error).__name__
             saved = db.execute("INSERT INTO disputes(generation, evidence) VALUES (?, ?)",
                                (self.generation, repr(evidence)))
             if saved.rowcount != 1:
@@ -176,7 +202,7 @@ class _SQLiteApprovals(Authority):
                 raise PermissionError("Reconciliation denied")
             with closing(self._connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                replay(db)
+                replay(db, self._keys)
                 changed = db.execute("""UPDATE disputes SET resolved_by=?, resolved_at=?
                                         WHERE id=? AND resolved_by IS NULL""",
                                      (actor, self.clock(), dispute))
@@ -288,12 +314,22 @@ class _SQLiteApprovals(Authority):
             raise sqlite3.IntegrityError("Missing retry mapping")
         self._append(db, assignment, "approve", now, snapshot)
 
+    def _sign(self, db, table, values):
+        """Chain a new row to the last one in its table under the signing key. Unsigned without keys."""
+        if self._keys is None:
+            return None, None, None
+        last = db.execute(f"SELECT signature FROM {table} ORDER BY revision DESC LIMIT 1").fetchone()
+        secret = self._keys[self._signing][0]
+        return self._signing, ALGORITHM, signature(secret, last[0] if last else "", table,
+                                                    (*values, self._signing, ALGORITHM))
+
     def _append(self, db, assignment, phase, now, snapshot):
+        row = {"event_id": secrets.token_hex(16), "version": 1, "phase": phase, "reference": assignment.reference,
+               "recorded_at": now, "snapshot": json.dumps(snapshot, allow_nan=False)}
         event = db.execute("""
-            INSERT INTO events (event_id, version, phase, reference, recorded_at, snapshot)
-            VALUES (?, 1, ?, ?, ?, ?)
-        """, (secrets.token_hex(16), phase, assignment.reference, now,
-              json.dumps(snapshot, allow_nan=False)))
+            INSERT INTO events (event_id, version, phase, reference, recorded_at, snapshot, key_id, algorithm, signature)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (*event_values(row), *self._sign(db, "events", event_values(row))))
         if event.rowcount != 1:
             raise sqlite3.IntegrityError("Missing journal entry")
 
@@ -373,8 +409,11 @@ class _SQLiteApprovals(Authority):
                 self._record(assignment, actor, state, "approved", secrets.token_hex(12), now=now)
 
     def _journal_restriction(self, db, action, level, resource, actor, now):
-        added = db.execute("""INSERT INTO restriction_events (action, level, resource, actor, recorded_at)
-                              VALUES (?, ?, ?, ?, ?)""", (action, level, resource, actor, now))
+        values = restriction_values({"action": action, "level": level, "resource": resource,
+                                     "actor": actor, "recorded_at": now})
+        added = db.execute("""INSERT INTO restriction_events
+                              (action, level, resource, actor, recorded_at, key_id, algorithm, signature)
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?)""", (*values, *self._sign(db, "restriction_events", values)))
         if added.rowcount != 1:
             raise sqlite3.IntegrityError("Missing restriction entry")
 

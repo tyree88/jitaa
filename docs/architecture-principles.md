@@ -298,11 +298,15 @@ Separate the non-secret assignment reference used for correlation from the mater
 
 <a id="p26"></a>
 
-### P26 · Support cryptographic agility and long-term verifiability — Proposed
+### P26 · Support cryptographic agility and long-term verifiability — Partial
 
 Choose cryptographic protection for the lifetime of the secret or evidence and the period during which it must remain verifiable. Support controlled key rotation and algorithm migration, including transitions to post-quantum standards where required. Keep those choices independent of the authorization rules.
 
 For signed evidence, preserve the original signed material, format version, algorithm and key identifier. Apply trusted verification policy independently of the record's claims. Test a rotation with historical evidence, a new signing key and a retired key. Verify permitted historical records, reject unauthorized new use of the retired key and report unverifiable evidence explicitly. Migration must preserve provenance without restoring expired authority.
+
+**Local evidence.** A [SQLite store](../_sqlite_approval.py) given a keyring signs every journal and restriction record. Each row keeps its key identifier, algorithm and an HMAC-SHA256 signature that chains it to the row before it in its table. [Replay](../_sqlite_history.py) verifies origin before meaning, under the host's trusted keyring rather than the record's claims. A consistent rewrite that replay alone would accept (PFL-078), a stripped or moved signature and an edited restriction are disputed. A rotation keeps earlier records verifiable and signs new records with the new key. A key used at or after its retirement time, or a superseded key that signs again, is disputed. A record whose key is unknown, or a signed store opened without its keys, is disputed as unverifiable. The [signed suite](../tests/test_sqlite_authorization.py) reruns every shared and SQLite case on a signed journal.
+
+**Still to prove.** HMAC is symmetric: whoever verifies holds the signing secret, so there is no third-party verification and no asymmetric or post-quantum algorithm yet. The algorithm field allows one value. Removing the newest records leaves a valid chain; only an independent checkpoint (P27) can detect it. An unsigned store cannot be migrated into a signed one, keys are held in host memory without a key service, and the Rust evaluator and Postgres example are not covered. Capability definitions are not yet preserved with the evidence (P46).
 
 ## History, disclosure and minimization
 

@@ -1,5 +1,7 @@
 """Replay the private v1 journal without creating any live authority."""
 
+import hashlib
+import hmac
 import json
 import math
 import re
@@ -13,6 +15,55 @@ IMPLEMENTATION = ("capability_unverified", "adapter_unapproved")
 def require(ok):
     if not ok:
         raise ValueError("Inconsistent authorization history")
+
+
+ALGORITHM = "hmac-sha256"
+
+
+def signature(secret, previous, table, values):
+    """Chain one journal row to the row before it under the host's key."""
+    message = json.dumps([table, previous, *values], separators=(",", ":"), allow_nan=False)
+    return hmac.new(secret, message.encode(), hashlib.sha256).hexdigest()
+
+
+class _Chain:
+    """Verify each row's signature, key and place in its table's chain under trusted policy."""
+
+    def __init__(self, keys):
+        self.keys = keys  # key id -> (secret, retired_at or None); None for an unsigned store
+        self.previous, self.order = {}, {}
+
+    def check(self, table, row, values):
+        key_id, algorithm, signed = row["key_id"], row["algorithm"], row["signature"]
+        if self.keys is None:
+            if (key_id, algorithm, signed) != (None, None, None):
+                raise ValueError("unverifiable: a signed journal needs its keys")
+            return
+        if key_id not in self.keys or algorithm != ALGORITHM or type(signed) is not str:
+            raise ValueError("unverifiable: unknown key, algorithm or missing signature")
+        secret, retired = self.keys[key_id]
+        expected = signature(secret, self.previous.get(table, ""), table, (*values, key_id, algorithm))
+        if not hmac.compare_digest(signed, expected):
+            raise ValueError("invalid signature")
+        if retired is not None and row["recorded_at"] >= retired:
+            raise ValueError("retired key used after its retirement")
+        # Once another key has signed in this table, an earlier key never signs again.
+        order = self.order.setdefault(table, [])
+        if key_id in order and order[-1] != key_id:
+            raise ValueError("superseded key used again")
+        if not order or order[-1] != key_id:
+            order.append(key_id)
+        self.previous[table] = signed
+
+
+def event_values(row):
+    # SQLite returns REAL as float. Sign the same form the row will read back as.
+    return (row["event_id"], row["version"], row["phase"], row["reference"], float(row["recorded_at"]),
+            row["snapshot"])
+
+
+def restriction_values(row):
+    return (row["action"], row["level"], row["resource"], row["actor"], float(row["recorded_at"]))
 
 
 def _unique(items):
@@ -88,10 +139,11 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrup
         interrupted.discard(key)
 
 
-def _restrictions(db):
+def _restrictions(db, chain):
     """The restriction table must equal the replay of its own journal. Return each restriction's cause key."""
     active, revision, causes = set(), 0, set()
     for event in db.execute("SELECT * FROM restriction_events ORDER BY revision"):
+        chain.check("restriction_events", event, restriction_values(event))
         revision += 1
         require(event["revision"] == revision and math.isfinite(event["recorded_at"]))
         require(event["level"] in ("owner", "organization") and type(event["actor"]) is str and event["actor"])
@@ -111,12 +163,15 @@ def _restrictions(db):
     return causes
 
 
-def replay(db):
+def replay(db, keys=None):
     facts, pending, seen, charged, interrupted = {}, {}, set(), {}, set()
     # Every revocation must have a restriction recorded at the same instant.
-    causes = _restrictions(db)
+    chain = _Chain(keys)
+    causes = _restrictions(db, chain)
     revision = 0
     for event in db.execute("SELECT * FROM events ORDER BY revision"):
+        # Verify origin before meaning, so a consistent rewrite is still caught.
+        chain.check("events", event, event_values(event))
         revision += 1
         require(event["revision"] == revision and event["version"] == 1)
         require(re.fullmatch("[a-f0-9]{32}", event["event_id"]))
