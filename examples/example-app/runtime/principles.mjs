@@ -85,6 +85,11 @@ const checks = {
     'audit_records_decisions_but_never_message_text', 'replies_never_outnumber_delivered_questions',
     'a_clock_fault_during_receive_keeps_the_inbox', 'messages_fit_one_transport_frame',
     'expiry_and_revocation_are_final_and_audited', 'only_listed_methods_route_and_a_wrong_one_exchanges_nothing'].map(name => 'test_conversations.ConversationTests.test_' + name))],
+  P36: [py(...['only_the_approved_boolean_reaches_the_authorized_recipient', 'the_output_must_be_exactly_what_the_host_computes',
+    'a_self_declared_label_or_other_use_is_refused', 'unknown_or_withdrawn_evidence_releases_nothing',
+    'withdrawing_permission_after_verification_withholds_the_answer', 'a_clock_fault_withholds_and_audit_never_holds_the_output_or_count',
+    'unverified_or_malformed_calls_are_refused', 'policy_and_evidence_are_validated']
+    .map(name => 'test_declassification.DeclassificationTests.test_' + name))],
   P37: [py('test_planner.DiscoveryTests.test_proposal_cannot_launch_or_extend_itself'),
     core('test_worker_surrender_ends_only_its_assignment', 'test_only_the_assigned_worker_can_surrender',
       'test_surrender_during_read_withholds_result', 'test_surrender_and_owner_close_end_in_one_state',

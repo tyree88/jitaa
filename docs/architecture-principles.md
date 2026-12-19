@@ -437,13 +437,17 @@ Test two agents in the same organization with valid resource assignments. Withou
 
 <a id="p36"></a>
 
-### P36 · Agents may propose declassification. An independent authority must approve it — Proposed
+### P36 · Agents may propose declassification. An independent authority must approve it — Partial
 
 Derived findings inherit applicable restrictions from every source. An agent may propose a less restricted representation. Only a trusted enforcement component independent of the proposing agent may authorize that change under organizational policy. Verifying a claim under P10 does not establish permission to disclose it.
 
 Start with explicitly approved transformations. Bind the decision to the source evidence, exact output, permitted recipients and purpose. Preserve provenance and the original evidence restrictions. Before release, recheck current policy, communication authority and what recipients could infer from prior and pending disclosures under P14 and P33–P35. Withhold the output if any required check cannot be completed.
 
 Test a specialist proposing an availability answer from a confidential stock count. Permit only the approved Boolean for the authorized order and recipient. Reject a self-declared public label, an added count or reuse for another purpose. Withdraw permission after verification and confirm that the correct answer is withheld.
+
+**Local evidence.** The host's [declassifier](../authorization.py) records confidential values it read itself and approves only one transformation, a threshold check that yields a Boolean. A verified proposer must match a policy entry for the recipient, purpose, transformation and threshold, and its output must equal the host's own result as exact JSON. A self-declared label, an added count, another encoding, another purpose, recipient or proposer are refused. The bound recipient collects the answer once, with its provenance. Withdrawn policy, forgotten evidence or a clock fault at release withholds the decision for good. Another worker cannot learn about or spoil it. The audit records decisions, never the answer or the count. See the [declassification tests](../tests/test_declassification.py).
+
+**Still to prove.** Evidence is recorded by the host's own call, not yet by a tool's release path. Restrictions do not propagate from several sources, and release does not consider what recipients could infer from earlier disclosures (P33).
 
 ## Agency, discovery and justification
 
