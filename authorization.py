@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from math import isfinite
 from threading import Lock
 
+IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+
 
 @dataclass(frozen=True)
 class Request:
@@ -19,7 +21,7 @@ class Request:
     def __post_init__(self):
         # Reject ambiguous names instead of rewriting them before the provider call.
         for value in (self.worker, self.resource, self.recipient, self.request_key):
-            if type(value) is not str or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value):
+            if type(value) is not str or not IDENTIFIER.fullmatch(value):
                 raise ValueError("Invalid identifier")
         if self.action != "metadata.read":
             raise ValueError("Unsupported operation")
@@ -166,39 +168,45 @@ class Authority:
     @stewards.setter
     def stewards(self, entries):
         entries = frozenset(entries)
-        if not all(type(e) is tuple and len(e) == 3 and e[1] in ("owner", "organization") for e in entries):
+        if not all(type(e) is tuple and len(e) == 3 and type(e[0]) is str and e[0]
+                   and e[1] in ("owner", "organization") and type(e[2]) is str
+                   and IDENTIFIER.fullmatch(e[2]) for e in entries):
             raise ValueError("Invalid steward policy")
         self._stewards = entries
-    def _steward(self, actor, level, resource):
+    def _steward(self, phase, actor, level, resource):
         if (actor, level, resource) not in self.stewards:
+            self.record_denial(phase, "not_steward", secrets.token_hex(12), actor, resource)
             raise PermissionError("Restriction denied")
 
     def restrict(self, actor, level, resource):
-        """A steward blocks a resource. Every active assignment on it is revoked at once."""
-        self._steward(actor, level, resource)
+        """A steward blocks a resource. Every active assignment on it ends at once."""
+        self._steward("restrict", actor, level, resource)
         with self._lock:
-            now = self._restriction_time()
+            now = self._restriction_time("restrict", actor, resource)
             self._restrictions.add((level, resource))
             self._record(None, actor, "restrict", "approved", secrets.token_hex(12), resource, now=now)
             for assignment in self._assignments.values():
-                # Past the deadline it is already expired, so later reads record that.
-                if (assignment.request.resource == resource and assignment.state == "active"
-                        and now < assignment.deadline):
-                    assignment.state = "revoked"
-                    self._record(assignment, actor, "revoked", "approved", secrets.token_hex(12), now=now)
+                if assignment.request.resource == resource and assignment.state == "active":
+                    # End even a lapsed one, so a clock that steps back cannot revive it.
+                    assignment.state = "revoked" if now < assignment.deadline else "expired"
+                    self._record(assignment, actor, assignment.state, "approved", secrets.token_hex(12), now=now)
 
     def lift(self, actor, level, resource):
         """Remove one restriction. Others stay in force. Lifting grants and revives nothing."""
-        self._steward(actor, level, resource)
+        self._steward("lift", actor, level, resource)
         with self._lock:
-            now = self._restriction_time()
+            now = self._restriction_time("lift", actor, resource)
             self._restrictions.discard((level, resource))
             self._record(None, actor, "lift", "approved", secrets.token_hex(12), resource, now=now)
 
-    def _restriction_time(self):
-        # A change that cannot be dated is refused, so both stores agree. See PFL-071.
-        now = self.clock()
-        if not isfinite(now):
+    def _restriction_time(self, phase, actor, resource):
+        # A change that cannot be dated is refused without fencing, so both stores agree. See PFL-071.
+        try:
+            now = self.clock()
+        except (ValueError, OSError):
+            now = None
+        if type(now) not in (float, int) or not isfinite(now):
+            self.record_denial(phase, "invalid_time", secrets.token_hex(12), actor, resource)
             raise PermissionError("Restriction denied")
         return now
 

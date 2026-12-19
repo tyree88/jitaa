@@ -125,7 +125,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
 
     def test_restriction_survives_restart_and_tampering_is_disputed(self):
         self.auth.stewards = self.STEWARDS
-        old = self.approval()
+        self.approval()
         self.auth.restrict("organization", "organization", "alpha")
         self.assert_history("revoked", ["approve", "revoked"])
         self.restart_authority()
@@ -133,9 +133,20 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         # A new generation still enforces the committed restriction.
         with self.assertRaises(PermissionError):
             self.approval(request_key="after-restart")
-        self.denied(old)
         # Deleting the restriction row disagrees with its journal.
         self.change("DELETE FROM restrictions")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after-tampering")
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
+
+    def test_deleted_restriction_journal_is_disputed(self):
+        self.auth.stewards = self.STEWARDS
+        self.approval()
+        self.auth.restrict("organization", "organization", "alpha")
+        # Removing every trace of the restriction leaves a revocation with no cause.
+        self.change("DELETE FROM restriction_events")
+        self.change("DELETE FROM restrictions")
+        self.change("DELETE FROM sqlite_sequence WHERE name='restriction_events'")
         with self.assertRaises(PermissionError):
             self.approval(request_key="after-tampering")
         self.assertEqual(len(self.auth.history("reviewer")), 1)

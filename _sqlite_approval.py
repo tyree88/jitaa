@@ -314,25 +314,26 @@ class _SQLiteApprovals(Authority):
 
     def _restriction(self, actor, level, resource, change):
         """Commit one restriction change and its journal entry, or fence the host."""
-        self._steward(actor, level, resource)
+        phase = change.__name__
+        self._steward(phase, actor, level, resource)
         with self._lock:
             if not self._live() or self._fenced:
+                self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                 raise PermissionError("Restriction denied")
+            now = self._restriction_time(phase, actor, resource)
             try:
                 with closing(self._connect()) as db, db:
                     self._begin(db)
-                    now = self.clock()
                     ended = change(db, now)
-            except _InvalidTime:
-                raise PermissionError("Restriction denied") from None
             except (sqlite3.Error, ValueError, OSError, PermissionError):
                 # No independent revocation store: an unconfirmed restriction blocks the host.
                 self._fenced = True
+                self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                 raise
-            self._record(None, actor, change.__name__, "approved", secrets.token_hex(12), resource, now=now)
-            for assignment in ended:
-                assignment.state = "revoked"
-                self._record(assignment, actor, "revoked", "approved", secrets.token_hex(12), now=now)
+            self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
+            for assignment, state in ended:
+                assignment.state = state
+                self._record(assignment, actor, state, "approved", secrets.token_hex(12), now=now)
 
     def _journal_restriction(self, db, action, level, resource, actor, now):
         added = db.execute("""INSERT INTO restriction_events (action, level, resource, actor, recorded_at)
@@ -348,10 +349,11 @@ class _SQLiteApprovals(Authority):
                 self._journal_restriction(db, "restrict", level, resource, actor, now)
             ended = []
             for handle, assignment in list(self._assignments.items()):
-                if (assignment.request.resource == resource and now < assignment.deadline
-                        and self._refresh(db, handle).state == "active"):
-                    self._transition(db, assignment, "revoked", now)
-                    ended.append(assignment)
+                if assignment.request.resource == resource and self._refresh(db, handle).state == "active":
+                    # End even a lapsed one, so a clock that steps back cannot revive it.
+                    state = "revoked" if now < assignment.deadline else "expired"
+                    self._transition(db, assignment, state, now)
+                    ended.append((assignment, state))
             return ended
 
         self._restriction(actor, level, resource, restrict)
