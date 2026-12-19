@@ -168,10 +168,10 @@ class BrokenSDKCases:
     def test_control_trusting_cached_allow_discloses_canary(self):
         authorize = self.auth.authorize
 
-        def stale(worker, handle, action, resource, request_id, phase):
+        def stale(worker, handle, action, resource, request_id, phase, adapter=None):
             if phase == "release" and self.cached_allow:
                 return
-            authorize(worker, handle, action, resource, request_id, phase)
+            return authorize(worker, handle, action, resource, request_id, phase, adapter)
 
         # Only this test trusts the SDK instead of rechecking live authority.
         with patch.object(self.auth, "authorize", stale):

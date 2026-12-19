@@ -4,7 +4,10 @@ import json
 import math
 import re
 
-from authorization import Request
+from authorization import DIGEST, Request
+
+# Policy denials replay cannot derive from the journal: a changed definition or an unapproved adapter.
+IMPLEMENTATION = ("capability_unverified", "adapter_unapproved")
 
 
 def require(ok):
@@ -25,10 +28,15 @@ def _approval(snapshot, ref, now):
     require(snapshot["state"] == "active" and snapshot["worker"] == snapshot["recipient"])
     snapshot.setdefault("reads", None)  # Journals from before read budgets
     snapshot.setdefault("requester", None)  # and before preapproved requests
+    snapshot.setdefault("capability", None)  # and before pinned capability definitions
+    snapshot.setdefault("definition", None)
+    # A pinned assignment names its definition and that definition's digest, or neither.
+    require((snapshot["capability"] is None) == (snapshot["definition"] is None))
+    require(snapshot["definition"] is None or DIGEST.fullmatch(snapshot["definition"]))
     # A preapproved request names the worker that asked, which must be the assigned worker.
     require(snapshot["requester"] in (None, snapshot["worker"]))
     Request(snapshot["worker"], snapshot["action"], snapshot["resource"], snapshot["recipient"],
-            snapshot["duration"], "check", snapshot["reads"])
+            snapshot["duration"], "check", snapshot["reads"], snapshot["capability"])
     require(type(snapshot["owner"]) is str and snapshot["owner"])
     require(math.isfinite(snapshot["deadline"]) and snapshot["deadline"] == now + snapshot["duration"] > now)
 
@@ -55,7 +63,9 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrup
             require(now < assignment["deadline"])
             # The raw requested action is intentionally redacted. A matching
             # resource alone cannot rule out assignment denied out-of-scope action.
-            require(allowed or reason in ("outside_assignment", "budget_exhausted"))
+            require(allowed or reason in ("outside_assignment", "budget_exhausted", *IMPLEMENTATION))
+            # Only a pinned assignment can fail its definition or adapter check.
+            require(reason not in IMPLEMENTATION or assignment["definition"] is not None)
             if allowed:
                 require(snapshot["requested_resource"] == assignment["resource"])
             budget, used = assignment["reads"], charged.get(assignment["reference"], 0)

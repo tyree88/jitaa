@@ -40,6 +40,7 @@ Bind an independently authenticated worker to an approved operation, resource, r
 26. As an organization, I want each assignment to reserve a bounded number of reads from shared pools, so that no worker spends more than it was given and unused reads return when it ends.
 27. As a worker, I want to request access an owner has preapproved for me, so that I can start without waiting while the host still enforces every limit.
 28. As a resource steward, I want to suspend a resource instead of revoking its assignments, so that their owners can resume them unchanged once the emergency is over.
+29. As an owner, I want an assignment to keep the capability version I approved, so that a new definition or a changed adapter never discloses more than I approved.
 
 ## Implementation Decisions
 
@@ -70,8 +71,9 @@ Bind an independently authenticated worker to an approved operation, resource, r
 | T13 | With an organization pool of 20, approve an assignment with 20 reads, read five times, lose two reads to provider failures, then cancel. Send two requests for the last read of a one-read assignment. | A second approval fails while the 20 are reserved. After cancellation 13 reads return, once. Of the two last-read requests, one reads and one is denied with zero provider calls. |
 | T14 | Preapprove worker A for alpha for 30 seconds. A requests alpha twice, then B requests alpha and A requests beta. Withdraw the preapproval and request again. | A gets one assignment, ending at 30 seconds. B and the beta request get nothing. After withdrawal no new assignment is issued, and A's existing assignment keeps its own lifecycle. |
 | T15 | Suspend alpha during a paused read. Lift the suspension and read. Resume as the owner and read; repeat after the original deadline. Suspend, then restrict, then lift both and resume. | The paused read releases nothing. Lifting alone leaves the assignment denied. The owner's resumption restores reads within the original deadline and budget; after the deadline it records expiry with zero provider calls. A revoked assignment never resumes. |
+| T16 | Pin a region-only capability. Register a version that adds status and give the adapter extra output. Read; approve the new version and read; read through an unapproved adapter; withdraw the adapter during a paused read; remove the definition. | The pinned assignment releases region only and the new one region and status. The unapproved adapter makes no provider call and spends no read. The paused release is withheld. A removed definition denies. |
 
-Run T1–T15 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
+Run T1–T16 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
 
 ## Out of Scope
 

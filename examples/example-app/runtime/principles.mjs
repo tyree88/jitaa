@@ -80,6 +80,10 @@ const checks = {
       'test_withdrawal_waits_for_a_request_in_progress', 'test_request_survives_a_clock_fault_after_approval'),
     sqlite('test_journal_records_who_requested'),
     sqlite('test_surrender_survives_restart_and_replays')],
+  P46: [core('test_a_new_definition_never_widens_a_pinned_assignment', 'test_an_unapproved_adapter_makes_no_provider_call',
+    'test_withdrawing_an_adapter_withholds_a_pending_result', 'test_definitions_are_immutable_and_a_removed_one_denies',
+    'test_capabilities_must_be_registered_and_well_formed'),
+    sqlite('test_pinned_definition_survives_restart_and_edits_are_disputed', 'test_unpinned_assignment_cannot_record_an_adapter_denial')],
 }
 
 const plain = text => text.trim().replace(/\n/g, ' ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*|^> /g, '').trim()

@@ -89,7 +89,7 @@ class IssuanceSnapshot:
     def remember(self, handle, request):
         self.grants.setdefault(handle, (request, self.clock() + request.duration))
 
-    def authorize(self, worker, handle, action, resource, request_id, phase):
+    def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
         request, deadline = self.grants[handle]
         if self.clock() >= deadline or (worker, action, resource) != (
             request.worker, request.action, request.resource

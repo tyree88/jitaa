@@ -320,6 +320,30 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
                        "WHERE phase='release'")
         self.assert_disputed()
 
+    def test_pinned_definition_survives_restart_and_edits_are_disputed(self):
+        self.wire(self.REGION)
+        handle = self.approval(capability="metadata-region@1")
+        self.tool.adapter = "other"
+        self.denied(handle)
+        self.tool.adapter = "region-adapter"
+        self.assertEqual(self.read(handle), {"region": "east"})
+        self.restart_authority()
+        self.wire(self.REGION)
+        self.assertEqual(self.read(self.approval(request_key="after", capability="metadata-region@1")),
+                         {"region": "east"})
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT DISTINCT definition FROM assignments").fetchall(),
+                             [(self.REGION.digest,)])
+        self.change(f"UPDATE assignments SET definition='{self.BROAD.digest}'")
+        self.assert_disputed()
+
+    def test_unpinned_assignment_cannot_record_an_adapter_denial(self):
+        handle = self.approval()
+        self.denied(handle, resource="beta")
+        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.reason', 'adapter_unapproved') "
+                    "WHERE phase='invoke'")
+        self.assert_disputed()
+
     def test_resumed_row_without_a_record_is_disputed(self):
         self.auth.stewards = self.STEWARDS
         self.approval()
