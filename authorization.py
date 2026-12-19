@@ -729,6 +729,7 @@ class Conversation:
     replies: int    # Replies the recipient may still send
     asked: int = 0  # Delivered questions not yet answered
     state: str = "open"  # invited until the recipient accepts a preapproved invitation
+    preapproval: tuple = None  # The preapproval a worker opened it under; None when an owner permitted it
 
 
 class Conversations:
@@ -739,16 +740,7 @@ class Conversations:
 
     def __init__(self, policy, clock, verify, preapproved=()):
         self.policy = frozenset(policy)  # (owner, sender, recipient) the organization allows
-        # P40: (owner, sender, recipient, purpose, duration, questions, replies) a sender may open on its own
-        self.preapproved = {}
-        for entry in preapproved:
-            if type(entry) is not tuple or len(entry) != 7:
-                raise ValueError("Invalid preapproval")
-            owner, sender, recipient, purpose, *limits = entry
-            self._terms(owner, sender, recipient, purpose, *limits)
-            if sender == recipient:
-                raise ValueError("Invalid preapproval")
-            self.preapproved[(sender, recipient, purpose)] = entry
+        self.preapproved = preapproved
         self.clock = clock
         self.verify = verify
         self._lock = RLock()
@@ -757,13 +749,36 @@ class Conversations:
         self._inbox = {}  # worker -> [(conversation id, kind, sender, text)]
         self.events = []
 
+    @property
+    def preapproved(self):
+        return self._preapproved
+
+    @preapproved.setter
+    def preapproved(self, entries):
+        """P40: (owner, sender, recipient, purpose, duration, questions, replies) a sender may open on its own."""
+        checked = {}
+        for entry in entries:
+            if type(entry) is not tuple or len(entry) != 7:
+                raise ValueError("Invalid preapproval")
+            owner, sender, recipient, purpose, *limits = entry
+            self._terms(owner, sender, recipient, purpose, *limits)
+            if sender == recipient or (sender, recipient, purpose) in checked:
+                raise ValueError("Invalid preapproval")  # Two entries for one key would be ambiguous.
+            checked[(sender, recipient, purpose)] = entry
+        self._preapproved = MappingProxyType(checked)
+
+    def _allowed(self, conversation):
+        """A relationship lasts only while its preapproval and the policy behind it still stand."""
+        entry = conversation.preapproval
+        return entry is None or (self.preapproved.get(entry[1:4]) == entry and entry[:3] in self.policy)
+
     def _now(self):
-        """One sample per decision. None when the clock cannot be trusted."""
+        """One sample per decision. None when the clock cannot be trusted, however it fails."""
         try:
             now = self.clock()
-        except (ValueError, OSError):
+            return now if type(now) in (int, float) and isfinite(now) else None
+        except Exception:
             return None
-        return now if type(now) in (int, float) and isfinite(now) else None
 
     def _record(self, conversation, actor, phase, reason, now, **terms):
         # Record decisions and permit terms, never message text.
@@ -817,9 +832,12 @@ class Conversations:
         reason = "approved" if live in ("approved", "not_accepted", "invalid_time") else "already_ended"
         if reason == "approved":
             conversation.state = "closed"
+        self._discard(reference)
+        return reason
+
+    def _discard(self, reference):
         for worker, queued in self._inbox.items():
             self._inbox[worker] = [entry for entry in queued if entry[0] != reference]
-        return reason
 
     @staticmethod
     def _live(conversation, now):
@@ -858,6 +876,8 @@ class Conversations:
         live = self._live(conversation, now)
         if live != "approved":
             return live
+        if not self._allowed(conversation):
+            return "not_preapproved"
         if (conversation.questions if phase == "ask" else conversation.replies) < 1:
             return "exhausted"
         if phase == "reply" and conversation.asked < 1:
@@ -903,13 +923,19 @@ class Conversations:
             if reason != "approved":
                 self._record(None, worker, "invite", reason, now)
                 raise PermissionError("Access denied")
+            if open_reference:
+                # Forget the ended relationship this one replaces, so cycles do not accumulate.
+                del self._conversations[open_reference]
+                self._discard(open_reference)
             owner, sender, recipient, purpose, duration, questions, replies = entry
             reference = secrets.token_hex(12)
             if reference in self._conversations:
                 raise RuntimeError("Duplicate conversation")
             conversation = Conversation(owner, sender, recipient, purpose, now + duration, questions, replies,
-                                        state="invited")
+                                        state="invited", preapproval=entry)
             self._conversations[reference], self._open[key] = conversation, reference
+            # Tell the recipient through the host. Delivery is checked like any message.
+            self._inbox.setdefault(recipient, []).append((reference, "invitation", sender, purpose))
             self._record(reference, worker, "invite", "approved", now, sender=sender, recipient=recipient,
                          purpose=purpose, deadline=conversation.deadline, questions=questions, replies=replies)
         return {"conversation": reference}
@@ -928,10 +954,14 @@ class Conversations:
             else:
                 live = self._live(conversation, now)
                 reason = "approved" if live == "not_accepted" else live
+                if reason == "approved" and not self._allowed(conversation):
+                    reason = "not_preapproved"
             self._record(reference if conversation else None, worker, "accept", reason, now)
             if reason != "approved":
                 raise PermissionError("Access denied")
             conversation.state = "open"
+            # Accepting answers the invitation, so it is no longer delivered.
+            self._inbox[worker] = [e for e in self._inbox.get(worker, []) if e[:2] != (reference, "invitation")]
         return {"accepted": True}
 
     def leave(self, channel, message):
@@ -945,6 +975,8 @@ class Conversations:
                 reason = "unknown_conversation"
             elif worker not in (conversation.sender, conversation.recipient):
                 reason = "not_participant"
+            elif conversation.preapproval is None:
+                reason = "owner_permitted"  # Only its owner ends a conversation the owner permitted.
             else:
                 reason = self._end(reference, conversation, now)
             self._record(reference if conversation else None, worker, "leave", reason, now)
@@ -974,6 +1006,10 @@ class Conversations:
                 reference, kind, sender, text = queued.pop(0)
                 conversation = self._conversations[reference]
                 reason = self._live(conversation, now)
+                if kind == "invitation" and reason == "not_accepted":
+                    reason = "approved"  # An invitation is delivered while it waits for an answer.
+                if reason == "approved" and not self._allowed(conversation):
+                    reason = "not_preapproved"
                 self._record(reference, worker, "deliver", reason, now)
                 if reason == "approved":
                     conversation.asked += kind == "question"

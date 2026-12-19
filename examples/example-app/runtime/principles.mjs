@@ -97,7 +97,10 @@ const checks = {
   P40: [py(...['an_invitation_opens_only_after_acceptance', 'only_preapproved_invitations_are_sent',
     'only_the_invited_worker_accepts', 'either_participant_may_decline_or_end', 'a_replayed_invitation_cannot_reopen_a_relationship',
     'one_open_relationship_per_preapproval', 'an_invitation_lapses_at_its_deadline', 'ending_one_relationship_leaves_others_usable',
-    'relationships_are_audited_without_message_text', 'ending_never_depends_on_the_clock', 'preapprovals_are_validated']
+    'relationships_are_audited_without_message_text', 'ending_never_depends_on_the_clock', 'preapprovals_are_validated',
+    'withdrawn_policy_or_preapproval_stops_everything_after_invite', 'the_invited_worker_learns_of_the_invitation_through_the_host',
+    'leaving_purges_only_its_own_queue', 'a_participant_cannot_end_an_owner_permitted_conversation',
+    'any_clock_fault_refuses_invites_and_acceptances', 'denied_invites_record_no_requested_terms', 'ended_relationships_do_not_accumulate']
     .map(name => 'test_conversations.RelationshipTests.test_' + name))],
   P46: [core('test_a_new_definition_never_widens_a_pinned_assignment', 'test_an_unapproved_adapter_makes_no_provider_call',
     'test_withdrawing_an_adapter_withholds_a_pending_result', 'test_definitions_are_immutable_and_a_removed_one_denies',

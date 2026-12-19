@@ -367,12 +367,96 @@ class RelationshipTests(Mediated, unittest.TestCase):
         self.refused(self.b, "accept", "closed", conversation=invited)
         self.refused(self.a, "ask", "closed", conversation=permitted, text="still there?")
 
+    def test_withdrawn_policy_or_preapproval_stops_everything_after_invite(self):
+        for withdraw in ("policy", "preapproval"):
+            with self.subTest(withdraw=withdraw):
+                self.setUp()
+                conversation = self.invite()
+                if withdraw == "policy":
+                    self.talk.policy = frozenset()
+                else:
+                    self.talk.preapproved = {}
+                self.refused(self.b, "accept", "not_preapproved", conversation=conversation)
+        # A relationship already open stops sending and delivering, including queued replies.
+        self.setUp()
+        conversation = self.invite()
+        self.accept(conversation)
+        self.ask(conversation)
+        self.inbox(self.b)
+        self.reply(conversation)
+        self.talk.policy = frozenset()
+        self.assertEqual(self.inbox(self.a), [])
+        self.refused(self.b, "reply", "not_preapproved", conversation=conversation, text="more")
+
+    def test_the_invited_worker_learns_of_the_invitation_through_the_host(self):
+        conversation = self.invite()
+        self.assertEqual(self.inbox(self.b), [{"conversation": conversation, "kind": "invitation",
+                                              "from": self.a, "text": "region-check"}])
+        self.assertEqual(self.inbox(self.c), [])
+        self.leave(conversation, self.b)
+        # An invitation withdrawn before the recipient looks is never delivered.
+        withdrawn = self.invite()
+        self.leave(withdrawn, self.a)
+        self.assertEqual(self.inbox(self.b), [])
+
+    def test_leaving_purges_only_its_own_queue(self):
+        permitted = self.permit(questions=2)
+        self.ask(permitted, text="keep-me")
+        invited = self.invite()
+        self.inbox(self.b)  # the permitted question
+        self.inbox(self.b)  # the invitation
+        self.accept(invited)
+        self.ask(invited, text="drop-me")
+        self.ask(permitted, text="keep-me-too")
+        self.leave(invited, self.a)
+        self.assertNotIn("drop-me", repr(self.talk._inbox))
+        self.assertEqual([m["text"] for m in self.inbox(self.b)], ["keep-me-too"])
+
+    def test_a_participant_cannot_end_an_owner_permitted_conversation(self):
+        permitted = self.permit()
+        self.ask(permitted)
+        self.refused(self.b, "leave", "owner_permitted", conversation=permitted)
+        self.assertEqual(len(self.inbox(self.b)), 1)
+
+    def test_any_clock_fault_refuses_invites_and_acceptances(self):
+        conversation = self.invite()
+        for fault in (float("nan"), 10 ** 400, RuntimeError, ArithmeticError):
+            with self.subTest(fault=fault):
+                def broken():
+                    if isinstance(fault, type):
+                        raise fault("clock")
+                    return fault
+                self.talk.clock = broken
+                self.refused(self.b, "accept", "invalid_time", conversation=conversation)
+                self.refused(self.a, "invite", "invalid_time", recipient=self.b, purpose="region-check")
+        self.talk.clock = self.lab.clock
+        self.assertEqual(self.accept(conversation), {"accepted": True})
+        self.talk.clock = lambda: 10 ** 400
+        self.assertEqual(self.leave(conversation, self.b), {"ended": True})
+
+    def test_denied_invites_record_no_requested_terms(self):
+        self.refused(self.a, "invite", "not_preapproved", recipient=self.c, purpose="secret-purpose")
+        event = self.talk.events[-1]
+        self.assertNotIn("secret-purpose", json.dumps(event))
+        self.assertNotIn(self.c, json.dumps(event))
+
+    def test_ended_relationships_do_not_accumulate(self):
+        for _ in range(20):
+            self.leave(self.invite(), self.a)
+        self.assertLessEqual(len(self.talk._conversations), 1)
+
     def test_preapprovals_are_validated(self):
         for entry in ((self.owner, self.a, self.b, "region-check", 0, 1, 1),
                       (self.owner, self.a, self.a, "region-check", 30, 1, 1),
                       (self.owner, self.a, self.b, "region-check", 30, True, 1), ("x",)):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
                 Conversations(self.policy, self.lab.clock, self.host.verify, preapproved={entry})
+        # Two entries for one sender, recipient and purpose are ambiguous.
+        with self.assertRaises(ValueError):
+            Conversations(self.policy, self.lab.clock, self.host.verify, preapproved={
+                (self.owner, self.a, self.b, "region-check", 30, 1, 1), ("backup", self.a, self.b, "region-check", 300, 10, 10)})
+        with self.assertRaises(TypeError):
+            self.talk.preapproved[(self.a, self.b, "region-check")] = (self.owner, self.a, self.b, "region-check", 300, 10, 10)
 
 
 if __name__ == "__main__":
