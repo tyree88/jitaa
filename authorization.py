@@ -931,8 +931,8 @@ class Conversations:
             if not conversation or conversation.owner != owner:
                 self._record(reference if conversation else None, owner, "revoke", "not_owner", now)
                 raise PermissionError("Revocation denied")
-            reason = self._end(reference, conversation, now)
-            self._record(reference, owner, "revoke", reason, now)
+            reason, withheld = self._end(reference, conversation, now)
+            self._record(reference, owner, "revoke", reason, now, withheld=withheld)
 
     def _end(self, reference, conversation, now):
         """Close a live conversation and discard its undelivered messages."""
@@ -941,13 +941,16 @@ class Conversations:
         reason = "approved" if live in ("approved", "not_accepted", "invalid_time") else "already_ended"
         if reason == "approved":
             conversation.state = "closed"
-        self._discard(reference)
-        return reason
+        return reason, self._discard(reference)
 
     def _discard(self, reference):
-        self._held.pop(reference, None)
+        """Drop a conversation's undelivered messages and say how many, so the record keeps the obligation."""
+        count = len(self._held.pop(reference, ()))
         for worker, queued in self._inbox.items():
-            self._inbox[worker] = [entry for entry in queued if entry[0] != reference]
+            kept = [entry for entry in queued if entry[0] != reference]
+            count += len(queued) - len(kept)
+            self._inbox[worker] = kept
+        return count
 
     def handoff(self, owner, reference, previous, replacement):
         """P42: the owner moves one participant's place to a replacement execution.
@@ -1139,8 +1142,9 @@ class Conversations:
             elif conversation.preapproval is None:
                 reason = "owner_permitted"  # Only its owner ends a conversation the owner permitted.
             else:
-                reason = self._end(reference, conversation, now)
-            self._record(reference if conversation else None, worker, "leave", reason, now)
+                reason, withheld = self._end(reference, conversation, now)
+            self._record(reference if conversation else None, worker, "leave", reason, now,
+                         **({"withheld": withheld} if reason in ("approved", "already_ended") else {}))
             if reason != "approved":
                 raise PermissionError("Access denied")
         return {"ended": True}
