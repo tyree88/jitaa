@@ -38,12 +38,13 @@ Bind an independently authenticated worker to an approved operation, resource, r
 24. As a worker, I want to learn that my own assignment has ended, so that I stop work without learning a reason policy withholds.
 25. As a resource steward, I want to restrict my resource in an emergency, so that every assignment on it stops at once and none returns when I lift it.
 26. As an organization, I want each assignment to reserve a bounded number of reads from shared pools, so that no worker spends more than it was given and unused reads return when it ends.
+27. As a worker, I want to request access an owner has preapproved for me, so that I can start without waiting while the host still enforces every limit.
 
 ## Implementation Decisions
 
 - Start with a portable authorization service and a protected metadata tool in one trusted local process. Use two independently authenticated clients. Separate identity verification, assignment lifecycle, enforcement and provider access by responsibility.
 - Create an owner-scoped idempotent assignment with an opaque handle. Bind the worker, approved metadata action, canonical bucket, recipient and deadline. The tool obtains identity from the trusted channel. Treat claims supplied by the model as untrusted.
-- Only the owner may approve an assignment. The owner may cancel or complete it. The assigned worker, verified from its channel, may surrender it early. A steward named by policy may restrict a resource, which revokes its assignments. Active assignments can end by cancellation, completion, surrender, revocation or expiry. No terminal state can transition back to active.
+- Only the owner may approve an assignment, directly or through a preapproval that names the worker, resource, duration and read limit. A worker's request under a preapproval gets a bounded assignment and never widens the owner's permissions. The owner may cancel or complete it. The assigned worker, verified from its channel, may surrender it early. A steward named by policy may restrict a resource, which revokes its assignments. Active assignments can end by cancellation, completion, surrender, revocation or expiry. No terminal state can transition back to active.
 - Commit cancellation before acknowledging it. Check live state for each invocation. An admitted operation can finish, but release requires a new decision. Deny on unavailable evidence.
 - Restrict provider access to the tool. Record structured decisions and non-secret correlations. Use a synthetic provider and deterministic time for reproducibility.
 
@@ -66,8 +67,9 @@ Bind an independently authenticated worker to an approved operation, resource, r
 | T11 | Cancel one assignment and let another expire. Have A ask for both statuses with reason disclosure off, then on. Have B and an unknown handle ask. Make the verifier, the authority and the clock unavailable. | Both end alike with disclosure off. Only a disclosed reason appears. B and the unknown handle get the same denial. An unavailable check denies and never reports an end. No status call reads the provider. |
 | T12 | Restrict alpha during a paused read. Approve and retry alpha. Read beta, and have alpha's steward try to restrict beta. Add an organizational restriction, lift the owner's, then lift both. | The paused read releases nothing. Approvals and retries fail with zero provider calls. Beta continues and the cross-resource attempt fails. Alpha stays blocked until both are lifted. The old handle stays revoked and only a fresh approval reads. |
 | T13 | With an organization pool of 20, approve an assignment with 20 reads, read five times, lose two reads to provider failures, then cancel. Send two requests for the last read of a one-read assignment. | A second approval fails while the 20 are reserved. After cancellation 13 reads return, once. Of the two last-read requests, one reads and one is denied with zero provider calls. |
+| T14 | Preapprove worker A for alpha for 30 seconds. A requests alpha twice, then B requests alpha and A requests beta. Withdraw the preapproval and request again. | A gets one assignment, ending at 30 seconds. B and the beta request get nothing. After withdrawal no new assignment is issued, and A's existing assignment keeps its own lifecycle. |
 
-Run T1–T13 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
+Run T1–T14 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
 
 ## Out of Scope
 

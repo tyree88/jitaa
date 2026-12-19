@@ -30,7 +30,7 @@ test('every mapped check runs at least one real test and passes', { timeout: 300
 test('a labelled limit and a mid-paragraph test are both read from the register', () => {
   const list = register()
   const find = id => list.find(p => p.id === id)
-  assert.match(find('P37').unproven, /^An agent may request access/)
+  assert.match(find('P37').unproven, /^Define the commission before execution/)
   assert.match(find('P09').proposed, /^Test an authorized summary/)
   // P32 opens with its evidence. A later paragraph must not stand in as its statement.
   assert.equal(find('P32').claim, '')
