@@ -37,6 +37,7 @@ Bind an independently authenticated worker to an approved operation, resource, r
 23. As a worker, I want to surrender my own assignment early, so that I hold no authority I no longer need.
 24. As a worker, I want to learn that my own assignment has ended, so that I stop work without learning a reason policy withholds.
 25. As a resource steward, I want to restrict my resource in an emergency, so that every assignment on it stops at once and none returns when I lift it.
+26. As an organization, I want each assignment to reserve a bounded number of reads from shared pools, so that no worker spends more than it was given and unused reads return when it ends.
 
 ## Implementation Decisions
 
@@ -64,8 +65,9 @@ Bind an independently authenticated worker to an approved operation, resource, r
 | T10 | Have A surrender its assignment twice, then let the owner close it. Have B, an unknown handle, a malformed message and an unavailable verifier try to surrender. Surrender A during a paused read. | A's reads stop and its other assignment and B continue. Every other caller is denied and changes nothing. Owner closure returns `surrendered`. The paused read makes one provider call and releases nothing. |
 | T11 | Cancel one assignment and let another expire. Have A ask for both statuses with reason disclosure off, then on. Have B and an unknown handle ask. Make the verifier, the authority and the clock unavailable. | Both end alike with disclosure off. Only a disclosed reason appears. B and the unknown handle get the same denial. An unavailable check denies and never reports an end. No status call reads the provider. |
 | T12 | Restrict alpha during a paused read. Approve and retry alpha. Read beta, and have alpha's steward try to restrict beta. Add an organizational restriction, lift the owner's, then lift both. | The paused read releases nothing. Approvals and retries fail with zero provider calls. Beta continues and the cross-resource attempt fails. Alpha stays blocked until both are lifted. The old handle stays revoked and only a fresh approval reads. |
+| T13 | With an organization pool of 20, approve an assignment with 20 reads, read five times, lose two reads to provider failures, then cancel. Send two requests for the last read of a one-read assignment. | A second approval fails while the 20 are reserved. After cancellation 13 reads return, once. Of the two last-read requests, one reads and one is denied with zero provider calls. |
 
-Run T1–T12 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
+Run T1–T13 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
 
 ## Out of Scope
 

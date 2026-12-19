@@ -163,6 +163,25 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM restrictions").fetchone()[0], 0)
 
+    def test_read_budget_survives_restart(self):
+        self.auth.organization_reads = 3
+        handle = self.approval(reads=1)
+        self.read(handle)
+        self.denied(handle)
+        self.restart_authority()
+        self.auth.organization_reads = 3
+        # The old generation's assignment ended at restart and keeps the read it spent.
+        self.assertEqual(self.read(self.approval(request_key="after", reads=2)), {"region": "east"})
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="over", reads=1)
+
+    def test_edited_read_budget_is_disputed(self):
+        self.approval(reads=1)
+        self.change("UPDATE assignments SET reads=5")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after-edit")
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
+
     def test_stopped_or_fenced_host_refuses_surrender(self):
         handle = self.approval()
         self.auth._fenced = True

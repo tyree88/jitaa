@@ -635,6 +635,122 @@ class AuthorizationCases:
                         change("organization", "organization", "alpha")
         self.assertEqual(self.read(handle), {"region": "east"})
 
+    def direct(self, handle):
+        """Call the tool on the worker's verified channel, outside the one-message transport."""
+        message = {"handle": handle, "action": "metadata.read", "resource": "alpha"}
+        return self.tool.invoke(self.host.worker(self.a).channel, message)
+
+    def test_read_budget_stops_at_its_limit_without_a_provider_call(self):
+        handle = self.approval(reads=2)
+        for _ in range(2):
+            self.assertEqual(self.read(handle), {"region": "east"})
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "budget_exhausted")
+        self.assertEqual(len(self.lab.calls), 2)
+        # A request outside the assignment spends nothing.
+        other = self.approval(request_key="other", reads=1)
+        self.denied(other, resource="beta")
+        self.assertEqual(self.read(other), {"region": "east"})
+
+    def test_only_one_request_gets_the_last_read(self):
+        entered, resume = Event(), Event()
+        handle = self.approval(reads=1)
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                with self.assertRaises(PermissionError):
+                    self.direct(handle)
+            finally:
+                resume.set()
+            self.assertEqual(future.result(timeout=5), {"region": "east"})
+        self.assertEqual(len(self.lab.calls), 1)
+        invokes = [e["reason"] for e in self.auth.events if e["phase"] == "invoke"]
+        self.assertEqual(invokes, ["approved", "budget_exhausted"])
+
+    def test_pools_reserve_at_approval_and_keep_spent_reads_after_the_end(self):
+        self.auth.organization_reads = 20
+        handle = self.approval(reads=20)
+        # The reservation reduces the shared pool at once.
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="no-room", reads=1)
+        for _ in range(5):
+            self.read(handle)
+
+        def lost(resource, request_id):
+            self.lab.metadata(resource, request_id)
+            raise ConnectionError("outcome unknown")
+
+        self.tool.provider = lost
+        for _ in range(2):
+            with self.assertRaises(ConnectionError):
+                self.direct(handle)
+        self.tool.provider = self.lab.metadata
+        # A retry of the approval reserves nothing more.
+        self.assertTrue(handle == self.approval(reads=20), "retry changed handle")
+        self.auth.close(self.owner, handle, "cancelled")
+        # Five confirmed and two uncertain reads stay spent. Thirteen return, once.
+        self.assertEqual(self.read(self.approval(request_key="rest", reads=13)), {"region": "east"})
+        for key in ("one-more", "again"):
+            with self.subTest(key=key), self.assertRaises(PermissionError):
+                self.approval(request_key=key, reads=1)
+        self.assertEqual(len(self.lab.calls), 8)
+
+    def test_withheld_release_still_spends_the_read(self):
+        self.auth.organization_reads = 3
+        entered, resume = Event(), Event()
+        handle = self.approval(reads=2)
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.close(self.owner, handle, "cancelled")
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.tool.provider = self.lab.metadata
+        self.approval(request_key="fits", reads=2)
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="over", reads=1)
+
+    def test_owner_pool_limits_only_that_owner(self):
+        self.auth.owner_reads = {self.owner: 2}
+        self.approval(reads=2)
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="over", reads=1)
+        backup = self.auth.approve("backup", **{**EXAMPLE, "request_key": "backup", "reads": 1})
+        self.assertEqual(self.read(backup), {"region": "east"})
+
+    def test_read_budget_must_be_a_small_positive_integer(self):
+        for reads in (0, 1001, True, 2.0, "3"):
+            with self.subTest(reads=reads), self.assertRaises(ValueError):
+                self.approval(request_key="bad", reads=reads)
+        # With a pool in force, every approval names its read limit.
+        self.auth.organization_reads = 5
+        with self.assertRaises(ValueError):
+            self.approval(request_key="unbudgeted")
+        for pools in ({"organization_reads": -1}, {"owner_reads": {self.owner: True}}):
+            for name, value in pools.items():
+                with self.subTest(**{name: str(value)}), self.assertRaises(ValueError):
+                    setattr(self.auth, name, value)
+
     def test_deadline_reached_during_read(self):
         def slow_read(resource, request_id):
             self.lab.now = 300

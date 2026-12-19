@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS assignments (
     resource TEXT NOT NULL,
     duration INTEGER NOT NULL,
     deadline REAL NOT NULL,
-    state TEXT NOT NULL
+    state TEXT NOT NULL,
+    reads INTEGER
 );
 CREATE TABLE IF NOT EXISTS retries (
     owner TEXT NOT NULL,
@@ -99,6 +100,8 @@ class _SQLiteApprovals(Authority):
             fcntl.flock(self._lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with closing(self._connect()) as db, db:
                 db.executescript(_SCHEMA)
+                if "reads" not in {row[1] for row in db.execute("PRAGMA table_info(assignments)")}:
+                    db.execute("ALTER TABLE assignments ADD COLUMN reads INTEGER")
                 db.execute("BEGIN IMMEDIATE")
                 self._fenced = not self._consistent(db)
         except BaseException:
@@ -207,6 +210,7 @@ class _SQLiteApprovals(Authority):
                 ).fetchone()
                 if prior is not None:
                     return self._retry(owner, prior["reference"], request)
+                self._reserve(owner, request, now, self._holdings(db, now))
                 deadline = float(now) + request.duration
                 if not math.isfinite(deadline) or deadline <= now:
                     raise ValueError("Invalid deadline")
@@ -218,6 +222,17 @@ class _SQLiteApprovals(Authority):
             self._assignments[handle] = assignment
             self._handles[assignment.reference] = handle
             return handle
+
+    def _holdings(self, db, now):
+        # Earlier generations' assignments ended at restart. They keep only the reads they spent.
+        for row in db.execute("""
+            SELECT owner, reads, state, deadline, generation,
+                   (SELECT count(*) FROM events e WHERE e.reference = a.reference AND e.phase = 'invoke'
+                      AND json_extract(e.snapshot, '$.decision') = 'allow') AS charges
+            FROM assignments a WHERE reads IS NOT NULL
+        """):
+            live = row["generation"] == self.generation and row["state"] == "active" and now < row["deadline"]
+            yield row["owner"], row["reads"] if live else row["charges"]
 
     def _retry(self, owner, reference, request):
         # Never reconstruct a handle or compare a previous generation's clock.
@@ -235,13 +250,13 @@ class _SQLiteApprovals(Authority):
             reference=assignment.reference, generation=self.generation,
             owner=assignment.owner, worker=request.worker, recipient=request.recipient,
             action=request.action, resource=request.resource, duration=request.duration,
-            deadline=assignment.deadline, state=assignment.state, key_hash=digest,
+            deadline=assignment.deadline, state=assignment.state, key_hash=digest, reads=request.reads,
         )
         inserted = db.execute("""
             INSERT INTO assignments
-            (reference, generation, owner, worker, recipient, action, resource, duration, deadline, state)
+            (reference, generation, owner, worker, recipient, action, resource, duration, deadline, state, reads)
             VALUES (:reference, :generation, :owner, :worker, :recipient, :action, :resource,
-                    :duration, :deadline, :state)
+                    :duration, :deadline, :state, :reads)
         """, snapshot)
         if inserted.rowcount != 1:
             raise sqlite3.IntegrityError("Missing assignment")
@@ -270,9 +285,10 @@ class _SQLiteApprovals(Authority):
         row = db.execute("""
             SELECT state FROM assignments
             WHERE reference=? AND generation=? AND owner=? AND worker=? AND recipient=?
-              AND action=? AND resource=? AND duration=? AND deadline=?
+              AND action=? AND resource=? AND duration=? AND deadline=? AND reads IS ?
         """, (assignment.reference, self.generation, assignment.owner, req.worker,
-              req.recipient, req.action, req.resource, req.duration, assignment.deadline)).fetchone()
+              req.recipient, req.action, req.resource, req.duration, assignment.deadline,
+              req.reads)).fetchone()
         if not row or row["state"] not in ("active", *TERMINAL):
             raise PermissionError("Access denied")
         if assignment.state != "active" and assignment.state != row["state"]:
@@ -434,7 +450,7 @@ class _SQLiteApprovals(Authority):
                                     request_id, resource, None)
             else:
                 if assignment:
-                    assignment.state = candidate.state
+                    assignment.state, assignment.charges = candidate.state, candidate.charges
             self.events.append(event)
             if event["decision"] != "allow":
                 raise PermissionError("Access denied")
