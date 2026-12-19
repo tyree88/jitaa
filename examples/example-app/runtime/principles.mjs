@@ -94,6 +94,8 @@ const checks = {
       'test_withdrawal_waits_for_a_request_in_progress', 'test_request_survives_a_clock_fault_after_approval'),
     sqlite('test_journal_records_who_requested'),
     sqlite('test_surrender_survives_restart_and_replays')],
+  P38: [core('test_discovery_lists_only_what_policy_allows', 'test_discovery_grants_nothing_and_reads_nothing',
+    'test_discovery_follows_the_live_registry_and_policy', 'test_discovery_policy_is_validated')],
   P40: [py(...['an_invitation_opens_only_after_acceptance', 'only_preapproved_invitations_are_sent',
     'only_the_invited_worker_accepts', 'either_participant_may_decline_or_end', 'a_replayed_invitation_cannot_reopen_a_relationship',
     'one_open_relationship_per_preapproval', 'an_invitation_lapses_at_its_deadline', 'ending_one_relationship_leaves_others_usable',

@@ -459,11 +459,15 @@ An organization commissions an agent to pursue an objective within explicitly go
 
 <a id="p38"></a>
 
-### P38 · Capability discovery is independently governed — Proposed
+### P38 · Capability discovery is independently governed — Partial
 
 The organization controls which capabilities an agent may discover, request, exercise and delegate. Evaluate each permission independently for the verified execution and its active commission. Discovery grants no access to the underlying resource. Under P14, descriptions, recommendations and denials must also respect discovery policy.
 
 Policy may use independently verified evidence under P10 and P11 to make a capability discoverable. Test that a verified discrepancy at one warehouse reveals only the permitted options for that warehouse. An unsupported claim must reveal nothing new. Discovery alone must cause zero protected inventory reads.
+
+**Local evidence.** A verified worker can [discover](../authorization.py) the registered capabilities that policy names for it and one resource, with each capability's fields. Discovery creates no assignment, makes no provider call and does not make a request eligible. No permission, an unknown resource and an unregistered version all return the same empty list, and the audit names no resource for them. The [shared cases](../tests/test_authorization.py) run on the memory, SQLite and signed SQLite stores, the Rust evaluator binding and the Docker workers.
+
+**Still to prove.** Discovery policy is static. Verified evidence cannot yet make a capability discoverable, and delegation is not governed. Descriptions of denials elsewhere do not consult discovery policy.
 
 <a id="p39"></a>
 
