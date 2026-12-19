@@ -15,7 +15,7 @@ DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 FIELDS = ("region", "status")
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
-                     "propose", "collect"})
+                     "propose", "collect", "recall"})
 
 
 @dataclass(frozen=True)
@@ -1153,6 +1153,7 @@ class Declassifier:
         self.policy = policy  # (proposer, recipient, purpose, source, transform, parameter)
         self.protected = protected  # P33: sources whose exact value no recipient may learn
         self.audiences = audiences or {}  # P34: relay -> the verified recipient it serves
+        self.reuse = ()  # P09: (recipient, purpose, source, transform, parameter) a retained finding may answer
         self.clock = clock
         self.verify = verify
         # Host check at release, such as the source's restrictions and whether the two may communicate.
@@ -1162,7 +1163,21 @@ class Declassifier:
         self._decisions = {}
         self._latest = {}      # (proposer, recipient, purpose, evidence) -> its one decision
         self._disclosed = {}   # (recipient, source) -> [(transform, parameter, output)] delivered so far
+        self._retained = {}    # P09: (source, transform, parameter, output) -> newest observation it rests on
         self.events = []
+
+    @property
+    def reuse(self):
+        return self._reuse
+
+    @reuse.setter
+    def reuse(self, entries):
+        checked = frozenset(entries)
+        if not all(type(entry) is tuple and len(entry) == 5
+                   and all(type(value) is str and IDENTIFIER.fullmatch(value) for value in entry[:3])
+                   and entry[3] in self.TRANSFORMS and type(entry[4]) is int for entry in checked):
+            raise ValueError("Invalid reuse policy")
+        self._reuse = checked
 
     @property
     def protected(self):
@@ -1348,8 +1363,45 @@ class Declassifier:
                 raise PermissionError("Access denied")
             self._disclosed.setdefault((decision.recipient, decision.source), []).append(
                 (decision.transform, decision.parameter, decision.output))
+            # The organization keeps the finding, independently of any worker's memory.
+            finding = (decision.source, decision.transform, decision.parameter, decision.output)
+            self._retained[finding] = max(self._retained.get(finding, evidence[2]), evidence[2])
             # A digest ties the answer to its evidence without handing out a usable reference.
             return {"output": decision.output, "provenance": {
                 "evidence": hashlib.sha256(decision.evidence.encode()).hexdigest(), "source": decision.source,
                 "observed_at": evidence[2], "transform": decision.transform, "proposer": decision.proposer,
                 "purpose": decision.purpose}}
+
+    def recall(self, channel, message):
+        """P09: answer from a retained finding, after checking current permission, purpose, fit and freshness."""
+        worker = self._admit(channel, message, {"source", "transform", "threshold", "purpose"}, "recall")
+        if (not all(IDENTIFIER.fullmatch(message[key]) for key in ("source", "purpose"))
+                or not re.fullmatch(r"[0-9]{1,9}", message["threshold"])):
+            self._record(None, worker, "recall", "malformed_request", self._now())
+            raise PermissionError("Access denied")
+        source, transform, purpose = message["source"], message["transform"], message["purpose"]
+        threshold = int(message["threshold"])
+        with self._lock:
+            now = self._now()
+            # A finding answers only what it establishes: at least k implies at least any lower threshold.
+            fits = [(observed, output) for (about, name, parameter, output), observed in self._retained.items()
+                    if (about, name) == (source, transform) and (parameter >= threshold if output else parameter <= threshold)]
+            observed, output = max(fits) if fits else (None, None)
+            if now is None:
+                reason = "invalid_time"
+            elif (worker, purpose, source, transform, threshold) not in self._reuse:
+                reason = "not_permitted"  # Checked first, so others learn nothing about retained findings.
+            elif observed is None:
+                reason = "not_established"
+            elif now - observed > self.MAX_AGE:
+                reason = "stale_evidence"
+            elif source in self._protected and self._reveals(worker, source, now, transform, threshold, output):
+                reason = "inference_limit"
+            else:
+                reason = "approved"
+            self._record(None, worker, "recall", reason, now,
+                         **({"purpose": purpose, "source": source} if reason == "approved" else {}))
+            if reason != "approved":
+                raise PermissionError("Access denied")
+            self._disclosed.setdefault((worker, source), []).append((transform, threshold, output))
+        return {"output": output, "provenance": {"source": source, "observed_at": observed, "transform": transform}}

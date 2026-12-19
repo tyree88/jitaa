@@ -203,6 +203,59 @@ class DeclassificationTests(unittest.TestCase):
         self.assertIs(self.collect(self.propose("false", "specialist-b", evidence=beta, recipient="relay",
                                                 purpose="order-1003"), caller="relay")["output"], False)
 
+    def recall(self, caller, threshold, purpose="order-1001", source="stock-alpha"):
+        return self.send(caller, "recall", source=source, transform="at-least", threshold=str(threshold),
+                         purpose=purpose)
+
+    def test_a_retained_finding_answers_later_after_its_worker_exits(self):
+        # P09: sales collected "at least three"; the specialist then exits. Worker C may reuse the finding.
+        self.collect(self.propose())
+        self.host.retire(self.specialist)
+        self.gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3),
+                           (self.other, "order-1001", "stock-alpha", "at-least", 2),
+                           (self.other, "order-1001", "stock-alpha", "at-least", 5)}
+        self.assertEqual(self.recall(self.other, 3), {"output": True, "provenance": {
+            "source": "stock-alpha", "observed_at": 0, "transform": "at-least"}})
+        # At least three implies at least two, but cannot establish five.
+        self.assertIs(self.recall(self.other, 2)["output"], True)
+        self.refused(self.other, "recall", "not_established", source="stock-alpha", transform="at-least",
+                     threshold="5", purpose="order-1001")
+
+    def test_reuse_is_withheld_after_a_purpose_change_or_withdrawal_or_when_stale(self):
+        self.collect(self.propose())
+        self.gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3)}
+        self.refused(self.other, "recall", "not_permitted", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-2002")
+        self.refused(self.sales, "recall", "not_permitted", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-1001")
+        self.lab.now = Declassifier.MAX_AGE + 1
+        self.refused(self.other, "recall", "stale_evidence", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-1001")
+        self.lab.now = 1
+        self.gate.reuse = frozenset()
+        # The finding is still accurate, but permission was withdrawn.
+        self.refused(self.other, "recall", "not_permitted", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-1001")
+
+    def test_reuse_counts_toward_a_protected_limit_and_reveals_no_count(self):
+        three, four = self.protect()
+        # Worker C received "not at least four"; the host retains that finding.
+        self.gate.policy = self.gate.policy | {("specialist-b", self.other, "order-1002", "stock-alpha", "at-least", 4)}
+        self.collect(self.propose("false", "specialist-b", evidence=four, recipient=self.other, purpose="order-1002"),
+                     caller=self.other)
+        self.answer("three", three)
+        # Reusing it for sales would pin the protected count with sales' own "at least three".
+        self.gate.reuse = {(self.sales, "order-1002", "stock-alpha", "at-least", 4)}
+        self.refused(self.sales, "recall", "inference_limit", source="stock-alpha", transform="at-least",
+                     threshold="4", purpose="order-1002")
+        self.assertTrue(all(3 not in event.values() and 4 not in event.values() for event in self.gate.events
+                            if event["phase"] == "recall"))
+        for message in ({}, {"source": "stock-alpha", "transform": "at-least", "threshold": "x", "purpose": "p"},
+                        {"source": "stock-alpha", "transform": "at-least", "threshold": "-1", "purpose": "p"}):
+            with self.subTest(message=message), self.assertRaises(PermissionError):
+                self.send(self.other, "recall", **message)
+            self.assertEqual(self.gate.events[-1]["reason"], "malformed_request")
+
     def test_policy_and_evidence_are_validated(self):
         for entry in (("specialist", "sales", "order-1001", "stock-alpha", "unknown", 3),
                       ("specialist", "sales", "order-1001", "stock-alpha", "at-least", True),
@@ -220,6 +273,10 @@ class DeclassificationTests(unittest.TestCase):
         for protected in ({"Bad"}, {1}, {""}):
             with self.subTest(protected=protected), self.assertRaises(ValueError):
                 self.gate.protected = protected
+        for reuse in ({("sales", "order-1001", "stock-alpha", "exact", 3)}, {("sales", "order-1001", "stock-alpha")},
+                      {("sales", "order-1001", "stock-alpha", "at-least", True)}):
+            with self.subTest(reuse=reuse), self.assertRaises(ValueError):
+                self.gate.reuse = reuse
         for audiences in ({"relay": "Bad"}, {1: "sales"}, {"relay": "relay"}, [("relay", "sales")]):
             with self.subTest(audiences=audiences), self.assertRaises(ValueError):
                 self.gate.audiences = audiences

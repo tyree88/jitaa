@@ -100,9 +100,13 @@ The host can record that a lookup occurred even when release is denied. Compare 
 
 <a id="p09"></a>
 
-### P09 · Organizational knowledge can outlive an execution — Proposed
+### P09 · Organizational knowledge can outlive an execution — Partial
 
 The organization could retain verified evidence independently of worker memory. Before automatic reuse, the host must check current requester and recipient permissions, permitted purpose, task compatibility, integrity and freshness. Release only permitted provenance and observation time. A positive finding for three units cannot establish availability for five. Reuse never transfers the original assignment. Test an authorized summary after the originating worker exits. Withhold it after a purpose change or a permission withdrawal, even if the evidence remains accurate.
+
+**Local evidence.** The [declassifier](../authorization.py) retains each delivered finding as organizational knowledge, independent of the worker that produced it. A later recall answers only when a current reuse entry names the requester, purpose, source, transformation and threshold. The answer must follow from a retained finding ("at least three" answers "at least two" but never "at least five") whose evidence is within its maximum age. A recall about a protected source counts toward that recipient's limit (P33). It releases the Boolean with the source, transformation and observation time, never the count, and transfers no assignment. Withdrawn permission or another purpose withholds it, even though the finding is still accurate. See the [reuse cases](../tests/test_declassification.py), which recall after the originating worker exits.
+
+**Still to prove.** Retained findings live in host memory, so they do not outlive the host, and their integrity is not separately signed (P26 covers the SQLite journal only). Only threshold findings are retained, and recall does not consult the host's release check.
 
 <a id="p10"></a>
 

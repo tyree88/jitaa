@@ -50,6 +50,7 @@ Bind an independently authenticated worker to an approved operation, resource, r
 36. As an organization, I want the host to stop a recipient from piecing together a confidential value from several permitted answers, and to share capacity limits across workers, so that collaboration cannot reveal or spend more than any single permission allows.
 37. As an organization, I want a confidential limit to hold even when an answer reaches its recipient through a relay, so that routing a finding through another agent cannot reveal what a direct answer could not.
 38. As an organization, I want each agent to keep one stable identity across its executions while only a verified, approved execution can act, so that I can attribute work to the agent without any execution inheriting another's authority.
+39. As an organization, I want to reuse a verified finding after the worker that produced it has exited, so that a later task can rely on it without repeating the work or receiving more than the finding establishes.
 
 ## Implementation Decisions
 
@@ -90,8 +91,9 @@ Bind an independently authenticated worker to an approved operation, resource, r
 | T23 | Mark stock-alpha as protected. Specialist A tells sales the count is at least three; specialist B then proposes that it is not at least four. Repeat in reverse order, with the first answer still pending, concurrently, and after the first answer expired undelivered. Give two workers a shared five-read pool and approve three reads for each at once. | The second answer is refused in either order, pending or concurrent, so sales never learns the exact count. After an undelivered expiry it is approved. Only one of the two reservations commits, and new keys or workers cannot bypass the pool. |
 | T24 | With stock-alpha protected, specialist A tells sales the count is at least three. Specialist B, with no contact with A, tells a relay that serves sales that it is not at least four. Repeat in reverse order. Send an answer about stock-beta through the same relay. | B's answer to the relay is refused, and in reverse order A's answer is refused. The stock-beta answer is delivered. |
 | T25 | Map one issuer and subject to the sales agent and start two executions of it. Approve and read with the first; use its handle from the second. Retire the first, approve the second and read; retire it. Start an execution with the same subject from another issuer and read. | The first reads; the second cannot use its handle. The second reads only after its own approval. Both aliases still name the sales agent, and neither verifies after retirement. The other issuer's execution is refused with no provider call. |
+| T26 | Sales collects "at least three" and the specialist exits. Worker C, permitted to reuse it, asks about three, two and five; then asks for another purpose, after the evidence ages, and after permission is withdrawn. With stock protected, sales recalls another recipient's "not at least four". | Three and two are answered with observation time; five is not established. Every later case is refused, and sales cannot pin the count by reuse. |
 
-Run T1–T25 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
+Run T1–T26 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
 
 ## Out of Scope
 
