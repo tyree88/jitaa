@@ -41,6 +41,7 @@ class Assignment:
     deadline: float
     state: str = "active"
     charges: int = 0  # Reads charged before the provider call, confirmed or uncertain
+    suspensions: int = 0  # A release whose invoke came before a suspension stays withheld
 
     def status(self, now):
         if self.state in OPEN and now >= self.deadline:
@@ -71,6 +72,7 @@ class Authority:
         # Reentrant: a preapproved request approves while holding it.
         self._lock = RLock()
         self._issued = {}  # (worker, resource) -> derived key of the one assignment its preapproval issued
+        self._invoked = {}  # request id -> suspensions when its invoke was approved
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -314,6 +316,21 @@ class Authority:
         self._narrow("suspend", actor, level, resource, "suspended")
 
     @staticmethod
+    def _apply(assignment, state):
+        assignment.suspensions += state == "suspended"
+        assignment.state = state
+
+    def _since_invoke(self, assignment, phase, reason, request_id):
+        """Withhold a release whose invoke came before a suspension, even once resumed."""
+        if phase == "invoke" and reason == "approved":
+            self._invoked[request_id] = assignment.suspensions
+        elif phase == "release":
+            before = self._invoked.pop(request_id, None)
+            if reason == "approved" and before is not None and before != assignment.suspensions:
+                return "suspended"
+        return reason
+
+    @staticmethod
     def _narrowed(assignment, now, ending):
         """The state a restriction moves this assignment to, or None if it does not apply."""
         if assignment.state not in (("active",) if ending == "suspended" else OPEN):
@@ -330,7 +347,7 @@ class Authority:
             for assignment in self._assignments.values():
                 state = assignment.request.resource == resource and self._narrowed(assignment, now, ending)
                 if state:
-                    assignment.state = state
+                    self._apply(assignment, state)
                     self._record(assignment, actor, state, "approved", secrets.token_hex(12), now=now)
 
     def resume(self, owner, handle):
@@ -461,7 +478,9 @@ class Authority:
         # Reject contradictory facts without retrying the decision in Python.
         if result not in (("approved", False), ("expired", True)):
             return "authority_unavailable"
-        if not assignment or assignment.state not in OPEN or phase not in ("invoke", "release"):
+        # Only expiry may come from a suspended assignment. A native allow needs an active one.
+        if not assignment or assignment.state not in (OPEN if expire else ("active",)) \
+                or phase not in ("invoke", "release"):
             return "authority_unavailable"
         if worker != request.worker or request.recipient != worker:
             return "authority_unavailable"
@@ -507,6 +526,7 @@ class Authority:
             assignment = self._assignments.get(handle)
             now = self.clock()
             reason = self._evaluate(assignment, worker, action, resource, phase, now)
+            reason = self._since_invoke(assignment, phase, reason, request_id)
             self._record(assignment, worker, phase, reason, request_id, resource, now=now)
             if reason != "approved":
                 raise PermissionError("Access denied")

@@ -1032,6 +1032,90 @@ class AuthorizationCases:
         self.denied(handle)
         self.assertEqual(self.auth.events[-1]["reason"], "revoked")
 
+    def test_resumption_never_releases_a_result_read_before_suspension(self):
+        self.auth.stewards = self.STEWARDS
+        entered, resume = Event(), Event()
+        handle = self.approval()
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.suspend("organization", "organization", "alpha")
+                self.auth.lift("organization", "organization", "alpha")
+                self.auth.resume(self.owner, handle)
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.tool.provider = self.lab.metadata
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("release", "suspended"))
+        # A fresh read after resumption works, and the host stays healthy.
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def lifecycle(self):
+        return [e["phase"] for e in self.auth.events
+                if e["phase"] in ("suspended", "expired", "revoked", "active")]
+
+    def test_lapsed_assignment_expires_instead_of_suspending(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval(duration=10)
+        self.lab.now = 10
+        self.auth.suspend("organization", "organization", "alpha")
+        # Suspension records the expiry at once, so a clock that steps back cannot revive it.
+        self.assertEqual(self.lifecycle(), ["expired"])
+        self.lab.now = 5
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+
+    def test_a_second_suspension_changes_nothing(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.auth.suspend("alpha-owner", "owner", "alpha")
+        self.auth.suspend("organization", "organization", "alpha")
+        self.assertEqual(self.lifecycle(), ["suspended"])
+        self.auth.lift("alpha-owner", "owner", "alpha")
+        self.auth.lift("organization", "organization", "alpha")
+        self.auth.resume(self.owner, handle)
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_same_level_escalation_revokes_a_suspended_assignment(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        self.auth.restrict("organization", "organization", "alpha")
+        self.assertEqual(self.lifecycle(), ["suspended", "revoked"])
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "revoked")
+        # The host stays healthy for unrelated work.
+        other = self.approval(request_key="other", resource="beta")
+        self.assertEqual(self.read(other, resource="beta"), {"region": "west"})
+
+    def test_resuming_past_the_deadline_expires_even_under_restriction(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval(duration=10)
+        self.auth.suspend("organization", "organization", "alpha")
+        self.lab.now = 10
+        with self.assertRaises(PermissionError):
+            self.auth.resume(self.owner, handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+        self.assertEqual(self.lifecycle(), ["suspended", "expired"])
+
+    def test_suspended_assignment_under_an_invalid_clock_reports_invalid_time(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        self.lab.now = float("nan")
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "invalid_time")
+
     def test_owner_and_worker_can_end_a_suspended_assignment(self):
         self.auth.stewards = self.STEWARDS
         closed = self.approval()

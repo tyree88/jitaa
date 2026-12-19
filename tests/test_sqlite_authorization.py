@@ -236,6 +236,90 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()
         self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
 
+    def assert_disputed(self):
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after-edit", resource="beta")
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
+
+    def test_fenced_host_refuses_resumption(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        self.auth.lift("organization", "organization", "alpha")
+        self.auth._fenced = True
+        with self.assertRaises(PermissionError):
+            self.auth.resume(self.owner, handle)
+        self.auth._fenced = False
+        self.auth.resume(self.owner, handle)
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_same_level_escalation_replays(self):
+        self.auth.stewards = self.STEWARDS
+        self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        self.auth.restrict("organization", "organization", "alpha")
+        self.assert_history("revoked", ["approve", "suspended", "revoked"])
+        self.restart_authority()
+        other = self.approval(request_key="after", resource="beta")
+        self.assertEqual(self.read(other, resource="beta"), {"region": "west"})
+
+    def test_repeated_transition_is_disputed(self):
+        self.auth.stewards = self.STEWARDS
+        self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        # Rewrite the suspension as a resumption of an active assignment.
+        self.change("UPDATE events SET phase='active', snapshot=json_set(snapshot, '$.state', 'active') "
+                    "WHERE phase='suspended'")
+        self.change("UPDATE assignments SET state='active'")
+        self.assert_disputed()
+
+    def test_repeated_suspension_is_disputed(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.lab.now = 1
+        self.auth.suspend("organization", "organization", "alpha")
+        self.auth.lift("organization", "organization", "alpha")
+        self.lab.now = 2
+        self.auth.resume(self.owner, handle)
+        self.lab.now = 3
+        self.auth.suspend("organization", "organization", "alpha")
+        # Rewrite the resumption as a second suspension at the first one's instant.
+        self.change("UPDATE events SET phase='suspended', recorded_at=1, "
+                    "snapshot=json_set(snapshot, '$.state', 'suspended') WHERE phase='active'")
+        self.assert_disputed()
+
+    def test_suspension_cannot_cause_a_revocation(self):
+        self.auth.stewards = self.STEWARDS
+        self.approval()
+        self.auth.restrict("organization", "organization", "alpha")
+        self.change("UPDATE restriction_events SET action='suspend'")
+        self.assert_disputed()
+
+    def test_suspension_without_a_matching_record_is_disputed(self):
+        self.auth.stewards = self.STEWARDS
+        self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        self.change("UPDATE restriction_events SET recorded_at=5")
+        self.assert_disputed()
+
+    def test_release_after_suspension_and_resumption_is_disputed(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.read(handle)
+        self.lab.now = 1
+        self.auth.suspend("organization", "organization", "alpha")
+        self.auth.lift("organization", "organization", "alpha")
+        self.auth.resume(self.owner, handle)
+        # Move the release after the suspension and resumption, as if a resumed read released it.
+        with closing(sqlite3.connect(self.path)) as db, db:
+            order = [r[0] for r in db.execute("SELECT phase FROM events ORDER BY revision")]
+            self.assertEqual(order, ["approve", "invoke", "release", "suspended", "active"])
+            db.execute("UPDATE events SET revision=100 WHERE phase='release'")
+            db.execute("UPDATE events SET revision=revision-1 WHERE phase IN ('suspended', 'active')")
+            db.execute("UPDATE events SET revision=5, recorded_at=1, snapshot=json_set(snapshot, '$.time', 1) "
+                       "WHERE phase='release'")
+        self.assert_disputed()
+
     def test_resumed_row_without_a_record_is_disputed(self):
         self.auth.stewards = self.STEWARDS
         self.approval()

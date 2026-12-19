@@ -178,6 +178,16 @@ class RustAuthorizationTests(NativeTrace, AuthorizationCases, unittest.TestCase)
         self.assertEqual([e["reason"] for e in self.auth.events[1:]],
                          ["authority_unavailable"] * 5)
 
+    def test_stale_native_allow_cannot_read_while_suspended(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        with patch.object(self.auth, "_native_evaluate", return_value=("approved", False)):
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                self.read(handle)
+        self.assertEqual(self.lab.calls, [])
+        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+
     def test_stale_native_allow_cannot_release_after_cancellation(self):
         handle = self.approval()
 

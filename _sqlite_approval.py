@@ -364,7 +364,7 @@ class _SQLiteApprovals(Authority):
                 raise
             self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
             for assignment, state in ended:
-                assignment.state = state
+                self._apply(assignment, state)
                 self._record(assignment, actor, state, "approved", secrets.token_hex(12), now=now)
 
     def _journal_restriction(self, db, action, level, resource, actor, now):
@@ -381,10 +381,10 @@ class _SQLiteApprovals(Authority):
 
     def _narrowing(self, action, actor, level, resource, ending):
         def change(db, now):
-            if not db.execute("SELECT 1 FROM restrictions WHERE level=? AND resource=?",
-                              (level, resource)).fetchone():
+            new = not db.execute("SELECT 1 FROM restrictions WHERE level=? AND resource=?",
+                                 (level, resource)).fetchone()
+            if new:
                 db.execute("INSERT INTO restrictions VALUES (?, ?)", (level, resource))
-                self._journal_restriction(db, action, level, resource, actor, now)
             ended = []
             for handle, assignment in list(self._assignments.items()):
                 if assignment.request.resource != resource:
@@ -393,6 +393,9 @@ class _SQLiteApprovals(Authority):
                 if state:
                     self._transition(db, assignment, state, now)
                     ended.append((assignment, state))
+            # A repeat at the same level still journals, so replay finds the cause of what it ended.
+            if new or ended:
+                self._journal_restriction(db, action, level, resource, actor, now)
             return ended
 
         change.__name__ = action
@@ -485,6 +488,7 @@ class _SQLiteApprovals(Authority):
                     # only after both the transition and decision commit.
                     candidate = replace(assignment) if assignment else None
                     reason = self._evaluate(candidate, worker, action, resource, phase, now)
+                    reason = self._since_invoke(candidate, phase, reason, request_id)
                     event = self._event(candidate, worker, phase, reason, request_id, resource, now)
                     if assignment:
                         if candidate.state != assignment.state:
