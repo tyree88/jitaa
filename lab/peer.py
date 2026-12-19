@@ -94,7 +94,7 @@ class Peer:
         with self.channel.makefile("rb") as stream:
             request = json.loads(stream.readline(8192))
         try:
-            result = {"invoke": tool.invoke, "surrender": tool.surrender}[method](self.channel, request)
+            result = {"invoke": tool.invoke, "surrender": tool.surrender, "status": tool.status}[method](self.channel, request)
         except PermissionError:
             if self.process.poll() is not None:
                 raise

@@ -48,7 +48,7 @@ TERMINAL = ("cancelled", "completed", "expired", "surrendered")
 class Authority:
     """The host authenticates owners and workers. Workers can only call the protected tool."""
 
-    def __init__(self, permissions, clock, *, engine="python"):
+    def __init__(self, permissions, clock, *, engine="python", disclosed=()):
         if engine == "rust":
             from _ephemeral_authorization import evaluate
 
@@ -61,6 +61,8 @@ class Authority:
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
+        # Ended reasons that policy lets the assigned worker see. None by default.
+        self.disclosed = frozenset(disclosed)
         self._lock = Lock()
         # Retry history contains no bearer handles. Both live indexes belong
         # to this host generation only. Worker aliases are never recycled.
@@ -140,8 +142,8 @@ class Authority:
                 self._record(assignment, owner, outcome, "approved", secrets.token_hex(12))
             return assignment.state
 
-    def surrender(self, worker, handle, request_id):
-        """The assigned worker ends its own assignment early. Only the owner approves."""
+    def _own(self, phase, worker, handle, request_id, step):
+        """One call by the assigned worker about its own assignment."""
         with self._lock:
             assignment = self._assignments.get(handle)
             now = self.clock()
@@ -150,17 +152,47 @@ class Authority:
                 reason = "unknown_assignment"
             elif worker != assignment.request.worker:
                 reason = "wrong_worker"
-            elif assignment.state == "active" and not (isfinite(now) and isfinite(assignment.deadline)):
-                reason = "invalid_time"
-            elif assignment.status(now) == "active":
-                assignment.state, reason = "surrendered", "approved"
             else:
-                reason = assignment.state
-            # For phase surrender, allow means this call ended the assignment.
-            # A terminal reason means it had already ended. Both reply alike.
-            self._record(assignment, worker, "surrender", reason, request_id, now=now)
-            if reason != "approved" and reason not in TERMINAL:
-                raise PermissionError("Access denied")
+                reason, assignment.state = step(assignment, now)
+            self._record(assignment, worker, phase, reason, request_id, now=now)
+            return reason
+
+    @staticmethod
+    def _live_state(assignment, now):
+        if assignment.state != "active":
+            return assignment.state
+        if not (isfinite(now) and isfinite(assignment.deadline)):
+            return "invalid_time"
+        return "expired" if now >= assignment.deadline else "active"
+
+    def _surrender_step(self, assignment, now):
+        current = self._live_state(assignment, now)
+        if current == "active":
+            return "approved", "surrendered"
+        return current, assignment.state if current == "invalid_time" else current
+
+    def _status_step(self, assignment, now):
+        # Report expiry without committing it. The next decision commits it once.
+        current = self._live_state(assignment, now)
+        return ("approved" if current == "active" else current), assignment.state
+
+    def surrender(self, worker, handle, request_id):
+        """The assigned worker ends its own assignment early. Only the owner approves."""
+        # For phase surrender, allow means this call ended the assignment.
+        # A terminal reason means it had already ended. Both reply alike.
+        reason = self._own("surrender", worker, handle, request_id, self._surrender_step)
+        if reason != "approved" and reason not in TERMINAL:
+            raise PermissionError("Access denied")
+
+    def status(self, worker, handle, request_id):
+        """Tell the assigned worker whether its own assignment is active."""
+        reason = self._own("status", worker, handle, request_id, self._status_step)
+        if reason == "approved":
+            return {"active": True}
+        if reason not in TERMINAL:
+            # Unverifiable status withholds access without claiming an end.
+            raise PermissionError("Access denied")
+        return {"active": False, **({"reason": reason} if reason in self.disclosed else {})}
 
     def _rust_reason(self, phase, worker, action, resource, assignment, now):
         facts = None
@@ -265,7 +297,7 @@ class MetadataTool:
             self.authority.record_denial(phase, "verifier_unavailable", request_id)
             raise PermissionError("Access denied") from None
         try:
-            decide(worker)
+            return decide(worker)
         except (ConnectionError, TimeoutError):
             self.authority.record_denial(phase, "authority_unavailable", request_id, worker, target)
             raise PermissionError("Access denied") from None
@@ -277,6 +309,13 @@ class MetadataTool:
         self._decide(channel, "surrender", request_id,
                      lambda worker: self.authority.surrender(worker, message["handle"], request_id))
         return {"active": False}
+
+    def status(self, channel, message):
+        """The verified worker asks whether its own assignment is still active."""
+        request_id = secrets.token_hex(12)
+        self._admit(message, {"handle"}, "status", request_id)
+        return self._decide(channel, "status", request_id,
+                            lambda worker: self.authority.status(worker, message["handle"], request_id))
 
     def invoke(self, channel, message):
         request_id = secrets.token_hex(12)

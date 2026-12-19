@@ -434,6 +434,62 @@ class AuthorizationCases:
         self.denied(handle)
         self.assertEqual(self.auth.events[-1]["reason"], state)
 
+    def status(self, handle, caller=None):
+        worker = self.host.worker(self.a if caller is None else caller)
+        return worker.invoke(self.tool, {"handle": handle}, method="status")
+
+    def test_worker_learns_its_assignment_ended_without_the_reason(self):
+        cancelled = self.approval()
+        timed = self.approval(request_key="timed")
+        self.assertEqual(self.status(cancelled), {"active": True})
+        self.auth.close(self.owner, cancelled, "cancelled")
+        self.lab.now = 300
+        # Without a disclosure policy, cancellation and expiry look the same.
+        self.assertEqual([self.status(cancelled), self.status(timed)], [{"active": False}] * 2)
+        self.assertEqual([e["reason"] for e in self.auth.events[-2:]], ["cancelled", "expired"])
+        self.auth.disclosed = frozenset({"cancelled"})
+        self.assertEqual(self.status(cancelled), {"active": False, "reason": "cancelled"})
+        self.assertEqual(self.status(timed), {"active": False})
+        # A retry keeps the original decision and reads nothing.
+        self.assertTrue(cancelled == self.approval(), "retry changed handle")
+        self.assertEqual(self.status(cancelled), {"active": False, "reason": "cancelled"})
+        self.assertEqual(self.lab.calls, [])
+
+    def test_status_reveals_nothing_to_other_callers(self):
+        handle = self.approval()
+        replies = []
+        for caller, target, reason in ((self.b, handle, "wrong_worker"), (self.a, "unknown", "unknown_assignment")):
+            with self.assertRaises(PermissionError) as denied:
+                self.tool.status(self.host.worker(caller).channel, {"handle": target})
+            replies.append(str(denied.exception))
+            self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("status", reason))
+        self.assertEqual(replies, ["Access denied", "Access denied"])
+        with self.assertRaises(PermissionError):
+            self.tool.status(self.host.worker(self.a).channel, {"handle": handle, "resource": "alpha"})
+        self.assertEqual(self.auth.events[-1]["reason"], "malformed_request")
+
+    def test_unverifiable_status_never_claims_the_assignment_ended(self):
+        handle = self.approval()
+        for service, method, error, reason in [
+            (self.tool, "verify", OSError, "verifier_unavailable"),
+            (self.auth, "status", ConnectionError, "authority_unavailable"),
+        ]:
+            with patch.object(service, method, side_effect=error), self.assertRaises(PermissionError):
+                self.status(handle)
+            self.assertEqual(self.auth.events[-1]["reason"], reason)
+        self.lab.now = float("nan")
+        with self.assertRaises(PermissionError):
+            self.status(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "invalid_time")
+        self.lab.now = 1
+        self.assertEqual(self.status(handle), {"active": True})
+
+    def test_status_after_cancelled_read_reports_the_end(self):
+        self.test_cancellation_during_read_withholds_result()
+        handle = self.approval()
+        self.assertEqual(self.status(handle), {"active": False})
+        self.assertEqual(len(self.lab.calls), 1)
+
     def test_deadline_reached_during_read(self):
         def slow_read(resource, request_id):
             self.lab.now = 300

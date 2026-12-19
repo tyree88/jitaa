@@ -294,7 +294,7 @@ class _SQLiteApprovals(Authority):
             self._record(assignment, owner, state, "approved", secrets.token_hex(12), now=now)
             return state
 
-    def surrender(self, worker, handle, request_id):
+    def _own(self, phase, worker, handle, request_id, step):
         with self._lock:
             bound, now = self._assignments.get(handle), None
             # Check identity before reading the store or the clock.
@@ -310,10 +310,8 @@ class _SQLiteApprovals(Authority):
                         self._begin(db)
                         assignment = self._refresh(db, handle)
                         now = self.clock()
-                        reason = state = assignment.state
-                        if state == "active":
-                            state = "expired" if now >= assignment.deadline else "surrendered"
-                            reason = "approved" if state == "surrendered" else state
+                        reason, state = step(assignment, now)
+                        if state != assignment.state:
                             self._transition(db, assignment, state, now)
                 except _InvalidTime:
                     reason, now = "invalid_time", None
@@ -323,11 +321,10 @@ class _SQLiteApprovals(Authority):
                 except PermissionError:
                     reason, now = "authority_unavailable", None
                 else:
-                    # Publish the transition only after it commits.
+                    # Publish a transition only after it commits.
                     assignment.state = state
-            self._record(bound, worker, "surrender", reason, request_id, now=now)
-            if reason != "approved" and reason not in TERMINAL:
-                raise PermissionError("Access denied")
+            self._record(bound, worker, phase, reason, request_id, now=now)
+            return reason
 
     def authorize(self, worker, handle, action, resource, request_id, phase):
         # Commit intent before returning to MetadataTool. A provider call or

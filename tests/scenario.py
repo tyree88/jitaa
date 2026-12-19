@@ -58,7 +58,7 @@ class LocalWorker:
         # Only the host selects the channel passed to the verifier.
         request = json.loads(self.channel.recv_bytes())
         try:
-            result = {"invoke": tool.invoke, "surrender": tool.surrender}[method](self.channel, request)
+            result = {"invoke": tool.invoke, "surrender": tool.surrender, "status": tool.status}[method](self.channel, request)
         except PermissionError:
             result = None
         self.channel.send_bytes(json.dumps(result).encode())

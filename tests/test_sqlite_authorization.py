@@ -97,6 +97,17 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assert_history("expired", ["approve", "expired"])
         self.assertEqual(self.read(self.approval(request_key="after-restart")), {"region": "east"})
 
+    def test_status_reads_without_writing(self):
+        handle = self.approval()
+        self.lab.now = 300
+        self.assertEqual(self.status(handle), {"active": False})
+        # Reporting expiry commits no transition. The next decision commits it once.
+        self.assert_history("active", ["approve"])
+        self.auth.shutdown()
+        with self.assertRaises(PermissionError):
+            self.status(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+
     def test_stopped_or_fenced_host_refuses_surrender(self):
         handle = self.approval()
         self.auth._fenced = True
