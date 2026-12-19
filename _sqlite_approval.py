@@ -315,10 +315,12 @@ class _SQLiteApprovals(Authority):
                             self._transition(db, assignment, state, now)
                 except _InvalidTime:
                     reason, now = "invalid_time", None
+                except PermissionError:
+                    # PermissionError is an OSError. A row that disagrees with memory
+                    # denies, as in authorize. Fencing is left to the consistency check.
+                    reason, now = "authority_unavailable", None
                 except (sqlite3.Error, ValueError, OSError):
                     self._fenced = True
-                    reason, now = "authority_unavailable", None
-                except PermissionError:
                     reason, now = "authority_unavailable", None
                 else:
                     # Publish a transition only after it commits.

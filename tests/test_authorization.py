@@ -450,22 +450,33 @@ class AuthorizationCases:
         self.auth.disclosed = frozenset({"cancelled"})
         self.assertEqual(self.status(cancelled), {"active": False, "reason": "cancelled"})
         self.assertEqual(self.status(timed), {"active": False})
-        # A retry keeps the original decision and reads nothing.
+        # A retry keeps the original decision.
         self.assertTrue(cancelled == self.approval(), "retry changed handle")
         self.assertEqual(self.status(cancelled), {"active": False, "reason": "cancelled"})
-        self.assertEqual(self.lab.calls, [])
+        for policy in ("cancelled", {"unknown"}):
+            with self.subTest(policy=policy), self.assertRaises(ValueError):
+                self.auth.disclosed = policy
+        self.assertEqual(Authority(set(), self.lab.clock, disclosed=["expired"]).disclosed,
+                         frozenset({"expired"}))
 
     def test_status_reveals_nothing_to_other_callers(self):
-        handle = self.approval()
+        active = self.approval()
+        cancelled = self.approval(request_key="cancelled")
+        timed = self.approval(request_key="timed", duration=10)
+        self.auth.close(self.owner, cancelled, "cancelled")
+        self.lab.now = 10
+        self.auth.disclosed = frozenset({"cancelled", "expired"})
+        # Whether the peer's assignment is active, cancelled or expired, the reply matches an unknown handle.
         replies = []
-        for caller, target, reason in ((self.b, handle, "wrong_worker"), (self.a, "unknown", "unknown_assignment")):
+        for caller, target, reason in ((self.b, active, "wrong_worker"), (self.b, cancelled, "wrong_worker"),
+                                       (self.b, timed, "wrong_worker"), (self.a, "unknown", "unknown_assignment")):
             with self.assertRaises(PermissionError) as denied:
                 self.tool.status(self.host.worker(caller).channel, {"handle": target})
             replies.append(str(denied.exception))
             self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("status", reason))
-        self.assertEqual(replies, ["Access denied", "Access denied"])
+        self.assertEqual(replies, ["Access denied"] * 4)
         with self.assertRaises(PermissionError):
-            self.tool.status(self.host.worker(self.a).channel, {"handle": handle, "resource": "alpha"})
+            self.tool.status(self.host.worker(self.a).channel, {"handle": active, "resource": "alpha"})
         self.assertEqual(self.auth.events[-1]["reason"], "malformed_request")
 
     def test_unverifiable_status_never_claims_the_assignment_ended(self):

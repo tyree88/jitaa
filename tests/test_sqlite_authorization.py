@@ -103,10 +103,25 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertEqual(self.status(handle), {"active": False})
         # Reporting expiry commits no transition. The next decision commits it once.
         self.assert_history("active", ["approve"])
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+        self.assert_history("expired", ["approve", "expired"])
         self.auth.shutdown()
         with self.assertRaises(PermissionError):
             self.status(handle)
         self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+
+    def test_tampered_row_denies_status_and_is_disputed(self):
+        handle = self.approval()
+        other = self.approval(request_key="other")
+        self.auth.close(self.owner, handle, "cancelled")
+        self.change("UPDATE assignments SET state='active' WHERE state='cancelled'")
+        with self.assertRaises(PermissionError):
+            self.status(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+        # The consistency check records a dispute and blocks other work too.
+        self.denied(other)
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
 
     def test_stopped_or_fenced_host_refuses_surrender(self):
         handle = self.approval()

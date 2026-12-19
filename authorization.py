@@ -61,8 +61,7 @@ class Authority:
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
-        # Ended reasons that policy lets the assigned worker see. None by default.
-        self.disclosed = frozenset(disclosed)
+        self.disclosed = disclosed
         self._lock = Lock()
         # Retry history contains no bearer handles. Both live indexes belong
         # to this host generation only. Worker aliases are never recycled.
@@ -142,12 +141,25 @@ class Authority:
                 self._record(assignment, owner, outcome, "approved", secrets.token_hex(12))
             return assignment.state
 
+    @property
+    def disclosed(self):
+        """Ended reasons that policy lets the assigned worker see. None by default."""
+        return self._disclosed
+
+    @disclosed.setter
+    def disclosed(self, reasons):
+        # A string would match its letters, and an unknown reason would never apply.
+        if isinstance(reasons, str) or not set(reasons) <= set(TERMINAL):
+            raise ValueError("Invalid disclosure policy")
+        self._disclosed = frozenset(reasons)
+
     def _own(self, phase, worker, handle, request_id, step):
         """One call by the assigned worker about its own assignment."""
         with self._lock:
             assignment = self._assignments.get(handle)
             now = self.clock()
-            # Check identity before time, so a peer cannot trigger lazy expiry.
+            # Compare time only after the handle and worker match, so a peer
+            # cannot trigger lazy expiry. The sample itself is taken first.
             if not assignment:
                 reason = "unknown_assignment"
             elif worker != assignment.request.worker:
