@@ -952,6 +952,18 @@ class Conversations:
             self._inbox[worker] = kept
         return count
 
+    def settled(self, worker):
+        """P45: True only when the worker takes part in no live conversation and nothing waits for it.
+
+        A message left in a lapsed conversation still counts until the owner closes it on the record."""
+        with self._lock:
+            now = self._now()
+            if now is None or self._inbox.get(worker):
+                return False
+            return not any(worker in (conversation.sender, conversation.recipient)
+                           and self._live(conversation, now) in ("approved", "not_accepted")
+                           for conversation in self._conversations.values())
+
     def handoff(self, owner, reference, previous, replacement):
         """P42: the owner moves one participant's place to a replacement execution.
 

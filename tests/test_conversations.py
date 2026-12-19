@@ -572,6 +572,63 @@ class ObligationTests(Mediated, unittest.TestCase):
         self.assertEqual(self.talk.events[-1]["withheld"], 1)
 
 
+class RetirementTests(Mediated, unittest.TestCase):
+    """P45: a planned retirement never abandons an obligation."""
+
+    def setUp(self):
+        super().setUp()
+        self.talk.policy = self.policy | {(self.owner, self.c, self.b)}
+        self.conversation = self.permit()
+        self.ask(self.conversation)
+        self.inbox(self.b)
+        self.reply(self.conversation)  # The reply arrives between registration and the planned exit.
+
+    def verifies(self, alias):
+        return self.host.verify(self.host.worker(alias).channel) == alias
+
+    def test_retirement_waits_until_another_execution_accepts_the_obligation(self):
+        with self.assertRaisesRegex(RuntimeError, "^Unresolved obligations$"):
+            self.host.retire(self.a, settled=self.talk.settled)
+        self.assertTrue(self.verifies(self.a))
+        self.talk.handoff(self.owner, self.conversation, self.a, self.c)
+        self.host.retire(self.a, settled=self.talk.settled)
+        self.assertIsNone(self.host.worker(self.a))
+        self.talk.disclose(self.owner, self.conversation)
+        self.assertEqual([m["text"] for m in self.inbox(self.c)], ["Yes."])
+        # A duplicate delivery commits nothing twice, and waiting never extended the deadline.
+        with self.assertRaises(PermissionError):
+            self.talk.disclose(self.owner, self.conversation)
+        self.assertEqual(self.inbox(self.c), [])
+        self.lab.now = 30
+        self.refused(self.c, "ask", "expired", conversation=self.conversation, text="Still there?")
+
+    def test_retirement_is_refused_when_confirmation_is_unavailable(self):
+        def unavailable(alias):
+            raise OSError("registry unavailable")
+
+        for settled in (unavailable, lambda alias: "yes", lambda alias: None):
+            with self.subTest(settled=settled), self.assertRaisesRegex(RuntimeError, "^Unresolved obligations$"):
+                self.host.retire(self.a, settled=settled)
+        # Nothing was reported as handed off, and nothing was discarded.
+        self.assertTrue(self.verifies(self.a))
+        self.assertEqual([m["text"] for m in self.inbox(self.a)], ["Yes."])
+
+    def test_an_execution_with_nothing_outstanding_retires(self):
+        self.host.retire(self.c, settled=self.talk.settled)
+        self.assertIsNone(self.host.worker(self.c))
+        # A reply left in a lapsed conversation is still unresolved until the owner closes it on the record.
+        self.lab.now = 30
+        with self.assertRaisesRegex(RuntimeError, "^Unresolved obligations$"):
+            self.host.retire(self.a, settled=self.talk.settled)
+        self.talk.revoke(self.owner, self.conversation)
+        self.assertEqual(self.talk.events[-1]["withheld"], 1)
+        self.host.retire(self.a, settled=self.talk.settled)
+        # A clock fault confirms nothing.
+        self.lab.now = float("nan")
+        with self.assertRaisesRegex(RuntimeError, "^Unresolved obligations$"):
+            self.host.retire(self.b, settled=self.talk.settled)
+
+
 class ActivationTests(unittest.TestCase):
     """P44: two executions of one organizational agent share no authority or context by default."""
 

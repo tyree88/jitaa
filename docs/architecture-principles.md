@@ -575,13 +575,17 @@ Test two workers with the same organizational identity and different commissions
 
 <a id="p45"></a>
 
-### P45 · Agents actively minimize unnecessary execution — Proposed
+### P45 · Agents actively minimize unnecessary execution — Partial
 
 An agent should preserve outstanding obligations, register permitted future dependencies and relinquish unnecessary execution resources when no immediate work remains. Organizational policy governs activation, scheduling, concurrency, execution duration and resource consumption. Retiring an execution must not abandon organizational responsibilities.
 
 Before planned retirement, the host must confirm that outstanding work and its resumption conditions are durably recorded or accepted by another authorized participant. If confirmation fails, keep the obligation unresolved and invoke the approved recovery process. Waiting never extends an assignment or relationship deadline.
 
 Test a reply arriving between registration and worker exit. Verify that the obligation survives retirement and that duplicate delivery produces no duplicate commitment. Repeat with registration unavailable. The host must not report a successful handoff or silently discard the obligation.
+
+**Local evidence.** A planned retirement through the [host](../workers.py) runs a host check first and keeps the execution running unless the check answers exactly yes. The [conversation mediator's](../authorization.py) check says yes only when the execution takes part in no live conversation and nothing waits for it. So a reply that arrives between the question and the planned exit blocks retirement until the owner hands the place to another execution ([P42](#p42)), and that execution receives it once. A failed, unavailable or ambiguous check, or a clock fault, refuses the retirement: nothing is reported as handed off and the reply stays deliverable. A message left in a lapsed conversation still blocks until the owner closes it, which records how much was withheld ([P43](#p43)). Waiting never extends the conversation's deadline. The [retirement cases](../tests/test_conversations.py) cover each path.
+
+**Still to prove.** The check covers conversations only, not assignments, declassification decisions or other work. Obligations are held in host memory rather than a durable registry, and nothing schedules a worker's exit when it goes idle: the host still decides when to retire.
 
 ## Capability evolution
 

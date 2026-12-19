@@ -135,7 +135,16 @@ class Host:
         # Leave the channel open so an in-flight read can finish without releasing data.
         self._instances.pop(alias, None)
 
-    def retire(self, alias):
+    def retire(self, alias, settled=None):
+        """settled: for a planned retirement, the host's check that this execution leaves nothing unresolved.
+        Anything but True, or a failed check, keeps it running, so no obligation is abandoned (P45)."""
+        if settled is not None:
+            try:
+                ready = settled(alias) is True
+            except Exception:
+                ready = False
+            if not ready:
+                raise RuntimeError("Unresolved obligations")
         self.unbind(alias)
         client = self._workers[alias]
         if client is not None:
