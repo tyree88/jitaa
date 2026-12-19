@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from authorization import Authority, Conversations, MetadataTool
+from authorization import METHODS, Authority, Conversations, MetadataTool
 from workers import Host
 from scenario import LocalWorker, Scenario
 
@@ -17,7 +17,8 @@ class ConversationTests(unittest.TestCase):
         self.addCleanup(self.host.close)
         for alias in (self.a, self.b, self.c):
             self.host.start(alias)
-        self.talk = Conversations({(self.owner, self.a, self.b)}, self.lab.clock, self.host.verify)
+        self.policy = {(self.owner, self.a, self.b), (self.owner, self.a, self.a)}
+        self.talk = Conversations(self.policy, self.lab.clock, self.host.verify)
 
     def send(self, caller, method, **message):
         return self.host.worker(caller).invoke(self.talk, message, method)
@@ -43,7 +44,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(self.talk.events[-1]["reason"], reason)
 
     def test_nothing_is_delivered_without_permission(self):
-        self.refused(self.a, "ask", "unknown_conversation", conversation="made-up", text="hello")
+        self.refused(self.a, "ask", "unknown_conversation", conversation="0" * 24, text="hello")
         self.assertEqual(self.inbox(self.b), [])
         # Policy names who may talk. An owner cannot permit anyone else.
         for sender, recipient in ((self.a, self.c), (self.b, self.a), (self.a, self.a)):
@@ -95,8 +96,9 @@ class ConversationTests(unittest.TestCase):
         self.inbox(self.b)
         self.reply(conversation)
         self.talk.revoke(self.owner, conversation)
+        # Revocation discards the queued reply, so nothing remains to deliver.
         self.assertEqual(self.inbox(self.a), [])
-        self.assertEqual(self.talk.events[-1]["reason"], "closed")
+        self.assertEqual((self.talk.events[-1]["phase"], self.talk.events[-1]["reason"]), ("revoke", "approved"))
         self.refused(self.a, "ask", "closed", conversation=conversation, text="still there?")
         # Communication and resource access are separate authority.
         message = {"handle": handle, "action": "metadata.read", "resource": "alpha"}
@@ -141,6 +143,111 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual([e["phase"] for e in self.talk.events],
                          ["permit", "ask", "deliver", "reply", "deliver"])
         self.assertTrue(all(e["conversation"] == conversation for e in self.talk.events))
+
+
+    def test_replies_never_outnumber_delivered_questions(self):
+        conversation = self.permit(questions=1, replies=2)
+        self.ask(conversation)
+        self.inbox(self.b)
+        self.reply(conversation)
+        self.inbox(self.a)
+        self.refused(self.b, "reply", "nothing_to_answer", conversation=conversation, text="unasked")
+
+    def test_a_clock_fault_during_receive_keeps_the_inbox(self):
+        conversation = self.permit(questions=2)
+        self.ask(conversation, text="first")
+        self.ask(conversation, text="second")
+        for fault in (float("nan"), ValueError):
+            with self.subTest(fault=fault):
+                def broken():
+                    if fault is ValueError:
+                        raise ValueError("clock")
+                    return fault
+                self.talk.clock = broken
+                self.refused(self.b, "receive", "invalid_time")
+        self.talk.clock = self.lab.clock
+        # Nothing was taken or counted while the clock was broken.
+        self.refused(self.b, "reply", "nothing_to_answer", conversation=conversation, text="early")
+        self.assertEqual([m["text"] for m in self.inbox(self.b)], ["first"])
+        self.assertEqual([m["text"] for m in self.inbox(self.b)], ["second"])
+
+    def test_messages_fit_one_transport_frame(self):
+        conversation = self.permit(questions=2)
+        # The limit counts encoded bytes, so escaped characters cannot inflate a frame.
+        self.refused(self.a, "ask", "malformed_request", conversation=conversation, text="\U0001F600" * 500)
+        self.assertEqual(self.ask(conversation, text="x" * (Conversations.LIMIT - 2)), {"sent": True})
+        self.assertEqual(self.ask(conversation, text="y" * (Conversations.LIMIT - 2)), {"sent": True})
+        # Each receive returns at most one message.
+        self.assertEqual(len(self.inbox(self.b)), 1)
+        self.assertEqual(len(self.inbox(self.b)), 1)
+
+    def test_expiry_and_revocation_are_final_and_audited(self):
+        conversation = self.permit(duration=10)
+        self.lab.now = 10
+        self.refused(self.a, "ask", "expired", conversation=conversation, text="late")
+        self.lab.now = 5
+        self.refused(self.a, "ask", "expired", conversation=conversation, text="after the clock stepped back")
+        self.talk.revoke(self.owner, conversation)
+        self.assertEqual(self.talk.events[-1]["reason"], "already_ended")
+        self.refused(self.a, "ask", "expired", conversation=conversation, text="still")
+
+    def test_revocation_discards_queued_text(self):
+        conversation = self.permit()
+        self.ask(conversation, text="secret-canary")
+        self.talk.revoke(self.owner, conversation)
+        self.assertNotIn("secret-canary", repr(self.talk._inbox))
+        self.assertEqual(self.inbox(self.b), [])
+
+    def test_permits_and_refusals_are_audited_without_message_text(self):
+        conversation = self.permit()
+        permit = self.talk.events[-1]
+        self.assertEqual((permit["sender"], permit["recipient"], permit["purpose"], permit["questions"], permit["replies"]),
+                         (self.a, self.b, "region-check", 1, 1))
+        self.assertEqual(permit["deadline"], 30)
+        with self.assertRaises(PermissionError):
+            self.permit(sender=self.b, recipient=self.a)
+        self.assertEqual((self.talk.events[-1]["phase"], self.talk.events[-1]["decision"]), ("permit", "deny"))
+        with self.assertRaises(PermissionError):
+            self.talk.revoke("backup", conversation)
+        self.assertEqual((self.talk.events[-1]["phase"], self.talk.events[-1]["reason"]), ("revoke", "not_owner"))
+        self.ask(conversation)
+        self.assertEqual(self.talk.events[-1]["principal"], self.a)
+        for message in ({"conversation": "f" * 24, "text": "hi"}, {"conversation": "x" * 5000, "text": "hi"},
+                        {"conversation": conversation, "text": ""}, {"conversation": conversation, "text": "\ud800"}):
+            with self.subTest(message=message["conversation"][:8]):
+                with self.assertRaises(PermissionError):
+                    self.send(self.a, "ask", **message)
+                self.assertIsNone(self.talk.events[-1]["conversation"])
+                self.assertEqual(self.talk.events[-1]["decision"], "deny")
+
+    def test_a_worker_cannot_talk_to_itself_and_permits_are_typed(self):
+        with self.assertRaises(PermissionError):
+            self.permit(sender=self.a, recipient=self.a)
+        for changes in ({"replies": 11}, {"questions": True}, {"owner": ["operator"]}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.permit(**changes)
+        self.lab.now = float("nan")
+        with self.assertRaises(ValueError):
+            self.permit()
+
+    def test_a_verifier_outage_refuses_without_identity(self):
+        conversation = self.permit()
+
+        def outage(channel):
+            raise OSError("verifier down")
+
+        self.talk.verify = outage
+        self.refused(self.a, "ask", "unverified", conversation=conversation, text="hi")
+        self.assertIsNone(self.talk.events[-1]["principal"])
+
+    def test_only_seven_methods_route_and_a_wrong_one_exchanges_nothing(self):
+        self.assertEqual(METHODS, frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive"}))
+        with self.assertRaises(ValueError):
+            self.host.worker(self.a).invoke(self.talk, {}, "permit")
+        with self.assertRaises(ValueError):
+            self.host.worker(self.a).invoke(self.talk, {}, "invoke")
+        # The channel stays in step for the next call.
+        self.assertEqual(self.inbox(self.a), [])
 
 
 if __name__ == "__main__":

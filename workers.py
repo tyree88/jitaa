@@ -64,10 +64,12 @@ class DockerWorker(StreamWorker):
             raise OSError("Container verification unavailable") from error
 
     def invoke(self, tool, message, method="invoke"):
-        # The host, never the worker, selects the tool method.
+        # The host, never the worker, selects the tool method. Check it before any exchange.
+        if method not in METHODS or not callable(getattr(tool, method, None)):
+            raise ValueError("Unknown tool method")
         request = self.exchange(message)
         # A dead stream cannot acknowledge denial. Only relay authorized results.
-        result = getattr(tool, METHODS[method])(self.channel, request)
+        result = getattr(tool, method)(self.channel, request)
         return self.exchange(result)
 
     def close(self):
