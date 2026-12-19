@@ -1,20 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Background, Handle, Position, ReactFlow, ReactFlowProvider, useNodesState, useReactFlow } from '@xyflow/react'
 import { role } from '../runtime/examples.mjs'
-import { Database, ShieldCheck, ZoomIn, ZoomOut, Scan } from 'lucide-react'
 
 export function Agent({ id }) {
-  const lead = id === 'lead'
-  return <svg aria-hidden="true" width="46" height="46" viewBox="0 0 48 48" fill="none">
-    <g stroke="#193137" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round">
-      <path d="M24 13V7" /><circle cx="24" cy="6" r="3" fill="#fff" />
-      <rect x="3" y="23" rx="3" width="42" height="9" fill="#193137" />
-      <path d="M9 20q0-7 7-7h16q7 0 7 7v13q0 6-6 6H15q-6 0-6-6Z" fill={lead ? '#b9a7ff' : id === 'a' ? '#ffbe70' : '#67dfc1'} />
-      <rect x="14" y="19" width="20" height="12" rx="6" fill="#193137"/>
-      <path d="M20 24v2m8-2v2" stroke="#fff" strokeWidth="3"/>
-      {lead ? <path d="M21 35h6"/> : <path d="M19 40v3m10-3v3"/>}
-    </g>
-  </svg>
+  return <span className="agent" aria-hidden="true">{id === 'lead' ? 'D' : id.toUpperCase()}</span>
 }
 
 function MapNode({ data }) {
@@ -22,7 +11,7 @@ function MapNode({ data }) {
   return <>
     <Handle type="target" position={Position.Top} />
     <button data-state={subtitle} className={'mapNode ' + id + (muted ? ' muted' : '')} onClick={() => choose(id)}>
-      {id === 'tool' ? <ShieldCheck size={28}/> : id === 'db' ? <Database size={26}/> : <Agent id={id}/>}
+      {id !== 'tool' && id !== 'db' && <Agent id={id}/>}
       <span><strong>{title}</strong><small>{subtitle}</small></span>
     </button>
     <Handle type="source" position={Position.Bottom} />
@@ -73,19 +62,19 @@ function Canvas({ example, event, choose, narrow }) {
       ? Object.values(workers).some(w => w.reads) : workers[source]?.reads
     const blocked = ['Revoked', 'Expired', 'Unconfirmed'].includes(workers[source]?.permission)
     return { id, source, target, type: 'smoothstep', style: {
-      stroke: blocked ? '#b63853' : active ? '#197c69' : '#8faba8', strokeDasharray: active && !blocked ? '' : '5 5', strokeWidth: 2,
+      stroke: blocked ? 'var(--bone-dim)' : active ? 'var(--gold-hi)' : 'var(--gold-a45)', strokeDasharray: active && !blocked ? '' : '5 5', strokeWidth: 1,
     } }
   })
   return <>
     <ReactFlow nodes={nodes} edges={edges} onNodesChange={onNodesChange} nodeTypes={nodeTypes} fitView fitViewOptions={fit}
       nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}
       zoomOnScroll={false} preventScrolling={false} panOnDrag={!narrow} minZoom={0.35}>
-      <Background color="#bcd2cd" gap={19} size={1.25}/>
+      <Background color="rgba(201,162,39,.28)" gap={19} size={1}/>
     </ReactFlow>
     <div className="zoom">
-      <button aria-label="Zoom out" onClick={() => zoomOut()}><ZoomOut size={17}/></button>
-      <button aria-label="Fit map" onClick={() => fitView(fit)}><Scan size={17}/></button>
-      <button aria-label="Zoom in" onClick={() => zoomIn()}><ZoomIn size={17}/></button>
+      <button aria-label="Zoom out" onClick={() => zoomOut()}>−</button>
+      <button aria-label="Fit map" onClick={() => fitView(fit)}>Fit</button>
+      <button aria-label="Zoom in" onClick={() => zoomIn()}>+</button>
     </div>
   </>
 }

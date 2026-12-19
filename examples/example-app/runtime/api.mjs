@@ -2,6 +2,7 @@ import { Recovery } from './recovery.mjs'
 import { createUIMessageStream, pipeUIMessageStreamToResponse } from 'ai'
 import { presets } from './examples.mjs'
 import { Investigation } from './run.mjs'
+import { CheckRequired, check, register } from './principles.mjs'
 
 function stream(run, response) {
   const stream = createUIMessageStream({
@@ -31,6 +32,7 @@ function stream(run, response) {
 export function playground(origin, createRun = () => new Investigation()) {
   const sessions = new Map()
   const recoveries = new Map()
+  let checking = false
   async function handle(req, res) {
     const reply = (status, body = {}) => {
       res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -76,6 +78,21 @@ export function playground(origin, createRun = () => new Investigation()) {
       const lab = recoveries.get(sid)
       if (input.action !== 'status' && !await lab.advance(input.action)) return reply(409)
       return reply(200, await lab.snapshot())
+    }
+    if (req.url === '/play/principles') {
+      if (input?.action === 'list') return reply(200, { principles: register() })
+      // The id selects a fixed command. The browser never supplies a command or a path.
+      if (input?.action !== 'run' || !register().some(p => p.id === input.id)) return reply(400)
+      if (checking) return reply(409)
+      checking = true
+      try {
+        return reply(200, await check(input.id))
+      } catch (error) {
+        if (error instanceof CheckRequired) return reply(200, { required: true })
+        throw error
+      } finally {
+        checking = false
+      }
     }
     if (input?.run !== (run?.id ?? null)) return reply(409)
     if (req.url === '/play/start') {

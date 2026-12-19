@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, BookOpen, Cpu, CircleHelp, CodeXml, GitFork, History, Play, RotateCcw, X } from 'lucide-react'
 import Map, { Agent } from './map'
 import { examples, outcome, role, presets, taskFor } from '../runtime/examples.mjs'
 import { useRun } from './use-run'
@@ -61,7 +60,7 @@ function Inspect({ id, event, close, example }) {
     ? [example.source + ' · ' + example.target, 'Only the protected tool reads the sample data. The browser receives verified findings.']
     : explanations[id] || [role(example, id), example.task + ' This worker’s assignment covers only ' + example[id].resource + '.']
   return <dialog ref={dialog} onClose={close} aria-labelledby="title">
-    <button className="close" onClick={() => dialog.current.close()} aria-label="Close details"><X size={20}/></button>
+    <button className="close" onClick={() => dialog.current.close()} aria-label="Close details">Close</button>
     {example[id]?.resource && <Agent id={id}/>}
     <h2 id="title">{title}</h2><p>{description}</p>
     {w && <dl>{Object.entries({
@@ -93,12 +92,12 @@ function eventLabel(event) {
 
 function Timeline({ events }) {
   return <section className="history">
-    <h3><History size={18}/> Event history</h3>
+    <h3>Event history</h3>
     <div className="log">
       {!events.length && <p>As you run the investigation, each decision and read will appear here.</p>}
       {events.toReversed().map(e => <details key={e.seq}>
         <summary><span className={'marker ' + e.kind}/><span>{e.alias && <b>{e.alias.toUpperCase()} · </b>}{eventLabel(e)}</span>
-          <time>{new Date(e.at).toLocaleTimeString('en-GB')}</time><CodeXml size={15}/></summary>
+          <time>{new Date(e.at).toLocaleTimeString('en-GB')}</time></summary>
         <pre>{JSON.stringify(e, null, 2)}</pre>
       </details>)}
     </div>
@@ -131,16 +130,17 @@ export default function Home() {
   ]
   return <>
     <header><div className="bar">
-      <span className="brand"><GitFork size={20}/></span>Ephemeral Agents <span className="slash">/</span><span className="sub">Playground</span>
-      <button className="help" onClick={() => choose('guide')}><CircleHelp size={18}/> How it works</button>
+      <span className="wordmark">Ephemeral Agents</span> <span className="slash">/</span><span className="sub">Playground</span>
+      <a href="/principles">Principles →</a>
+      <button className="help" onClick={() => choose('guide')}>How it works</button>
     </div></header>
     <main>
       <div className="heading">
         <h1>{example.title}</h1>
         {upcoming ? <div className="modes" role="group" aria-label="Next investigation">
-          <button aria-pressed={!live} disabled={pending} onClick={() => setProvider('Synthetic')}><BookOpen size={16}/> Guided</button>
-          <button aria-pressed={live} disabled={pending} onClick={() => setProvider('Qwen')}><Cpu size={16}/> Live Qwen</button>
-        </div> : <span className="badge">{live ? <Cpu size={16}/> : <BookOpen size={16}/>} {live ? 'Live · Qwen' : 'Guided mode'}</span>}
+          <button aria-pressed={!live} disabled={pending} onClick={() => setProvider('Synthetic')}>Guided</button>
+          <button aria-pressed={live} disabled={pending} onClick={() => setProvider('Qwen')}>Live Qwen</button>
+        </div> : <span className="badge">{live ? 'Live · Qwen' : 'Guided mode'}</span>}
       </div>
       <div className="workspace">
         <section className="graph">
@@ -185,12 +185,11 @@ export default function Home() {
               </select>
             </label>}
             <div className="actions"><button className="primary" disabled={busy} onClick={() => act(primary[0], provider, choice, preset)}>
-              {phase === 'idle' ? <Play size={16} fill="currentColor"/> : phase === 'finished' ? <RotateCcw size={16}/> : <ArrowRight size={18}/>}
-              {pending && !error ? 'Waiting for host…' : primary[1]}</button>
+              {pending && !error ? 'Waiting for host…' : primary[1]} <span aria-hidden="true">→</span></button>
               {secondary && <button disabled={busy} onClick={() => act(secondary[0])}>{secondary[1]}</button>}
             </div>
             {upcoming && !live && <p className="hint">Real workers follow a fixed script. No model or API key needed.</p>}
-            {upcoming && <a className="race" style={{ display: "inline-block" }} href="/recovery">Explore SQLite recovery →</a>}
+            {upcoming && <a className="race" style={{ display: 'inline-block' }} href="/recovery">Explore SQLite recovery →</a>}
             {upcoming && live && <p className="hint">Requires local Qwen and llama-server. {choice !== 'storage' ? 'Uses in-memory data. The host checks each answer against the evidence.' : 'Storage also requires PostgreSQL in Docker.'} You control approval.</p>}
             {phase === 'ready' && <button className="race" disabled={busy} onClick={() => act('race')}>Try revoking A during the lookup</button>}
           </section>

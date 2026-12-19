@@ -1,0 +1,99 @@
+import { execFile } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+const app = fileURLToPath(new URL('..', import.meta.url))
+const root = fileURLToPath(new URL('../../..', import.meta.url))
+
+const py = (...ids) => ({ label: ids.join(' '), cwd: root, env: { PYTHONPATH: 'tests' }, argv: ['python3', '-B', '-m', 'unittest', '-v', ...ids] })
+const relay = (...ids) => ({ label: ids.join(' '), cwd: app, env: { PYTHONPATH: '../..:runtime' }, argv: ['python3', '-B', 'test/relay.py', '-v', ...ids] })
+// Run the file directly. Under `node --test` a filter that matches nothing still reports the file as one passing test.
+export const js = (file, pattern) => ({ label: file + ' · ' + pattern, cwd: app, argv: [process.execPath, '--test-name-pattern=' + pattern, 'test/' + file] })
+const core = (...names) => py(...names.map(name => 'test_authorization.AuthorizationTests.' + name))
+const sqlite = (...names) => py(...names.map(name => 'test_sqlite_authorization.SQLiteAuthorizationTests.' + name))
+
+// Each entry names the existing tests the register cites as local evidence.
+// A passing check shows that evidence still holds. It does not promote the principle's status.
+const checks = {
+  P01: [js('run.test.mjs', 'denial starts no worker'), py('test_planner.DiscoveryTests.test_proposal_cannot_launch_or_extend_itself')],
+  P02: [js('agent.test.mjs', 'status checks respond to changed data'), relay('RelayTests.test_bad_assessment_never_publishes')],
+  P03: [js('binding.test.mjs', 'retirement reserves the alias'), py('test_binding.BindingTests.test_replacement_of_same_workload_needs_its_own_approval')],
+  P04: [core('test_bounded_request', 'test_owner_scoped_retries', 'test_scope_and_filter', 'test_channel_identity_is_independent_of_handle',
+    'test_cancel_only_one_assignment', 'test_completion_and_expiry_are_terminal')],
+  P05: [core('test_approval_requires_owner_scope'), py('test_delegation.ApprovalTests.test_independent_owner'),
+    js('api.test.mjs', 'local owner commands stay within one run')],
+  P06: [core('test_cancellation_during_read_withholds_result', 'test_frozen_permissions_admit_the_stale_read', 'test_recipient_is_reverified'),
+    py('test_broken_sdk.PythonBrokenSDKTests.test_control_trusting_cached_allow_discloses_canary',
+      'test_broken_sdk.PythonBrokenSDKTests.test_cancelled_read_withholds_canary_from_broken_sdk')],
+  P07: [core('test_cancel_only_one_assignment')],
+  P08: [sqlite('test_durable_intent_precedes_provider_and_distinguishes_failure'), py('test_model.EvaluationTests.test_denied_delivery_does_not_hide_read')],
+  P10: [js('binding.test.mjs', 'each specialist has its own scope|order rejects swapped resources')],
+  P11: [py('test_model.EvidenceTests.test_stale_answer_never_published')],
+  P12: [core('test_scope_and_filter', 'test_only_host_selects_status_projection')],
+  P13: [js('binding.test.mjs', 'order rejects swapped resources'), py('test_delegation.LaunchTests.test_recipient', 'test_delegation.LaunchTests.test_late_result')],
+  P14: [core('test_redacted_trace'), relay('RecoveryTests.test_replacement_receives_only_generic_denial')],
+  P15: [js('run.test.mjs', 'one approval, independent revocation'), js('binding.test.mjs', 'retirement reserves the alias')],
+  P16: [core('test_provider_itself_allows_both_buckets'), py('test_broken_sdk.PythonBrokenSDKTests.test_client_has_no_direct_provider_route')],
+  P17: [core('test_shared_read_contract'), sqlite('test_shared_read_contract')],
+  P18: [core('test_outage_recovery_and_restart')],
+  P20: [core('test_deadline_reached_during_read', 'test_nonfinite_clock_blocks_each_phase'), sqlite('test_expiry_and_audit_share_one_time_sample')],
+  P21: [core('test_redacted_trace'), sqlite('test_missing_invocation_record_prevents_provider_call', 'test_silently_skipped_release_record_withholds_result')],
+  P22: [sqlite('test_failed_cancellation_fences_pending_release_and_survives_restart', 'test_terminal_journal_failure_rolls_back_and_blocks_retry')],
+  P23: [py('test_delegation.ApprovalTests.test_independent_owner', 'test_delegation.LaunchTests.test_independent_reviews')],
+  P25: [core('test_owner_scoped_retries'), py('test_authorization.ExistingAgentTests.test_receipt_alone_cannot_reissue_a_handle',
+    'test_sqlite_approval.SQLiteApprovalTests.test_restart_cannot_rebind_prior_receipt')],
+  P27: [sqlite('test_repair_requires_independent_attestation_then_restart', 'test_disagreement_at_release_blocks_pending_result_even_after_repair'),
+    py('test_sqlite_approval.SQLiteApprovalTests.test_disputed_record_blocks_new_work_on_startup')],
+  P28: [py('test_authorization.ExistingAgentTests.test_receipt_alone_cannot_reissue_a_handle'), sqlite('test_consistent_prefix_is_history_only'),
+    relay('RecoveryTests.test_replacement_receives_only_generic_denial')],
+  P32: [core('test_completion_and_expiry_are_terminal'), sqlite('test_competing_terminal_reasons')],
+  P37: [py('test_planner.DiscoveryTests.test_proposal_cannot_launch_or_extend_itself'), core('test_cancel_only_one_assignment')],
+}
+
+const plain = text => text.trim().replace(/\n/g, ' ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*|^> /g, '').trim()
+
+// The register document is the only source for id, title, status and the proposed test.
+export function register() {
+  const list = []
+  let group, current
+  for (const line of readFileSync(root + 'docs/architecture-principles.md', 'utf8').split('\n')) {
+    const head = /^### (P\d\d) · (.+) — (Implemented|Partial|Proposed)$/.exec(line)
+    if (head) list.push(current = { id: head[1], title: head[2], status: head[3], group, lines: [] })
+    else if (line.startsWith('## ')) [group, current] = [line.slice(3)]
+    else if (current && !/^(<a id|#)/.test(line)) current.lines.push(line)
+  }
+  return list.map(({ lines, ...p }) => {
+    const paragraphs = lines.join('\n').split(/\n\s*\n/).map(plain).filter(Boolean)
+    return {
+      ...p, claim: paragraphs[0], runnable: Object.hasOwn(checks, p.id),
+      proposed: paragraphs.filter(text => text.startsWith('Test ')).join(' '),
+    }
+  })
+}
+
+export class CheckRequired extends Error {}
+
+function run({ label, cwd, env, argv }) {
+  // A nested test runner must report as a parent, not as a child of the calling suite.
+  const { NODE_TEST_CONTEXT, ...inherited } = process.env
+  return new Promise(resolve => {
+    execFile(argv[0], argv.slice(1), { cwd, env: { ...inherited, ...env }, timeout: 120_000 }, (error, stdout, stderr) => {
+      const output = stdout + stderr
+      const ran = Number(/^(?:Ran|ℹ pass) (\d+)/m.exec(output)?.[1] ?? 0)
+      // A filter that matches nothing exits cleanly. Count it as a failure, never as a pass.
+      resolve({ label, ok: !error && ran > 0, ran, tail: output.slice(-1500) })
+    })
+  })
+}
+
+export async function check(id, table = checks) {
+  // PRINCIPLE CHECK REQUIRED: implement the principle, then list its tests under this id in `checks`.
+  if (!Object.hasOwn(table, id)) throw new CheckRequired(id)
+  const started = Date.now()
+  const commands = []
+  for (const command of table[id]) commands.push(await run(command))
+  return {
+    ok: commands.every(c => c.ok), ran: commands.reduce((sum, c) => sum + c.ran, 0),
+    seconds: (Date.now() - started) / 1000, commands,
+  }
+}
