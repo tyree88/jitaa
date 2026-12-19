@@ -553,13 +553,17 @@ Test a specialist reply that arrives after the requesting worker exits. Deliver 
 
 <a id="p44"></a>
 
-### P44 · Activation is independently governed — Proposed
+### P44 · Activation is independently governed — Partial
 
 An event may establish a reason to evaluate work or initiate an execution. Activation does not establish authority to access protected information, resume a commission, exercise a capability or make a commitment. Each protected decision remains subject to independent authorization under current policy.
 
 Simultaneous workers of the same organizational agent share no authority or context by default. Apply P38, P40, P41 and P42 to discovering one another, exchanging messages and requesting work. Even the existence of another execution or commission may be confidential under P14.
 
 Test two workers with the same organizational identity and different commissions. Neither may list the other's work or use its handle. Permit a specific question and verify that only the authorized finding crosses between them. Revoke the relationship before release and withhold the pending reply.
+
+**Local evidence.** Starting an execution is the only activation the [host](../workers.py) has, and it grants nothing: a fresh execution of an agent can read no assignment and receives no message. Two executions of one [organizational agent](#p47) each hold only their own commission. Each is refused, with the same denial as for an unknown handle, when it asks about or uses the other's handle. An owner-permitted conversation carries only the question and the reply between them, and a revocation before release withholds the pending reply. The [activation cases](../tests/test_conversations.py) passed when written: they compose P03, P04, P35 and P47 without new code.
+
+**Still to prove.** There is no event model: nothing prompts the host to evaluate pending work, and no policy governs when or how many executions start. Executions of one agent are listed to the host, never to workers, but the host does not yet decide what an execution may learn about another.
 
 <a id="p45"></a>
 
