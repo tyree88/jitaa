@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from threading import Barrier, Event
+import unittest.mock
 from unittest.mock import Mock
 
 from _sqlite_approval import _SQLiteApprovals
@@ -65,6 +66,80 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.lab.now = 301
         self.denied(handle)
         self.assert_history(first, ["approve", first])
+
+    def test_surrender_survives_restart_and_replays(self):
+        handle = self.approval()
+        self.assertEqual(self.surrender(handle), {"active": False})
+        self.assert_history("surrendered", ["approve", "surrendered"])
+        self.restart_authority()
+        # Replay accepts the surrender, so the next generation is not fenced.
+        self.assert_history("surrendered", ["approve", "surrendered"])
+        self.assertEqual(self.read(self.approval(request_key="after-restart")), {"region": "east"})
+
+    def test_failed_surrender_fences_and_keeps_the_row(self):
+        handle = self.approval()
+        with unittest.mock.patch.object(self.auth, "_transition", side_effect=sqlite3.OperationalError):
+            with self.assertRaises(PermissionError):
+                self.surrender(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+        self.assert_history("active", ["approve"])
+        self.denied(handle)
+
+    def test_invalid_clock_denies_surrender_without_change(self):
+        super().test_invalid_clock_denies_surrender_without_change()
+        self.assert_history("active", ["approve"])
+
+    def test_surrender_at_the_deadline_records_expiry(self):
+        super().test_surrender_at_the_deadline_records_expiry()
+        # The peer attempt committed nothing. The worker's own call committed expiry once.
+        self.assert_history("expired", ["approve", "expired"])
+        self.restart_authority()
+        self.assert_history("expired", ["approve", "expired"])
+        self.assertEqual(self.read(self.approval(request_key="after-restart")), {"region": "east"})
+
+    def test_stopped_or_fenced_host_refuses_surrender(self):
+        handle = self.approval()
+        self.auth._fenced = True
+        with self.assertRaises(PermissionError):
+            self.surrender(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+        self.auth._fenced = False
+        self.auth.shutdown()
+        with self.assertRaises(PermissionError):
+            self.surrender(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+        self.assert_history("active", ["approve"])
+
+    def test_failed_surrender_withholds_a_pending_release(self):
+        entered, resume = Event(), Event()
+        handle = self.approval()
+
+        def paused(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused
+        channel = self.host.worker(self.a).channel
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                with unittest.mock.patch.object(self.auth, "_transition",
+                                                side_effect=sqlite3.OperationalError):
+                    with self.assertRaises(PermissionError):
+                        self.tool.surrender(channel, {"handle": handle})
+            finally:
+                resume.set()
+            # An unconfirmed surrender fences the host, so the release is withheld.
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.assertEqual(len(self.lab.calls), 1)
+        # A fenced host refuses before recording a decision (PFL-066).
+        self.assertFalse(any(e["phase"] == "release" and e["decision"] == "allow"
+                             for e in self.auth.events))
+        self.assert_history("active", ["approve"])
 
     def test_single_expiry_after_identity_check(self):
         handle = self.approval(duration=1)

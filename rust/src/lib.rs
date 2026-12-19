@@ -20,6 +20,8 @@ pub enum State {
     Cancelled,
     Completed,
     Expired,
+    /// The assigned worker ended its own assignment early.
+    Surrendered,
 }
 
 /// The only operation the reference host can approve is metadata.read.
@@ -52,6 +54,7 @@ pub enum Denial {
     Cancelled,
     Completed,
     Expired,
+    Surrendered,
     OutsideAssignment,
     InvalidTime,
     InvalidAssignment,
@@ -107,6 +110,7 @@ pub fn evaluate(input: Input<'_>) -> Decision {
         State::Cancelled => return deny(Denial::Cancelled),
         State::Completed => return deny(Denial::Completed),
         State::Expired => return deny(Denial::Expired),
+        State::Surrendered => return deny(Denial::Surrendered),
         State::Active => {}
     }
     if !input.now.is_finite() || !grant.deadline.is_finite() {

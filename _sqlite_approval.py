@@ -12,7 +12,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 
-from authorization import Assignment, Authority, Request
+from authorization import TERMINAL, Assignment, Authority, Request
 
 
 _SCHEMA = """
@@ -255,7 +255,7 @@ class _SQLiteApprovals(Authority):
               AND action=? AND resource=? AND duration=? AND deadline=?
         """, (assignment.reference, self.generation, assignment.owner, req.worker,
               req.recipient, req.action, req.resource, req.duration, assignment.deadline)).fetchone()
-        if not row or row["state"] not in ("active", "expired", "completed", "cancelled"):
+        if not row or row["state"] not in ("active", *TERMINAL):
             raise PermissionError("Access denied")
         if assignment.state != "active" and assignment.state != row["state"]:
             raise PermissionError("Access denied")
@@ -293,6 +293,41 @@ class _SQLiteApprovals(Authority):
             assignment.state = state
             self._record(assignment, owner, state, "approved", secrets.token_hex(12), now=now)
             return state
+
+    def surrender(self, worker, handle, request_id):
+        with self._lock:
+            bound, now = self._assignments.get(handle), None
+            # Check identity before reading the store or the clock.
+            if not self._live() or self._fenced:
+                reason = "authority_unavailable"
+            elif not bound:
+                reason = "unknown_assignment"
+            elif worker != bound.request.worker:
+                reason = "wrong_worker"
+            else:
+                try:
+                    with closing(self._connect()) as db, db:
+                        self._begin(db)
+                        assignment = self._refresh(db, handle)
+                        now = self.clock()
+                        reason = state = assignment.state
+                        if state == "active":
+                            state = "expired" if now >= assignment.deadline else "surrendered"
+                            reason = "approved" if state == "surrendered" else state
+                            self._transition(db, assignment, state, now)
+                except _InvalidTime:
+                    reason, now = "invalid_time", None
+                except (sqlite3.Error, ValueError, OSError):
+                    self._fenced = True
+                    reason, now = "authority_unavailable", None
+                except PermissionError:
+                    reason, now = "authority_unavailable", None
+                else:
+                    # Publish the transition only after it commits.
+                    assignment.state = state
+            self._record(bound, worker, "surrender", reason, request_id, now=now)
+            if reason != "approved" and reason not in TERMINAL:
+                raise PermissionError("Access denied")
 
     def authorize(self, worker, handle, action, resource, request_id, phase):
         # Commit intent before returning to MetadataTool. A provider call or

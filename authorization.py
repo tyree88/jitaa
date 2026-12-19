@@ -41,8 +41,12 @@ class Assignment:
         return self.state
 
 
+# A worker that surrenders after any of these changes nothing and still gets success.
+TERMINAL = ("cancelled", "completed", "expired", "surrendered")
+
+
 class Authority:
-    """The host authenticates owners. Workers can only call the protected tool."""
+    """The host authenticates owners and workers. Workers can only call the protected tool."""
 
     def __init__(self, permissions, clock, *, engine="python"):
         if engine == "rust":
@@ -136,6 +140,28 @@ class Authority:
                 self._record(assignment, owner, outcome, "approved", secrets.token_hex(12))
             return assignment.state
 
+    def surrender(self, worker, handle, request_id):
+        """The assigned worker ends its own assignment early. Only the owner approves."""
+        with self._lock:
+            assignment = self._assignments.get(handle)
+            now = self.clock()
+            # Check identity before time, so a peer cannot trigger lazy expiry.
+            if not assignment:
+                reason = "unknown_assignment"
+            elif worker != assignment.request.worker:
+                reason = "wrong_worker"
+            elif assignment.state == "active" and not (isfinite(now) and isfinite(assignment.deadline)):
+                reason = "invalid_time"
+            elif assignment.status(now) == "active":
+                assignment.state, reason = "surrendered", "approved"
+            else:
+                reason = assignment.state
+            # For phase surrender, allow means this call ended the assignment.
+            # A terminal reason means it had already ended. Both reply alike.
+            self._record(assignment, worker, "surrender", reason, request_id, now=now)
+            if reason != "approved" and reason not in TERMINAL:
+                raise PermissionError("Access denied")
+
     def _rust_reason(self, phase, worker, action, resource, assignment, now):
         facts = None
         if assignment:
@@ -157,7 +183,7 @@ class Authority:
             "outside_assignment", "invalid_time", "invalid_assignment",
         }:
             return reason
-        if not expire and reason in {"cancelled", "completed", "expired"}:
+        if not expire and reason in TERMINAL:
             # Only the host can confirm that authority has already ended.
             return reason if assignment and assignment.state == reason else "authority_unavailable"
 
@@ -221,33 +247,45 @@ class MetadataTool:
         self.verify = verify
         self.provider = provider
 
-    def invoke(self, channel, message):
-        request_id = secrets.token_hex(12)
+    def _admit(self, message, keys, phase, request_id):
         if (
             not isinstance(message, dict)
-            or set(message) != {"handle", "action", "resource"}
+            or set(message) != keys
             or not all(type(value) is str for value in message.values())
             # JSON may decode an unpaired surrogate that cannot cross the UTF-8 boundary.
             or any(re.search(r"[\ud800-\udfff]", value) for value in message.values())
         ):
-            self.authority.record_denial("invoke", "malformed_request", request_id)
+            self.authority.record_denial(phase, "malformed_request", request_id)
             raise PermissionError("Access denied")
 
+    def _decide(self, channel, phase, request_id, decide, target=None):
+        try:
+            worker = self.verify(channel)
+        except OSError:
+            self.authority.record_denial(phase, "verifier_unavailable", request_id)
+            raise PermissionError("Access denied") from None
+        try:
+            decide(worker)
+        except (ConnectionError, TimeoutError):
+            self.authority.record_denial(phase, "authority_unavailable", request_id, worker, target)
+            raise PermissionError("Access denied") from None
+
+    def surrender(self, channel, message):
+        """The verified worker gives up its own assignment. The reply never says why."""
+        request_id = secrets.token_hex(12)
+        self._admit(message, {"handle"}, "surrender", request_id)
+        self._decide(channel, "surrender", request_id,
+                     lambda worker: self.authority.surrender(worker, message["handle"], request_id))
+        return {"active": False}
+
+    def invoke(self, channel, message):
+        request_id = secrets.token_hex(12)
+        self._admit(message, {"handle", "action", "resource"}, "invoke", request_id)
         handle, action, resource = message["handle"], message["action"], message["resource"]
 
         def check(phase):
-            try:
-                worker = self.verify(channel)
-            except OSError:
-                self.authority.record_denial(phase, "verifier_unavailable", request_id)
-                raise PermissionError("Access denied") from None
-            try:
-                self.authority.authorize(worker, handle, action, resource, request_id, phase)
-            except (ConnectionError, TimeoutError):
-                self.authority.record_denial(
-                    phase, "authority_unavailable", request_id, worker, resource
-                )
-                raise PermissionError("Access denied") from None
+            self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
+                worker, handle, action, resource, request_id, phase), resource)
 
         check("invoke")
         # Never hold the authority lock across I/O. Cancellation may win before release.

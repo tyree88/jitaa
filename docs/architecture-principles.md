@@ -378,7 +378,7 @@ Test with cleanup paused. Restrict Alpha during a read and withhold the result. 
 
 ### P32 · Suspension permits conditional resumption. Revocation is final — Partial
 
-**Local evidence.** [Closure tests](../tests/test_authorization.py) and [SQLite recovery](../tests/test_sqlite_authorization.py) preserve finality for cancellation, completion and expiry. The current states include no suspension or resumption mechanism.
+**Local evidence.** [Closure tests](../tests/test_authorization.py) and [SQLite recovery](../tests/test_sqlite_authorization.py) preserve finality for cancellation, completion, surrender and expiry. The current states include no suspension or resumption mechanism.
 
 **Still to prove.** Organizational policy may explicitly suspend an assignment. If the choice between suspension and revocation is uncertain, default to revocation. Both block new invocations and pending releases immediately. Record revocation before acknowledging it under P22. A revoked assignment remains unusable even if the emergency restriction ends before cleanup runs.
 
@@ -436,9 +436,9 @@ Test a specialist proposing an availability answer from a confidential stock cou
 
 An organization commissions an agent to pursue an objective within explicitly governed boundaries. The agent independently determines how to pursue that objective, may request changes to its authority and may relinquish authority it no longer needs. The organization retains control over the scope, duration, delegation, disclosure and consequences of that authority throughout its lifecycle.
 
-**Local evidence.** P01 and P23 separate proposals from owner approval. The [authority](../authorization.py) requires the owner to close an assignment.
+**Local evidence.** P01 and P23 separate proposals from owner approval. Only the owner approves. The assigned worker can [surrender its own assignment](../tests/test_authorization.py) through the protected tool. The host resolves the worker from its channel and checks identity before time. The assignment ends as `surrendered`, and repeated or late surrender changes nothing. Under P06, surrender during a paused read makes one provider call and releases nothing, and an independent assignment stays usable. The memory and SQLite stores and the Rust evaluator agree, and [SQLite replays the surrender](../tests/test_sqlite_authorization.py) after restart.
 
-**Still to prove.** An agent may request access under preapproved organizational policy and surrender its own assignment early. The trusted host must enforce both decisions. Define the commission before execution, including purpose, permissible evidence, completion criteria, audience, duration and resource limits. Preapproval can establish eligibility without issuing a standing grant. Under P06, surrender before the release decision must withhold a pending result while an independent assignment remains usable.
+**Still to prove.** An agent may request access under preapproved organizational policy. The trusted host must enforce that decision. Define the commission before execution, including purpose, permissible evidence, completion criteria, audience, duration and resource limits. Preapproval can establish eligibility without issuing a standing grant.
 
 <a id="p38"></a>
 

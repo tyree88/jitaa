@@ -34,12 +34,13 @@ Bind an independently authenticated worker to an approved operation, resource, r
 20. As an operator, I want sensitive data excluded from traces, so that debugging does not disclose credentials or payloads.
 21. As a contributor, I want an offline comparison against permissions frozen at issuance, so that I can see what live checks change.
 22. As a maintainer, I want the same behavioral suite across runtimes, so that compatibility claims have reproducible evidence.
+23. As a worker, I want to surrender my own assignment early, so that I hold no authority I no longer need.
 
 ## Implementation Decisions
 
 - Start with a portable authorization service and a protected metadata tool in one trusted local process. Use two independently authenticated clients. Separate identity verification, assignment lifecycle, enforcement and provider access by responsibility.
 - Create an owner-scoped idempotent assignment with an opaque handle. Bind the worker, approved metadata action, canonical bucket, recipient and deadline. The tool obtains identity from the trusted channel. Treat claims supplied by the model as untrusted.
-- Only the owner may approve or end an assignment in this slice. Active assignments can end by cancellation, completion or expiry. No terminal state can transition back to active.
+- Only the owner may approve an assignment. The owner may cancel or complete it. The assigned worker, verified from its channel, may surrender it early. Active assignments can end by cancellation, completion, surrender or expiry. No terminal state can transition back to active.
 - Commit cancellation before acknowledging it. Check live state for each invocation. An admitted operation can finish, but release requires a new decision. Deny on unavailable evidence.
 - Restrict provider access to the tool. Record structured decisions and non-secret correlations. Use a synthetic provider and deterministic time for reproducibility.
 
@@ -58,8 +59,9 @@ Bind an independently authenticated worker to an approved operation, resource, r
 | T7 | Pause an admitted response, cancel, then release it. Separately use an unauthorized recipient. | Exactly one admitted call in the race. No late finding or raw fields appear. Wrong recipients never obtain results. |
 | T8 | Inspect the trace with sentinel credentials and private payload fields present in the fixture. | Correlate calls and decision reasons. No usable handles, secrets, prompts or raw payloads appear. |
 | T9 | Replay T4 offline with only the decision strategy changed to a test-only issuance snapshot. | Both allow the first read. The snapshot allows the stale read and the live policy denies it. B succeeds in both. |
+| T10 | Have A surrender its assignment twice, then let the owner close it. Have B, an unknown handle, a malformed message and an unavailable verifier try to surrender. Surrender A during a paused read. | A's reads stop and its other assignment and B continue. Every other caller is denied and changes nothing. Owner closure returns `surrendered`. The paused read makes one provider call and releases nothing. |
 
-Run T1–T9 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
+Run T1–T10 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
 
 ## Out of Scope
 

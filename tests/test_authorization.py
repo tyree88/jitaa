@@ -2,7 +2,7 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event
 from unittest.mock import patch
 
 from authorization import Authority, MetadataTool, Request
@@ -302,6 +302,137 @@ class AuthorizationCases:
         self.assertEqual(release["phase"], "release")
         self.assertEqual(release["request_id"], self.lab.calls[0][1])
         self.assertEqual(release["reason"], "cancelled")
+
+    def surrender(self, handle, caller=None, **changes):
+        message = dict(handle=handle, **changes)
+        worker = self.host.worker(self.a if caller is None else caller)
+        return worker.invoke(self.tool, message, method="surrender")
+
+    def test_worker_surrender_ends_only_its_assignment(self):
+        primary = self.approval()
+        sibling = self.approval(worker=self.b, recipient=self.b, request_key="peer")
+        independent = self.approval(request_key="independent")
+        self.assertEqual(self.read(primary), {"region": "east"})
+        for _ in range(2):
+            self.assertEqual(self.surrender(primary), {"active": False})
+        ended, repeated = self.auth.events[-2:]
+        self.assertEqual((ended["phase"], ended["principal"], ended["decision"], ended["reason"]),
+                         ("surrender", self.a, "allow", "approved"))
+        self.assertEqual((repeated["decision"], repeated["reason"]), ("deny", "surrendered"))
+        self.assertEqual(ended["assignment"], self.auth.events[0]["assignment"])
+        self.assertFalse(primary in json.dumps(self.auth.events), "audit included a handle")
+
+        self.denied(primary)
+        self.assertEqual(self.auth.events[-1]["reason"], "surrendered")
+        # The owner sees the recorded outcome. Neither closure reopens access.
+        for outcome in ("cancelled", "completed"):
+            self.assertEqual(self.auth.close(self.owner, primary, outcome), "surrendered")
+        self.denied(primary)
+        self.assertEqual(self.read(sibling, caller=self.b), {"region": "east"})
+        self.assertEqual(self.read(independent), {"region": "east"})
+        self.assertEqual(len(self.lab.calls), 3)
+
+    def test_only_the_assigned_worker_can_surrender(self):
+        handle = self.approval()
+        for args, changes, reason in [
+            ((handle, self.b), {}, "wrong_worker"),
+            (("unknown",), {}, "unknown_assignment"),
+            ((handle,), {"resource": "alpha"}, "malformed_request"),
+            (("\ud800",), {}, "malformed_request"),
+        ]:
+            with self.subTest(reason=reason), self.assertRaises(PermissionError):
+                self.surrender(*args, **changes)
+            self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]),
+                             ("surrender", reason))
+        with self.assertRaises(PermissionError):
+            self.tool.surrender(None, {"handle": handle})
+        self.assertEqual(self.auth.events[-1]["reason"], "wrong_worker")
+        self.assertIsNone(self.auth.events[-1]["principal"])
+        # A peer's handle and an unknown one get the same reply.
+        replies = []
+        for caller, target in ((self.b, handle), (self.a, "unknown")):
+            with self.assertRaises(PermissionError) as denied:
+                self.tool.surrender(self.host.worker(caller).channel, {"handle": target})
+            replies.append(str(denied.exception))
+        self.assertEqual(replies, ["Access denied", "Access denied"])
+        for service, method, error, reason in [
+            (self.tool, "verify", OSError, "verifier_unavailable"),
+            (self.auth, "surrender", ConnectionError, "authority_unavailable"),
+        ]:
+            with patch.object(service, method, side_effect=error), self.assertRaises(PermissionError):
+                self.surrender(handle)
+            self.assertEqual(self.auth.events[-1]["reason"], reason)
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_surrender_at_the_deadline_records_expiry(self):
+        handle = self.approval()
+        self.lab.now = 300
+        # A peer at the deadline is refused before any time check.
+        with self.assertRaises(PermissionError):
+            self.surrender(handle, self.b)
+        self.assertEqual(self.auth.events[-1]["reason"], "wrong_worker")
+        self.assertEqual(self.surrender(handle), {"active": False})
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+        self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "expired")
+
+    def test_invalid_clock_denies_surrender_without_change(self):
+        handle = self.approval()
+        for bad_time in (float("nan"), float("inf")):
+            self.lab.now = bad_time
+            with self.assertRaises(PermissionError):
+                self.surrender(handle)
+            self.assertEqual(self.auth.events[-1]["reason"], "invalid_time")
+        self.lab.now = 1
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_surrender_during_read_withholds_result(self):
+        entered, resume = Event(), Event()
+        handle = self.approval()
+        independent = self.approval(request_key="independent")
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                # The worker's pipe carries the paused read. Its verified channel carries the surrender.
+                channel = self.host.worker(self.a).channel
+                self.assertEqual(self.tool.surrender(channel, {"handle": handle}), {"active": False})
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.assertEqual(len(self.lab.calls), 1)
+        release = self.auth.events[-1]
+        self.assertEqual((release["phase"], release["reason"]), ("release", "surrendered"))
+        self.assertEqual(release["request_id"], self.lab.calls[0][1])
+        self.tool.provider = self.lab.metadata
+        self.assertEqual(self.read(independent), {"region": "east"})
+
+    def test_surrender_and_owner_close_end_in_one_state(self):
+        handle = self.approval()
+        channel = self.host.worker(self.a).channel
+        barrier = Barrier(2)
+
+        def run(step):
+            barrier.wait(timeout=5)
+            return step()
+
+        with ThreadPoolExecutor(2) as pool:
+            closed = pool.submit(run, lambda: self.auth.close(self.owner, handle, "cancelled"))
+            gave_up = pool.submit(run, lambda: self.tool.surrender(channel, {"handle": handle}))
+            self.assertEqual(gave_up.result(timeout=5), {"active": False})
+            state = closed.result(timeout=5)
+        self.assertIn(state, ("cancelled", "surrendered"))
+        self.assertEqual(self.auth.close(self.owner, handle, "completed"), state)
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], state)
 
     def test_deadline_reached_during_read(self):
         def slow_read(resource, request_id):

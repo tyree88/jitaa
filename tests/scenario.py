@@ -50,14 +50,15 @@ class LocalWorker:
     def proves(self, channel):
         return channel is self.channel and self.process.is_alive()
 
-    def invoke(self, tool, message):
+    def invoke(self, tool, message, method="invoke"):
+        # The host, never the worker, selects the tool method.
         self.control.send_bytes(json.dumps(message).encode())
         if not self.channel.poll(5):
             raise TimeoutError("Worker did not send a request")
         # Only the host selects the channel passed to the verifier.
         request = json.loads(self.channel.recv_bytes())
         try:
-            result = tool.invoke(self.channel, request)
+            result = {"invoke": tool.invoke, "surrender": tool.surrender}[method](self.channel, request)
         except PermissionError:
             result = None
         self.channel.send_bytes(json.dumps(result).encode())
