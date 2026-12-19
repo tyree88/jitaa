@@ -4,6 +4,7 @@
 .principles .intro { max-width:534px; margin:0 0 24.6px }
 .principles .summary { display:flex; flex-wrap:wrap; gap:8.8px 24.6px; font:400 13px/1.4 var(--font-data); letter-spacing:.04em; color:var(--ink-dim) }
 .principles .summary span:last-child { color:var(--gold-hi) }
+.principle details p + .label { margin-top:4px }
 .principles .controls { display:flex; align-items:center; flex-wrap:wrap; gap:13.6px; margin:20.8px 0 41px }
 .principles .controls .actions { margin:0 }
 .principles section { border-top:1px solid var(--gold-a40); padding:30.72px 0 12px }

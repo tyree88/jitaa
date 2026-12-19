@@ -10,7 +10,9 @@ test('the register lists every principle once with its documented status', () =>
   assert.deepEqual(list.map(p => p.id), Array.from({ length: 47 }, (_, i) => 'P' + String(i + 1).padStart(2, '0')))
   for (const p of list) {
     assert.match(p.status, /^(Implemented|Partial|Proposed)$/)
-    assert.ok(p.title && p.group && p.claim, p.id)
+    assert.ok(p.title && p.group && (p.claim || p.unproven), p.id)
+    // Every proposal must show the test that would prove it.
+    if (p.status === 'Proposed') assert.match(p.proposed, /^Test /, p.id)
     // An implemented or partial principle without a runnable check would overstate the register.
     if (p.status !== 'Proposed') assert.ok(p.runnable, p.id + ' has no check')
   }
@@ -23,6 +25,15 @@ test('every mapped check runs at least one real test and passes', { timeout: 300
     assert.ok(result.ran > 0, p.id + ' matched no test')
     assert.ok(result.ok, p.id + ' failed\n' + result.commands.map(c => c.tail).join('\n'))
   }
+})
+
+test('a labelled limit and a mid-paragraph test are both read from the register', () => {
+  const list = register()
+  const find = id => list.find(p => p.id === id)
+  assert.match(find('P37').unproven, /^An agent may request access/)
+  assert.match(find('P09').proposed, /^Test an authorized summary/)
+  // P32 opens with its evidence. A later paragraph must not stand in as its statement.
+  assert.equal(find('P32').claim, '')
 })
 
 test('a filter that matches no test fails the check', async () => {

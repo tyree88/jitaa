@@ -27,7 +27,7 @@ const checks = {
       'test_broken_sdk.PythonBrokenSDKTests.test_cancelled_read_withholds_canary_from_broken_sdk')],
   P07: [core('test_cancel_only_one_assignment')],
   P08: [sqlite('test_durable_intent_precedes_provider_and_distinguishes_failure'), py('test_model.EvaluationTests.test_denied_delivery_does_not_hide_read')],
-  P10: [js('binding.test.mjs', 'each specialist has its own scope|order rejects swapped resources')],
+  P10: [js('binding.test.mjs', 'each specialist has its own scope'), js('binding.test.mjs', 'order rejects swapped resources')],
   P11: [py('test_model.EvidenceTests.test_stale_answer_never_published')],
   P12: [core('test_scope_and_filter', 'test_only_host_selects_status_projection')],
   P13: [js('binding.test.mjs', 'order rejects swapped resources'), py('test_delegation.LaunchTests.test_recipient', 'test_delegation.LaunchTests.test_late_result')],
@@ -64,9 +64,14 @@ export function register() {
   }
   return list.map(({ lines, ...p }) => {
     const paragraphs = lines.join('\n').split(/\n\s*\n/).map(plain).filter(Boolean)
+    const labelled = name => paragraphs.find(text => text.startsWith(name))?.slice(name.length).trim() ?? ''
     return {
-      ...p, claim: paragraphs[0], runnable: Object.hasOwn(checks, p.id),
-      proposed: paragraphs.filter(text => text.startsWith('Test ')).join(' '),
+      ...p, runnable: Object.hasOwn(checks, p.id),
+      // Some entries open with their evidence and have no separate statement.
+      claim: /^(Local evidence|Still to prove)\./.test(paragraphs[0]) ? '' : paragraphs[0],
+      unproven: labelled('Still to prove.'),
+      // The proposed test can start mid-paragraph.
+      proposed: paragraphs.map(text => /(?:^|(?<=[.?!] ))Test .*/.exec(text)?.[0]).filter(Boolean).join(' '),
     }
   })
 }
@@ -79,9 +84,10 @@ function run({ label, cwd, env, argv }) {
   return new Promise(resolve => {
     execFile(argv[0], argv.slice(1), { cwd, env: { ...inherited, ...env }, timeout: 120_000 }, (error, stdout, stderr) => {
       const output = stdout + stderr
-      const ran = Number(/^(?:Ran|ℹ pass) (\d+)/m.exec(output)?.[1] ?? 0)
-      // A filter that matches nothing exits cleanly. Count it as a failure, never as a pass.
-      resolve({ label, ok: !error && ran > 0, ran, tail: output.slice(-1500) })
+      const ran = Number(/^(?:Ran|ℹ tests) (\d+)/m.exec(output)?.[1] ?? 0)
+      // A filter that matches nothing and a skipped test both exit cleanly. Neither is a pass.
+      const skipped = /skipped=\d|^ℹ skipped [1-9]/m.test(output)
+      resolve({ label, ok: !error && ran > 0 && !skipped, ran, tail: output.slice(-1500) })
     })
   })
 }

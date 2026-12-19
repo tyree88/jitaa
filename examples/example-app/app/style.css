@@ -83,6 +83,8 @@ p { margin:13px 0 17px; color:var(--ink-dim) }
 summary { display:grid; align-items:center; cursor:pointer; gap:10px; grid-template-columns:8px 1fr auto; border-bottom:1px solid var(--gold-a22); font-size:15px; padding:11px 0 }
 summary b { font-weight:700 }
 summary::-webkit-details-marker { display:none }
+details > summary > :last-child::after { content:' +' }
+details[open] > summary > :last-child::after { content:' −' }
 time,pre,code { font:400 12px/1.4 var(--font-data); letter-spacing:.04em; color:var(--ink-dim) }
 pre { padding:12px; margin:8px 0; border-radius:8px; background:var(--black-a26); border:1px solid var(--gold-a22); white-space:pre-wrap; overflow-wrap:anywhere }
 .worker { width:100%; border-top:1px solid var(--gold-a22); padding:8px 0; font-size:15px }

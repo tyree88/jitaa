@@ -29,10 +29,12 @@ function stream(run, response) {
   pipeUIMessageStreamToResponse({ response, stream, headers: { 'Cache-Control': 'no-store' } })
 }
 
+// One check at a time for the whole host process, however many listeners it serves.
+let checking = false
+
 export function playground(origin, createRun = () => new Investigation()) {
   const sessions = new Map()
   const recoveries = new Map()
-  let checking = false
   async function handle(req, res) {
     const reply = (status, body = {}) => {
       res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })

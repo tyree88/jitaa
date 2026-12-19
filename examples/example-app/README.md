@@ -12,11 +12,11 @@ See the [clean checkout walkthrough](../../docs/sqlite-recovery.md) for file loc
 
 ## Run the principles
 
-With the Playground running, select **Principles** or visit [/principles](http://127.0.0.1:3100/principles). The page lists all 47 entries from the [principles register](../../docs/architecture-principles.md) with the status the register gives them. **Run** starts the existing local tests that the register cites for that principle and reports how many ran and passed. **Run all** does the same for every principle that has a check.
+With the Playground running, select **Principles** or visit [/principles](http://127.0.0.1:3100/principles). The page lists all 47 entries from the [principles register](../../docs/architecture-principles.md) with the status the register gives them. **Run** starts a fixed set of existing local tests for that principle and reports how many ran and passed. The set is a local subset of the evidence the register cites. It leaves out the Docker, Rust and crash-boundary checks. **Run all** does the same for every principle that has a check.
 
 A passing check shows that the local evidence still holds. It does not change a principle’s status. A proposed principle has no implementation and no Run button. Its row says **Check required** and shows the test the register proposes. To add a check, implement the principle, then list its tests under its ID in [principles.mjs](runtime/principles.mjs).
 
-The browser sends only a principle ID. The host maps that ID to a fixed command. One check runs at a time. A filter that matches no test counts as a failure.
+The browser sends only a principle ID. The host maps that ID to a fixed command. One check runs at a time. A filter that matches no test and a skipped test both count as a failure.
 
 ## Try a guided review in the terminal
 

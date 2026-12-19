@@ -62,7 +62,7 @@ function Canvas({ example, event, choose, narrow }) {
       ? Object.values(workers).some(w => w.reads) : workers[source]?.reads
     const blocked = ['Revoked', 'Expired', 'Unconfirmed'].includes(workers[source]?.permission)
     return { id, source, target, type: 'smoothstep', style: {
-      stroke: blocked ? 'var(--bone-dim)' : active ? 'var(--gold-hi)' : 'var(--gold-a45)', strokeDasharray: active && !blocked ? '' : '5 5', strokeWidth: 1,
+      stroke: blocked ? 'var(--bone-dim)' : active ? 'var(--gold-hi)' : 'var(--gold-a55)', strokeDasharray: blocked ? '1 5' : active ? '' : '5 5', strokeWidth: 1,
     } }
   })
   return <>
