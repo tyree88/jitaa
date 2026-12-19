@@ -420,13 +420,17 @@ Test two specialists reporting on the same stock snapshot to one recipient. If e
 
 <a id="p34"></a>
 
-### P34 · Apply collaboration boundaries even without a declared relationship — Proposed
+### P34 · Apply collaboration boundaries even without a declared relationship — Partial
 
 Organizational policy defines which activities the trusted host must consider together under P33. Use verified facts such as the ultimate recipient, protected resource, evidence revision, customer or shared objective. Apply every relevant boundary, including across separate commissions and intermediaries. Agents need not communicate directly or declare a relationship for their combined effects to matter.
 
 A shared attribute matters only where policy makes it relevant. Correlating activity grants no permission to communicate, inspect another assignment or learn who else participated. If a required link cannot be verified, withhold the affected action or disclosure. A different request key or worker cannot bypass a shared limit.
 
 Test two independent reviews with different keys and no direct contact. Under a rule protecting exact stock per recipient and inventory snapshot, route one finding through a relay to the same verified recipient. Enforce the combined disclosure limit even through the relay. Repeat with an unrelated product and confirm that the first product's limit does not block an otherwise permitted finding.
+
+**Local evidence.** Host configuration can name the verified recipient that a relay serves. The [declassifier](../authorization.py) then applies a protected source's limit (P33) to that ultimate recipient: answers delivered to the relay and to the recipient are combined, in either order, although the two reviews use different proposers and never communicate. A protected fact limits only answers about that source, so an unrelated product passes through the same relay. Refusals stay the same "Access denied", so correlation reveals nothing about other participants. See the [relay cases](../tests/test_declassification.py).
+
+**Still to prove.** The relay link is static host configuration; the host does not derive it from verified evidence such as a commission's audience, a customer or an evidence revision. Limits on combined actions beyond read pools, chains of relays and links the host cannot verify are not covered.
 
 <a id="p35"></a>
 

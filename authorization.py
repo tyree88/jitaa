@@ -1149,9 +1149,10 @@ class Declassifier:
     MAX_AGE = 300    # Seconds after which recorded evidence is too old to declassify
     OUTPUT_LIMIT = 64
 
-    def __init__(self, policy, clock, verify, release=None, protected=()):
+    def __init__(self, policy, clock, verify, release=None, protected=(), audiences=None):
         self.policy = policy  # (proposer, recipient, purpose, source, transform, parameter)
         self.protected = protected  # P33: sources whose exact value no recipient may learn
+        self.audiences = audiences or {}  # P34: relay -> the verified recipient it serves
         self.clock = clock
         self.verify = verify
         # Host check at release, such as the source's restrictions and whether the two may communicate.
@@ -1174,11 +1175,29 @@ class Declassifier:
             raise ValueError("Invalid protected sources")
         self._protected = checked
 
+    @property
+    def audiences(self):
+        return self._audiences
+
+    @audiences.setter
+    def audiences(self, mapping):
+        if not isinstance(mapping, dict) or not all(
+                type(name) is str and IDENTIFIER.fullmatch(name) and name != mapping[name] for name in mapping
+        ) or not all(type(served) is str and IDENTIFIER.fullmatch(served) for served in mapping.values()):
+            raise ValueError("Invalid audiences")
+        self._audiences = MappingProxyType(dict(mapping))
+
+    def _audience(self, recipient):
+        return self._audiences.get(recipient, recipient)
+
     def _reveals(self, recipient, source, now, transform, parameter, output):
-        """P33: would this answer, with what the recipient has or may still receive, pin the exact value?"""
-        known = list(self._disclosed.get((recipient, source), ()))
+        """P33, P34: would this answer, with what its ultimate recipient has or may still receive, pin the value?"""
+        audience = self._audience(recipient)
+        known = [answer for (to, about), answers in self._disclosed.items()
+                 if about == source and self._audience(to) == audience for answer in answers]
         known += [(d.transform, d.parameter, d.output) for d in self._decisions.values()
-                  if (d.recipient, d.source) == (recipient, source) and d.state == "approved" and now < d.deadline]
+                  if d.source == source and self._audience(d.recipient) == audience
+                  and d.state == "approved" and now < d.deadline]
         low = high = None
         for name, threshold, answer in known + [(transform, parameter, output)]:
             if name == "at-least" and answer:
