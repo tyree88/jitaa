@@ -4,6 +4,8 @@ import json
 import multiprocessing
 from dataclasses import dataclass, field
 
+from authorization import METHODS
+
 
 @dataclass
 class Scenario:
@@ -58,8 +60,7 @@ class LocalWorker:
         # Only the host selects the channel passed to the verifier.
         request = json.loads(self.channel.recv_bytes())
         try:
-            result = {"invoke": tool.invoke, "request": tool.request, "surrender": tool.surrender,
-                  "status": tool.status}[method](self.channel, request)
+            result = getattr(tool, METHODS[method])(self.channel, request)
         except PermissionError:
             result = None
         self.channel.send_bytes(json.dumps(result).encode())

@@ -13,6 +13,8 @@ IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]{0,2}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 FIELDS = ("region", "status")
+# The only tool methods a host may route from a worker channel. The worker never names one.
+METHODS = {name: name for name in ("invoke", "request", "surrender", "status", "ask", "reply", "receive")}
 
 
 @dataclass(frozen=True)
@@ -714,3 +716,157 @@ class MetadataTool:
         # A pinned definition fixes the fields. The adapter's extra output never passes.
         fields = check("release") or (self.field,)
         return {field: metadata[field] for field in fields}
+
+
+@dataclass
+class Conversation:
+    owner: str
+    sender: str
+    recipient: str
+    purpose: str
+    deadline: float
+    questions: int  # Questions the sender may still ask
+    replies: int    # Replies the recipient may still send
+    asked: int = 0  # Delivered questions not yet answered
+    state: str = "open"
+
+
+class Conversations:
+    """The trusted host mediates every message between workers. Talking confers no other authority."""
+
+    LIMIT = 2000  # Characters in one message
+
+    def __init__(self, policy, clock, verify):
+        self.policy = frozenset(policy)  # (owner, sender, recipient) the organization allows
+        self.clock = clock
+        self.verify = verify
+        self._lock = RLock()
+        self._conversations = {}
+        self._inbox = {}  # worker -> [(conversation id, kind, sender, text)]
+        self.events = []
+
+    def _record(self, conversation, actor, phase, reason):
+        # Never record message text. The audit shows decisions only.
+        try:
+            now = self.clock()
+        except (ValueError, OSError):
+            now = None
+        self.events.append({
+            "time": now if now is not None and isfinite(now) else None, "conversation": conversation,
+            "principal": actor, "phase": phase,
+            "decision": "allow" if reason == "approved" else "deny", "reason": reason,
+        })
+
+    def permit(self, owner, sender, recipient, purpose, duration, questions=1, replies=1):
+        """An owner opens one bounded, directed conversation that policy allows."""
+        if (not all(type(value) is str and IDENTIFIER.fullmatch(value) for value in (sender, recipient, purpose))
+                or type(duration) is not int or not 1 <= duration <= 300
+                or type(questions) is not int or not 1 <= questions <= 10
+                or type(replies) is not int or not 0 <= replies <= 10):
+            raise ValueError("Invalid conversation")
+        if (owner, sender, recipient) not in self.policy or sender == recipient:
+            raise PermissionError("Conversation denied")
+        with self._lock:
+            now = self.clock()
+            if not isfinite(now):
+                raise ValueError("Invalid authority time")
+            reference = secrets.token_hex(12)
+            self._conversations[reference] = Conversation(owner, sender, recipient, purpose, now + duration,
+                                                          questions, replies)
+            self._record(reference, owner, "permit", "approved")
+            return reference
+
+    def revoke(self, owner, reference):
+        """End a conversation at once. Undelivered messages are withheld."""
+        with self._lock:
+            conversation = self._conversations.get(reference)
+            if not conversation or conversation.owner != owner:
+                raise PermissionError("Revocation denied")
+            if conversation.state == "open":
+                conversation.state = "closed"
+            self._record(reference, owner, "revoke", "approved")
+
+    def _live(self, conversation):
+        if conversation.state == "open":
+            try:
+                now = self.clock()
+            except (ValueError, OSError):
+                return "invalid_time"
+            if not isfinite(now):
+                return "invalid_time"
+            if now >= conversation.deadline:
+                conversation.state = "expired"
+        return "approved" if conversation.state == "open" else conversation.state
+
+    def _admit(self, channel, message, keys, phase):
+        try:
+            worker = self.verify(channel)
+        except OSError:
+            worker = None
+        if worker is None:
+            self._record(None, None, phase, "unverified")
+            raise PermissionError("Access denied")
+        if (not isinstance(message, dict) or set(message) != keys
+                or not all(type(value) is str for value in message.values())
+                or any(re.search(r"[\ud800-\udfff]", value) for value in message.values())
+                or len(message.get("text", "")) > self.LIMIT):
+            self._record(None, worker, phase, "malformed_request")
+            raise PermissionError("Access denied")
+        return worker
+
+    def _check(self, conversation, worker, phase):
+        if conversation is None:
+            return "unknown_conversation"
+        if worker not in (conversation.sender, conversation.recipient):
+            return "not_participant"
+        if worker != (conversation.sender if phase == "ask" else conversation.recipient):
+            return "wrong_direction"
+        live = self._live(conversation)
+        if live != "approved":
+            return live
+        if (conversation.questions if phase == "ask" else conversation.replies) < 1:
+            return "exhausted"
+        if phase == "reply" and conversation.asked < 1:
+            return "nothing_to_answer"
+        return "approved"
+
+    def _send(self, channel, message, phase):
+        worker = self._admit(channel, message, {"conversation", "text"}, phase)
+        reference = message["conversation"]
+        with self._lock:
+            conversation = self._conversations.get(reference)
+            reason = self._check(conversation, worker, phase)
+            self._record(reference if conversation else None, worker, phase, reason)
+            if reason != "approved":
+                raise PermissionError("Access denied")
+            if phase == "ask":
+                conversation.questions -= 1
+                target, kind = conversation.recipient, "question"
+            else:
+                conversation.replies -= 1
+                conversation.asked -= 1
+                target, kind = conversation.sender, "reply"
+            self._inbox.setdefault(target, []).append((reference, kind, worker, message["text"]))
+        return {"sent": True}
+
+    def ask(self, channel, message):
+        """The verified sender asks one question. Checked again before delivery."""
+        return self._send(channel, message, "ask")
+
+    def reply(self, channel, message):
+        """The verified recipient answers a delivered question, within its reply limit."""
+        return self._send(channel, message, "reply")
+
+    def receive(self, channel, message):
+        """Deliver this worker's queued messages whose conversation is still open. Withhold the rest."""
+        worker = self._admit(channel, message, set(), "receive")
+        delivered = []
+        with self._lock:
+            for reference, kind, sender, text in self._inbox.pop(worker, []):
+                conversation = self._conversations[reference]
+                reason = self._live(conversation)
+                self._record(reference, worker, "deliver", reason)
+                if reason == "approved":
+                    conversation.asked += kind == "question"
+                    delivered.append({"conversation": reference, "kind": kind, "from": sender, "text": text})
+        return {"messages": delivered}

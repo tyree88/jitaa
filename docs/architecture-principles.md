@@ -418,7 +418,12 @@ Test two independent reviews with different keys and no direct contact. Under a 
 
 <a id="p35"></a>
 
-### P35 · Agent communication requires independent, temporary authorization — Proposed
+### P35 · Agent communication requires independent, temporary authorization — Partial
+
+**Local evidence.** The trusted host [mediates every message](../tests/test_conversations.py). An owner permits one directed conversation that organizational policy allows, bound to a verified sender and recipient, a purpose, a deadline and a number of questions and replies. Without a permit nothing is delivered. Only the sender asks and only the recipient replies, and a reply needs a delivered question; permission to ask grants no reply when the permit allows none. A third worker can neither ask, reply nor receive, so a message cannot be forwarded through the conversation. The host checks permission when a message is sent and again before delivery: revoking the conversation or reaching its deadline withholds a queued reply, while the participants' resource assignments stay usable. The audit records each decision but never message text.
+
+**Still to prove.** Conversations live in host memory only, so a restart ends them all instead of recovering them. Disclosure limits under P33 and P34 do not inspect content, purpose is recorded but not enforced against it, and no other communication mode exists.
+
 
 Even within one organization, agents need explicit, time-bounded permission to communicate. Bind permission to verified participants, purpose, message types, direction and deadline. Permission to ask a question does not automatically permit a reply, access to a resource or forwarding to another recipient.
 
