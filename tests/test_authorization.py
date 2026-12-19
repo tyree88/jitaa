@@ -941,6 +941,109 @@ class AuthorizationCases:
             with self.subTest(policy=str(policy)), self.assertRaises(ValueError):
                 self.auth.preapproved = policy
 
+    def test_suspension_withholds_a_pending_release_and_blocks_reads(self):
+        self.auth.stewards = self.STEWARDS
+        entered, resume = Event(), Event()
+        handle = self.approval()
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.suspend("organization", "organization", "alpha")
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.tool.provider = self.lab.metadata
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("release", "suspended"))
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "suspended")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="while-suspended")
+        self.assertEqual(self.status(handle), {"active": False})
+        self.assertEqual(len(self.lab.calls), 1)
+
+    def test_only_the_owner_resumes_once_every_restriction_clears(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval(duration=10)
+        self.auth.suspend("alpha-owner", "owner", "alpha")
+        # Resuming under a restriction, by anyone but the owner, or an unknown handle fails.
+        for owner, target in ((self.owner, handle), ("backup", handle), (self.owner, "unknown")):
+            with self.subTest(owner=owner, target=target), self.assertRaises(PermissionError):
+                self.auth.resume(owner, target)
+        self.auth.lift("alpha-owner", "owner", "alpha")
+        # Lifting alone resumes nothing.
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "suspended")
+        with self.assertRaises(PermissionError):
+            self.auth.resume("backup", handle)
+        self.auth.resume(self.owner, handle)
+        self.assertEqual(self.read(handle), {"region": "east"})
+        # The original deadline still applies.
+        self.lab.now = 10
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+        self.assertFalse(handle in json.dumps(self.auth.events), "audit included a handle")
+
+    def test_resuming_after_the_deadline_expires_instead(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval(duration=10)
+        self.auth.suspend("organization", "organization", "alpha")
+        self.lab.now = 10
+        self.auth.lift("organization", "organization", "alpha")
+        with self.assertRaises(PermissionError):
+            self.auth.resume(self.owner, handle)
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+        self.assertEqual(self.lab.calls, [])
+
+    def test_suspension_keeps_the_remaining_budget(self):
+        self.auth.stewards = self.STEWARDS
+        self.auth.organization_reads = 2
+        handle = self.approval(reads=2)
+        self.read(handle)
+        self.auth.suspend("organization", "organization", "alpha")
+        self.auth.lift("organization", "organization", "alpha")
+        # A suspended assignment keeps its reservation.
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="no-room", reads=1)
+        self.auth.resume(self.owner, handle)
+        self.read(handle)
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "budget_exhausted")
+
+    def test_revocation_during_suspension_is_final(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.auth.suspend("alpha-owner", "owner", "alpha")
+        self.auth.restrict("organization", "organization", "alpha")
+        self.auth.lift("alpha-owner", "owner", "alpha")
+        self.auth.lift("organization", "organization", "alpha")
+        with self.assertRaises(PermissionError):
+            self.auth.resume(self.owner, handle)
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "revoked")
+
+    def test_owner_and_worker_can_end_a_suspended_assignment(self):
+        self.auth.stewards = self.STEWARDS
+        closed = self.approval()
+        surrendered = self.approval(request_key="surrendered")
+        self.auth.suspend("organization", "organization", "alpha")
+        self.assertEqual(self.auth.close(self.owner, closed, "cancelled"), "cancelled")
+        self.assertEqual(self.surrender(surrendered), {"active": False})
+        self.auth.lift("organization", "organization", "alpha")
+        for handle in (closed, surrendered):
+            with self.subTest(handle=handle), self.assertRaises(PermissionError):
+                self.auth.resume(self.owner, handle)
+
     def test_deadline_reached_during_read(self):
         def slow_read(resource, request_id):
             self.lab.now = 300

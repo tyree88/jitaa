@@ -24,6 +24,8 @@ pub enum State {
     Revoked,
     /// The assigned worker ended its own assignment early.
     Surrendered,
+    /// A steward suspended it. Time still expires it; only its owner resumes it.
+    Suspended,
 }
 
 /// The only operation the reference host can approve is metadata.read.
@@ -58,6 +60,7 @@ pub enum Denial {
     Expired,
     Revoked,
     Surrendered,
+    Suspended,
     OutsideAssignment,
     InvalidTime,
     InvalidAssignment,
@@ -115,7 +118,7 @@ pub fn evaluate(input: Input<'_>) -> Decision {
         State::Expired => return deny(Denial::Expired),
         State::Revoked => return deny(Denial::Revoked),
         State::Surrendered => return deny(Denial::Surrendered),
-        State::Active => {}
+        State::Active | State::Suspended => {}
     }
     if !input.now.is_finite() || !grant.deadline.is_finite() {
         return deny(Denial::InvalidTime);
@@ -125,6 +128,9 @@ pub fn evaluate(input: Input<'_>) -> Decision {
             reason: Denial::Expired,
             transition: Some(Transition::Expire),
         };
+    }
+    if matches!(grant.state, State::Suspended) {
+        return deny(Denial::Suspended);
     }
     if input.action != "metadata.read" || input.resource != grant.resource {
         return deny(Denial::OutsideAssignment);

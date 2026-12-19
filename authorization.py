@@ -43,13 +43,15 @@ class Assignment:
     charges: int = 0  # Reads charged before the provider call, confirmed or uncertain
 
     def status(self, now):
-        if self.state == "active" and now >= self.deadline:
+        if self.state in OPEN and now >= self.deadline:
             self.state = "expired"
         return self.state
 
 
 # A worker that surrenders after any of these changes nothing and still gets success.
 TERMINAL = ("cancelled", "completed", "expired", "revoked", "surrendered")
+# States that can still end, by time or by a decision. Only the owner resumes a suspended one.
+OPEN = ("active", "suspended")
 
 
 class Authority:
@@ -155,7 +157,7 @@ class Authority:
             assignment = self._assignments.get(handle)
             if not assignment or assignment.owner != owner:
                 raise PermissionError("Closure denied")
-            if assignment.status(self.clock()) == "active":
+            if assignment.status(self.clock()) in OPEN:
                 assignment.state = outcome
                 self._record(assignment, owner, outcome, "approved", secrets.token_hex(12))
             return assignment.state
@@ -213,14 +215,14 @@ class Authority:
 
     def _no_unbudgeted_assignments(self):
         # A pool cannot count an assignment that has no read limit.
-        if any(a.state == "active" and a.request.reads is None for a in self._assignments.values()):
+        if any(a.state in OPEN and a.request.reads is None for a in self._assignments.values()):
             raise ValueError("Unbudgeted assignments are still active")
 
     def _memory_holdings(self, actor, now):
         for held in self._requests.values():
             if held.request.reads is None:
                 continue
-            if held.state == "active" and now >= held.deadline:
+            if held.state in OPEN and now >= held.deadline:
                 # Record expiry before freeing reads, so a clock that steps back cannot reuse them.
                 held.state = "expired"
                 self._record(held, actor, "expired", "approved", secrets.token_hex(12), now=now)
@@ -279,7 +281,7 @@ class Authority:
     @staticmethod
     def _held(assignment, now):
         """Reads an assignment keeps from the pools: its whole limit while it can still read."""
-        live = assignment.state == "active" and now < assignment.deadline
+        live = assignment.state in OPEN and now < assignment.deadline
         return assignment.request.reads if live else assignment.charges
 
     def _reserve(self, owner, request, now, holdings):
@@ -304,17 +306,59 @@ class Authority:
             raise PermissionError("Restriction denied")
 
     def restrict(self, actor, level, resource):
-        """A steward blocks a resource. Every active assignment on it ends at once."""
-        self._steward("restrict", actor, level, resource)
+        """A steward blocks a resource. Every active or suspended assignment on it ends at once."""
+        self._narrow("restrict", actor, level, resource, "revoked")
+
+    def suspend(self, actor, level, resource):
+        """A steward blocks a resource and suspends its active assignments. Only their owner resumes them."""
+        self._narrow("suspend", actor, level, resource, "suspended")
+
+    @staticmethod
+    def _narrowed(assignment, now, ending):
+        """The state a restriction moves this assignment to, or None if it does not apply."""
+        if assignment.state not in (("active",) if ending == "suspended" else OPEN):
+            return None
+        # End even a lapsed one, so a clock that steps back cannot revive it.
+        return ending if now < assignment.deadline else "expired"
+
+    def _narrow(self, phase, actor, level, resource, ending):
+        self._steward(phase, actor, level, resource)
         with self._lock:
-            now = self._restriction_time("restrict", actor, resource)
+            now = self._restriction_time(phase, actor, resource)
             self._restrictions.add((level, resource))
-            self._record(None, actor, "restrict", "approved", secrets.token_hex(12), resource, now=now)
+            self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
             for assignment in self._assignments.values():
-                if assignment.request.resource == resource and assignment.state == "active":
-                    # End even a lapsed one, so a clock that steps back cannot revive it.
-                    assignment.state = "revoked" if now < assignment.deadline else "expired"
-                    self._record(assignment, actor, assignment.state, "approved", secrets.token_hex(12), now=now)
+                state = assignment.request.resource == resource and self._narrowed(assignment, now, ending)
+                if state:
+                    assignment.state = state
+                    self._record(assignment, actor, state, "approved", secrets.token_hex(12), now=now)
+
+    def resume(self, owner, handle):
+        """The owner resumes a suspended assignment once no restriction applies. Deadline and budget stay."""
+        with self._lock:
+            assignment = self._assignments.get(handle)
+            if not assignment or assignment.owner != owner or assignment.state != "suspended":
+                self.record_denial("resume", "not_resumable", secrets.token_hex(12), owner)
+                raise PermissionError("Resumption denied")
+            now = self._restriction_time("resume", owner, assignment.request.resource)
+            reason = self._resumption(assignment, now, any(
+                resource == assignment.request.resource for _, resource in self._restrictions))
+            if assignment.state == "expired":
+                self._record(assignment, owner, "expired", "approved", secrets.token_hex(12), now=now)
+            self._record(assignment, owner, "resume", reason, secrets.token_hex(12), now=now)
+            if reason != "approved":
+                raise PermissionError("Resumption denied")
+
+    @staticmethod
+    def _resumption(assignment, now, restricted):
+        """Apply a resumption decision to the assignment in place and return its reason."""
+        if now >= assignment.deadline:
+            assignment.state = "expired"
+            return "expired"
+        if restricted:
+            return "restricted"
+        assignment.state = "active"
+        return "approved"
 
     def lift(self, actor, level, resource):
         """Remove one restriction. Others stay in force. Lifting grants and revives nothing."""
@@ -353,15 +397,15 @@ class Authority:
 
     @staticmethod
     def _live_state(assignment, now):
-        if assignment.state != "active":
+        if assignment.state not in OPEN:
             return assignment.state
         if not (isfinite(now) and isfinite(assignment.deadline)):
             return "invalid_time"
-        return "expired" if now >= assignment.deadline else "active"
+        return "expired" if now >= assignment.deadline else assignment.state
 
     def _surrender_step(self, assignment, now):
         current = self._live_state(assignment, now)
-        if current == "active":
+        if current in OPEN:
             return "approved", "surrendered"
         return current, assignment.state if current == "invalid_time" else current
 
@@ -383,7 +427,7 @@ class Authority:
         reason = self._own("status", worker, handle, request_id, self._status_step)
         if reason == "approved":
             return {"active": True}
-        if reason not in TERMINAL:
+        if reason not in (*TERMINAL, "suspended"):
             # Unverifiable status withholds access without claiming an end.
             raise PermissionError("Access denied")
         return {"active": False, **({"reason": reason} if reason in self.disclosed else {})}
@@ -409,7 +453,7 @@ class Authority:
             "outside_assignment", "invalid_time", "invalid_assignment",
         }:
             return reason
-        if not expire and reason in TERMINAL:
+        if not expire and reason in (*TERMINAL, "suspended"):
             # Only the host can confirm that authority has already ended.
             return reason if assignment and assignment.state == reason else "authority_unavailable"
 
@@ -417,7 +461,7 @@ class Authority:
         # Reject contradictory facts without retrying the decision in Python.
         if result not in (("approved", False), ("expired", True)):
             return "authority_unavailable"
-        if not assignment or assignment.state != "active" or phase not in ("invoke", "release"):
+        if not assignment or assignment.state not in OPEN or phase not in ("invoke", "release"):
             return "authority_unavailable"
         if worker != request.worker or request.recipient != worker:
             return "authority_unavailable"
@@ -442,7 +486,7 @@ class Authority:
             reason = "wrong_recipient"
         elif worker != assignment.request.worker:
             reason = "wrong_worker"
-        elif assignment.state == "active" and not (isfinite(now) and isfinite(assignment.deadline)):
+        elif assignment.state in OPEN and not (isfinite(now) and isfinite(assignment.deadline)):
             reason = "invalid_time"
         elif assignment.status(now) != "active":
             reason = assignment.state

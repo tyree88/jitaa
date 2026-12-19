@@ -225,6 +225,26 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()
         self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
 
+    def test_suspension_and_resumption_replay(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        self.auth.lift("organization", "organization", "alpha")
+        self.auth.resume(self.owner, handle)
+        self.read(handle)
+        self.assert_history("active", ["approve", "suspended", "active"])
+        self.restart_authority()
+        self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
+
+    def test_resumed_row_without_a_record_is_disputed(self):
+        self.auth.stewards = self.STEWARDS
+        self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        self.change("UPDATE assignments SET state='active'")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after-edit", resource="beta")
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
+
     def test_stopped_or_fenced_host_refuses_surrender(self):
         handle = self.approval()
         self.auth._fenced = True

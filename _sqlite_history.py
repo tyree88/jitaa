@@ -79,10 +79,10 @@ def _restrictions(db):
         require(event["level"] in ("owner", "organization") and type(event["actor"]) is str and event["actor"])
         Request("worker", "metadata.read", event["resource"], "worker", 1, "check")
         key = (event["level"], event["resource"])
-        if event["action"] == "restrict":
+        if event["action"] in ("restrict", "suspend"):
             require(key not in active)
             active.add(key)
-            causes.add((event["resource"], event["recorded_at"]))
+            causes.add((event["resource"], event["recorded_at"], event["action"]))
         else:
             require(event["action"] == "lift" and key in active)
             active.remove(key)
@@ -115,10 +115,14 @@ def replay(db):
         if phase in ("invoke", "release"):
             _decision(snapshot, assignment, phase, now, pending, seen, charged)
         else:
-            require(phase in ("cancelled", "completed", "expired", "revoked", "surrendered") and assignment["state"] == "active")
+            # "active" is a resumption: only a suspended assignment returns to it.
+            sources = {"active": ("suspended",), "suspended": ("active",)}.get(phase, ("active", "suspended"))
+            require(phase in ("active", "cancelled", "completed", "expired", "revoked", "suspended", "surrendered"))
+            require(assignment["state"] in sources)
             require(snapshot == {"generation": assignment["generation"], "state": phase})
             require((phase == "expired") == (now >= assignment["deadline"]))
-            require(phase != "revoked" or (assignment["resource"], now) in causes)
+            cause = {"revoked": "restrict", "suspended": "suspend"}.get(phase)
+            require(cause is None or (assignment["resource"], now, cause) in causes)
             assignment["state"] = phase
 
     seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchall()

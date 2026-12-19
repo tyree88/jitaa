@@ -12,7 +12,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 
-from authorization import TERMINAL, Assignment, Authority, Request
+from authorization import OPEN, TERMINAL, Assignment, Authority, Request
 
 
 _SCHEMA = """
@@ -238,7 +238,7 @@ class _SQLiteApprovals(Authority):
                       AND json_extract(e.snapshot, '$.decision') = 'allow') AS charges
             FROM assignments a WHERE reads IS NOT NULL
         """).fetchall():
-            live = row["generation"] == self.generation and row["state"] == "active"
+            live = row["generation"] == self.generation and row["state"] in OPEN
             if live and now >= row["deadline"]:
                 # Record expiry before freeing reads, so a clock that steps back cannot reuse them.
                 assignment = self._assignments.get(self._handles.get(row["reference"]))
@@ -305,7 +305,7 @@ class _SQLiteApprovals(Authority):
         """, (assignment.reference, self.generation, assignment.owner, req.worker,
               req.recipient, req.action, req.resource, req.duration, assignment.deadline,
               req.reads)).fetchone()
-        if not row or row["state"] not in ("active", *TERMINAL):
+        if not row or row["state"] not in (*OPEN, *TERMINAL):
             raise PermissionError("Access denied")
         if assignment.state != "active" and assignment.state != row["state"]:
             raise PermissionError("Access denied")
@@ -315,8 +315,8 @@ class _SQLiteApprovals(Authority):
     def _transition(self, db, assignment, state, now):
         changed = db.execute("""
             UPDATE assignments SET state=?
-            WHERE reference=? AND generation=? AND state='active'
-        """, (state, assignment.reference, self.generation))
+            WHERE reference=? AND generation=? AND state=?
+        """, (state, assignment.reference, self.generation, assignment.state))
         if changed.rowcount != 1:
             raise sqlite3.IntegrityError("Conflicting terminal state")
         self._append(db, assignment, state, now, {"generation": self.generation, "state": state})
@@ -332,7 +332,7 @@ class _SQLiteApprovals(Authority):
                 with closing(self._connect()) as db, db:
                     self._begin(db)
                     assignment = self._refresh(db, handle)
-                    if assignment.state != "active":
+                    if assignment.state not in OPEN:
                         return assignment.state
                     now = self.clock()
                     state = "expired" if now >= assignment.deadline else outcome
@@ -374,21 +374,57 @@ class _SQLiteApprovals(Authority):
             raise sqlite3.IntegrityError("Missing restriction entry")
 
     def restrict(self, actor, level, resource):
-        def restrict(db, now):
+        self._restriction(actor, level, resource, self._narrowing("restrict", actor, level, resource, "revoked"))
+
+    def suspend(self, actor, level, resource):
+        self._restriction(actor, level, resource, self._narrowing("suspend", actor, level, resource, "suspended"))
+
+    def _narrowing(self, action, actor, level, resource, ending):
+        def change(db, now):
             if not db.execute("SELECT 1 FROM restrictions WHERE level=? AND resource=?",
                               (level, resource)).fetchone():
                 db.execute("INSERT INTO restrictions VALUES (?, ?)", (level, resource))
-                self._journal_restriction(db, "restrict", level, resource, actor, now)
+                self._journal_restriction(db, action, level, resource, actor, now)
             ended = []
             for handle, assignment in list(self._assignments.items()):
-                if assignment.request.resource == resource and self._refresh(db, handle).state == "active":
-                    # End even a lapsed one, so a clock that steps back cannot revive it.
-                    state = "revoked" if now < assignment.deadline else "expired"
+                if assignment.request.resource != resource:
+                    continue
+                state = self._narrowed(self._refresh(db, handle), now, ending)
+                if state:
                     self._transition(db, assignment, state, now)
                     ended.append((assignment, state))
             return ended
 
-        self._restriction(actor, level, resource, restrict)
+        change.__name__ = action
+        return change
+
+    def resume(self, owner, handle):
+        with self._lock:
+            bound = self._assignments.get(handle)
+            if (not self._live() or self._fenced or not bound or bound.owner != owner
+                    or bound.state != "suspended"):
+                self.record_denial("resume", "not_resumable", secrets.token_hex(12), owner)
+                raise PermissionError("Resumption denied")
+            now = self._restriction_time("resume", owner, bound.request.resource)
+            try:
+                with closing(self._connect()) as db, db:
+                    self._begin(db)
+                    candidate = replace(self._refresh(db, handle))
+                    restricted = db.execute("SELECT 1 FROM restrictions WHERE resource=?",
+                                            (bound.request.resource,)).fetchone()
+                    reason = self._resumption(candidate, now, restricted is not None)
+                    if candidate.state != bound.state:
+                        self._transition(db, bound, candidate.state, now)
+            except (sqlite3.Error, ValueError, OSError, PermissionError):
+                self._fenced = True
+                self.record_denial("resume", "authority_unavailable", secrets.token_hex(12), owner)
+                raise PermissionError("Resumption denied") from None
+            bound.state = candidate.state
+            if bound.state == "expired":
+                self._record(bound, owner, "expired", "approved", secrets.token_hex(12), now=now)
+            self._record(bound, owner, "resume", reason, secrets.token_hex(12), now=now)
+            if reason != "approved":
+                raise PermissionError("Resumption denied")
 
     def lift(self, actor, level, resource):
         def lift(db, now):
