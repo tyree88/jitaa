@@ -229,6 +229,8 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
     def test_expiry_and_audit_share_one_time_sample(self):
         clock = Mock(return_value=0)
         self.auth.shutdown()
+        # Workers spawned in setUp can still hold the old lease until they exec (PFL-074).
+        self.path = self.path.with_name("mock-clock.db")
         self.auth = _SQLiteApprovals(self.path, self.permissions, clock)
         self.addCleanup(self.auth.shutdown)
         self.tool.authority = self.auth
