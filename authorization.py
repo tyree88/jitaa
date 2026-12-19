@@ -1149,8 +1149,9 @@ class Declassifier:
     MAX_AGE = 300    # Seconds after which recorded evidence is too old to declassify
     OUTPUT_LIMIT = 64
 
-    def __init__(self, policy, clock, verify, release=None):
+    def __init__(self, policy, clock, verify, release=None, protected=()):
         self.policy = policy  # (proposer, recipient, purpose, source, transform, parameter)
+        self.protected = protected  # P33: sources whose exact value no recipient may learn
         self.clock = clock
         self.verify = verify
         # Host check at release, such as the source's restrictions and whether the two may communicate.
@@ -1159,7 +1160,32 @@ class Declassifier:
         self._evidence = {}    # reference -> (source, value, observed_at, reader), recorded by the host only
         self._decisions = {}
         self._latest = {}      # (proposer, recipient, purpose, evidence) -> its one decision
+        self._disclosed = {}   # (recipient, source) -> [(transform, parameter, output)] delivered so far
         self.events = []
+
+    @property
+    def protected(self):
+        return self._protected
+
+    @protected.setter
+    def protected(self, sources):
+        checked = frozenset(sources)
+        if not all(type(source) is str and IDENTIFIER.fullmatch(source) for source in checked):
+            raise ValueError("Invalid protected sources")
+        self._protected = checked
+
+    def _reveals(self, recipient, source, now, transform, parameter, output):
+        """P33: would this answer, with what the recipient has or may still receive, pin the exact value?"""
+        known = list(self._disclosed.get((recipient, source), ()))
+        known += [(d.transform, d.parameter, d.output) for d in self._decisions.values()
+                  if (d.recipient, d.source) == (recipient, source) and d.state == "approved" and now < d.deadline]
+        low = high = None
+        for name, threshold, answer in known + [(transform, parameter, output)]:
+            if name == "at-least" and answer:
+                low = threshold if low is None else max(low, threshold)
+            elif name == "at-least":
+                high = threshold - 1 if high is None else min(high, threshold - 1)
+        return low is not None and high is not None and low >= high
 
     @property
     def policy(self):
@@ -1246,6 +1272,9 @@ class Declassifier:
                 output = self.TRANSFORMS[key[4]](evidence[1], self._policy[key])
                 # Exact text only: a label, an added count or another encoding never passes.
                 reason = "approved" if message["output"] == json.dumps(output) else "output_mismatch"
+                if (reason == "approved" and key[3] in self._protected
+                        and self._reveals(key[1], key[3], now, key[4], self._policy[key], output)):
+                    reason = "inference_limit"  # Combined with earlier answers, this one would reveal the value.
             if reason != "approved":
                 self._record(None, worker, "propose", reason, now)
                 raise PermissionError("Access denied")
@@ -1298,6 +1327,8 @@ class Declassifier:
             self._record(reference if decision else None, worker, "collect", reason, now)
             if reason != "approved":
                 raise PermissionError("Access denied")
+            self._disclosed.setdefault((decision.recipient, decision.source), []).append(
+                (decision.transform, decision.parameter, decision.output))
             # A digest ties the answer to its evidence without handing out a usable reference.
             return {"output": decision.output, "provenance": {
                 "evidence": hashlib.sha256(decision.evidence.encode()).hexdigest(), "source": decision.source,
