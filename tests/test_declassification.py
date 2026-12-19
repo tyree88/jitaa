@@ -1,9 +1,10 @@
 """P36: an agent may propose a less restricted output. Only the host's policy may approve it."""
 
+import hashlib
 import json
 import unittest
 
-from authorization import Declassifier
+from authorization import Authority, Declassifier
 from scenario import LocalWorker, Scenario
 from workers import Host
 
@@ -16,11 +17,11 @@ class DeclassificationTests(unittest.TestCase):
         self.addCleanup(self.host.close)
         for alias in (self.specialist, self.sales, self.other):
             self.host.start(alias)
-        # The specialist may tell sales whether stock covers order-1001's three units. Nothing more.
-        self.policy = {(self.specialist, self.sales, "order-1001", "at-least", 3)}
+        # The specialist may tell sales whether the stock count covers order-1001's three units. Nothing more.
+        self.policy = {(self.specialist, self.sales, "order-1001", "stock-alpha", "at-least", 3)}
         self.gate = Declassifier(self.policy, self.lab.clock, self.host.verify)
-        # The host's own read of the confidential count. The agent never supplies it.
-        self.evidence = self.gate.record("stock-alpha", 5)
+        # The host's own record of the count the specialist read. The agent never supplies it.
+        self.evidence = self.gate.record("stock-alpha", 5, self.specialist)
 
     def send(self, caller, method, **message):
         return self.host.worker(caller).invoke(self.gate, message, method)
@@ -42,8 +43,8 @@ class DeclassificationTests(unittest.TestCase):
     def test_only_the_approved_boolean_reaches_the_authorized_recipient(self):
         decision = self.propose()
         self.assertEqual(self.collect(decision), {"output": True, "provenance": {
-            "evidence": self.evidence, "source": "stock-alpha", "observed_at": 0, "transform": "at-least",
-            "proposer": self.specialist, "purpose": "order-1001"}})
+            "evidence": hashlib.sha256(self.evidence.encode()).hexdigest(), "source": "stock-alpha",
+            "observed_at": 0, "transform": "at-least", "proposer": self.specialist, "purpose": "order-1001"}})
         # Delivered once, and only to the bound recipient.
         self.refused(self.sales, "collect", "already_collected", decision=decision)
         self.refused(self.other, "collect", "not_recipient", decision=self.propose())
@@ -69,6 +70,9 @@ class DeclassificationTests(unittest.TestCase):
     def test_unknown_or_withdrawn_evidence_releases_nothing(self):
         self.refused(self.specialist, "propose", "unknown_evidence", evidence="0" * 24, transform="at-least",
                      recipient=self.sales, purpose="order-1001", output="true")
+        # Policy is checked before evidence, so an unpermitted caller learns nothing about it.
+        self.refused(self.other, "propose", "not_permitted", evidence="0" * 24, transform="at-least",
+                     recipient=self.sales, purpose="order-1001", output="true")
         decision = self.propose()
         self.gate.forget(self.evidence)
         self.refused(self.sales, "collect", "unknown_evidence", decision=decision)
@@ -88,7 +92,12 @@ class DeclassificationTests(unittest.TestCase):
         self.lab.now = 1
         self.refused(self.sales, "collect", "withheld", decision=decision)
         # Decisions are recorded, never the answer or the confidential count.
-        self.assertTrue(all("output" not in event and 5 not in event.values() for event in self.gate.events))
+        self.assertTrue(all("output" not in event and 5 not in event.values()
+                            and not any(value is True or value is False for value in event.values())
+                            for event in self.gate.events))
+        approved = next(e for e in self.gate.events if e["phase"] == "propose" and e["verdict"] == "allow")
+        self.assertEqual((approved["recipient"], approved["purpose"], approved["source"]),
+                         (self.sales, "order-1001", "stock-alpha"))
         self.assertEqual({e["principal"] for e in self.gate.events}, {self.specialist, self.sales})
 
     def test_unverified_or_malformed_calls_are_refused(self):
@@ -101,13 +110,106 @@ class DeclassificationTests(unittest.TestCase):
         self.assertIsNone(self.gate.events[-1]["principal"])
 
     def test_policy_and_evidence_are_validated(self):
-        for entry in (("specialist", "sales", "order-1001", "unknown", 3), ("specialist", "sales", "order-1001",
-                      "at-least", True), ("specialist", "specialist", "order-1001", "at-least", 3), ("x",)):
+        for entry in (("specialist", "sales", "order-1001", "stock-alpha", "unknown", 3),
+                      ("specialist", "sales", "order-1001", "stock-alpha", "at-least", True),
+                      ("specialist", "specialist", "order-1001", "stock-alpha", "at-least", 3),
+                      ("specialist", "sales", "order-1001", "at-least", 3), ("x",)):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
                 Declassifier({entry}, self.lab.clock, self.host.verify)
-        for source, value in (("Bad", 1), ("stock-beta", True), ("stock-beta", float("nan")), ("stock-beta", "5")):
-            with self.subTest(source=source, value=value), self.assertRaises(ValueError):
-                self.gate.record(source, value)
+        for source, value, reader in (("Bad", 1, "specialist"), ("stock-beta", True, "specialist"),
+                                      ("stock-beta", float("nan"), "specialist"), ("stock-beta", "5", "specialist"),
+                                      ("stock-beta", 5, None), ("stock-beta", 5, "Bad")):
+            with self.subTest(source=source, value=value, reader=reader), self.assertRaises(ValueError):
+                self.gate.record(source, value, reader)
+        with self.assertRaises(TypeError):
+            Declassifier.TRANSFORMS["exact"] = lambda value, parameter: value
+
+    def test_policy_binds_the_source_and_the_reader(self):
+        # Evidence from another source, even one the specialist read, does not fit this policy.
+        salary = self.gate.record("salary-ceo", 250000, self.specialist)
+        self.refused(self.specialist, "propose", "not_permitted", evidence=salary, transform="at-least",
+                     recipient=self.sales, purpose="order-1001", output="true")
+        # A permitted proposer that did not read the evidence cannot use it.
+        self.gate.policy = self.policy | {(self.sales, self.other, "order-9", "stock-alpha", "at-least", 6)}
+        self.refused(self.sales, "propose", "unknown_evidence", evidence=self.evidence, transform="at-least",
+                     recipient=self.other, purpose="order-9", output="false")
+
+    def test_provenance_cannot_be_used_as_evidence(self):
+        provenance = self.collect(self.propose())["provenance"]["evidence"]
+        self.assertNotEqual(provenance, self.evidence)
+        self.refused(self.specialist, "propose", "malformed_request", evidence=provenance, transform="at-least",
+                     recipient=self.sales, purpose="order-1001", output="true")
+
+    def test_one_live_decision_per_question_and_a_bounded_output(self):
+        first = self.propose()
+        self.refused(self.specialist, "propose", "already_decided", evidence=self.evidence, transform="at-least",
+                     recipient=self.sales, purpose="order-1001", output="true")
+        self.collect(first)
+        # Once collected, a new proposal replaces the old decision instead of adding to it.
+        for _ in range(5):
+            self.collect(self.propose())
+        self.assertEqual(len(self.gate._decisions), 1)
+        self.refused(self.specialist, "propose", "malformed_request", evidence=self.evidence, transform="at-least",
+                     recipient=self.sales, purpose="order-1001", output="t" * 300)
+
+    def test_decisions_expire_and_evidence_has_a_maximum_age(self):
+        decision = self.propose()
+        self.lab.now = Declassifier.LIFETIME
+        self.refused(self.sales, "collect", "expired", decision=decision)
+        self.refused(self.sales, "collect", "withheld", decision=decision)
+        self.lab.now = Declassifier.MAX_AGE + 1
+        self.refused(self.specialist, "propose", "stale_evidence", evidence=self.evidence, transform="at-least",
+                     recipient=self.sales, purpose="order-1001", output="true")
+
+    def test_release_rechecks_the_hosts_restrictions(self):
+        authority = Authority(set(), self.lab.clock)
+        authority.stewards = {("organization", "organization", "alpha")}
+
+        def releasable(decision):
+            return not any(resource == decision.source for _, resource in authority._restrictions)
+
+        gate = Declassifier({(self.specialist, self.sales, "order-1001", "alpha", "at-least", 3)},
+                            self.lab.clock, self.host.verify, release=releasable)
+        evidence = gate.record("alpha", 5, self.specialist)
+        decision = self.host.worker(self.specialist).invoke(gate, dict(
+            evidence=evidence, transform="at-least", recipient=self.sales, purpose="order-1001", output="true"),
+            "propose")["decision"]
+        authority.restrict("organization", "organization", "alpha")
+        with self.assertRaises(PermissionError):
+            self.host.worker(self.sales).invoke(gate, {"decision": decision}, "collect")
+        self.assertEqual(gate.events[-1]["reason"], "release_refused")
+        authority.lift("organization", "organization", "alpha")
+        with self.assertRaises(PermissionError):
+            self.host.worker(self.sales).invoke(gate, {"decision": decision}, "collect")
+        self.assertEqual(gate.events[-1]["reason"], "withheld")
+
+    def test_another_worker_cannot_spoil_a_decision(self):
+        decision = self.propose()
+        self.refused(self.other, "collect", "not_recipient", decision=decision)
+        self.refused(self.specialist, "collect", "not_recipient", decision=decision)
+        self.assertEqual(self.collect(decision)["output"], True)
+
+    def test_a_changed_threshold_withholds_the_answer(self):
+        decision = self.propose()
+        self.gate.policy = {(self.specialist, self.sales, "order-1001", "stock-alpha", "at-least", 4)}
+        self.refused(self.sales, "collect", "not_permitted", decision=decision)
+
+    def test_any_clock_fault_refuses_proposals_and_withholds_releases(self):
+        for fault in (RuntimeError, 10 ** 400, float("inf")):
+            with self.subTest(fault=fault):
+                def broken():
+                    if isinstance(fault, type):
+                        raise fault("clock")
+                    return fault
+                self.gate.clock = broken
+                self.refused(self.specialist, "propose", "invalid_time", evidence=self.evidence, transform="at-least",
+                             recipient=self.sales, purpose="order-1001", output="true")
+        self.gate.clock = self.lab.clock
+        decision = self.propose()
+        self.gate.clock = broken
+        self.refused(self.sales, "collect", "invalid_time", decision=decision)
+        self.gate.clock = self.lab.clock
+        self.refused(self.sales, "collect", "withheld", decision=decision)
 
 
 if __name__ == "__main__":

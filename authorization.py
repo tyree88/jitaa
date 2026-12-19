@@ -1065,10 +1065,12 @@ class Disclosure:
     proposer: str
     recipient: str
     purpose: str
+    source: str
     transform: str
     parameter: int
     evidence: str
     output: object
+    deadline: float
     state: str = "approved"  # approved, collected or withheld
 
 
@@ -1076,16 +1078,22 @@ class Declassifier:
     """P36: an agent proposes a less restricted output. Only host policy over host evidence approves it."""
 
     # Approved transformations of a confidential value. Each yields less than its input.
-    TRANSFORMS = {"at-least": lambda value, parameter: value >= parameter}
+    TRANSFORMS = MappingProxyType({"at-least": lambda value, parameter: value >= parameter})
     REFERENCE = re.compile(r"[a-f0-9]{24}")
+    LIFETIME = 60    # Seconds an approved decision waits for its recipient
+    MAX_AGE = 300    # Seconds after which recorded evidence is too old to declassify
+    OUTPUT_LIMIT = 64
 
-    def __init__(self, policy, clock, verify):
-        self.policy = policy  # (proposer, recipient, purpose, transform, parameter)
+    def __init__(self, policy, clock, verify, release=None):
+        self.policy = policy  # (proposer, recipient, purpose, source, transform, parameter)
         self.clock = clock
         self.verify = verify
+        # Host check at release, such as the source's restrictions and whether the two may communicate.
+        self.release = release
         self._lock = RLock()
-        self._evidence = {}    # reference -> (source, value, observed_at), recorded by the host only
+        self._evidence = {}    # reference -> (source, value, observed_at, reader), recorded by the host only
         self._decisions = {}
+        self._latest = {}      # (proposer, recipient, purpose, evidence) -> its one decision
         self.events = []
 
     @property
@@ -1096,38 +1104,39 @@ class Declassifier:
     def policy(self, entries):
         checked = {}
         for entry in entries:
-            if (type(entry) is not tuple or len(entry) != 5
-                    or not all(type(value) is str and IDENTIFIER.fullmatch(value) for value in entry[:3])
-                    or entry[3] not in self.TRANSFORMS or type(entry[4]) is not int or entry[0] == entry[1]
-                    or checked.setdefault(entry[:4], entry[4]) != entry[4]):
+            if (type(entry) is not tuple or len(entry) != 6
+                    or not all(type(value) is str and IDENTIFIER.fullmatch(value) for value in entry[:4])
+                    or entry[4] not in self.TRANSFORMS or type(entry[5]) is not int or entry[0] == entry[1]
+                    or checked.setdefault(entry[:5], entry[5]) != entry[5]):
                 raise ValueError("Invalid declassification policy")
         self._policy = checked
 
     def _now(self):
         try:
             now = self.clock()
-        except (ValueError, OSError):
-            return None
-        return now if type(now) in (int, float) and isfinite(now) else None
+            return now if type(now) in (int, float) and isfinite(now) else None
+        except Exception:
+            return None  # Any clock fault refuses, however it fails.
 
-    def record(self, source, value):
-        """The host records a confidential value it read itself. Agents never supply evidence."""
+    def record(self, source, value, reader):
+        """The host records a confidential value that this worker read. Agents never supply evidence."""
         now = self._now()
-        if type(source) is not str or not IDENTIFIER.fullmatch(source) or type(value) is not int or now is None:
+        if (not all(type(name) is str and IDENTIFIER.fullmatch(name) for name in (source, reader))
+                or type(value) is not int or now is None):
             raise ValueError("Invalid evidence")
         reference = secrets.token_hex(12)
         with self._lock:
-            self._evidence[reference] = (source, value, now)
+            self._evidence[reference] = (source, value, now, reader)
         return reference
 
     def forget(self, reference):
         with self._lock:
             self._evidence.pop(reference, None)
 
-    def _record(self, decision, actor, phase, reason, now):
-        # Record the decision, never the output or the confidential value.
+    def _record(self, decision, actor, phase, reason, now, **terms):
+        # Record the decision and its terms, never the output or the confidential value.
         self.events.append({"time": now, "decision": decision, "principal": actor, "phase": phase,
-                            "verdict": "allow" if reason == "approved" else "deny", "reason": reason})
+                            "verdict": "allow" if reason == "approved" else "deny", "reason": reason, **terms})
 
     def _admit(self, channel, message, keys, phase):
         try:
@@ -1141,7 +1150,8 @@ class Declassifier:
         if (not isinstance(message, dict) or set(message) != keys
                 or not all(type(value) is str for value in message.values())
                 or any(re.search(r"[\ud800-\udfff]", value) for value in message.values())
-                or not all(self.REFERENCE.fullmatch(message[key]) for key in references)):
+                or not all(self.REFERENCE.fullmatch(message[key]) for key in references)
+                or len(message.get("output", "")) > self.OUTPUT_LIMIT):
             self._record(None, worker, phase, "malformed_request", self._now())
             raise PermissionError("Access denied")
         return worker
@@ -1151,26 +1161,43 @@ class Declassifier:
         worker = self._admit(channel, message, {"evidence", "transform", "recipient", "purpose", "output"}, "propose")
         with self._lock:
             now = self._now()
-            key = (worker, message["recipient"], message["purpose"], message["transform"])
-            parameter = self._policy.get(key)
+            question = (worker, message["recipient"], message["purpose"])
             evidence = self._evidence.get(message["evidence"])
+            latest = self._decisions.get(self._latest.get(question + (message["evidence"],)))
+            key = evidence and question + (evidence[0], message["transform"])
             if now is None:
                 reason = "invalid_time"
-            elif parameter is None:
+            elif not any(entry[:3] == question and entry[4] == message["transform"] for entry in self._policy):
                 reason = "not_permitted"  # Checked first, so others learn nothing about the evidence.
-            elif evidence is None:
-                reason = "unknown_evidence"
+            elif evidence is None or evidence[3] != worker:
+                reason = "unknown_evidence"  # Only the worker that read the value may propose from it.
+            elif key not in self._policy:
+                reason = "not_permitted"  # Policy names the source, so other evidence never fits.
+            elif now - evidence[2] > self.MAX_AGE:
+                reason = "stale_evidence"
+            elif latest and latest.state == "approved" and now < latest.deadline:
+                reason = "already_decided"  # One live answer per question and evidence.
             else:
-                output = self.TRANSFORMS[key[3]](evidence[1], parameter)
+                output = self.TRANSFORMS[key[4]](evidence[1], self._policy[key])
                 # Exact text only: a label, an added count or another encoding never passes.
                 reason = "approved" if message["output"] == json.dumps(output) else "output_mismatch"
-            reference = secrets.token_hex(12) if reason == "approved" else None
-            if reference:
-                self._decisions[reference] = Disclosure(*key[:3], key[3], parameter, message["evidence"], output)
-            self._record(reference, worker, "propose", reason, now)
-            if not reference:
+            if reason != "approved":
+                self._record(None, worker, "propose", reason, now)
                 raise PermissionError("Access denied")
+            reference = secrets.token_hex(12)
+            if latest:
+                del self._decisions[self._latest[question + (message["evidence"],)]]
+            self._decisions[reference] = Disclosure(*key[:4], key[4], self._policy[key], message["evidence"],
+                                                    output, now + self.LIFETIME)
+            self._latest[question + (message["evidence"],)] = reference
+            self._record(reference, worker, "propose", reason, now, recipient=key[1], purpose=key[2], source=key[3])
         return {"decision": reference}
+
+    def _releasable(self, decision):
+        try:
+            return self.release is None or self.release(decision) is True
+        except Exception:
+            return False
 
     def collect(self, channel, message):
         """The bound recipient receives the approved output once, after every check passes again."""
@@ -1179,6 +1206,7 @@ class Declassifier:
         with self._lock:
             now = self._now()
             decision = self._decisions.get(reference)
+            evidence = decision and self._evidence.get(decision.evidence)
             if decision is None or worker != decision.recipient:
                 # Another worker can neither learn about nor spoil someone else's decision.
                 reason = "unknown_decision" if decision is None else "not_recipient"
@@ -1186,11 +1214,17 @@ class Declassifier:
                 reason = "already_collected" if decision.state == "collected" else "withheld"
             elif now is None:
                 reason = "invalid_time"
-            elif self._policy.get((decision.proposer, decision.recipient, decision.purpose,
+            elif now >= decision.deadline:
+                reason = "expired"
+            elif self._policy.get((decision.proposer, decision.recipient, decision.purpose, decision.source,
                                    decision.transform)) != decision.parameter:
                 reason = "not_permitted"
-            elif decision.evidence not in self._evidence:
+            elif evidence is None:
                 reason = "unknown_evidence"
+            elif now - evidence[2] > self.MAX_AGE:
+                reason = "stale_evidence"
+            elif not self._releasable(decision):
+                reason = "release_refused"
             else:
                 reason = "approved"
             if decision is not None and worker == decision.recipient and decision.state == "approved":
@@ -1199,8 +1233,8 @@ class Declassifier:
             self._record(reference if decision else None, worker, "collect", reason, now)
             if reason != "approved":
                 raise PermissionError("Access denied")
-            source, _, observed_at = self._evidence[decision.evidence]
+            # A digest ties the answer to its evidence without handing out a usable reference.
             return {"output": decision.output, "provenance": {
-                "evidence": decision.evidence, "source": source, "observed_at": observed_at,
-                "transform": decision.transform, "proposer": decision.proposer, "purpose": decision.purpose}}
-
+                "evidence": hashlib.sha256(decision.evidence.encode()).hexdigest(), "source": decision.source,
+                "observed_at": evidence[2], "transform": decision.transform, "proposer": decision.proposer,
+                "purpose": decision.purpose}}
