@@ -82,8 +82,10 @@ const checks = {
     sqlite('test_surrender_survives_restart_and_replays')],
   P46: [core('test_a_new_definition_never_widens_a_pinned_assignment', 'test_an_unapproved_adapter_makes_no_provider_call',
     'test_withdrawing_an_adapter_withholds_a_pending_result', 'test_definitions_are_immutable_and_a_removed_one_denies',
-    'test_capabilities_must_be_registered_and_well_formed'),
-    sqlite('test_pinned_definition_survives_restart_and_edits_are_disputed', 'test_unpinned_assignment_cannot_record_an_adapter_denial')],
+    'test_capabilities_must_be_registered_and_well_formed', 'test_a_removed_version_can_never_be_redefined',
+    'test_a_suspension_outranks_an_adapter_withdrawn_after_resumption'),
+    sqlite('test_pinned_definition_survives_restart_and_edits_are_disputed', 'test_unpinned_assignment_cannot_record_an_adapter_denial',
+      'test_decision_must_name_its_assignments_definition', 'test_store_from_before_capabilities_opens')],
 }
 
 const plain = text => text.trim().replace(/\n/g, ' ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*|^> /g, '').trim()

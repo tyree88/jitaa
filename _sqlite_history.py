@@ -47,6 +47,8 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrup
     require(snapshot["operation"] == assignment["action"] and snapshot["approved_resource"] == assignment["resource"])
     key = snapshot["request_id"]
     require(re.fullmatch("[a-f0-9]{24}", key))
+    # Each decision names the definition its assignment pinned (none before P46).
+    require(snapshot.get("capability") == assignment["definition"])
     reason = snapshot["reason"]
     allowed = reason == "approved"
     require(snapshot["decision"] == ("allow" if allowed else "deny"))
@@ -68,6 +70,8 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrup
             require(reason not in IMPLEMENTATION or assignment["definition"] is not None)
             if allowed:
                 require(snapshot["requested_resource"] == assignment["resource"])
+                # A pinned allow names the adapter that was approved for it.
+                require(assignment["definition"] is None or type(snapshot.get("adapter")) is str)
             budget, used = assignment["reads"], charged.get(assignment["reference"], 0)
             if reason == "budget_exhausted":
                 require(phase == "invoke" and budget is not None and used >= budget)

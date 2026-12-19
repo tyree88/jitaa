@@ -1125,6 +1125,66 @@ class AuthorizationCases:
                 future.result(timeout=5)
         self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]),
                          ("release", "adapter_unapproved"))
+        # The journal of that denial stays valid: the next read works once the adapter returns.
+        self.tool.provider = self.lab.metadata
+        self.auth.adapters = {"region-adapter": {self.REGION.digest}}
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_a_suspension_outranks_an_adapter_withdrawn_after_resumption(self):
+        self.auth.stewards = self.STEWARDS
+        self.wire(self.REGION)
+        handle = self.approval(capability="metadata-region@1")
+        entered, resume = Event(), Event()
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.suspend("organization", "organization", "alpha")
+                self.auth.lift("organization", "organization", "alpha")
+                self.auth.resume(self.owner, handle)
+                self.auth.adapters = {}
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.assertEqual(self.auth.events[-1]["reason"], "suspended")
+        self.tool.provider = self.lab.metadata
+        self.auth.adapters = {"region-adapter": {self.REGION.digest}}
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_a_removed_version_can_never_be_redefined(self):
+        self.wire(self.REGION)
+        self.auth.capabilities = ()
+        with self.assertRaises(ValueError):
+            self.auth.capabilities = (Capability("metadata-region", 1, ("region", "status")),)
+        self.auth.capabilities = (self.REGION,)
+        self.assertEqual(self.read(self.approval(capability="metadata-region@1")), {"region": "east"})
+
+    def test_a_changed_registry_entry_denies_the_pinned_assignment(self):
+        self.wire(self.REGION)
+        handle = self.approval(capability="metadata-region@1")
+        # Defense in depth: even a registry changed behind the setter cannot widen the pin.
+        with patch.dict(self.auth._capabilities, {"metadata-region@1": self.BROAD}):
+            self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "capability_unverified")
+
+    def test_digests_cover_name_version_and_fields(self):
+        base = self.REGION.digest
+        for other in (Capability("metadata-region", 2, ("region",)), Capability("metadata-other", 1, ("region",)),
+                      Capability("metadata-region", 1, ("region", "status"))):
+            with self.subTest(other=other):
+                self.assertNotEqual(other.digest, base)
+        for capability in ("metadata-region@0", "Bad@1", "x@1000", 1):
+            with self.subTest(capability=capability), self.assertRaises(ValueError):
+                Request(self.a, "metadata.read", "alpha", self.a, 30, "check", None, capability)
 
     def test_definitions_are_immutable_and_a_removed_one_denies(self):
         self.wire(self.REGION)
@@ -1146,9 +1206,19 @@ class AuthorizationCases:
                                       ("ok", 1, ["region"]), ("ok", True, ("region",))):
             with self.subTest(name=name, version=version, fields=fields), self.assertRaises(ValueError):
                 Capability(name, version, fields)
-        for adapters in ({"Bad": set()}, {"ok": {"sha256:x"}}, {"ok": "sha256:" + "0" * 64}):
+        for adapters in ({"Bad": set()}, {"ok": {"sha256:x"}}, {"ok": "sha256:" + "0" * 64}, {"ok": None}):
             with self.subTest(adapters=adapters), self.assertRaises(ValueError):
                 self.auth.adapters = adapters
+        for fields in ((1, "region"), ([],), ("region", None)):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                Capability("ok", 1, fields)
+        # The live policy cannot be edited around its validation.
+        with self.assertRaises(TypeError):
+            self.auth.adapters["region-adapter"] = "junk" + self.REGION.digest
+        handle = self.approval(request_key="listed", capability="metadata-region@1")
+        self.tool.adapter = ["region-adapter"]
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "adapter_unapproved")
 
     def lifecycle(self):
         return [e["phase"] for e in self.auth.events

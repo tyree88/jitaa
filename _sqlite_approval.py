@@ -216,13 +216,13 @@ class _SQLiteApprovals(Authority):
                 ).fetchone()
                 if prior is not None:
                     return self._retry(owner, prior["reference"], request)
+                definition = self._definition(request)
                 lapsed = []
                 self._reserve(owner, request, now, self._holdings(db, now, lapsed))
                 deadline = float(now) + request.duration
                 if not math.isfinite(deadline) or deadline <= now:
                     raise ValueError("Invalid deadline")
-                assignment = Assignment(owner, request, secrets.token_hex(12), deadline,
-                                        definition=self._definition(request))
+                assignment = Assignment(owner, request, secrets.token_hex(12), deadline, definition=definition)
                 self._insert(db, assignment, digest, now, requester)
 
             for ended in lapsed:
@@ -502,13 +502,13 @@ class _SQLiteApprovals(Authority):
                             **event, "generation": self.generation, "kind": "authorization",
                         })
             except _InvalidTime:
-                event = self._event(assignment, worker, phase, "invalid_time", request_id, resource, None)
+                event = self._event(assignment, worker, phase, "invalid_time", request_id, resource, None, adapter)
             except (sqlite3.Error, ValueError, OSError):
                 # No independent revocation store. The same lock gates every
                 # connection, including reads waiting to release a result.
                 self._fenced = True
                 event = self._event(assignment, worker, phase, "authority_unavailable",
-                                    request_id, resource, None)
+                                    request_id, resource, None, adapter)
             else:
                 if assignment:
                     assignment.state, assignment.charges = candidate.state, candidate.charges

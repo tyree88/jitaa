@@ -337,6 +337,45 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.change(f"UPDATE assignments SET definition='{self.BROAD.digest}'")
         self.assert_disputed()
 
+    def edit_approval(self, **values):
+        for column, value in values.items():
+            self.change(f"UPDATE assignments SET {column}={value}")
+            self.change(f"UPDATE events SET snapshot=json_set(snapshot, '$.{column}', {value}) WHERE phase='approve'")
+
+    def test_pinned_capability_and_digest_must_appear_together(self):
+        self.wire(self.REGION)
+        self.approval(capability="metadata-region@1")
+        self.edit_approval(definition="NULL")
+        self.assert_disputed()
+
+    def test_malformed_pinned_digest_is_disputed(self):
+        self.wire(self.REGION)
+        self.approval(capability="metadata-region@1")
+        self.edit_approval(definition="'sha256:x'")
+        self.assert_disputed()
+
+    def test_malformed_pinned_capability_is_disputed(self):
+        self.wire(self.REGION)
+        self.approval(capability="metadata-region@1")
+        self.edit_approval(capability="'Bad@1'")
+        self.assert_disputed()
+
+    def test_decision_must_name_its_assignments_definition(self):
+        self.wire(self.REGION)
+        self.read(self.approval(capability="metadata-region@1"))
+        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.capability', NULL) WHERE phase='release'")
+        self.assert_disputed()
+
+    def test_store_from_before_capabilities_opens(self):
+        self.approval()
+        self.auth.shutdown()
+        for column in ("capability", "definition"):
+            self.change(f"ALTER TABLE assignments DROP COLUMN {column}")
+        self.restart_authority()
+        self.wire(self.REGION)
+        self.assertEqual(self.read(self.approval(request_key="after", capability="metadata-region@1")),
+                         {"region": "east"})
+
     def test_unpinned_assignment_cannot_record_an_adapter_denial(self):
         handle = self.approval()
         self.denied(handle, resource="beta")

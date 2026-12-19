@@ -7,6 +7,7 @@ import secrets
 from dataclasses import dataclass
 from math import isfinite
 from threading import RLock
+from types import MappingProxyType
 
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]{0,2}")
@@ -25,6 +26,7 @@ class Capability:
         if (type(self.name) is not str or not IDENTIFIER.fullmatch(self.name)
                 or type(self.version) is not int or not 1 <= self.version <= 999
                 or type(self.fields) is not tuple or not self.fields
+                or not all(type(field) is str for field in self.fields)
                 # One canonical form: sorted, unique, known fields.
                 or self.fields != tuple(sorted(set(self.fields))) or not set(self.fields) <= set(FIELDS)):
             raise ValueError("Invalid capability")
@@ -122,6 +124,7 @@ class Authority:
         self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
         self.preapproved = preapproved                # (worker, resource) -> (owner, duration, reads)
         self._capabilities = {}
+        self._defined = {}  # Every reference ever registered -> its digest. Never forgotten.
         self.capabilities = capabilities              # Registered Capability definitions
         self.adapters = adapters                      # Adapter id -> digests it is approved to implement
         self._restrictions = set()  # (level, resource)
@@ -279,31 +282,33 @@ class Authority:
 
     @capabilities.setter
     def capabilities(self, definitions):
-        registry = {}
-        for definition in definitions:
-            if not isinstance(definition, Capability):
-                raise ValueError("Invalid capability")
-            known = registry.get(definition.reference) or self._capabilities.get(definition.reference)
-            # A definition never changes under its version. Removal makes pinned assignments deny.
-            if known and known.digest != definition.digest:
-                raise ValueError("Capability definitions are immutable")
-            registry[definition.reference] = definition
         with self._lock:
-            self._capabilities = registry
+            registry, defined = {}, dict(self._defined)
+            for definition in definitions or ():
+                if not isinstance(definition, Capability):
+                    raise ValueError("Invalid capability")
+                # A version never changes meaning, even after removal. Removal makes pinned assignments deny.
+                if defined.setdefault(definition.reference, definition.digest) != definition.digest:
+                    raise ValueError("Capability definitions are immutable")
+                registry[definition.reference] = definition
+            self._capabilities, self._defined = registry, defined
 
     @property
     def adapters(self):
-        return self._adapters
+        # Read-only, so no caller can edit the policy around its validation.
+        return MappingProxyType(self._adapters)
 
     @adapters.setter
     def adapters(self, policy):
-        policy = {adapter: frozenset(digests) for adapter, digests in dict(policy or {}).items()}
-        for adapter, digests in policy.items():
+        checked = {}
+        for adapter, digests in dict(policy or {}).items():
             if (type(adapter) is not str or not IDENTIFIER.fullmatch(adapter)
+                    or not isinstance(digests, (set, frozenset, list, tuple))
                     or not all(type(digest) is str and DIGEST.fullmatch(digest) for digest in digests)):
                 raise ValueError("Invalid adapter approval")
+            checked[adapter] = frozenset(digests)
         with self._lock:
-            self._adapters = policy
+            self._adapters = checked
 
     def _definition(self, request):
         """Resolve the definition an approval pins, or None for the host's own projection."""
@@ -321,7 +326,7 @@ class Authority:
         current = self._capabilities.get(assignment.request.capability)
         if current is None or current.digest != assignment.definition:
             return "capability_unverified"
-        if assignment.definition not in self._adapters.get(adapter, ()):
+        if type(adapter) is not str or assignment.definition not in self._adapters.get(adapter, ()):
             return "adapter_unapproved"
         return "approved"
 
@@ -425,7 +430,9 @@ class Authority:
             self._invoked[request_id] = assignment.suspensions
         elif phase == "release":
             before = self._invoked.pop(request_id, None)
-            if reason == "approved" and before is not None and before != assignment.suspensions:
+            # A suspension since the invoke outranks any later policy denial, as replay expects.
+            if (reason in ("approved", "capability_unverified", "adapter_unapproved")
+                    and before is not None and before != assignment.suspensions):
                 return "suspended"
         return reason
 
