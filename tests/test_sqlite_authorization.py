@@ -168,12 +168,45 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         handle = self.approval(reads=1)
         self.read(handle)
         self.denied(handle)
+        # An unspent reservation of the old generation returns at restart.
+        self.approval(request_key="unspent", reads=2)
         self.restart_authority()
         self.auth.organization_reads = 3
         # The old generation's assignment ended at restart and keeps the read it spent.
         self.assertEqual(self.read(self.approval(request_key="after", reads=2)), {"region": "east"})
         with self.assertRaises(PermissionError):
             self.approval(request_key="over", reads=1)
+
+    def tamper_reads(self, reads):
+        self.change(f"UPDATE assignments SET reads={reads}")
+        self.change(f"UPDATE events SET snapshot=json_set(snapshot, '$.reads', {reads}) WHERE phase='approve'")
+
+    def test_journal_with_more_reads_than_its_limit_is_disputed(self):
+        handle = self.approval(reads=2)
+        self.read(handle)
+        self.read(handle)
+        self.tamper_reads(1)
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after-edit", resource="beta")
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
+
+    def test_exhaustion_below_its_limit_is_disputed(self):
+        handle = self.approval(reads=1)
+        self.read(handle)
+        self.denied(handle)
+        self.tamper_reads(2)
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after-edit", resource="beta")
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
+
+    def test_store_from_before_read_budgets_opens(self):
+        self.approval()
+        self.auth.shutdown()
+        self.change("ALTER TABLE assignments DROP COLUMN reads")
+        self.change("UPDATE events SET snapshot=json_remove(snapshot, '$.reads') WHERE phase='approve'")
+        self.restart_authority()
+        self.auth.organization_reads = 2
+        self.assertEqual(self.read(self.approval(request_key="after", reads=2)), {"region": "east"})
 
     def test_edited_read_budget_is_disputed(self):
         self.approval(reads=1)

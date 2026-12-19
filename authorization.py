@@ -70,15 +70,15 @@ class Authority:
         self.clock = clock
         self.disclosed = disclosed
         self.stewards = stewards
-        self.organization_reads = organization_reads  # Shared read pool, or None for no limit
-        self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
-        self._restrictions = set()  # (level, resource)
-        self._lock = Lock()
         # Retry history contains no bearer handles. Both live indexes belong
         # to this host generation only. Worker aliases are never recycled.
         self._requests = {}      # (owner, request key) -> assignment
         self._handles = {}       # public reference -> live handle
         self._assignments = {}   # live handle -> assignment
+        self.organization_reads = organization_reads  # Shared read pool, or None for no limit
+        self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
+        self._restrictions = set()  # (level, resource)
+        self._lock = Lock()
         self.events = []
 
     def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None):
@@ -134,9 +134,7 @@ class Authority:
                 return handle
 
             now = self.clock()
-            self._reserve(owner, request, now, (
-                (held.owner, self._held(held, now))
-                for held in self._requests.values() if held.request.reads is not None))
+            self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration)
             self._assignments[handle] = assignment
@@ -191,6 +189,8 @@ class Authority:
     def organization_reads(self, reads):
         if reads is not None and (type(reads) is not int or reads < 0):
             raise ValueError("Invalid read pool")
+        if reads is not None:
+            self._no_unbudgeted_assignments()
         self._organization_reads = reads
 
     @property
@@ -202,7 +202,24 @@ class Authority:
         pools = dict(pools or {})
         if not all(type(reads) is int and reads >= 0 for reads in pools.values()):
             raise ValueError("Invalid read pool")
+        if pools:
+            self._no_unbudgeted_assignments()
         self._owner_reads = pools
+
+    def _no_unbudgeted_assignments(self):
+        # A pool cannot count an assignment that has no read limit.
+        if any(a.state == "active" and a.request.reads is None for a in self._assignments.values()):
+            raise ValueError("Unbudgeted assignments are still active")
+
+    def _memory_holdings(self, actor, now):
+        for held in self._requests.values():
+            if held.request.reads is None:
+                continue
+            if held.state == "active" and now >= held.deadline:
+                # Record expiry before freeing reads, so a clock that steps back cannot reuse them.
+                held.state = "expired"
+                self._record(held, actor, "expired", "approved", secrets.token_hex(12), now=now)
+            yield held.owner, self._held(held, now)
 
     @staticmethod
     def _held(assignment, now):
@@ -218,7 +235,7 @@ class Authority:
             raise ValueError("Expected a read budget")
         if not isfinite(now):
             # A live reservation looks ended under an invalid clock. Refuse instead.
-            raise PermissionError("Approval denied")
+            raise ValueError("Invalid authority time")
         holdings = list(holdings)
         shared = sum(held for _, held in holdings)
         own = sum(held for holder, held in holdings if holder == owner)

@@ -732,16 +732,54 @@ class AuthorizationCases:
 
     def test_owner_pool_limits_only_that_owner(self):
         self.auth.owner_reads = {self.owner: 2}
+        # Another owner's reservation never counts against this owner's pool.
+        backup = self.auth.approve("backup", **{**EXAMPLE, "request_key": "backup", "reads": 1})
         self.approval(reads=2)
         with self.assertRaises(PermissionError):
             self.approval(request_key="over", reads=1)
-        backup = self.auth.approve("backup", **{**EXAMPLE, "request_key": "backup", "reads": 1})
         self.assertEqual(self.read(backup), {"region": "east"})
+
+    def test_expiry_returns_reads_and_a_clock_step_back_cannot_reuse_them(self):
+        self.auth.organization_reads = 2
+        lapsed = self.approval(reads=2, duration=10)
+        self.read(lapsed)
+        self.lab.now = 10
+        # The lapsed assignment keeps its one spent read; the other returns.
+        fresh = self.approval(request_key="fresh", reads=1)
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="over", reads=1)
+        self.lab.now = 5
+        self.denied(lapsed)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+        self.assertEqual(self.read(fresh), {"region": "east"})
+        self.assertEqual(len(self.lab.calls), 2)
+
+    def test_pools_refuse_while_an_unbudgeted_assignment_is_live(self):
+        open_ended = self.approval()
+        for name, value in (("organization_reads", 2), ("owner_reads", {self.owner: 2})):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                setattr(self.auth, name, value)
+        self.auth.close(self.owner, open_ended, "completed")
+        self.auth.organization_reads = 2
+        self.assertEqual(self.read(self.approval(request_key="budgeted", reads=2)), {"region": "east"})
+
+    def test_invalid_clock_refuses_a_reservation(self):
+        self.auth.organization_reads = 2
+        for bad_time in (float("nan"), float("inf")):
+            self.lab.now = bad_time
+            with self.subTest(bad_time=bad_time), self.assertRaises(ValueError):
+                self.approval(request_key="bad-time", reads=1)
+        self.lab.now = 1
+        self.assertEqual(self.read(self.approval(request_key="good-time", reads=2)), {"region": "east"})
 
     def test_read_budget_must_be_a_small_positive_integer(self):
         for reads in (0, 1001, True, 2.0, "3"):
             with self.subTest(reads=reads), self.assertRaises(ValueError):
                 self.approval(request_key="bad", reads=reads)
+        # An empty pool is valid policy and refuses every budgeted approval.
+        self.auth.organization_reads = 0
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="empty", reads=1)
         # With a pool in force, every approval names its read limit.
         self.auth.organization_reads = 5
         with self.assertRaises(ValueError):
