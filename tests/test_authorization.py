@@ -501,6 +501,94 @@ class AuthorizationCases:
         self.assertEqual(self.status(handle), {"active": False})
         self.assertEqual(len(self.lab.calls), 1)
 
+    STEWARDS = frozenset({
+        ("alpha-owner", "owner", "alpha"), ("organization", "organization", "alpha"),
+        ("beta-owner", "owner", "beta"),
+    })
+
+    def test_restriction_withholds_a_pending_release_and_blocks_new_work(self):
+        self.auth.stewards = self.STEWARDS
+        entered, resume = Event(), Event()
+        alpha = self.approval()
+        beta = self.approval(resource="beta", request_key="beta")
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, alpha)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.restrict("alpha-owner", "owner", "alpha")
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.tool.provider = self.lab.metadata
+        self.assertEqual(len(self.lab.calls), 1)
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("release", "revoked"))
+
+        # New approvals and retries fail without another provider call.
+        for key in ("new", EXAMPLE["request_key"]):
+            with self.subTest(key=key), self.assertRaises(PermissionError):
+                self.approval(request_key=key)
+        self.denied(alpha)
+        self.assertEqual(self.auth.events[-1]["reason"], "revoked")
+        # Beta is independent, and the alpha owner cannot restrict it.
+        self.assertEqual(self.read(beta, resource="beta"), {"region": "west"})
+        with self.assertRaises(PermissionError):
+            self.auth.restrict("alpha-owner", "owner", "beta")
+        self.assertEqual(self.read(beta, resource="beta"), {"region": "west"})
+        self.assertEqual(len(self.lab.calls), 3)
+
+    def test_lifting_one_restriction_leaves_the_others_and_revives_nothing(self):
+        self.auth.stewards = self.STEWARDS
+        old = self.approval()
+        self.auth.restrict("alpha-owner", "owner", "alpha")
+        self.auth.restrict("organization", "organization", "alpha")
+        # Neither steward can lift the other's restriction.
+        for actor, level in (("alpha-owner", "organization"), ("organization", "owner")):
+            with self.subTest(actor=actor), self.assertRaises(PermissionError):
+                self.auth.lift(actor, level, "alpha")
+        self.auth.lift("alpha-owner", "owner", "alpha")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="while-blocked")
+        self.auth.lift("organization", "organization", "alpha")
+        # Lifting grants nothing. The revoked assignment stays revoked.
+        self.denied(old)
+        self.assertEqual(self.auth.close(self.owner, old, "cancelled"), "revoked")
+        self.assertEqual(self.read(self.approval(request_key="fresh")), {"region": "east"})
+        restrictions = [e for e in self.auth.events if e["phase"] in ("restrict", "lift")]
+        self.assertEqual([(e["phase"], e["principal"]) for e in restrictions], [
+            ("restrict", "alpha-owner"), ("restrict", "organization"),
+            ("lift", "alpha-owner"), ("lift", "organization")])
+        self.assertFalse(old in json.dumps(self.auth.events), "audit included a handle")
+
+    def test_invalid_clock_denies_restriction_without_change(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        for bad_time in (float("nan"), float("inf")):
+            self.lab.now = bad_time
+            for change in (self.auth.restrict, self.auth.lift):
+                with self.subTest(bad_time=bad_time, change=change.__name__), self.assertRaises(PermissionError):
+                    change("organization", "organization", "alpha")
+        self.lab.now = 1
+        # Nothing was restricted, revoked or fenced.
+        self.assertEqual(self.read(handle), {"region": "east"})
+        self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
+
+    def test_only_a_steward_can_restrict(self):
+        handle = self.approval()
+        for actor, level, resource in (("alpha-owner", "owner", "alpha"), (self.owner, "owner", "alpha"),
+                                       ("alpha-owner", "organization", "alpha"), ("alpha-owner", "owner", "*")):
+            with self.subTest(actor=actor, level=level), self.assertRaises(PermissionError):
+                self.auth.restrict(actor, level, resource)
+        self.assertEqual(self.read(handle), {"region": "east"})
+
     def test_deadline_reached_during_read(self):
         def slow_read(resource, request_id):
             self.lab.now = 300

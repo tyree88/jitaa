@@ -20,6 +20,8 @@ pub enum State {
     Cancelled,
     Completed,
     Expired,
+    /// A steward's emergency restriction ended it. Lifting never revives it.
+    Revoked,
     /// The assigned worker ended its own assignment early.
     Surrendered,
 }
@@ -54,6 +56,7 @@ pub enum Denial {
     Cancelled,
     Completed,
     Expired,
+    Revoked,
     Surrendered,
     OutsideAssignment,
     InvalidTime,
@@ -110,6 +113,7 @@ pub fn evaluate(input: Input<'_>) -> Decision {
         State::Cancelled => return deny(Denial::Cancelled),
         State::Completed => return deny(Denial::Completed),
         State::Expired => return deny(Denial::Expired),
+        State::Revoked => return deny(Denial::Revoked),
         State::Surrendered => return deny(Denial::Surrendered),
         State::Active => {}
     }

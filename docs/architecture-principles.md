@@ -366,11 +366,15 @@ Test a worker with two independent assignments after a temporary failure on one.
 
 <a id="p31"></a>
 
-### P31 · Emergency restrictions can only narrow authority — Proposed
+### P31 · Emergency restrictions can only narrow authority — Partial
 
 An authenticated resource owner may impose emergency restrictions within the boundaries the organization assigns to that owner. Enforce every applicable restriction. A resource owner cannot lift an organizational restriction or affect another owner's resources. Removing one restriction leaves all others in force.
 
 Under P18 and P22, enforce a committed restriction at approval, invocation and release without waiting for notifications or assignment cleanup. Retire revoked assignments asynchronously under P32. Deny affected operations when current restrictions cannot be verified. Lifting a restriction grants no access and never revives a terminated assignment.
+
+**Local evidence.** A steward named by organizational policy for a level and a resource can [restrict that resource](../tests/test_authorization.py). The same commit revokes every active assignment on it, so a pending release is withheld and later reads deny with reason `revoked`. New approvals and retries are refused while any restriction applies. A steward cannot restrict another resource or lift another level's restriction. Lifting one restriction leaves the others in force, revives nothing and allows only a fresh approval. In SQLite, [restrictions survive restart](../tests/test_sqlite_authorization.py), their journal is replayed, and an unconfirmed restriction fences the host. The memory and SQLite stores and the Rust evaluator agree on later decisions.
+
+**Still to prove.** Enforce a restriction across hosts without waiting for propagation under P18, and record it in a revocation store independent of the failed journal under P22. Worker retirement after revocation is not automated.
 
 Test with cleanup paused. Restrict Alpha during a read and withhold the result. Reject new Alpha approvals and retries without another provider call. Keep independent Beta access working and reject the Alpha owner's attempt to restrict Beta. Add an organizational block on Alpha, then remove the owner's block. Alpha must remain blocked. After retirement and removal of both blocks, require fresh approval.
 

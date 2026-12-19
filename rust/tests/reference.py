@@ -15,7 +15,8 @@ DEADLINE = START + DURATION
 
 def case(phase, state, worker, resource, caller, action, target, now):
     clock = START
-    authority = Authority({("owner", worker, resource)}, lambda: clock)
+    authority = Authority({("owner", worker, resource)}, lambda: clock,
+                          stewards={("steward", "organization", resource)})
     handle = authority.approve(
         "owner", worker=worker, recipient=worker, action="metadata.read",
         resource=resource, duration=DURATION, request_key="review",
@@ -33,6 +34,9 @@ def case(phase, state, worker, resource, caller, action, target, now):
         authority.close("owner", handle, state)
     elif state == "surrendered":
         authority.surrender(worker, handle, "reference")
+    elif state == "revoked":
+        authority.restrict("steward", "organization", resource)
+        authority.lift("steward", "organization", resource)
     if state != "missing":
         assert assignment.state == state
 
@@ -54,7 +58,7 @@ if __name__ == "__main__":
     times = (math.nextafter(DEADLINE, -math.inf), DEADLINE, math.nextafter(DEADLINE, math.inf))
     for phase, state, *args, now in product(
         ("invoke", "release"),
-        ("active", "cancelled", "completed", "expired", "surrendered", "missing"),
+        ("active", "cancelled", "completed", "expired", "revoked", "surrendered", "missing"),
         ("worker-a", "worker-b"),
         ("alpha", "beta"),
         ("worker-a", "worker-b"),

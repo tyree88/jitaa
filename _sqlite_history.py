@@ -59,6 +59,27 @@ def _decision(snapshot, assignment, phase, now, pending, seen):
         require(pending.pop(key, None) == assignment["reference"])
 
 
+def _restrictions(db):
+    """The restriction table must equal the replay of its own journal."""
+    active, revision = set(), 0
+    for event in db.execute("SELECT * FROM restriction_events ORDER BY revision"):
+        revision += 1
+        require(event["revision"] == revision and math.isfinite(event["recorded_at"]))
+        require(event["level"] in ("owner", "organization") and type(event["actor"]) is str and event["actor"])
+        Request("worker", "metadata.read", event["resource"], "worker", 1, "check")
+        key = (event["level"], event["resource"])
+        if event["action"] == "restrict":
+            require(key not in active)
+            active.add(key)
+        else:
+            require(event["action"] == "lift" and key in active)
+            active.remove(key)
+    seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='restriction_events'").fetchall()
+    require([r[0] for r in seq] == ([revision] if revision else []))
+    rows = {(r["level"], r["resource"]) for r in db.execute("SELECT * FROM restrictions")}
+    require(rows == active)
+
+
 def replay(db):
     facts, pending, seen = {}, {}, set()
     revision = 0
@@ -79,13 +100,14 @@ def replay(db):
         if phase in ("invoke", "release"):
             _decision(snapshot, assignment, phase, now, pending, seen)
         else:
-            require(phase in ("cancelled", "completed", "expired", "surrendered") and assignment["state"] == "active")
+            require(phase in ("cancelled", "completed", "expired", "revoked", "surrendered") and assignment["state"] == "active")
             require(snapshot == {"generation": assignment["generation"], "state": phase})
             require((phase == "expired") == (now >= assignment["deadline"]))
             assignment["state"] = phase
 
     seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchall()
     require([r[0] for r in seq] == ([revision] if revision else []))
+    _restrictions(db)
     for table in ("assignments", "retries"):
         require(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == len(facts))
     for row in db.execute("""SELECT a.*, r.key_hash FROM assignments a

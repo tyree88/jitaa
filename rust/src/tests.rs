@@ -72,6 +72,8 @@ fn terminal_states_survive_later_deadlines() {
     assert_eq!(evaluate(input), deny(Denial::Cancelled));
     input.assignment.as_mut().unwrap().state = State::Surrendered;
     assert_eq!(evaluate(input), deny(Denial::Surrendered));
+    input.assignment.as_mut().unwrap().state = State::Revoked;
+    assert_eq!(evaluate(input), deny(Denial::Revoked));
 }
 
 #[test]

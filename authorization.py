@@ -42,13 +42,13 @@ class Assignment:
 
 
 # A worker that surrenders after any of these changes nothing and still gets success.
-TERMINAL = ("cancelled", "completed", "expired", "surrendered")
+TERMINAL = ("cancelled", "completed", "expired", "revoked", "surrendered")
 
 
 class Authority:
     """The host authenticates owners and workers. Workers can only call the protected tool."""
 
-    def __init__(self, permissions, clock, *, engine="python", disclosed=()):
+    def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=()):
         if engine == "rust":
             from _ephemeral_authorization import evaluate
 
@@ -62,6 +62,8 @@ class Authority:
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
         self.disclosed = disclosed
+        self.stewards = stewards
+        self._restrictions = set()  # (level, resource)
         self._lock = Lock()
         # Retry history contains no bearer handles. Both live indexes belong
         # to this host generation only. Worker aliases are never recycled.
@@ -109,6 +111,9 @@ class Authority:
             raise PermissionError("Approval denied")
         key = (owner, request.request_key)
         with self._lock:
+            # A restricted resource refuses new approvals and retries alike.
+            if any(resource == request.resource for _, resource in self._restrictions):
+                raise PermissionError("Approval denied")
             if key in self._requests:
                 assignment = self._requests[key]
                 if assignment.request != request:
@@ -152,6 +157,50 @@ class Authority:
         if isinstance(reasons, str) or not set(reasons) <= set(TERMINAL):
             raise ValueError("Invalid disclosure policy")
         self._disclosed = frozenset(reasons)
+
+    @property
+    def stewards(self):
+        """(actor, level, resource) the organization lets impose emergency restrictions."""
+        return self._stewards
+
+    @stewards.setter
+    def stewards(self, entries):
+        entries = frozenset(entries)
+        if not all(type(e) is tuple and len(e) == 3 and e[1] in ("owner", "organization") for e in entries):
+            raise ValueError("Invalid steward policy")
+        self._stewards = entries
+    def _steward(self, actor, level, resource):
+        if (actor, level, resource) not in self.stewards:
+            raise PermissionError("Restriction denied")
+
+    def restrict(self, actor, level, resource):
+        """A steward blocks a resource. Every active assignment on it is revoked at once."""
+        self._steward(actor, level, resource)
+        with self._lock:
+            now = self._restriction_time()
+            self._restrictions.add((level, resource))
+            self._record(None, actor, "restrict", "approved", secrets.token_hex(12), resource, now=now)
+            for assignment in self._assignments.values():
+                # Past the deadline it is already expired, so later reads record that.
+                if (assignment.request.resource == resource and assignment.state == "active"
+                        and now < assignment.deadline):
+                    assignment.state = "revoked"
+                    self._record(assignment, actor, "revoked", "approved", secrets.token_hex(12), now=now)
+
+    def lift(self, actor, level, resource):
+        """Remove one restriction. Others stay in force. Lifting grants and revives nothing."""
+        self._steward(actor, level, resource)
+        with self._lock:
+            now = self._restriction_time()
+            self._restrictions.discard((level, resource))
+            self._record(None, actor, "lift", "approved", secrets.token_hex(12), resource, now=now)
+
+    def _restriction_time(self):
+        # A change that cannot be dated is refused, so both stores agree. See PFL-071.
+        now = self.clock()
+        if not isfinite(now):
+            raise PermissionError("Restriction denied")
+        return now
 
     def _own(self, phase, worker, handle, request_id, step):
         """One call by the assigned worker about its own assignment."""
