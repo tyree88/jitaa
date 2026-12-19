@@ -855,6 +855,7 @@ class Conversations:
         self._open = {}  # (sender, recipient, purpose) -> conversation opened under that preapproval
         self._conversations = {}
         self._inbox = {}  # worker -> [(conversation id, kind, sender, text)]
+        self._held = {}   # P42: conversation id -> messages withheld at a handoff until the owner discloses them
         self.events = []
 
     @property
@@ -944,8 +945,60 @@ class Conversations:
         return reason
 
     def _discard(self, reference):
+        self._held.pop(reference, None)
         for worker, queued in self._inbox.items():
             self._inbox[worker] = [entry for entry in queued if entry[0] != reference]
+
+    def handoff(self, owner, reference, previous, replacement):
+        """P42: the owner moves one participant's place to a replacement execution.
+
+        Deadline and counts stay. Messages waiting for the previous execution are held for a fresh
+        disclosure decision; the replacement inherits nothing else."""
+        with self._lock:
+            now = self._now()
+            conversation = self._conversations.get(reference)
+            if conversation is None or conversation.owner != owner:
+                reason = "not_owner"
+            elif previous not in (conversation.sender, conversation.recipient):
+                reason = "not_participant"
+            else:
+                live = self._live(conversation, now)
+                pair = ((replacement, conversation.recipient) if previous == conversation.sender
+                        else (conversation.sender, replacement))
+                if live not in ("approved", "not_accepted"):
+                    reason = live  # An ended conversation is never reopened by a handoff.
+                elif (type(replacement) is not str or not IDENTIFIER.fullmatch(replacement) or replacement == previous
+                      or pair[0] == pair[1] or (owner, *pair) not in self.policy):
+                    reason = "not_permitted"
+                else:
+                    reason = "approved"
+            self._record(reference if conversation else None, owner, "handoff", reason, now,
+                         **({"previous": previous, "replacement": replacement} if reason == "approved" else {}))
+            if reason != "approved":
+                raise PermissionError("Handoff denied")
+            conversation.sender, conversation.recipient = pair
+            queued = self._inbox.get(previous, [])
+            self._held.setdefault(reference, []).extend(entry for entry in queued if entry[0] == reference)
+            self._inbox[previous] = [entry for entry in queued if entry[0] != reference]
+
+    def disclose(self, owner, reference):
+        """The owner's fresh decision to deliver held messages to the conversation's current participants."""
+        with self._lock:
+            now = self._now()
+            conversation = self._conversations.get(reference)
+            if conversation is None or conversation.owner != owner:
+                reason = "not_owner"
+            elif not self._held.get(reference):
+                reason = "nothing_held"
+            else:
+                reason = self._live(conversation, now)
+            self._record(reference if conversation else None, owner, "disclose", reason, now)
+            if reason != "approved":
+                raise PermissionError("Disclosure denied")
+            for entry in self._held.pop(reference):
+                # Replies go to the sender's place; questions and invitations to the recipient's.
+                target = conversation.sender if entry[1] == "reply" else conversation.recipient
+                self._inbox.setdefault(target, []).append(entry)
 
     @staticmethod
     def _live(conversation, now):

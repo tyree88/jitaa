@@ -527,13 +527,17 @@ Test whether Sales can obtain an approved payment option without access to credi
 
 <a id="p42"></a>
 
-### P42 · Working relationships are temporary, purpose-bound and independently governed — Proposed
+### P42 · Working relationships are temporary, purpose-bound and independently governed — Partial
 
 Agents may autonomously discover, establish, negotiate and conclude working relationships under preapproved organizational policy. Each relationship has an explicit purpose, verified participants, permitted interactions and a bounded lifetime. Participants retain independent agency and authority. Relationship establishment grants only the communication and collaboration permissions explicitly approved. Continued collaboration, operational access, disclosure and delegation remain independently governed.
 
 Work may continue across executions. Suspend the affected participation until the authority can exclude the previous execution from further decisions, verify the replacement under P03 and approve its participation under current policy. Preserve the original relationship deadline and budget history. Independently authorize disclosure of the minimum context needed to resume. A replacement inherits no assignments, credentials or rights to prior messages. Require fresh approval for any operational access.
 
 Test a handoff while a reply awaits release. Reconnect the previous worker and verify that it cannot act through the relationship. Neither worker may use the old assignment. Withhold the queued reply unless a new disclosure decision permits delivery to the replacement. Confirm that the replacement can continue from an authorized summary without repeating completed work or reopening an expired relationship.
+
+**Local evidence.** The [host](../authorization.py) lets a conversation's owner hand one participant's place to a replacement execution, which must be a different worker that current policy allows in that direction. The deadline and the question and reply counts stay. The previous execution stops at once: it can neither send through the conversation nor receive what was queued for it. Those messages are held until the owner makes a fresh disclosure decision, which delivers them once to the current participants; revoking first discards them. An ended or expired conversation is never reopened. Decisions record names, never message text. The [handoff cases](../tests/test_conversations.py) cover the waiting reply, the refused handoffs and revocation.
+
+**Still to prove.** Disclosure releases held messages whole; there is no summary or minimum context. Conversations carry no assignments, so the replacement inherits none by construction, and operational access stays a separate approval. Relationships live in host memory, so a handoff cannot survive a host restart.
 
 ## Activation and execution lifecycle
 
