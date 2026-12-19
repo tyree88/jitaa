@@ -4,6 +4,7 @@ import json
 import select
 import subprocess
 from contextlib import ExitStack, suppress
+from types import MappingProxyType
 
 from authorization import METHODS
 
@@ -84,20 +85,41 @@ class DockerWorker(StreamWorker):
 class Host:
     """One test owns its bindings. A retired worker alias cannot be recycled."""
 
-    def __init__(self, launch):
+    def __init__(self, launch, agents=None):
+        """agents: trusted (issuer, subject) -> organizational agent (P47). An agent holds no authority itself."""
+        agents = {} if agents is None else agents
+        if not isinstance(agents, dict) or not all(
+                type(key) is tuple and len(key) == 2 and all(type(part) is str and part for part in key)
+                and type(agent) is str and agent for key, agent in agents.items()):
+            raise ValueError("Invalid agent identities")
+        self.agents = MappingProxyType(dict(agents))
         self.launch = launch
         self._workers = {}
         self._instances = {}
+        self._agents = {}  # alias -> agent, or None for an identity this host does not map; kept after retirement
         self._cleanup = ExitStack()
 
-    def start(self, alias):
+    def start(self, alias, identity=None):
         if alias in self._workers:
             raise ValueError("Use a fresh worker alias")
+        if identity is not None and not (type(identity) is tuple and len(identity) == 2
+                                         and all(type(part) is str and part for part in identity)):
+            raise ValueError("Invalid identity")
         client = self.launch(alias)
         self._cleanup.callback(self.retire, alias)
         self._workers[alias] = client
         self._instances[alias] = client.instance_id
+        if identity is not None:
+            # Match issuer and subject together. The same subject from another issuer is another principal.
+            self._agents[alias] = self.agents.get(identity)
         return client
+
+    def agent(self, alias):
+        """The organizational agent an execution ran for, even after it retired."""
+        return self._agents.get(alias)
+
+    def executions(self, agent):
+        return [alias for alias, bound in self._agents.items() if bound == agent and agent is not None]
 
     def worker(self, alias):
         return self._workers[alias]
@@ -119,6 +141,8 @@ class Host:
         matches = []
         for alias, instance in self._instances.items():
             client = self._workers[alias]
+            if alias in self._agents and self._agents[alias] is None:
+                continue  # An identity no trusted mapping names is never verified.
             if instance is not None and client.instance_id == instance and client.proves(channel):
                 matches.append(alias)
         return matches[0] if len(matches) == 1 else None
