@@ -745,6 +745,12 @@ class AuthorizationCases:
         self.addCleanup(host.close)
         with self.assertRaises(ValueError):
             host.start(self.a, identity="sales")
+        # A host that maps agents admits no execution without an identity, and its mapping cannot be swapped.
+        with self.assertRaises(ValueError):
+            host.start(self.b)
+        with self.assertRaises(AttributeError):
+            host.agents = {("issuer", "sales"): "agent-other"}
+        self.assertEqual(dict(host.agents), {("issuer", "sales"): "agent-sales"})
 
     def test_a_shared_limit_admits_one_of_two_concurrent_reservations(self):
         # P33: two workers, each eligible on its own, share a five-read limit.

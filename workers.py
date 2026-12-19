@@ -92,16 +92,23 @@ class Host:
                 type(key) is tuple and len(key) == 2 and all(type(part) is str and part for part in key)
                 and type(agent) is str and agent for key, agent in agents.items()):
             raise ValueError("Invalid agent identities")
-        self.agents = MappingProxyType(dict(agents))
+        self._map = MappingProxyType(dict(agents))
         self.launch = launch
         self._workers = {}
         self._instances = {}
         self._agents = {}  # alias -> agent, or None for an identity this host does not map; kept after retirement
         self._cleanup = ExitStack()
 
+    @property
+    def agents(self):
+        """Fixed when the host starts, so an execution's agent cannot change under it."""
+        return self._map
+
     def start(self, alias, identity=None):
         if alias in self._workers:
             raise ValueError("Use a fresh worker alias")
+        if self._map and identity is None:
+            raise ValueError("Identity required")  # Otherwise an unattributed execution would still verify.
         if identity is not None and not (type(identity) is tuple and len(identity) == 2
                                          and all(type(part) is str and part for part in identity)):
             raise ValueError("Invalid identity")
@@ -111,7 +118,7 @@ class Host:
         self._instances[alias] = client.instance_id
         if identity is not None:
             # Match issuer and subject together. The same subject from another issuer is another principal.
-            self._agents[alias] = self.agents.get(identity)
+            self._agents[alias] = self._map.get(identity)
         return client
 
     def agent(self, alias):
