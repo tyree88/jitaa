@@ -4,7 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 
-from _sqlite_history import ALGORITHM, event_values, replay, restriction_values, signature
+from _sqlite_history import ALGORITHM, event_values, replay, restriction_values, rotation_values, signature
 import json
 import math
 import secrets
@@ -62,9 +62,17 @@ CREATE TABLE IF NOT EXISTS restriction_events (
     resource TEXT NOT NULL,
     actor TEXT NOT NULL,
     recorded_at REAL NOT NULL,
+    link INTEGER,
     key_id TEXT,
     algorithm TEXT,
     signature TEXT
+);
+CREATE TABLE IF NOT EXISTS rotations (
+    link INTEGER PRIMARY KEY,
+    recorded_at REAL NOT NULL,
+    key_id TEXT NOT NULL,
+    algorithm TEXT NOT NULL,
+    signature TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS events (
     revision INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -74,11 +82,23 @@ CREATE TABLE IF NOT EXISTS events (
     reference TEXT NOT NULL REFERENCES assignments(reference),
     recorded_at REAL NOT NULL,
     snapshot TEXT NOT NULL,
+    link INTEGER,
     key_id TEXT,
     algorithm TEXT,
     signature TEXT
 );
 """
+
+
+class _Connection(sqlite3.Connection):
+    """Report each successful commit, so the host knows which signed rows it wrote."""
+    on_commit = None
+
+    def __exit__(self, kind, value, trace):
+        result = super().__exit__(kind, value, trace)
+        if kind is None and self.on_commit:
+            self.on_commit()
+        return result
 
 
 class _InvalidTime(ValueError):
@@ -89,20 +109,18 @@ class _SQLiteApprovals(Authority):
     """One instance per host generation. Open a separate connection per operation."""
 
     def __init__(self, path, permissions, clock, *, reviewers=(), reconcilers=(), keys=None, signing=None,
-                 **options):
-        """keys: key id -> (secret bytes, retired_at or None). signing names the key for new records."""
-        if keys is not None or signing is not None:
+                 store=None, **options):
+        """keys: key id -> secret bytes. signing names the key for new records. store names this journal,
+        so its chain cannot be spliced into another. All three come from host configuration, never the file."""
+        if keys is not None or signing is not None or store is not None:
             keys = dict(keys or {})
-            for key_id, entry in keys.items():
-                secret, retired = entry if type(entry) is tuple and len(entry) == 2 else (None, None)
-                if (type(key_id) is not str or not IDENTIFIER.fullmatch(key_id)
-                        or type(secret) is not bytes or len(secret) < 32
-                        or (retired is not None and (type(retired) not in (int, float) or not math.isfinite(retired)))):
-                    raise ValueError("Invalid journal key")
-            # New records need a key that is configured and not retired.
-            if signing not in keys or keys[signing][1] is not None:
-                raise ValueError("Invalid signing key")
-        self._keys, self._signing = keys, signing
+            if (not all(type(key_id) is str and IDENTIFIER.fullmatch(key_id) and type(secret) is bytes
+                        and len(secret) >= 32 for key_id, secret in keys.items())
+                    or signing not in keys or type(store) is not str or not IDENTIFIER.fullmatch(store)):
+                raise ValueError("Invalid journal keyring")
+        self._keys, self._signing, self._store = keys, signing, store
+        self._head = self._pending = None  # The newest record this generation committed, and one in flight
+        self._order = []
 
         def checked_clock():
             now = clock()
@@ -127,13 +145,25 @@ class _SQLiteApprovals(Authority):
                 signed = (("key_id", "TEXT"), ("algorithm", "TEXT"), ("signature", "TEXT"))
                 for table, added in (("assignments", (("reads", "INTEGER"), ("requester", "TEXT"),
                                                       ("capability", "TEXT"), ("definition", "TEXT"))),
-                                     ("events", signed), ("restriction_events", signed)):
+                                     ("events", (("link", "INTEGER"), *signed)),
+                                     ("restriction_events", (("link", "INTEGER"), *signed))):
                     columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
                     for column, kind in added:
                         if column not in columns:
                             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 db.execute("BEGIN IMMEDIATE")
                 self._fenced = not self._consistent(db)
+            if self._keys is not None and not self._fenced and self._order[-1:] != [self._signing]:
+                # A host configured back to an older key would sign records its own replay rejects.
+                if self._signing in self._order:
+                    raise ValueError("Signing key superseded")
+                # Mark the rotation in the chain, so the old key can never append after this point.
+                if self._order:
+                    with closing(self._connect()) as db, db:
+                        self._begin(db)
+                        values = rotation_values({"recorded_at": self.clock()})
+                        db.execute("INSERT INTO rotations (recorded_at, link, key_id, algorithm, signature) "
+                                   "VALUES (?, ?, ?, ?, ?)", (*values, *self._sign(db, "rotations", values)))
         except BaseException:
             self._lease.close()
             raise
@@ -152,13 +182,16 @@ class _SQLiteApprovals(Authority):
         if db.execute("SELECT 1 FROM disputes WHERE resolved_by IS NULL").fetchone():
             return False
         try:
-            replay(db, self._keys)
+            chain = replay(db, self._keys, self._store)
+            if self._head and (len(chain[0]) < self._head[0] or chain[0][self._head[0] - 1] != self._head[1]):
+                raise ValueError("missing: a record this host committed is gone")
+            self._order = chain[1] if chain else []
         except (ValueError, TypeError, KeyError, OverflowError, RecursionError) as error:
             self._fenced = True
             # Preserve both accounts before an operator repairs the working tables.
             evidence = {t: [dict(r) for r in db.execute(f"SELECT * FROM {t}")]
                         for t in ("assignments", "retries", "events", "restrictions",
-                                  "restriction_events", "sqlite_sequence")}
+                                  "restriction_events", "rotations", "sqlite_sequence")}
             # Say why, so unverifiable evidence is reported as such, not as a plain conflict.
             evidence["reason"] = str(error) or type(error).__name__
             saved = db.execute("INSERT INTO disputes(generation, evidence) VALUES (?, ?)",
@@ -180,6 +213,7 @@ class _SQLiteApprovals(Authority):
         return True
 
     def _begin(self, db):
+        self._pending = None
         db.execute("BEGIN IMMEDIATE")
         if not self._consistent(db):
             self._fenced = True
@@ -202,7 +236,7 @@ class _SQLiteApprovals(Authority):
                 raise PermissionError("Reconciliation denied")
             with closing(self._connect()) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                replay(db, self._keys)
+                replay(db, self._keys, self._store)
                 changed = db.execute("""UPDATE disputes SET resolved_by=?, resolved_at=?
                                         WHERE id=? AND resolved_by IS NULL""",
                                      (actor, self.clock(), dispute))
@@ -210,7 +244,8 @@ class _SQLiteApprovals(Authority):
                     raise PermissionError("Reconciliation denied")
 
     def _connect(self):
-        db = sqlite3.connect(self.path, isolation_level=None)
+        db = sqlite3.connect(self.path, isolation_level=None, factory=_Connection)
+        db.on_commit = self._promote
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
         return db
@@ -315,20 +350,29 @@ class _SQLiteApprovals(Authority):
         self._append(db, assignment, "approve", now, snapshot)
 
     def _sign(self, db, table, values):
-        """Chain a new row to the last one in its table under the signing key. Unsigned without keys."""
+        """Link a new row after the newest row of any journal table, under the signing key."""
         if self._keys is None:
-            return None, None, None
-        last = db.execute(f"SELECT signature FROM {table} ORDER BY revision DESC LIMIT 1").fetchone()
-        secret = self._keys[self._signing][0]
-        return self._signing, ALGORITHM, signature(secret, last[0] if last else "", table,
-                                                    (*values, self._signing, ALGORITHM))
+            return None, None, None, None
+        head = db.execute("""SELECT link, signature FROM (SELECT link, signature FROM events
+                             UNION ALL SELECT link, signature FROM restriction_events
+                             UNION ALL SELECT link, signature FROM rotations) ORDER BY link DESC LIMIT 1""").fetchone()
+        link, previous = (head[0] + 1, head[1]) if head else (1, f"genesis:{self._store}")
+        signed = signature(self._keys[self._signing], previous, table, (link, *values, self._signing, ALGORITHM))
+        self._pending = (link, signed)
+        return link, self._signing, ALGORITHM, signed
+
+    def _promote(self):
+        """After a commit, remember the newest signed row, so its later removal is caught."""
+        if self._pending:
+            self._head, self._pending = self._pending, None
 
     def _append(self, db, assignment, phase, now, snapshot):
         row = {"event_id": secrets.token_hex(16), "version": 1, "phase": phase, "reference": assignment.reference,
                "recorded_at": now, "snapshot": json.dumps(snapshot, allow_nan=False)}
         event = db.execute("""
-            INSERT INTO events (event_id, version, phase, reference, recorded_at, snapshot, key_id, algorithm, signature)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO events (event_id, version, phase, reference, recorded_at, snapshot,
+                                link, key_id, algorithm, signature)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (*event_values(row), *self._sign(db, "events", event_values(row))))
         if event.rowcount != 1:
             raise sqlite3.IntegrityError("Missing journal entry")
@@ -412,8 +456,8 @@ class _SQLiteApprovals(Authority):
         values = restriction_values({"action": action, "level": level, "resource": resource,
                                      "actor": actor, "recorded_at": now})
         added = db.execute("""INSERT INTO restriction_events
-                              (action, level, resource, actor, recorded_at, key_id, algorithm, signature)
-                              VALUES (?, ?, ?, ?, ?, ?, ?, ?)""", (*values, *self._sign(db, "restriction_events", values)))
+                              (action, level, resource, actor, recorded_at, link, key_id, algorithm, signature)
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (*values, *self._sign(db, "restriction_events", values)))
         if added.rowcount != 1:
             raise sqlite3.IntegrityError("Missing restriction entry")
 

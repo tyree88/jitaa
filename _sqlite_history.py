@@ -26,44 +26,53 @@ def signature(secret, previous, table, values):
     return hmac.new(secret, message.encode(), hashlib.sha256).hexdigest()
 
 
-class _Chain:
-    """Verify each row's signature, key and place in its table's chain under trusted policy."""
+def verify(db, keys, store):
+    """Check every journal row in one chain anchored to this store, in link order, under trusted keys.
 
-    def __init__(self, keys):
-        self.keys = keys  # key id -> (secret, retired_at or None); None for an unsigned store
-        self.previous, self.order = {}, {}
-
-    def check(self, table, row, values):
+    Return the signatures in order and the order in which keys signed, or None for an unsigned store.
+    """
+    rows = [(table, row) for table in TABLES for row in db.execute(f"SELECT * FROM {table}")]
+    if keys is None:
+        if any((row["link"], row["key_id"], row["algorithm"], row["signature"]) != (None,) * 4 for _, row in rows):
+            raise ValueError("unverifiable: a signed journal needs its keys")
+        return None
+    if any(type(row["link"]) is not int for _, row in rows):
+        raise ValueError("unverifiable: an unsigned record in a signed journal")
+    rows.sort(key=lambda item: item[1]["link"])
+    previous, order, signatures = f"genesis:{store}", [], []
+    for link, (table, row) in enumerate(rows, 1):
         key_id, algorithm, signed = row["key_id"], row["algorithm"], row["signature"]
-        if self.keys is None:
-            if (key_id, algorithm, signed) != (None, None, None):
-                raise ValueError("unverifiable: a signed journal needs its keys")
-            return
-        if key_id not in self.keys or algorithm != ALGORITHM or type(signed) is not str:
+        if key_id not in keys or algorithm != ALGORITHM or type(signed) is not str:
             raise ValueError("unverifiable: unknown key, algorithm or missing signature")
-        secret, retired = self.keys[key_id]
-        expected = signature(secret, self.previous.get(table, ""), table, (*values, key_id, algorithm))
-        if not hmac.compare_digest(signed, expected):
+        expected = signature(keys[key_id], previous, table, (link, *TABLES[table](row), key_id, algorithm))
+        # A gap, a duplicate, a splice or an edit anywhere breaks the chain.
+        if row["link"] != link or not hmac.compare_digest(signed, expected):
             raise ValueError("invalid signature")
-        if retired is not None and row["recorded_at"] >= retired:
-            raise ValueError("retired key used after its retirement")
-        # Once another key has signed in this table, an earlier key never signs again.
-        order = self.order.setdefault(table, [])
+        # Keys sign in sequence. Once a successor has signed, an earlier key never signs again.
         if key_id in order and order[-1] != key_id:
             raise ValueError("superseded key used again")
         if not order or order[-1] != key_id:
             order.append(key_id)
-        self.previous[table] = signed
+        previous = signed
+        signatures.append(signed)
+    return signatures, order
 
 
 def event_values(row):
-    # SQLite returns REAL as float. Sign the same form the row will read back as.
-    return (row["event_id"], row["version"], row["phase"], row["reference"], float(row["recorded_at"]),
+    # SQLite returns REAL as float and stores -0.0 as 0.0. Sign the form the row reads back as.
+    return (row["event_id"], row["version"], row["phase"], row["reference"], float(row["recorded_at"]) + 0.0,
             row["snapshot"])
 
 
 def restriction_values(row):
-    return (row["action"], row["level"], row["resource"], row["actor"], float(row["recorded_at"]))
+    return (row["action"], row["level"], row["resource"], row["actor"], float(row["recorded_at"]) + 0.0)
+
+
+def rotation_values(row):
+    return (float(row["recorded_at"]) + 0.0,)
+
+
+TABLES = {"events": event_values, "restriction_events": restriction_values, "rotations": rotation_values}
 
 
 def _unique(items):
@@ -139,11 +148,10 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrup
         interrupted.discard(key)
 
 
-def _restrictions(db, chain):
+def _restrictions(db):
     """The restriction table must equal the replay of its own journal. Return each restriction's cause key."""
     active, revision, causes = set(), 0, set()
     for event in db.execute("SELECT * FROM restriction_events ORDER BY revision"):
-        chain.check("restriction_events", event, restriction_values(event))
         revision += 1
         require(event["revision"] == revision and math.isfinite(event["recorded_at"]))
         require(event["level"] in ("owner", "organization") and type(event["actor"]) is str and event["actor"])
@@ -163,15 +171,14 @@ def _restrictions(db, chain):
     return causes
 
 
-def replay(db, keys=None):
+def replay(db, keys=None, store=None):
     facts, pending, seen, charged, interrupted = {}, {}, set(), {}, set()
     # Every revocation must have a restriction recorded at the same instant.
-    chain = _Chain(keys)
-    causes = _restrictions(db, chain)
+    # Verify origin before meaning, so a consistent rewrite is still caught.
+    chain = verify(db, keys, store)
+    causes = _restrictions(db)
     revision = 0
     for event in db.execute("SELECT * FROM events ORDER BY revision"):
-        # Verify origin before meaning, so a consistent rewrite is still caught.
-        chain.check("events", event, event_values(event))
         revision += 1
         require(event["revision"] == revision and event["version"] == 1)
         require(re.fullmatch("[a-f0-9]{32}", event["event_id"]))
@@ -208,3 +215,4 @@ def replay(db, keys=None):
                              JOIN retries r USING (owner, reference)"""):
         require(facts.pop(row["reference"]) == dict(row))
     require(not facts)
+    return chain
