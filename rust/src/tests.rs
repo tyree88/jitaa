@@ -84,7 +84,10 @@ fn suspension_denies_until_the_deadline_then_expires() {
     input.now = input.assignment.unwrap().deadline;
     assert!(matches!(
         evaluate(input),
-        Decision::Deny { reason: Denial::Expired, transition: Some(Transition::Expire) }
+        Decision::Deny {
+            reason: Denial::Expired,
+            transition: Some(Transition::Expire)
+        }
     ));
 }
 
