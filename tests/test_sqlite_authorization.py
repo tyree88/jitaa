@@ -1,13 +1,14 @@
 """Run the public authorization contract against the private SQLite fixture."""
 
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, Timer
 import unittest.mock
 from unittest.mock import Mock
 
@@ -646,6 +647,16 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
     def change(self, sql):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute(sql)
+
+    def test_a_briefly_shared_lease_does_not_block_a_restart(self):
+        # A child forked while the lease is held shares the lock until it closes its copy (PFL-096).
+        shared = os.dup(self.auth._lease.fileno())
+        self.auth.shutdown()
+        release = Timer(0.1, os.close, (shared,))
+        release.start()
+        self.addCleanup(release.join)
+        self.restart_authority()
+        self.assertTrue(self.approval(request_key="after"))
 
     def test_exclusive_generation_and_fresh_channel(self):
         old = self.approval()

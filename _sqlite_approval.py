@@ -9,6 +9,7 @@ import json
 import math
 import secrets
 import sqlite3
+import time
 from contextlib import closing
 from dataclasses import replace
 
@@ -108,6 +109,8 @@ class _InvalidTime(ValueError):
 class _SQLiteApprovals(Authority):
     """One instance per host generation. Open a separate connection per operation."""
 
+    LEASE_WAIT = 1  # Seconds to wait for a lease that a just-forked child may still share
+
     def __init__(self, path, permissions, clock, *, reviewers=(), reconcilers=(), keys=None, signing=None,
                  store=None, **options):
         """keys: key id -> secret bytes. signing names the key for new records. store names this journal,
@@ -139,7 +142,17 @@ class _SQLiteApprovals(Authority):
         self._fenced = False
         self._lease = Path(str(self.path) + ".host.lock").open("ab")
         try:
-            fcntl.flock(self._lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # A child forked while an earlier generation held the lease shares the lock until it closes its
+            # copy, so wait briefly. A host that still holds the lease keeps it, and this one fails.
+            deadline = time.monotonic() + self.LEASE_WAIT
+            while True:
+                try:
+                    fcntl.flock(self._lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.01)
             with closing(self._connect()) as db, db:
                 db.executescript(_SCHEMA)
                 signed = (("key_id", "TEXT"), ("algorithm", "TEXT"), ("signature", "TEXT"))
