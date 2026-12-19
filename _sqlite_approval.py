@@ -233,6 +233,14 @@ class _SQLiteApprovals(Authority):
             db.commit()  # Only the dispute was written. Keep it across denial.
             raise PermissionError("Access denied")
 
+    def discover(self, worker, resource, request_id):
+        """A fenced or stopped host lists nothing, as it grants nothing."""
+        with self._lock:
+            if worker is not None and (not self._live() or self._fenced):
+                self.record_denial("discover", "authority_unavailable", request_id, worker)
+                raise PermissionError("Access denied")
+            return super().discover(worker, resource, request_id)
+
     def history(self, actor):
         """Trusted host supplies authenticated actors. No approval confers inspection."""
         with self._lock:

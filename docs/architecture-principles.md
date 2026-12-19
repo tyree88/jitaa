@@ -465,9 +465,9 @@ The organization controls which capabilities an agent may discover, request, exe
 
 Policy may use independently verified evidence under P10 and P11 to make a capability discoverable. Test that a verified discrepancy at one warehouse reveals only the permitted options for that warehouse. An unsupported claim must reveal nothing new. Discovery alone must cause zero protected inventory reads.
 
-**Local evidence.** A verified worker can [discover](../authorization.py) the registered capabilities that policy names for it and one resource, with each capability's fields. Discovery creates no assignment, makes no provider call and does not make a request eligible. No permission, an unknown resource and an unregistered version all return the same empty list, and the audit names no resource for them. The [shared cases](../tests/test_authorization.py) run on the memory, SQLite and signed SQLite stores, the Rust evaluator binding and the Docker workers.
+**Local evidence.** A verified worker can [discover](../authorization.py) the registered capabilities that policy names for it and one resource, with each capability's fields. Discovery creates no assignment, makes no provider call and does not make a request eligible. No permission, an unknown resource and an unregistered version all return the same empty list, and the audit names no resource for them. An unverified caller is refused, a fenced or stopped SQLite host lists nothing, and a clock fault only loses the event's timestamp. Policy entries must name valid worker and resource identifiers and are copied, so a caller cannot change them later. The [shared cases](../tests/test_authorization.py) run on the memory, SQLite and signed SQLite stores, through the Rust binding's host and on the Docker workers. Discovery is decided in Python; it does not call the native evaluator.
 
-**Still to prove.** Discovery policy is static. Verified evidence cannot yet make a capability discoverable, and delegation is not governed. Descriptions of denials elsewhere do not consult discovery policy.
+**Still to prove.** Discovery policy is static. Verified evidence cannot yet make a capability discoverable, and delegation is not governed. Descriptions of denials elsewhere do not consult discovery policy. Discovery events are kept in host memory only, not in the signed journal.
 
 <a id="p39"></a>
 

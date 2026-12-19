@@ -247,6 +247,20 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.approval(request_key="after-edit", resource="beta")
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    def test_a_fenced_or_stopped_host_lists_nothing(self):
+        self.wire(self.REGION)
+        self.auth.discoverable = {(self.a, "alpha", "metadata-region@1")}
+        self.assertTrue(self.discover())
+        self.approval()
+        self.change("UPDATE assignments SET resource='beta'")
+        self.assert_disputed()
+        with self.assertRaises(PermissionError):
+            self.discover()
+        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+        self.auth.shutdown()
+        with self.assertRaises(PermissionError):
+            self.discover()
+
     def test_fenced_host_refuses_resumption(self):
         self.auth.stewards = self.STEWARDS
         handle = self.approval()

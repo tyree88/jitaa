@@ -305,6 +305,7 @@ class Authority:
         checked = frozenset(entries or ())
         for entry in checked:
             if (type(entry) is not tuple or len(entry) != 3 or not all(type(value) is str for value in entry)
+                    or not all(IDENTIFIER.fullmatch(value) for value in entry[:2])
                     or not CAPABILITY.fullmatch(entry[2])):
                 raise ValueError("Invalid discovery policy")
         with self._lock:
@@ -312,6 +313,9 @@ class Authority:
 
     def discover(self, worker, resource, request_id):
         """List what policy lets this worker discover for this resource. Discovery grants and reads nothing."""
+        if worker is None:
+            self.record_denial("discover", "unverified", request_id)
+            raise PermissionError("Access denied")
         with self._lock:
             found = sorted(reference for entry_worker, entry_resource, reference in self._discoverable
                            if (entry_worker, entry_resource) == (worker, resource) and reference in self._capabilities)
@@ -319,8 +323,8 @@ class Authority:
                       for reference in found]
         try:
             now = self.clock()
-        except (ValueError, OSError):
-            now = None  # Nothing is granted, so a clock fault only loses the timestamp.
+        except Exception:
+            now = None  # Nothing is granted, so any clock fault only loses the timestamp.
         # P14: no permission, an unknown resource and nothing registered all look the same.
         reason = "approved" if listed else "nothing_discoverable"
         self.events.append(self._event(None, worker, "discover", reason, request_id, resource if listed else None, now))
