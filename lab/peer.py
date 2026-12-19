@@ -99,7 +99,8 @@ class Peer:
             request = json.loads(stream.readline(8192))
         try:
             result = getattr(tool, method)(self.channel, request)
-        except PermissionError:
+        except Exception:
+            # Any tool failure reaches the worker as a denial, so the channel stays in step.
             if self.process.poll() is not None:
                 raise
             self.channel.sendall(b"null\n")

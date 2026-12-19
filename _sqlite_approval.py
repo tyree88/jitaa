@@ -10,7 +10,7 @@ import math
 import secrets
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import replace
 
 from authorization import IDENTIFIER, OPEN, TERMINAL, Assignment, Authority, Request
@@ -157,7 +157,8 @@ class _SQLiteApprovals(Authority):
                 db.executescript(_SCHEMA)
                 signed = (("key_id", "TEXT"), ("algorithm", "TEXT"), ("signature", "TEXT"))
                 for table, added in (("assignments", (("reads", "INTEGER"), ("requester", "TEXT"),
-                                                      ("capability", "TEXT"), ("definition", "TEXT"))),
+                                                      ("capability", "TEXT"), ("definition", "TEXT"),
+                                                      ("unreviewed", "INTEGER NOT NULL DEFAULT 0"))),
                                      ("events", (("link", "INTEGER"), *signed)),
                                      ("restriction_events", (("link", "INTEGER"), *signed))):
                     columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
@@ -351,7 +352,7 @@ class _SQLiteApprovals(Authority):
             owner=assignment.owner, worker=request.worker, recipient=request.recipient,
             action=request.action, resource=request.resource, duration=request.duration,
             deadline=assignment.deadline, state=assignment.state, key_hash=digest, reads=request.reads,
-            requester=requester, capability=request.capability, definition=assignment.definition,
+            requester=requester, capability=request.capability, definition=assignment.definition, unreviewed=0,
         )
         inserted = db.execute("""
             INSERT INTO assignments
@@ -404,7 +405,7 @@ class _SQLiteApprovals(Authority):
             return None
         req = assignment.request
         row = db.execute("""
-            SELECT state FROM assignments
+            SELECT state, unreviewed FROM assignments
             WHERE reference=? AND generation=? AND owner=? AND worker=? AND recipient=?
               AND action=? AND resource=? AND duration=? AND deadline=? AND reads IS ?
               AND capability IS ? AND definition IS ?
@@ -415,8 +416,61 @@ class _SQLiteApprovals(Authority):
             raise PermissionError("Access denied")
         if assignment.state != "active" and assignment.state != row["state"]:
             raise PermissionError("Access denied")
-        assignment.state = row["state"]
+        assignment.state, assignment.unreviewed = row["state"], bool(row["unreviewed"])
         return assignment
+
+    def _recovery_step(self, handle, phase, actor, step):
+        """Journal a failure or a review with its row change in one transaction. Fence on any fault."""
+        try:
+            with closing(self._connect()) as db, db:
+                self._begin(db)
+                assignment = self._refresh(db, handle)
+                now = self.clock()
+                snapshot = step(assignment, now)
+                if snapshot is None:
+                    return None, now
+                changed = db.execute("UPDATE assignments SET unreviewed=? WHERE reference=? AND generation=?",
+                                     (int(phase == "failed"), assignment.reference, self.generation))
+                if changed.rowcount != 1:
+                    raise sqlite3.IntegrityError("Missing assignment")
+                self._append(db, assignment, phase, now, {"generation": self.generation, **snapshot})
+        except _InvalidTime:
+            if phase == "reviewed":
+                return None, None  # A review waits for a valid clock.
+            raise PermissionError("Access denied") from None  # The caller fences: a failure must be kept.
+        except (sqlite3.Error, ValueError, OSError, PermissionError):
+            self._fenced = True
+            self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor)
+            raise PermissionError("Access denied") from None
+        assignment.unreviewed = phase == "failed"
+        return assignment, now
+
+    def fail(self, worker, handle, request_id):
+        with self._lock:
+            bound = self._assignments.get(handle)
+            if (not self._live() or self._fenced or not bound or worker != bound.request.worker
+                    or self._invoked.pop(request_id, None) is None):
+                return
+            try:
+                self._recovery_step(handle, "failed", worker, lambda assignment, now: {"request_id": request_id})
+            except PermissionError:
+                self._fenced = True  # An unrecorded failure could skip a mandatory review.
+            else:
+                self._record(bound, worker, "failed",
+                             "review_required" if self._mandatory_review(bound) else "retry_permitted",
+                             request_id, bound.request.resource)
+
+    def review(self, owner, handle):
+        with self._lock:
+            bound, reviewed = self._assignments.get(handle), None
+            if self._live() and not self._fenced and bound and bound.owner == owner:
+                # Decide on the stored row, inside the transaction that records the review.
+                reviewed, now = self._recovery_step(handle, "reviewed", owner, lambda assignment, now: (
+                    {} if self._reviewable(assignment, owner, now) else None))
+            if reviewed is None:
+                self.record_denial("review", "nothing_to_review", secrets.token_hex(12), owner)
+                raise PermissionError("Review denied")
+            self._record(bound, owner, "review", "approved", secrets.token_hex(12), now=now)
 
     def _transition(self, db, assignment, state, now):
         changed = db.execute("""
