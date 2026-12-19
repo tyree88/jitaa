@@ -24,6 +24,9 @@ def _approval(snapshot, ref, now):
     require(re.fullmatch("[a-f0-9]{64}", snapshot["key_hash"]))
     require(snapshot["state"] == "active" and snapshot["worker"] == snapshot["recipient"])
     snapshot.setdefault("reads", None)  # Journals from before read budgets
+    snapshot.setdefault("requester", None)  # and before preapproved requests
+    # A preapproved request names the worker that asked, which must be the assigned worker.
+    require(snapshot["requester"] in (None, snapshot["worker"]))
     Request(snapshot["worker"], snapshot["action"], snapshot["resource"], snapshot["recipient"],
             snapshot["duration"], "check", snapshot["reads"])
     require(type(snapshot["owner"]) is str and snapshot["owner"])

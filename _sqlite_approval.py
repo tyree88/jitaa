@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS assignments (
     duration INTEGER NOT NULL,
     deadline REAL NOT NULL,
     state TEXT NOT NULL,
-    reads INTEGER
+    reads INTEGER,
+    requester TEXT
 );
 CREATE TABLE IF NOT EXISTS retries (
     owner TEXT NOT NULL,
@@ -100,8 +101,10 @@ class _SQLiteApprovals(Authority):
             fcntl.flock(self._lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with closing(self._connect()) as db, db:
                 db.executescript(_SCHEMA)
-                if "reads" not in {row[1] for row in db.execute("PRAGMA table_info(assignments)")}:
-                    db.execute("ALTER TABLE assignments ADD COLUMN reads INTEGER")
+                columns = {row[1] for row in db.execute("PRAGMA table_info(assignments)")}
+                for column, kind in (("reads", "INTEGER"), ("requester", "TEXT")):
+                    if column not in columns:
+                        db.execute(f"ALTER TABLE assignments ADD COLUMN {column} {kind}")
                 db.execute("BEGIN IMMEDIATE")
                 self._fenced = not self._consistent(db)
         except BaseException:
@@ -183,7 +186,7 @@ class _SQLiteApprovals(Authority):
         db.execute("PRAGMA foreign_keys = ON")
         return db
 
-    def approve(self, owner, **fields):
+    def approve(self, owner, *, requester=None, **fields):
         request = Request(**fields)
         if ((owner, request.worker, request.resource) not in self.permissions
                 or request.recipient != request.worker):
@@ -216,7 +219,7 @@ class _SQLiteApprovals(Authority):
                 if not math.isfinite(deadline) or deadline <= now:
                     raise ValueError("Invalid deadline")
                 assignment = Assignment(owner, request, secrets.token_hex(12), deadline)
-                self._insert(db, assignment, digest, now)
+                self._insert(db, assignment, digest, now, requester)
 
             for ended in lapsed:
                 ended.state = "expired"
@@ -255,19 +258,21 @@ class _SQLiteApprovals(Authority):
             raise ValueError("Request key already used with different inputs")
         return handle
 
-    def _insert(self, db, assignment, digest, now):
+    def _insert(self, db, assignment, digest, now, requester):
         request = assignment.request
         snapshot = dict(
             reference=assignment.reference, generation=self.generation,
             owner=assignment.owner, worker=request.worker, recipient=request.recipient,
             action=request.action, resource=request.resource, duration=request.duration,
             deadline=assignment.deadline, state=assignment.state, key_hash=digest, reads=request.reads,
+            requester=requester,
         )
         inserted = db.execute("""
             INSERT INTO assignments
-            (reference, generation, owner, worker, recipient, action, resource, duration, deadline, state, reads)
+            (reference, generation, owner, worker, recipient, action, resource, duration, deadline, state, reads,
+             requester)
             VALUES (:reference, :generation, :owner, :worker, :recipient, :action, :resource,
-                    :duration, :deadline, :state, :reads)
+                    :duration, :deadline, :state, :reads, :requester)
         """, snapshot)
         if inserted.rowcount != 1:
             raise sqlite3.IntegrityError("Missing assignment")

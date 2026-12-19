@@ -69,7 +69,9 @@ const checks = {
       'test_surrender_during_read_withholds_result', 'test_surrender_and_owner_close_end_in_one_state',
       'test_preapproved_worker_requests_a_bounded_assignment', 'test_eligibility_is_not_a_grant',
       'test_preapproved_request_obeys_restrictions_and_budgets', 'test_worker_request_keys_never_reach_the_owner_keys',
-      'test_malformed_or_unverified_requests_are_denied'),
+      'test_malformed_or_unverified_requests_are_denied', 'test_one_preapproval_issues_one_assignment',
+      'test_withdrawal_waits_for_a_request_in_progress', 'test_request_survives_a_clock_fault_after_approval'),
+    sqlite('test_journal_records_who_requested'),
     sqlite('test_surrender_survives_restart_and_replays')],
 }
 

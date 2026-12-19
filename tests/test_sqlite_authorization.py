@@ -215,6 +215,16 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.approval(request_key="after-edit")
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    def test_journal_records_who_requested(self):
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1)}
+        self.tool.request(self.host.worker(self.a).channel, {"resource": "alpha", "request_key": "k"})
+        self.approval()
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(set(db.execute("SELECT requester FROM assignments").fetchall()),
+                             {(None,), (self.a,)})
+        self.restart_authority()
+        self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
+
     def test_stopped_or_fenced_host_refuses_surrender(self):
         handle = self.approval()
         self.auth._fenced = True
