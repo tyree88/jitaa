@@ -91,6 +91,7 @@ def _approval(snapshot, ref, now):
     snapshot.setdefault("capability", None)  # and before pinned capability definitions
     snapshot.setdefault("definition", None)
     snapshot.setdefault("unreviewed", 0)  # and before recorded provider failures
+    require(snapshot["unreviewed"] == 0)  # Only a recorded failure marks an assignment for review.
     # A pinned assignment names its definition and that definition's digest, or neither.
     require((snapshot["capability"] is None) == (snapshot["definition"] is None))
     require(snapshot["definition"] is None or DIGEST.fullmatch(snapshot["definition"]))

@@ -10,7 +10,7 @@ import math
 import secrets
 import sqlite3
 import time
-from contextlib import closing, suppress
+from contextlib import closing
 from dataclasses import replace
 
 from authorization import IDENTIFIER, OPEN, TERMINAL, Assignment, Authority, Request
@@ -290,6 +290,12 @@ class _SQLiteApprovals(Authority):
                 if db.execute("SELECT 1 FROM restrictions WHERE resource=?",
                               (request.resource,)).fetchone():
                     raise PermissionError("Approval denied")
+                # An unreviewed failure under mandatory review survives restarts. A preapproved
+                # request cannot step around it; only the owner's own approval can.
+                if (requester is not None and self.recovery.get(request.resource) == "review"
+                        and db.execute("SELECT 1 FROM assignments WHERE worker=? AND resource=? AND unreviewed=1",
+                                       (request.worker, request.resource)).fetchone()):
+                    raise PermissionError("Approval denied")
                 if db.execute("SELECT 1 FROM disputed_keys WHERE owner=? AND key_hash=?",
                               (owner, digest)).fetchone():
                     raise PermissionError("Approval denied")
@@ -445,15 +451,17 @@ class _SQLiteApprovals(Authority):
         assignment.unreviewed = phase == "failed"
         return assignment, now
 
-    def fail(self, worker, handle, request_id):
+    def fail(self, handle, request_id):
         with self._lock:
-            bound = self._assignments.get(handle)
-            if (not self._live() or self._fenced or not bound or worker != bound.request.worker
-                    or self._invoked.pop(request_id, None) is None):
+            bound = self._failed(handle, request_id)
+            if not bound:
                 return
+            worker = bound.request.worker
             try:
+                if not self._live() or self._fenced:
+                    raise PermissionError("Authority unavailable")
                 self._recovery_step(handle, "failed", worker, lambda assignment, now: {"request_id": request_id})
-            except PermissionError:
+            except Exception:
                 self._fenced = True  # An unrecorded failure could skip a mandatory review.
             else:
                 self._record(bound, worker, "failed",

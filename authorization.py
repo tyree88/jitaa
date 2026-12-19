@@ -4,7 +4,6 @@ import hashlib
 import json
 import re
 import secrets
-from contextlib import suppress
 from dataclasses import dataclass
 from math import isfinite
 from threading import RLock
@@ -114,7 +113,7 @@ class Authority:
         # Reentrant: a preapproved request approves while holding it.
         self._lock = RLock()
         self._issued = {}  # (worker, resource) -> derived key of the one assignment its preapproval issued
-        self._invoked = {}  # request id -> suspensions when its invoke was approved
+        self._invoked = {}  # request id -> (suspensions, reference) when its invoke was approved
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -307,7 +306,7 @@ class Authority:
     @recovery.setter
     def recovery(self, policy):
         checked = dict(policy or {})
-        if not all(type(resource) is str and mode in ("retry", "review") for resource, mode in checked.items()):
+        if not all(resource in self.resources and mode in ("retry", "review") for resource, mode in checked.items()):
             raise ValueError("Invalid recovery policy")
         with self._lock:
             self._recovery = checked
@@ -315,12 +314,21 @@ class Authority:
     def _mandatory_review(self, assignment):
         return assignment.unreviewed and self._recovery.get(assignment.request.resource) == "review"
 
-    def fail(self, worker, handle, request_id):
-        """The provider failed after an approved invoke. Keep the failure until the owner reviews it."""
+    def _failed(self, handle, request_id):
+        """The assignment whose approved invoke this host-issued request ID names, or None."""
+        assignment, invoked = self._assignments.get(handle), self._invoked.pop(request_id, None)
+        return assignment if assignment and invoked and invoked[1] == assignment.reference else None
+
+    def fail(self, handle, request_id):
+        """The provider failed after an approved invoke. Keep the failure until the owner reviews it.
+
+        The host's own request ID identifies the invoke, so the caller is not verified again: a worker
+        whose credential lapses during the failure still has its failure kept."""
         with self._lock:
-            assignment = self._assignments.get(handle)
-            if not assignment or worker != assignment.request.worker or self._invoked.pop(request_id, None) is None:
+            assignment = self._failed(handle, request_id)
+            if not assignment:
                 return
+            worker = assignment.request.worker
             assignment.unreviewed = True
             self._record(assignment, worker, "failed",
                          "review_required" if self._mandatory_review(assignment) else "retry_permitted",
@@ -512,12 +520,12 @@ class Authority:
     def _since_invoke(self, assignment, phase, reason, request_id):
         """Withhold a release whose invoke came before a suspension, even once resumed."""
         if phase == "invoke" and reason == "approved":
-            self._invoked[request_id] = assignment.suspensions
+            self._invoked[request_id] = (assignment.suspensions, assignment.reference)
         elif phase == "release":
             before = self._invoked.pop(request_id, None)
             # A suspension since the invoke outranks any later policy denial, as replay expects.
             if (reason in ("approved", "capability_unverified", "adapter_unapproved")
-                    and before is not None and before != assignment.suspensions):
+                    and before is not None and before[0] != assignment.suspensions):
                 return "suspended"
         return reason
 
@@ -803,15 +811,15 @@ class MetadataTool:
             return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
                 worker, handle, action, resource, request_id, phase, self.adapter), resource)
 
-        check("invoke")
+        fields = check("invoke") or (self.field,)
         # Never hold the authority lock across I/O. Cancellation may win before release.
         try:
             metadata = self.provider(resource, request_id)
-        except Exception:
+            if not isinstance(metadata, dict) or not all(field in metadata for field in fields):
+                raise ValueError("Malformed provider result")
+        except BaseException:
             # The read's outcome is uncertain. The host keeps the failure; policy decides the retry.
-            with suppress(PermissionError):
-                self._decide(channel, "failed", request_id,
-                             lambda worker: self.authority.fail(worker, handle, request_id))
+            self.authority.fail(handle, request_id)
             raise
         # A pinned definition fixes the fields. The adapter's extra output never passes.
         fields = check("release") or (self.field,)

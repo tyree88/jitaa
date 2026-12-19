@@ -66,8 +66,8 @@ class LocalWorker:
             result = getattr(tool, method)(self.channel, request)
         except PermissionError:
             result = None
-        except Exception as error:
-            # A tool failure reaches the worker as a denial, so the channel stays in step.
+        except BaseException as error:
+            # Any tool failure, even a cancellation, reaches the worker as a denial, so the channel stays in step.
             result, failure = None, error
         self.channel.send_bytes(json.dumps(result).encode())
         if not self.control.poll(5):

@@ -1112,6 +1112,63 @@ class AuthorizationCases:
         self.auth.review(self.owner, handle)
         self.assertEqual(self.read(handle), {"region": "east"})
 
+    def test_a_failure_is_kept_even_if_the_worker_does_not_verify_at_that_moment(self):
+        # The worker's credential lapses while the provider fails, then verifies again.
+        self.auth.recovery = {"alpha": "review"}
+        handle = self.approval()
+        verify, lapsed = self.tool.verify, []
+        self.tool.verify = lambda channel: None if lapsed else verify(channel)
+
+        def failing(resource, request_id):
+            lapsed.append(True)
+            raise ZeroDivisionError("provider failed")
+
+        self.tool.provider = failing
+        with self.assertRaises(ZeroDivisionError):
+            self.direct(handle)
+        lapsed.clear()
+        self.tool.provider = self.lab.metadata
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+
+    def test_any_provider_failure_or_malformed_result_is_kept(self):
+        class Cancelled(BaseException):
+            pass
+
+        self.auth.recovery = {"alpha": "review"}
+        for number, outcome in enumerate((Cancelled("cancelled"), {}, None, ["east"])):
+            with self.subTest(outcome=outcome):
+                handle = self.approval(request_key="outcome-" + str(number))
+
+                def provider(resource, request_id):
+                    if isinstance(outcome, BaseException):
+                        raise outcome
+                    return outcome
+
+                self.tool.provider = provider
+                with self.assertRaises(BaseException):
+                    self.direct(handle)
+                self.tool.provider = self.lab.metadata
+                self.denied(handle)
+                self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+
+    def test_a_review_hold_charges_nothing(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = handle = self.approval(reads=2)
+        self.fail_next_read()
+        for _ in range(3):
+            self.denied(handle)
+        self.auth.review(self.owner, handle)
+        # One read was spent by the failure; the held attempts spent none, so one remains.
+        self.assertEqual(self.read(handle), {"region": "east"})
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "budget_exhausted")
+
+    def test_recovery_policy_names_known_resources(self):
+        for policy in ({"alpha ": "review"}, {"zeta": "review"}, {"alpha": "maybe"}):
+            with self.subTest(policy=policy), self.assertRaises(ValueError):
+                self.auth.recovery = policy
+
     def test_current_policy_decides_each_retry(self):
         self.auth.recovery = {"alpha": "retry"}
         self.failing_handle = handle = self.approval(reads=5)
@@ -1572,6 +1629,22 @@ class AuthorizationCases:
 class AuthorizationTests(AuthorizationCases, unittest.TestCase):
     def launch(self, alias):
         return LocalWorker()
+
+    def test_a_cancelled_provider_keeps_the_channel_in_step(self):
+        class Cancelled(BaseException):
+            pass
+
+        handle = self.approval(reads=3)
+
+        def cancelled(resource, request_id):
+            raise Cancelled("cancelled")
+
+        self.tool.provider = cancelled
+        with self.assertRaises(Cancelled):
+            self.read(handle)
+        self.tool.provider = self.lab.metadata
+        # The worker got a denial for the cancelled call, so the next exchange lines up.
+        self.assertEqual(self.read(handle), {"region": "east"})
 
 
 class EngineSelectionTests(unittest.TestCase):
