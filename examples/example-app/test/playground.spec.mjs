@@ -419,3 +419,18 @@ test('SQLite receipt survives host replacement without granting reads or publica
   expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true)
   expect(/handle|key_hash|request_id|unknown_assignment|authority_unavailable|snapshot|generation|evidence|[a-f0-9]{32}/i.test(logs.join(' '))).toBe(false)
 })
+
+test('the principles page runs a real check and names a missing implementation', async ({ page }) => {
+  await page.goto('/principles')
+  await expect(page.locator('.principle')).toHaveCount(47)
+  const implemented = page.locator('.principle', { hasText: 'Recheck authority at invocation and release' })
+  await implemented.getByRole('button', { name: 'Run P06' }).click()
+  await expect(implemented.locator('.result')).toContainText('5 tests passed', { timeout: 30000 })
+  const proposed = page.locator('.principle', { hasText: 'Offline authority is explicit' })
+  await expect(proposed.locator('.result')).toHaveText('Check required')
+  await expect(proposed.getByRole('button')).toHaveCount(0)
+  await proposed.locator('summary').click()
+  await expect(proposed).toContainText('This principle has no implementation yet')
+  await page.getByRole('button', { name: 'Proposed', exact: true }).click()
+  await expect(page.locator('.principle')).toHaveCount(21)
+})

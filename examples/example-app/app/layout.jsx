@@ -1,5 +1,5 @@
-import '@fontsource-variable/dm-sans/index.css'
-import '@fontsource/ibm-plex-mono/latin-400.css'
+import '@fontsource-variable/archivo/wdth.css'
+import '@fontsource/chivo-mono/latin-400.css'
 import '@xyflow/react/dist/style.css'
 import './style.css'
 

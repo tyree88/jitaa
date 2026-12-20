@@ -90,6 +90,8 @@ If port 3100 is busy, use `PORT=3187 npm run dev` and open the same paths on por
 
 Switch **Example** between **storage region review**, **release readiness**, and **order fulfillment**, then try **Live Qwen** for any of the three. Compare a 24-hour backup with a 32-hour backup, or request three units when only two are available. Watch which findings the host can verify before you publish. Only storage needs Docker for live runs. See [Walkthrough & limits](examples/example-app/README.md) and the [Playground architecture diagram](docs/playground.svg).
 
+Select **Principles** to run the local tests behind each of the [47 principles](docs/architecture-principles.md). A proposal without an implementation reports that a check is required.
+
 ### 2. Compare restart behavior
 
 The default Playground uses memory. For a separate experiment, choose **Explore SQLite recovery** from the start screen. Follow the [four recovery steps](docs/sqlite-recovery.md#run-the-playground-check). The old receipt survives a host restart. The replacement worker gets no access until the owner approves a new assignment.
