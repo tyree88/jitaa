@@ -876,8 +876,9 @@ class AuthorizationCases:
         # The explanation alone grants nothing.
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
             self.take(reference)
-        self.assertEqual(self.auth.escalations(), [{"reference": reference, "worker": self.a, "resource": "alpha",
-                                                    "question": "Which region holds alpha?"}])
+        self.assertEqual(self.auth.escalations(self.owner), [{"reference": reference, "worker": self.a,
+                                                              "resource": "alpha",
+                                                              "question": "Which region holds alpha?"}])
         # The owner offers narrower terms than asked for: one read, briefly.
         self.auth.offer(self.owner, reference, duration=10, reads=1)
         handle = self.take(reference)["handle"]
@@ -887,7 +888,12 @@ class AuthorizationCases:
         self.assertTrue(self.take(reference)["handle"] == handle)
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
             self.take(reference, request_key="again")
-        self.assertEqual(self.auth.escalations(), [])
+        self.assertEqual(self.auth.escalations(self.owner), [])
+        # Once the assignment ends, a retried take returns nothing and records no grant.
+        self.auth.close(self.owner, handle, "cancelled")
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.take(reference)
+        self.assertEqual(self.auth.events[-1]["reason"], "ended")
 
     def test_a_withdrawn_or_overtaken_offer_restores_nothing(self):
         reference = self.escalate()["reference"]
@@ -902,9 +908,10 @@ class AuthorizationCases:
         self.auth.restrict("alpha-owner", "owner", "alpha")
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
             self.take(reference)
+        case = self.escalate(resource="beta")["reference"]
         for terms in ({"duration": 0, "reads": 1}, {"duration": 10, "reads": 0}, {"duration": True, "reads": 1}):
             with self.subTest(terms=terms), self.assertRaises(ValueError):
-                self.auth.offer(self.owner, self.escalate(resource="beta")["reference"], **terms)
+                self.auth.offer(self.owner, case, **terms)
 
     def test_every_outcome_short_of_a_grant_looks_the_same(self):
         # Two cases differ only in a fact the owner keeps private: one is declined, one is never answered.
@@ -915,12 +922,61 @@ class AuthorizationCases:
                 self.take(reference, caller=caller)
         # Escalating about a resource that does not exist reads the same as one that does.
         self.assertEqual(set(self.escalate(resource="zeta")), {"reference"})
-        # Asking again while a case is open returns the same case.
-        self.assertEqual(self.escalate(caller=self.b)["reference"], second)
+        # Asking again joins the open case under a fresh reference, so no reply shows whether the owner has
+        # answered. Either reference takes the case's one offer.
+        third = self.escalate(caller=self.b)["reference"]
+        self.assertNotEqual(third, second)
+        self.assertNotEqual(self.escalate()["reference"], first)
+        self.assertEqual([case["reference"] for case in self.auth.escalations(self.owner)
+                          if case["worker"] == self.b], [second])
+        self.auth.offer(self.owner, second, duration=10, reads=1)
+        handle = self.take(third, caller=self.b)["handle"]
+        self.assertTrue(self.take(second, caller=self.b)["handle"] == handle)
+        # Another case's reference with the same request key takes nothing.
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.take(first, caller=self.b)
         for message in ({"resource": "alpha"}, {"resource": "../alpha", "question": "q"},
                         {"resource": "alpha", "question": ""}, {"resource": "alpha", "question": "q" * 201}):
             with self.subTest(message=message), self.assertRaisesRegex(PermissionError, "^Access denied$"):
                 self.host.worker(self.a).invoke(self.tool, message, method="escalate")
+
+    def test_only_an_owner_who_governs_a_case_sees_or_answers_it(self):
+        own, other = self.escalate()["reference"], self.escalate(caller=self.b)["reference"]
+        # "backup" may grant A's alpha, not B's; a stranger governs neither.
+        self.assertEqual([case["reference"] for case in self.auth.escalations("backup")], [own])
+        self.assertEqual(self.auth.escalations("mallory"), [])
+        for owner, reference in (("mallory", own), ("backup", other)):
+            for answer in (lambda: self.auth.offer(owner, reference, duration=10, reads=1),
+                           lambda: self.auth.decline(owner, reference)):
+                with self.subTest(owner=owner), self.assertRaises(PermissionError):
+                    answer()
+        # The governing owner's answer still stands, and the offer is on the record.
+        self.auth.offer(self.owner, other, duration=10, reads=1)
+        offered = self.auth.events[-1]
+        self.assertEqual((offered["phase"], offered["principal"], offered["reason"]), ("offer", self.owner, "approved"))
+        self.assertTrue(self.take(other, caller=self.b)["handle"])
+
+    def test_a_taken_offer_cannot_step_around_a_mandatory_review(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = self.approval()
+        self.fail_next_read()
+        reference = self.escalate()["reference"]
+        self.auth.offer(self.owner, reference, duration=10, reads=1)
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.take(reference)
+        self.assertEqual(self.auth.events[-1]["reason"], "approval_denied")
+
+    def test_a_worker_cannot_flood_the_owner_queue(self):
+        limit = self.auth.ESCALATION_LIMIT
+        references = {self.escalate(resource=f"r{n}")["reference"] for n in range(limit)}
+        # Past the limit a case reaches no owner and stores nothing, yet the reply looks the same.
+        references |= {self.escalate()["reference"] for _ in range(5)}
+        self.assertEqual(len(references), limit + 5)
+        self.assertEqual(self.auth.escalations(self.owner), [])
+        self.assertEqual(len(self.auth._references), limit)
+        # Another worker's case still reaches its owner.
+        self.escalate(caller=self.b)
+        self.assertEqual(len(self.auth.escalations(self.owner)), 1)
 
     def test_preapproved_worker_requests_a_bounded_assignment(self):
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
