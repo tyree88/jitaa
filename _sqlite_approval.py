@@ -279,7 +279,7 @@ class _SQLiteApprovals(Authority):
         db.execute("PRAGMA foreign_keys = ON")
         return db
 
-    def approve(self, owner, *, requester=None, **fields):
+    def approve(self, owner, *, requester=None, preapproved=False, **fields):
         request = Request(**fields)
         asked = self._requester(owner, requester)
         if ((owner, request.worker, request.resource) not in self.permissions
@@ -307,7 +307,7 @@ class _SQLiteApprovals(Authority):
                     raise PermissionError("Approval denied")
                 # An unreviewed failure under mandatory review survives restarts. A preapproved
                 # request cannot step around it; only the owner's own approval can.
-                if (requester is not None and self.recovery.get(request.resource) == "review"
+                if (preapproved and self.recovery.get(request.resource) == "review"
                         and db.execute("SELECT 1 FROM assignments WHERE worker=? AND resource=? AND unreviewed=1",
                                        (request.worker, request.resource)).fetchone()):
                     raise PermissionError("Approval denied")

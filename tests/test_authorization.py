@@ -541,6 +541,22 @@ class AuthorizationCases:
                 self.approval(request_key=f"bad-{index}", requester=bad)
         self.assertEqual(sum(e["phase"] == "approve" for e in self.auth.events), 2)
 
+    # principle P23.3 P30
+    def test_naming_a_requester_changes_the_record_not_the_decision(self):
+        # Review finding on PFL-150: the mandatory-review gate keyed on any named requester, so an owner's
+        # approval of a commissioned proposal was refused where the same approval without a name passed.
+        self.auth.recovery = {"alpha": "review"}
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
+        self.failing_handle = self.approval(reads=2)
+        self.fail_next_read()
+        for key, requester in (("unnamed", None), ("named-owner", self.owner), ("commissioned", "discovery")):
+            with self.subTest(requester=requester):
+                self.assertTrue(self.approval(request_key=key, requester=requester))
+        # Only a request under a preapproval cannot step around the unreviewed failure.
+        with self.assertRaises(PermissionError):
+            self.host.worker(self.a).invoke(self.tool, dict(resource="alpha", request_key="preapproved"),
+                                            method="request")
+
     # principle P07
     def test_read_and_write_approvals_do_not_cross(self):
         reader = self.approval()
