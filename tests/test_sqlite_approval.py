@@ -109,6 +109,7 @@ class SQLiteApprovalTests(unittest.TestCase):
         self.assertTrue(self.approve() == self.approve())
         self.assertEqual(self.counts(), (1, 1, 1))
 
+    # principle P25.4
     def test_restart_cannot_rebind_prior_receipt(self):
         old = self.approve()
         prior = self.host.generation
@@ -153,6 +154,7 @@ class SQLiteApprovalTests(unittest.TestCase):
                 finally:
                     host.shutdown()
 
+    # principle P27
     def test_disputed_record_blocks_new_work_on_startup(self):
         for statement in (
             "UPDATE assignments SET resource='beta'",

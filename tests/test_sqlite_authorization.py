@@ -57,6 +57,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
                                  ORDER BY revision""").fetchall()
             self.assertEqual([row[0] for row in rows], phases)
 
+    # principle P32
     def test_competing_terminal_reasons(self):
         handle = self.approval()
         barrier = Barrier(2)
@@ -73,6 +74,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.denied(handle)
         self.assert_history(first, ["approve", first])
 
+    # principle P37
     def test_surrender_survives_restart_and_replays(self):
         handle = self.approval()
         self.assertEqual(self.surrender(handle), {"active": False})
@@ -103,6 +105,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assert_history("expired", ["approve", "expired"])
         self.assertEqual(self.read(self.approval(request_key="after-restart")), {"region": "east"})
 
+    # principle P28
     def test_status_reads_without_writing(self):
         handle = self.approval()
         self.lab.now = 300
@@ -129,6 +132,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.denied(other)
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    # principle P31.2
     def test_restriction_survives_restart_and_tampering_is_disputed(self):
         self.auth.stewards = self.STEWARDS
         self.approval()
@@ -145,6 +149,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.approval(request_key="after-tampering")
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    # principle P31
     def test_deleted_restriction_journal_is_disputed(self):
         self.auth.stewards = self.STEWARDS
         self.approval()
@@ -157,6 +162,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.approval(request_key="after-tampering")
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    # principle P31 P22.2
     def test_failed_restriction_fences_and_withholds(self):
         self.auth.stewards = self.STEWARDS
         handle = self.approval()
@@ -169,6 +175,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM restrictions").fetchone()[0], 0)
 
+    # principle P24
     def test_read_budget_survives_restart(self):
         self.auth.organization_reads = 3
         handle = self.approval(reads=1)
@@ -187,6 +194,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.change(f"UPDATE assignments SET reads={reads}")
         self.change(f"UPDATE events SET snapshot=json_set(snapshot, '$.reads', {reads}) WHERE phase='approve'")
 
+    # principle P24
     def test_journal_with_more_reads_than_its_limit_is_disputed(self):
         handle = self.approval(reads=2)
         self.read(handle)
@@ -196,6 +204,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.approval(request_key="after-edit", resource="beta")
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    # principle P24
     def test_exhaustion_below_its_limit_is_disputed(self):
         handle = self.approval(reads=1)
         self.read(handle)
@@ -205,6 +214,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.approval(request_key="after-edit", resource="beta")
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    # principle P24
     def test_store_from_before_read_budgets_opens(self):
         self.approval()
         self.auth.shutdown()
@@ -214,6 +224,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.auth.organization_reads = 2
         self.assertEqual(self.read(self.approval(request_key="after", reads=2)), {"region": "east"})
 
+    # principle P24
     def test_edited_read_budget_is_disputed(self):
         self.approval(reads=1)
         self.change("UPDATE assignments SET reads=5")
@@ -221,6 +232,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.approval(request_key="after-edit")
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    # principle P37
     def test_journal_records_who_requested(self):
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1)}
         self.tool.request(self.host.worker(self.a).channel, {"resource": "alpha", "request_key": "k"})
@@ -231,6 +243,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()
         self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
 
+    # principle P32
     def test_suspension_and_resumption_replay(self):
         self.auth.stewards = self.STEWARDS
         handle = self.approval()
@@ -247,6 +260,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.approval(request_key="after-edit", resource="beta")
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    # principle P38
     def test_a_fenced_or_stopped_host_lists_nothing(self):
         self.wire(self.REGION)
         self.auth.discoverable = {(self.a, "alpha", "metadata-region@1")}
@@ -273,6 +287,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.auth.resume(self.owner, handle)
         self.assertEqual(self.read(handle), {"region": "east"})
 
+    # principle P32
     def test_same_level_escalation_replays(self):
         self.auth.stewards = self.STEWARDS
         self.approval()
@@ -322,6 +337,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.change("UPDATE restriction_events SET recorded_at=5")
         self.assert_disputed()
 
+    # principle P32
     def test_release_after_suspension_and_resumption_is_disputed(self):
         self.auth.stewards = self.STEWARDS
         handle = self.approval()
@@ -340,6 +356,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
                        "WHERE phase='release'")
         self.assert_disputed()
 
+    # principle P46.2 P46.3
     def test_pinned_definition_survives_restart_and_edits_are_disputed(self):
         self.wire(self.REGION)
         handle = self.approval(capability="metadata-region@1")
@@ -362,6 +379,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.change(f"UPDATE assignments SET {column}={value}")
             self.change(f"UPDATE events SET snapshot=json_set(snapshot, '$.{column}', {value}) WHERE phase='approve'")
 
+    # principle P30
     def test_failures_and_reviews_replay_after_restart(self):
         self.auth.recovery = {"alpha": "review"}
         self.failing_handle = reviewed = self.approval()
@@ -377,6 +395,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.assertEqual([p for (p,) in db.execute("SELECT phase FROM events WHERE phase IN ('failed', 'reviewed')")],
                              ["failed", "reviewed", "failed"])
 
+    # principle P30
     def test_a_failure_under_a_broken_clock_fences_the_host(self):
         self.auth.recovery = {"alpha": "review"}
         handle = self.approval()
@@ -393,6 +412,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.approval(request_key="after", resource="beta")
 
+    # principle P30
     def test_an_unreviewed_failure_blocks_a_preapproved_request_after_restart(self):
         self.auth.recovery = {"alpha": "review"}
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
@@ -407,6 +427,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         # The owner may still approve directly; that is the owner's own decision.
         self.assertTrue(self.approval(request_key="owner-decides"))
 
+    # principle P30
     def test_a_forged_review_or_failed_approval_is_disputed(self):
         for edit in ("UPDATE events SET phase='reviewed', snapshot=json_object('generation', "
                      "json_extract(snapshot, '$.generation')) WHERE phase='failed'",
@@ -419,6 +440,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
                 self.change(edit)
                 self.assert_disputed()
 
+    # principle P30
     def test_clearing_or_inventing_a_failure_is_disputed(self):
         for setup, edit in ((True, "UPDATE assignments SET unreviewed=0"), (False, "UPDATE assignments SET unreviewed=1")):
             with self.subTest(edit=edit):
@@ -430,6 +452,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
                 self.change(edit)
                 self.assert_disputed()
 
+    # principle P30.2
     def test_store_from_before_recovery_opens(self):
         self.approval()
         self.auth.shutdown()
@@ -459,12 +482,14 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.edit_approval(capability="'Bad@1'")
         self.assert_disputed()
 
+    # principle P46
     def test_decision_must_name_its_assignments_definition(self):
         self.wire(self.REGION)
         self.read(self.approval(capability="metadata-region@1"))
         self.change("UPDATE events SET snapshot=json_set(snapshot, '$.capability', NULL) WHERE phase='release'")
         self.assert_disputed()
 
+    # principle P46.2
     def test_store_from_before_capabilities_opens(self):
         self.approval()
         self.auth.shutdown()
@@ -475,6 +500,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertEqual(self.read(self.approval(request_key="after", capability="metadata-region@1")),
                          {"region": "east"})
 
+    # principle P46
     def test_unpinned_assignment_cannot_record_an_adapter_denial(self):
         handle = self.approval()
         self.denied(handle, resource="beta")
@@ -488,6 +514,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()
         self.assert_disputed()
 
+    # principle P32
     def test_resumed_row_without_a_record_is_disputed(self):
         self.auth.stewards = self.STEWARDS
         self.approval()
@@ -551,12 +578,14 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertEqual(self.auth.close(self.owner, handle, "completed"), "expired")
         self.assert_history("expired", ["approve", "expired"])
 
+    # principle P06.2 P28.1 P28.4
     def test_cancellation_during_read_withholds_result(self):
         super().test_cancellation_during_read_withholds_result()
         self.denied(self.approval())
         self.assertEqual(len(self.lab.calls), 1)
         self.assert_history("cancelled", ["approve", "cancelled"])
 
+    # principle P22.2
     def test_terminal_journal_failure_rolls_back_and_blocks_retry(self):
         handle = self.approval()
         with closing(sqlite3.connect(self.path)) as db:
@@ -600,6 +629,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.denied(handle)
         self.assertEqual(len(self.lab.calls), 1)
 
+    # principle P20.2
     def test_expiry_and_audit_share_one_time_sample(self):
         clock = Mock(return_value=0)
         self.auth.shutdown()
@@ -632,6 +662,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
                            WHEN NEW.phase = '{phase}'
                            BEGIN SELECT RAISE({failure}); END""")
 
+    # principle P08.2 P21.1
     def test_durable_intent_precedes_provider_and_distinguishes_failure(self):
         handle = self.approval()
         original = self.tool.provider
@@ -668,6 +699,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         for secret in (handle, "synthetic-private-field", "east"):
             self.assertFalse(secret in json.dumps(events))
 
+    # principle P21.2
     def test_missing_invocation_record_prevents_provider_call(self):
         handle = self.approval()
         self.fail_insert("invoke")
@@ -675,6 +707,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertEqual(self.decisions(), [])
         self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
 
+    # principle P21.3
     def test_silently_skipped_release_record_withholds_result(self):
         handle = self.approval()
         self.fail_insert("release", "IGNORE")
@@ -685,6 +718,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertEqual(self.auth.events[-1]["decision"], "deny")
         self.denied(handle)
 
+    # principle P22.2
     def test_failed_cancellation_fences_pending_release_and_survives_restart(self):
         handle = self.approval()
         entered, resume = Event(), Event()
@@ -719,6 +753,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertEqual(len(self.lab.calls), 1)
         self.assertEqual(self.read(self.approval(request_key="fresh")), {"region": "east"})
 
+    # principle P21.3
     def test_release_commit_failure_cannot_publish_a_staged_allow(self):
         handle = self.approval()
         with closing(sqlite3.connect(self.path)) as db:
@@ -751,6 +786,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()
         self.assertTrue(self.approval(request_key="after"))
 
+    # principle P03.3
     def test_exclusive_generation_and_fresh_channel(self):
         old = self.approval()
         previous = self.host.worker(self.a)
@@ -766,6 +802,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertFalse(self.lab.calls)
         self.assertEqual(self.read(fresh), {"region": "east"})
 
+    # principle P27.1 P27.2
     def test_repair_requires_independent_attestation_then_restart(self):
         handle = self.approval()
         self.auth.close(self.owner, handle, "cancelled")
@@ -801,6 +838,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertFalse(self.lab.calls)
         self.assertEqual(self.read(self.approval(request_key="fresh")), {"region": "east"})
 
+    # principle P27.1
     def test_disagreement_at_release_blocks_pending_result_even_after_repair(self):
         handle = self.approval()
 
@@ -835,6 +873,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertEqual(len(self.lab.calls), 1)
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    # principle P28
     def test_consistent_prefix_is_history_only(self):
         old = self.approval()
         self.auth.close(self.owner, old, "cancelled")
@@ -863,6 +902,27 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
                        'wrong_recipient') WHERE phase='invoke'""")
         self.denied(handle)
         self.assertEqual(len(self.auth.history("reviewer")), 1)
+
+    # Shared cases that the register also cites as evidence on the durable store.
+    # principle P39.1
+    def test_a_case_for_more_authority_grants_nothing_until_an_offer_is_freshly_approved(self):
+        super().test_a_case_for_more_authority_grants_nothing_until_an_offer_is_freshly_approved()
+
+    # principle P33.3
+    def test_a_shared_limit_admits_one_of_two_concurrent_reservations(self):
+        super().test_a_shared_limit_admits_one_of_two_concurrent_reservations()
+
+    # principle P47.1 P47.2 P47.4
+    def test_an_agent_outlives_its_executions_but_only_an_execution_holds_authority(self):
+        super().test_an_agent_outlives_its_executions_but_only_an_execution_holds_authority()
+
+    # principle P38.1
+    def test_discovery_lists_only_what_policy_allows(self):
+        super().test_discovery_lists_only_what_policy_allows()
+
+    # principle P17.1
+    def test_shared_read_contract(self):
+        super().test_shared_read_contract()
 
 
 K1, K2 = b"1" * 32, b"2" * 32
@@ -903,12 +963,14 @@ class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
                            "algorithm, signature) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (*values, link, key_id, ALGORITHM, signed))
 
+    # principle P26
     def test_every_record_is_signed_in_one_chain(self):
         self.signed_history()
         rows = sorted(self.rows() + self.rows("restriction_events"))
         self.assertEqual([link for link, *_ in rows], list(range(1, len(rows) + 1)))
         self.assertTrue(all(k == "k1" and a == "hmac-sha256" and len(sig) == 64 for _, k, a, sig in rows))
 
+    # principle P26.1
     def test_a_consistent_rewrite_is_disputed(self):
         # PFL-078: turn an uncertain read into a denial that replay alone would accept.
         handle = self.approval(reads=1)
@@ -919,6 +981,7 @@ class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
                     "'$.decision', 'deny') WHERE phase='invoke'")
         self.disputed_because("invalid signature")
 
+    # principle P26.1
     def test_deleting_a_record_this_host_wrote_is_disputed_while_it_runs(self):
         # PFL-078 by truncation: remove the uncertain read itself.
         handle = self.approval(reads=1)
@@ -934,6 +997,7 @@ class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
             self.approval(request_key="after", resource="beta")
         self.assertIn("missing", self.dispute())
 
+    # principle P26.1
     def test_dropping_the_latest_restriction_is_disputed(self):
         self.signed_history()
         self.auth.shutdown()
@@ -944,12 +1008,14 @@ class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
         self.restart_authority()
         self.disputed_because("invalid signature")
 
+    # principle P26.1
     def test_a_chain_from_another_store_is_disputed(self):
         self.signed_history()
         self.keyring = ({"k1": K1}, "k1", "store-b")
         self.restart_authority()
         self.disputed_because("invalid signature")
 
+    # principle P26.1
     def test_a_deleted_middle_record_is_disputed(self):
         self.signed_history()
         self.auth.shutdown()
@@ -969,6 +1035,7 @@ class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
         self.restart_authority()
         self.disputed_because("invalid signature")
 
+    # principle P26.2
     def test_rotation_keeps_history_verifiable_and_signs_new_records_with_the_new_key(self):
         self.read(self.approval())
         self.keyring = ({"k1": K1, "k2": K2}, "k2", "store-a")
@@ -985,6 +1052,7 @@ class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
         # Restarting with the same key adds no further rotation.
         self.assertEqual(len(self.rows("rotations")), 1)
 
+    # principle P26.3
     def test_a_superseded_key_cannot_sign_again(self):
         self.approval()
         self.keyring = ({"k1": K1, "k2": K2}, "k2", "store-a")
@@ -1002,34 +1070,40 @@ class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
         self.restart_authority()
         self.disputed_because("superseded key")
 
+    # principle P26.4
     def test_an_unknown_key_is_reported_unverifiable(self):
         self.approval()
         self.keyring = ({"k2": K2}, "k2", "store-a")
         self.restart_authority()
         self.disputed_because("unverifiable")
 
+    # principle P26.4
     def test_a_signed_store_opened_without_keys_is_unverifiable(self):
         self.approval()
         self.keyring = None
         self.restart_authority()
         self.disputed_because("unverifiable")
 
+    # principle P26.1 P26.4
     def test_a_stripped_signature_is_disputed(self):
         self.signed_history()
         self.change("UPDATE events SET signature=NULL, key_id=NULL, algorithm=NULL, link=NULL WHERE revision=2")
         self.disputed_because("unverifiable")
 
+    # principle P26.1
     def test_an_edited_restriction_record_is_disputed(self):
         self.signed_history()
         self.change("UPDATE restriction_events SET actor='organization2'")
         self.disputed_because("invalid signature")
 
+    # principle P26
     def test_a_negative_zero_clock_does_not_fence_the_host(self):
         self.lab.now = -0.0
         self.read(self.approval())
         self.restart_authority()
         self.assertEqual(self.auth.history("reviewer"), [])
 
+    # principle P26
     def test_keyrings_are_validated(self):
         for keys, signing, store in (({"k1": b"short"}, "k1", "s"), ({"k1": "1" * 32}, "k1", "s"),
                                      ({"K1": K1}, "K1", "s"), ({"k1": K1}, "k2", "s"), ({}, None, "s"),

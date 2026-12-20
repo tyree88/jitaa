@@ -32,6 +32,7 @@ class DiscoveryTests(unittest.TestCase):
             with self.assertRaises(ModelError):
                 propose([ROW], Session(0))
 
+    # principle P01.3 P37.1
     def test_proposal_cannot_launch_or_extend_itself(self):
         from examples.delegation.review import Commissioner
 

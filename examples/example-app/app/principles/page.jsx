@@ -11,6 +11,14 @@ async function post(path, body) {
   return response.json()
 }
 
+const AXES = { memory: 'memory', sqlite: 'SQLite', signed: 'signed SQLite', rust: 'Rust binding', docker: 'Docker' }
+const suites = axes => axes.map(a => AXES[a]).join(' · ')
+
+function depth(p) {
+  const covered = p.clauses.filter(c => c.tests.length).length
+  return covered + ' of ' + p.clauses.length + ' clauses' + (p.axes.length ? ' · ' + suites(p.axes) : '')
+}
+
 function outcome(p, result, running) {
   if (running) return 'Running…'
   if (!p.runnable) return 'Check required'
@@ -46,17 +54,17 @@ export default function Principles() {
     }
     setRunning('')
   }
-  const count = status => list.filter(p => p.status === status).length
+  const count = status => list.filter(p => p.computed === status).length
   const runnable = list.filter(p => p.runnable)
   const done = runnable.filter(p => results[p.id]?.commands)
   const passed = done.filter(p => results[p.id].ok)
-  const shown = list.filter(p => filter === 'All' || p.status === filter)
+  const shown = list.filter(p => filter === 'All' || p.computed === filter)
   const groups = [...new Set(shown.map(p => p.group))]
   return <main className="principles">
     <a href="/">← Playground</a>
     <div className="label">Ephemeral Agents · Principles</div>
     <h1>Run every principle.</h1>
-    <p className="intro">Each row runs the real tests behind one principle on this machine. A passing check shows the local evidence still holds. It does not change the principle’s status. A proposed principle has no implementation. It says so.</p>
+    <p className="intro">Each principle’s test is split into clauses. Its status counts the clauses that have a tagged test: implemented when all do, partial when some do, proposed when none do. Each row runs those tests on this machine. A passing check shows the local evidence still holds.</p>
     {error && <p role="alert">Could not reach the local host. Reload to reconnect.</p>}
     <div className="summary">
       <span>{count('Implemented')} implemented</span><span>{count('Partial')} partial</span><span>{count('Proposed')} proposed</span>
@@ -74,19 +82,23 @@ export default function Principles() {
       <h2>{group}</h2>
       {shown.filter(p => p.group === group).map(p => {
         const result = results[p.id]
-        return <div className="principle" key={p.id} data-status={p.status}>
+        return <div className="principle" key={p.id} data-status={p.computed}>
           <details>
             <summary>
-              <span className="id">{p.id}</span><span className="name">{p.title}</span>
-              <span className="tag">{p.status}</span>
+              <span className="id">{p.id}</span>
+              <span className="name">{p.title}<span className="depth">{depth(p)}</span></span>
+              <span className="tag">{p.computed}</span>
               <span className="result" data-ok={result ? Boolean(result.ok) : undefined}>{outcome(p, result, running === p.id)}</span>
             </summary>
             {p.claim && <p>{p.claim}</p>}
             {p.unproven && <><div className="label">Still to prove</div><p>{p.unproven}</p></>}
-            {!p.runnable && <>
-              <p className="required">Check required. This principle has no implementation yet. Build it, then list its tests under {p.id} in <code>runtime/principles.mjs</code>.</p>
-              {p.proposed && <><div className="label">Test to build</div><p>{p.proposed}</p></>}
-            </>}
+            {!p.runnable && <p className="required">Check required. This principle has no implementation yet. Build it, then tag each test that proves a clause, such as <code># principle {p.id}.1</code>.</p>}
+            <div className="label">Test clauses</div>
+            {p.setup && <p>{p.setup}</p>}
+            <ol className="clauses">{p.clauses.map(c => <li key={c.id} data-covered={c.tests.length > 0}>
+              <span className="id">{c.id}</span><span>{c.text}</span>
+              <span className="axes">{c.tests.length ? c.tests.length + (c.tests.length === 1 ? ' test' : ' tests') + (c.axes.length ? ' · ' + suites(c.axes) : '') : 'No tagged test'}</span>
+            </li>)}</ol>
             {result?.commands?.map(c => <div key={c.label}>
               <div className="label">{c.ok ? 'Passed' : 'Failed'}</div><pre>{c.label + '\n\n' + c.tail.trim()}</pre>
             </div>)}

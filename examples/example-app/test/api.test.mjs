@@ -18,6 +18,7 @@ test('reload waits for the pending recovery observation without repeating it', a
   assert.deepEqual(await reload, { rows: [row], failed: false })
 })
 
+// principle P05.2
 test('local owner commands stay within one run and replay has no side effects', async t => {
   const server = createServer()
   server.listen(0, '127.0.0.1')
