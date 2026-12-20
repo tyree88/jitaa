@@ -1075,6 +1075,95 @@ class AuthorizationCases:
 
         self.tool.provider = changed_adapter
 
+    def discover(self, resource="alpha", caller=None):
+        worker = self.host.worker(self.a if caller is None else caller)
+        return worker.invoke(self.tool, {"resource": resource}, method="discover")["capabilities"]
+
+    def test_discovery_lists_only_what_policy_allows(self):
+        self.wire(self.REGION, self.BROAD)
+        self.auth.discoverable = {(self.a, "alpha", "metadata-region@1"), (self.b, "beta", "metadata-region@2")}
+        self.assertEqual(self.discover(), [{"capability": "metadata-region@1", "fields": ["region"]}])
+        # Another worker, another resource and an unknown resource all look like nothing (P14).
+        for caller, resource in ((self.b, "alpha"), (self.a, "beta"), (self.a, "zeta")):
+            with self.subTest(caller=caller, resource=resource):
+                self.assertEqual(self.discover(resource, caller), [])
+        listed, *_, hidden = [e for e in self.auth.events if e["phase"] == "discover"]
+        self.assertEqual((listed["principal"], listed["decision"]), (self.a, "allow"))
+        self.assertEqual((hidden["decision"], hidden["reason"], hidden["requested_resource"]),
+                         ("deny", "nothing_discoverable", None))
+
+    def test_discovery_grants_nothing_and_reads_nothing(self):
+        self.wire(self.REGION)
+        self.auth.discoverable = {(self.a, "alpha", "metadata-region@1")}
+        calls = []
+        self.tool.provider = lambda resource, request_id: calls.append(resource)
+        self.assertTrue(self.discover())
+        self.assertEqual(calls, [])
+        # Discovery is not eligibility: without a preapproval the worker still cannot request it.
+        with self.assertRaises(PermissionError):
+            self.host.worker(self.a).invoke(self.tool, {"resource": "alpha", "request_key": "found"}, method="request")
+        self.assertEqual(self.auth.events[-1]["reason"], "not_preapproved")
+
+    def test_discovery_follows_the_live_registry_and_policy(self):
+        self.wire(self.REGION)
+        self.auth.discoverable = {(self.a, "alpha", "metadata-region@1"), (self.a, "alpha", "metadata-region@2")}
+        # An entry for an unregistered version reveals nothing.
+        self.assertEqual([c["capability"] for c in self.discover()], ["metadata-region@1"])
+        self.auth.capabilities = ()
+        self.assertEqual(self.discover(), [])
+        self.auth.capabilities = (self.REGION,)
+        self.auth.discoverable = ()
+        self.assertEqual(self.discover(), [])
+
+    def test_discovery_refuses_an_unverified_caller(self):
+        self.wire(self.REGION)
+        self.auth.discoverable = {(self.a, "alpha", "metadata-region@1")}
+        tool = MetadataTool(self.auth, lambda channel: None, self.lab.metadata)
+        with self.assertRaises(PermissionError):
+            self.host.worker(self.a).invoke(tool, {"resource": "alpha"}, method="discover")
+        event = self.auth.events[-1]
+        self.assertEqual((event["principal"], event["reason"]), (None, "unverified"))
+
+    def test_discovery_keeps_its_policy_and_issues_nothing(self):
+        self.wire(self.REGION)
+        entries = {(self.a, "alpha", "metadata-region@1")}
+        self.auth.discoverable = entries
+        entries.add((self.b, "alpha", "metadata-region@1"))  # The caller's set is not the policy.
+        self.assertEqual(self.discover(caller=self.b), [])
+        for resource in ("beta", "zeta"):
+            self.discover(resource)
+        hidden = [e for e in self.auth.events if e["phase"] == "discover" and e["reason"] == "nothing_discoverable"]
+        self.assertEqual([e["requested_resource"] for e in hidden], [None] * 3)
+        # Discovering first leaves a preapproved request free to issue.
+        self.assertTrue(self.discover())
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
+        reply = self.host.worker(self.a).invoke(self.tool, {"resource": "alpha", "request_key": "found"},
+                                                method="request")
+        self.assertIn("handle", reply)
+
+    def test_any_clock_fault_only_loses_the_discovery_timestamp(self):
+        self.wire(self.REGION)
+        self.auth.discoverable = {(self.a, "alpha", "metadata-region@1")}
+
+        def broken():
+            raise RuntimeError("clock")
+
+        self.auth.clock = broken
+        self.assertEqual([c["capability"] for c in self.discover()], ["metadata-region@1"])
+        self.assertIsNone(self.auth.events[-1]["time"])
+
+    def test_discovery_policy_is_validated(self):
+        for entries in ({("worker", "alpha")}, {("worker", "alpha", "Bad@1")}, {(1, "alpha", "metadata-region@1")},
+                        {("worker", "alpha", "metadata-region")}, {("*", "*", "metadata-region@1")},
+                        {("", "", "metadata-region@1")}, {("worker", "ALPHA", "metadata-region@1")},
+                        {("worker", "alpha ", "metadata-region@1")}, {("w" * 5000, "alpha", "metadata-region@1")}):
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                self.auth.discoverable = entries
+        for message in ({}, {"resource": 1}, {"resource": "alpha", "extra": "x"}):
+            with self.subTest(message=message), self.assertRaises(PermissionError):
+                self.host.worker(self.a).invoke(self.tool, message, method="discover")
+            self.assertEqual(self.auth.events[-1]["reason"], "malformed_request")
+
     def test_a_new_definition_never_widens_a_pinned_assignment(self):
         self.wire(self.REGION)
         pinned = self.approval(capability="metadata-region@1")

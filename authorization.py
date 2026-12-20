@@ -14,7 +14,7 @@ CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]{0,2}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 FIELDS = ("region", "status")
 # The only tool methods a host may route from a worker channel. The worker never names one.
-METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave"})
+METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover"})
 
 
 @dataclass(frozen=True)
@@ -129,6 +129,7 @@ class Authority:
         self._defined = {}  # Every reference ever registered -> its digest. Never forgotten.
         self.capabilities = capabilities              # Registered Capability definitions
         self.adapters = adapters                      # Adapter id -> digests it is approved to implement
+        self.discoverable = ()                        # (worker, resource, capability) a worker may discover
         self._restrictions = set()  # (level, resource)
         self.events = []
 
@@ -294,6 +295,40 @@ class Authority:
                     raise ValueError("Capability definitions are immutable")
                 registry[definition.reference] = definition
             self._capabilities, self._defined = registry, defined
+
+    @property
+    def discoverable(self):
+        return self._discoverable
+
+    @discoverable.setter
+    def discoverable(self, entries):
+        checked = frozenset(entries or ())
+        for entry in checked:
+            if (type(entry) is not tuple or len(entry) != 3 or not all(type(value) is str for value in entry)
+                    or not all(IDENTIFIER.fullmatch(value) for value in entry[:2])
+                    or not CAPABILITY.fullmatch(entry[2])):
+                raise ValueError("Invalid discovery policy")
+        with self._lock:
+            self._discoverable = checked
+
+    def discover(self, worker, resource, request_id):
+        """List what policy lets this worker discover for this resource. Discovery grants and reads nothing."""
+        if worker is None:
+            self.record_denial("discover", "unverified", request_id)
+            raise PermissionError("Access denied")
+        with self._lock:
+            found = sorted(reference for entry_worker, entry_resource, reference in self._discoverable
+                           if (entry_worker, entry_resource) == (worker, resource) and reference in self._capabilities)
+            listed = [{"capability": reference, "fields": list(self._capabilities[reference].fields)}
+                      for reference in found]
+        try:
+            now = self.clock()
+        except Exception:
+            now = None  # Nothing is granted, so any clock fault only loses the timestamp.
+        # P14: no permission, an unknown resource and nothing registered all look the same.
+        reason = "approved" if listed else "nothing_discoverable"
+        self.events.append(self._event(None, worker, "discover", reason, request_id, resource if listed else None, now))
+        return {"capabilities": listed}
 
     @property
     def adapters(self):
@@ -678,6 +713,13 @@ class MetadataTool:
         except (ConnectionError, TimeoutError):
             self.authority.record_denial(phase, "authority_unavailable", request_id, worker, target)
             raise PermissionError("Access denied") from None
+
+    def discover(self, channel, message):
+        """The verified worker lists the capabilities policy lets it discover for one resource."""
+        request_id = secrets.token_hex(12)
+        self._admit(message, {"resource"}, "discover", request_id)
+        return self._decide(channel, "discover", request_id,
+                            lambda worker: self.authority.discover(worker, message["resource"], request_id))
 
     def request(self, channel, message):
         """The verified worker asks for its own assignment under preapproved policy."""
