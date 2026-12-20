@@ -431,6 +431,9 @@ test('the principles page runs a real check and names a missing implementation',
   await expect(proposed.getByRole('button')).toHaveCount(0)
   await proposed.locator('summary').click()
   await expect(proposed).toContainText('This principle has no implementation yet')
+  // The register's own statuses set the count, so building a principle never breaks this check.
+  const unbuilt = await page.locator('.principle[data-status="Proposed"]').count()
+  expect(unbuilt).toBeGreaterThan(0)
   await page.getByRole('button', { name: 'Proposed', exact: true }).click()
-  await expect(page.locator('.principle')).toHaveCount(21)
+  await expect(page.locator('.principle')).toHaveCount(unbuilt)
 })

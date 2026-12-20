@@ -123,6 +123,46 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.denied(other)
         self.assertEqual(len(self.auth.history("reviewer")), 1)
 
+    def test_restriction_survives_restart_and_tampering_is_disputed(self):
+        self.auth.stewards = self.STEWARDS
+        self.approval()
+        self.auth.restrict("organization", "organization", "alpha")
+        self.assert_history("revoked", ["approve", "revoked"])
+        self.restart_authority()
+        self.auth.stewards = self.STEWARDS
+        # A new generation still enforces the committed restriction.
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after-restart")
+        # Deleting the restriction row disagrees with its journal.
+        self.change("DELETE FROM restrictions")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after-tampering")
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
+
+    def test_deleted_restriction_journal_is_disputed(self):
+        self.auth.stewards = self.STEWARDS
+        self.approval()
+        self.auth.restrict("organization", "organization", "alpha")
+        # Removing every trace of the restriction leaves a revocation with no cause.
+        self.change("DELETE FROM restriction_events")
+        self.change("DELETE FROM restrictions")
+        self.change("DELETE FROM sqlite_sequence WHERE name='restriction_events'")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after-tampering")
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
+
+    def test_failed_restriction_fences_and_withholds(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        with unittest.mock.patch.object(self.auth, "_transition", side_effect=sqlite3.OperationalError):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.auth.restrict("organization", "organization", "alpha")
+        # An unconfirmed restriction blocks the host rather than allowing the read.
+        self.denied(handle)
+        self.assert_history("active", ["approve"])
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM restrictions").fetchone()[0], 0)
+
     def test_stopped_or_fenced_host_refuses_surrender(self):
         handle = self.approval()
         self.auth._fenced = True

@@ -46,6 +46,19 @@ CREATE TABLE IF NOT EXISTS retries (
     reference TEXT UNIQUE NOT NULL REFERENCES assignments(reference),
     PRIMARY KEY(owner, key_hash)
 );
+CREATE TABLE IF NOT EXISTS restrictions (
+    level TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    PRIMARY KEY(level, resource)
+);
+CREATE TABLE IF NOT EXISTS restriction_events (
+    revision INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL,
+    level TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    recorded_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
     revision INTEGER PRIMARY KEY AUTOINCREMENT,
     event_id TEXT UNIQUE NOT NULL,
@@ -111,7 +124,8 @@ class _SQLiteApprovals(Authority):
             self._fenced = True
             # Preserve both accounts before an operator repairs the working tables.
             evidence = {t: [dict(r) for r in db.execute(f"SELECT * FROM {t}")]
-                        for t in ("assignments", "retries", "events", "sqlite_sequence")}
+                        for t in ("assignments", "retries", "events", "restrictions",
+                                  "restriction_events", "sqlite_sequence")}
             saved = db.execute("INSERT INTO disputes(generation, evidence) VALUES (?, ?)",
                                (self.generation, repr(evidence)))
             if saved.rowcount != 1:
@@ -180,6 +194,10 @@ class _SQLiteApprovals(Authority):
             with db:
                 self._begin(db)
                 now = self.clock()
+                # A committed restriction refuses new approvals and retries alike.
+                if db.execute("SELECT 1 FROM restrictions WHERE resource=?",
+                              (request.resource,)).fetchone():
+                    raise PermissionError("Approval denied")
                 if db.execute("SELECT 1 FROM disputed_keys WHERE owner=? AND key_hash=?",
                               (owner, digest)).fetchone():
                     raise PermissionError("Approval denied")
@@ -293,6 +311,61 @@ class _SQLiteApprovals(Authority):
             assignment.state = state
             self._record(assignment, owner, state, "approved", secrets.token_hex(12), now=now)
             return state
+
+    def _restriction(self, actor, level, resource, change):
+        """Commit one restriction change and its journal entry, or fence the host."""
+        phase = change.__name__
+        self._steward(phase, actor, level, resource)
+        with self._lock:
+            if not self._live() or self._fenced:
+                self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
+                raise PermissionError("Restriction denied")
+            now = self._restriction_time(phase, actor, resource)
+            try:
+                with closing(self._connect()) as db, db:
+                    self._begin(db)
+                    ended = change(db, now)
+            except (sqlite3.Error, ValueError, OSError, PermissionError):
+                # No independent revocation store: an unconfirmed restriction blocks the host.
+                self._fenced = True
+                self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
+                raise
+            self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
+            for assignment, state in ended:
+                assignment.state = state
+                self._record(assignment, actor, state, "approved", secrets.token_hex(12), now=now)
+
+    def _journal_restriction(self, db, action, level, resource, actor, now):
+        added = db.execute("""INSERT INTO restriction_events (action, level, resource, actor, recorded_at)
+                              VALUES (?, ?, ?, ?, ?)""", (action, level, resource, actor, now))
+        if added.rowcount != 1:
+            raise sqlite3.IntegrityError("Missing restriction entry")
+
+    def restrict(self, actor, level, resource):
+        def restrict(db, now):
+            if not db.execute("SELECT 1 FROM restrictions WHERE level=? AND resource=?",
+                              (level, resource)).fetchone():
+                db.execute("INSERT INTO restrictions VALUES (?, ?)", (level, resource))
+                self._journal_restriction(db, "restrict", level, resource, actor, now)
+            ended = []
+            for handle, assignment in list(self._assignments.items()):
+                if assignment.request.resource == resource and self._refresh(db, handle).state == "active":
+                    # End even a lapsed one, so a clock that steps back cannot revive it.
+                    state = "revoked" if now < assignment.deadline else "expired"
+                    self._transition(db, assignment, state, now)
+                    ended.append((assignment, state))
+            return ended
+
+        self._restriction(actor, level, resource, restrict)
+
+    def lift(self, actor, level, resource):
+        def lift(db, now):
+            if db.execute("DELETE FROM restrictions WHERE level=? AND resource=?",
+                          (level, resource)).rowcount == 1:
+                self._journal_restriction(db, "lift", level, resource, actor, now)
+            return []
+
+        self._restriction(actor, level, resource, lift)
 
     def _own(self, phase, worker, handle, request_id, step):
         with self._lock:

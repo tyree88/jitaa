@@ -20,6 +20,7 @@ fn expected(decision: &str, reason: &str, transition: &str) -> Decision {
             "cancelled" => Denial::Cancelled,
             "completed" => Denial::Completed,
             "expired" => Denial::Expired,
+            "revoked" => Denial::Revoked,
             "surrendered" => Denial::Surrendered,
             "outside_assignment" => Denial::OutsideAssignment,
             _ => panic!("Unexpected Python reason {reason}"),
@@ -68,6 +69,7 @@ fn decisions_match_python_authority() {
                     "cancelled" => State::Cancelled,
                     "completed" => State::Completed,
                     "expired" => State::Expired,
+                    "revoked" => State::Revoked,
                     "surrendered" => State::Surrendered,
                     _ => panic!("Unexpected state {state}"),
                 },
@@ -115,10 +117,10 @@ fn decisions_match_python_authority() {
             "Case {line:?}"
         );
     }
-    assert_eq!(scenarios.len(), 1_632, "Incomplete reference matrix");
+    assert_eq!(scenarios.len(), 1_920, "Incomplete reference matrix");
     assert_eq!(
         assigned.len(),
-        1_344,
+        1_632,
         "Distinct Rust inputs with an assignment"
     );
     assert_eq!(

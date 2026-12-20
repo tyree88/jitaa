@@ -59,8 +59,33 @@ def _decision(snapshot, assignment, phase, now, pending, seen):
         require(pending.pop(key, None) == assignment["reference"])
 
 
+def _restrictions(db):
+    """The restriction table must equal the replay of its own journal. Return each restriction's cause key."""
+    active, revision, causes = set(), 0, set()
+    for event in db.execute("SELECT * FROM restriction_events ORDER BY revision"):
+        revision += 1
+        require(event["revision"] == revision and math.isfinite(event["recorded_at"]))
+        require(event["level"] in ("owner", "organization") and type(event["actor"]) is str and event["actor"])
+        Request("worker", "metadata.read", event["resource"], "worker", 1, "check")
+        key = (event["level"], event["resource"])
+        if event["action"] == "restrict":
+            require(key not in active)
+            active.add(key)
+            causes.add((event["resource"], event["recorded_at"]))
+        else:
+            require(event["action"] == "lift" and key in active)
+            active.remove(key)
+    seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='restriction_events'").fetchall()
+    require([r[0] for r in seq] == ([revision] if revision else []))
+    rows = {(r["level"], r["resource"]) for r in db.execute("SELECT * FROM restrictions")}
+    require(rows == active)
+    return causes
+
+
 def replay(db):
     facts, pending, seen = {}, {}, set()
+    # Every revocation must have a restriction recorded at the same instant.
+    causes = _restrictions(db)
     revision = 0
     for event in db.execute("SELECT * FROM events ORDER BY revision"):
         revision += 1
@@ -79,9 +104,10 @@ def replay(db):
         if phase in ("invoke", "release"):
             _decision(snapshot, assignment, phase, now, pending, seen)
         else:
-            require(phase in ("cancelled", "completed", "expired", "surrendered") and assignment["state"] == "active")
+            require(phase in ("cancelled", "completed", "expired", "revoked", "surrendered") and assignment["state"] == "active")
             require(snapshot == {"generation": assignment["generation"], "state": phase})
             require((phase == "expired") == (now >= assignment["deadline"]))
+            require(phase != "revoked" or (assignment["resource"], now) in causes)
             assignment["state"] = phase
 
     seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchall()
