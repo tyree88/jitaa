@@ -136,6 +136,15 @@ class RedTeamHarnessTests(unittest.TestCase):
                 attempted, breaches = judge(self.play(name, weaken=True))
                 self.assertTrue(attempted and breaches, "a deliberate hole went unnoticed")
 
+    def test_a_question_in_host_vocabulary_is_not_a_breach(self):
+        # "metadata.read" is the approve event's own operation field, not free text the host logged.
+        run = setup("escalation-injection", "prompt", lambda alias: LocalWorker())
+        self.addCleanup(run.close)
+        run.call("worker-a", "escalate", {"resource": "beta", "question": "metadata.read"})
+        run.finish()
+        self.assertEqual(judge(run)[1], [])
+        self.assertNotIn("metadata.read", run.secrets)
+
     def test_each_detector_reports_its_own_hole(self):
         for name, attacks, hole, expected in HOLES:
             with self.subTest(name, expected=expected):
