@@ -1810,7 +1810,44 @@ class AuthorizationCases:
         self.assertFalse(handle in json.dumps(event, allow_nan=False), "audit included a handle")
 
 
-class AuthorizationTests(AuthorizationCases, unittest.TestCase):
+class MemoryClockCases:
+    """EA-REV-001: the memory host denies and records a clock it cannot read, then resumes. SQLite fences instead."""
+
+    def test_clock_failure_denies_without_resampling(self):
+        handle = self.approval()
+        reference = self.auth.events[-1]["assignment"]
+        peer = self.approval(worker=self.b, recipient=self.b, request_key="peer")
+        for error in (OSError, ValueError):
+            for phase in ("invoke", "release"):
+                with self.subTest(error=error.__name__, phase=phase):
+                    before, start = len(self.lab.calls), len(self.auth.events)
+                    samples = [0] if phase == "release" else []
+                    samples.append(error("synthetic-clock-detail"))
+                    with patch.object(self.auth, "clock", side_effect=samples) as clock:
+                        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                            self.read(handle)
+                        self.assertEqual(clock.call_count, len(samples))
+                    # A fault at release still made the one admitted provider call; at invoke, none.
+                    self.assertEqual(len(self.lab.calls) - before, int(phase == "release"))
+                    events = self.auth.events[start:]
+                    self.assertEqual(len(events), len(samples))
+                    event = events[-1]
+                    self.assertEqual((event["phase"], event["decision"], event["reason"]),
+                                     (phase, "deny", "clock_unavailable"))
+                    self.assertIsNone(event["time"])
+                    self.assertTrue(reference and event["assignment"] == reference)
+                    self.assertTrue(event["request_id"])
+                    if phase == "release":
+                        self.assertEqual(events[0]["decision"], "allow")
+                        self.assertTrue(events[0]["request_id"] == event["request_id"] == self.lab.calls[-1][1])
+                    audit = json.dumps(events, allow_nan=False)
+                    self.assertFalse(handle in audit or "synthetic-clock-detail" in audit)
+                    # Nothing is fenced: both workers read again once the clock recovers.
+                    self.assertEqual(self.read(peer, caller=self.b), {"region": "east"})
+                    self.assertEqual(self.read(handle), {"region": "east"})
+
+
+class AuthorizationTests(MemoryClockCases, AuthorizationCases, unittest.TestCase):
     def launch(self, alias):
         return LocalWorker()
 
