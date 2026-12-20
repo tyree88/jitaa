@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS assignments (
     deadline REAL NOT NULL,
     state TEXT NOT NULL,
     reads INTEGER,
-    requester TEXT
+    requester TEXT,
+    capability TEXT,
+    definition TEXT
 );
 CREATE TABLE IF NOT EXISTS retries (
     owner TEXT NOT NULL,
@@ -102,7 +104,8 @@ class _SQLiteApprovals(Authority):
             with closing(self._connect()) as db, db:
                 db.executescript(_SCHEMA)
                 columns = {row[1] for row in db.execute("PRAGMA table_info(assignments)")}
-                for column, kind in (("reads", "INTEGER"), ("requester", "TEXT")):
+                for column, kind in (("reads", "INTEGER"), ("requester", "TEXT"),
+                                     ("capability", "TEXT"), ("definition", "TEXT")):
                     if column not in columns:
                         db.execute(f"ALTER TABLE assignments ADD COLUMN {column} {kind}")
                 db.execute("BEGIN IMMEDIATE")
@@ -213,12 +216,13 @@ class _SQLiteApprovals(Authority):
                 ).fetchone()
                 if prior is not None:
                     return self._retry(owner, prior["reference"], request)
+                definition = self._definition(request)
                 lapsed = []
                 self._reserve(owner, request, now, self._holdings(db, now, lapsed))
                 deadline = float(now) + request.duration
                 if not math.isfinite(deadline) or deadline <= now:
                     raise ValueError("Invalid deadline")
-                assignment = Assignment(owner, request, secrets.token_hex(12), deadline)
+                assignment = Assignment(owner, request, secrets.token_hex(12), deadline, definition=definition)
                 self._insert(db, assignment, digest, now, requester)
 
             for ended in lapsed:
@@ -265,14 +269,14 @@ class _SQLiteApprovals(Authority):
             owner=assignment.owner, worker=request.worker, recipient=request.recipient,
             action=request.action, resource=request.resource, duration=request.duration,
             deadline=assignment.deadline, state=assignment.state, key_hash=digest, reads=request.reads,
-            requester=requester,
+            requester=requester, capability=request.capability, definition=assignment.definition,
         )
         inserted = db.execute("""
             INSERT INTO assignments
             (reference, generation, owner, worker, recipient, action, resource, duration, deadline, state, reads,
-             requester)
+             requester, capability, definition)
             VALUES (:reference, :generation, :owner, :worker, :recipient, :action, :resource,
-                    :duration, :deadline, :state, :reads, :requester)
+                    :duration, :deadline, :state, :reads, :requester, :capability, :definition)
         """, snapshot)
         if inserted.rowcount != 1:
             raise sqlite3.IntegrityError("Missing assignment")
@@ -302,9 +306,10 @@ class _SQLiteApprovals(Authority):
             SELECT state FROM assignments
             WHERE reference=? AND generation=? AND owner=? AND worker=? AND recipient=?
               AND action=? AND resource=? AND duration=? AND deadline=? AND reads IS ?
+              AND capability IS ? AND definition IS ?
         """, (assignment.reference, self.generation, assignment.owner, req.worker,
               req.recipient, req.action, req.resource, req.duration, assignment.deadline,
-              req.reads)).fetchone()
+              req.reads, req.capability, assignment.definition)).fetchone()
         if not row or row["state"] not in (*OPEN, *TERMINAL):
             raise PermissionError("Access denied")
         if assignment.state != "active" and assignment.state != row["state"]:
@@ -472,7 +477,7 @@ class _SQLiteApprovals(Authority):
             self._record(bound, worker, phase, reason, request_id, now=now)
             return reason
 
-    def authorize(self, worker, handle, action, resource, request_id, phase):
+    def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
         # Commit intent before returning to MetadataTool. A provider call or
         # receipt by a worker is a separate observation, never inferred here.
         with self._lock:
@@ -487,9 +492,9 @@ class _SQLiteApprovals(Authority):
                     # The engine can expire its input. Publish the new state
                     # only after both the transition and decision commit.
                     candidate = replace(assignment) if assignment else None
-                    reason = self._evaluate(candidate, worker, action, resource, phase, now)
+                    reason = self._evaluate(candidate, worker, action, resource, phase, now, adapter)
                     reason = self._since_invoke(candidate, phase, reason, request_id)
-                    event = self._event(candidate, worker, phase, reason, request_id, resource, now)
+                    event = self._event(candidate, worker, phase, reason, request_id, resource, now, adapter)
                     if assignment:
                         if candidate.state != assignment.state:
                             self._transition(db, assignment, candidate.state, now)
@@ -497,16 +502,17 @@ class _SQLiteApprovals(Authority):
                             **event, "generation": self.generation, "kind": "authorization",
                         })
             except _InvalidTime:
-                event = self._event(assignment, worker, phase, "invalid_time", request_id, resource, None)
+                event = self._event(assignment, worker, phase, "invalid_time", request_id, resource, None, adapter)
             except (sqlite3.Error, ValueError, OSError):
                 # No independent revocation store. The same lock gates every
                 # connection, including reads waiting to release a result.
                 self._fenced = True
                 event = self._event(assignment, worker, phase, "authority_unavailable",
-                                    request_id, resource, None)
+                                    request_id, resource, None, adapter)
             else:
                 if assignment:
                     assignment.state, assignment.charges = candidate.state, candidate.charges
             self.events.append(event)
             if event["decision"] != "allow":
                 raise PermissionError("Access denied")
+            return self._released(assignment)

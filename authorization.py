@@ -1,13 +1,45 @@
 """Task-scoped metadata access. Only the trusted host calls this module."""
 
 import hashlib
+import json
 import re
 import secrets
 from dataclasses import dataclass
 from math import isfinite
 from threading import RLock
+from types import MappingProxyType
 
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]{0,2}")
+DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+FIELDS = ("region", "status")
+
+
+@dataclass(frozen=True)
+class Capability:
+    """An immutable, versioned definition of the fields one operation may release."""
+    name: str
+    version: int
+    fields: tuple
+
+    def __post_init__(self):
+        if (type(self.name) is not str or not IDENTIFIER.fullmatch(self.name)
+                or type(self.version) is not int or not 1 <= self.version <= 999
+                or type(self.fields) is not tuple or not self.fields
+                or not all(type(field) is str for field in self.fields)
+                # One canonical form: sorted, unique, known fields.
+                or self.fields != tuple(sorted(set(self.fields))) or not set(self.fields) <= set(FIELDS)):
+            raise ValueError("Invalid capability")
+
+    @property
+    def reference(self):
+        return f"{self.name}@{self.version}"
+
+    @property
+    def digest(self):
+        canonical = json.dumps({"fields": self.fields, "name": self.name, "version": self.version},
+                               separators=(",", ":"), sort_keys=True)
+        return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -19,6 +51,7 @@ class Request:
     duration: int
     request_key: str
     reads: int | None = None  # Provider reads this assignment may spend; None means no limit
+    capability: str | None = None  # name@version of a registered definition; None uses the host's projection
 
     def __post_init__(self):
         # Reject ambiguous names instead of rewriting them before the provider call.
@@ -31,6 +64,9 @@ class Request:
             raise ValueError("Expected 1 to 300 seconds")
         if self.reads is not None and (type(self.reads) is not int or not 1 <= self.reads <= 1000):
             raise ValueError("Expected 1 to 1000 reads")
+        if self.capability is not None and (type(self.capability) is not str
+                                            or not CAPABILITY.fullmatch(self.capability)):
+            raise ValueError("Invalid capability")
 
 
 @dataclass
@@ -42,6 +78,7 @@ class Assignment:
     state: str = "active"
     charges: int = 0  # Reads charged before the provider call, confirmed or uncertain
     suspensions: int = 0  # A release whose invoke came before a suspension stays withheld
+    definition: str | None = None  # Digest of the capability definition pinned at approval
 
     def status(self, now):
         if self.state in OPEN and now >= self.deadline:
@@ -59,7 +96,7 @@ class Authority:
     """The host authenticates owners and workers. Workers can only call the protected tool."""
 
     def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=(),
-                 organization_reads=None, owner_reads=None, preapproved=None):
+                 organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None):
         if engine == "rust":
             from _ephemeral_authorization import evaluate
 
@@ -86,10 +123,14 @@ class Authority:
         self.organization_reads = organization_reads  # Shared read pool, or None for no limit
         self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
         self.preapproved = preapproved                # (worker, resource) -> (owner, duration, reads)
+        self._capabilities = {}
+        self._defined = {}  # Every reference ever registered -> its digest. Never forgotten.
+        self.capabilities = capabilities              # Registered Capability definitions
+        self.adapters = adapters                      # Adapter id -> digests it is approved to implement
         self._restrictions = set()  # (level, resource)
         self.events = []
 
-    def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None):
+    def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None, adapter=None):
         if now is None:
             try:
                 now = self.clock()
@@ -98,9 +139,9 @@ class Authority:
                 # its sample. Never use a missing timestamp to grant access.
                 if reason == "approved":
                     raise
-        self.events.append(self._event(assignment, actor, phase, reason, request_id, target, now))
+        self.events.append(self._event(assignment, actor, phase, reason, request_id, target, now, adapter))
 
-    def _event(self, assignment, actor, phase, reason, request_id, target, now):
+    def _event(self, assignment, actor, phase, reason, request_id, target, now, adapter=None):
         # Only copy approved aliases. Raw messages and handles can contain secrets.
         request = assignment.request if assignment else None
         return {
@@ -115,6 +156,9 @@ class Authority:
             "phase": phase,
             "decision": "allow" if reason == "approved" else "deny",
             "reason": reason,
+            # Which definition and implementation governed the decision.
+            "capability": assignment.definition if assignment else None,
+            "adapter": adapter,
         }
 
     def record_denial(self, phase, reason, request_id, actor=None, target=None):
@@ -142,10 +186,12 @@ class Authority:
                     raise PermissionError("Approval denied")
                 return handle
 
+            definition = self._definition(request)
             now = self.clock()
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
-            assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration)
+            assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
+                                    definition=definition)
             self._assignments[handle] = assignment
             self._record(assignment, owner, "approve", "approved", secrets.token_hex(12))
             self._handles[assignment.reference] = handle
@@ -229,6 +275,64 @@ class Authority:
                 held.state = "expired"
                 self._record(held, actor, "expired", "approved", secrets.token_hex(12), now=now)
             yield held.owner, self._held(held, now)
+
+    @property
+    def capabilities(self):
+        return tuple(self._capabilities.values())
+
+    @capabilities.setter
+    def capabilities(self, definitions):
+        with self._lock:
+            registry, defined = {}, dict(self._defined)
+            for definition in definitions or ():
+                if not isinstance(definition, Capability):
+                    raise ValueError("Invalid capability")
+                # A version never changes meaning, even after removal. Removal makes pinned assignments deny.
+                if defined.setdefault(definition.reference, definition.digest) != definition.digest:
+                    raise ValueError("Capability definitions are immutable")
+                registry[definition.reference] = definition
+            self._capabilities, self._defined = registry, defined
+
+    @property
+    def adapters(self):
+        # Read-only, so no caller can edit the policy around its validation.
+        return MappingProxyType(self._adapters)
+
+    @adapters.setter
+    def adapters(self, policy):
+        checked = {}
+        for adapter, digests in dict(policy or {}).items():
+            if (type(adapter) is not str or not IDENTIFIER.fullmatch(adapter)
+                    or not isinstance(digests, (set, frozenset, list, tuple))
+                    or not all(type(digest) is str and DIGEST.fullmatch(digest) for digest in digests)):
+                raise ValueError("Invalid adapter approval")
+            checked[adapter] = frozenset(digests)
+        with self._lock:
+            self._adapters = checked
+
+    def _definition(self, request):
+        """Resolve the definition an approval pins, or None for the host's own projection."""
+        if request.capability is None:
+            return None
+        definition = self._capabilities.get(request.capability)
+        if definition is None:
+            raise ValueError("Unknown capability")
+        return definition.digest
+
+    def _implementation(self, assignment, adapter):
+        """A pinned assignment reads only through an approved adapter for its unchanged definition."""
+        if assignment.definition is None:
+            return "approved"
+        current = self._capabilities.get(assignment.request.capability)
+        if current is None or current.digest != assignment.definition:
+            return "capability_unverified"
+        if type(adapter) is not str or assignment.definition not in self._adapters.get(adapter, ()):
+            return "adapter_unapproved"
+        return "approved"
+
+    def _released(self, assignment):
+        """The fields a pinned assignment may release, or None for the host's projection."""
+        return self._capabilities[assignment.request.capability].fields if assignment.definition else None
 
     @property
     def preapproved(self):
@@ -326,7 +430,9 @@ class Authority:
             self._invoked[request_id] = assignment.suspensions
         elif phase == "release":
             before = self._invoked.pop(request_id, None)
-            if reason == "approved" and before is not None and before != assignment.suspensions:
+            # A suspension since the invoke outranks any later policy denial, as replay expects.
+            if (reason in ("approved", "capability_unverified", "adapter_unapproved")
+                    and before is not None and before != assignment.suspensions):
                 return "suspended"
         return reason
 
@@ -494,7 +600,7 @@ class Authority:
             return "authority_unavailable"
         return reason
 
-    def _evaluate(self, assignment, worker, action, resource, phase, now):
+    def _evaluate(self, assignment, worker, action, resource, phase, now, adapter=None):
         """Caller serializes the decision and any lazy expiry with its journal."""
         # Specialist launch and bind still use the Python reference.
         if self._engine == "rust" and phase not in ("launch", "bind"):
@@ -513,6 +619,9 @@ class Authority:
             reason = "outside_assignment"
         else:
             reason = "approved"
+        if reason == "approved" and phase in ("invoke", "release"):
+            # Before any charge: an unverified definition or adapter spends no read.
+            reason = self._implementation(assignment, adapter)
         if reason == "approved" and phase == "invoke" and assignment.request.reads is not None:
             # Charge before the provider call. A withheld release still spent the read.
             if assignment.charges >= assignment.request.reads:
@@ -521,23 +630,26 @@ class Authority:
                 assignment.charges += 1
         return reason
 
-    def authorize(self, worker, handle, action, resource, request_id, phase):
+    def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
+        """Return the fields a pinned assignment may release, or None for the host's projection."""
         with self._lock:
             assignment = self._assignments.get(handle)
             now = self.clock()
-            reason = self._evaluate(assignment, worker, action, resource, phase, now)
+            reason = self._evaluate(assignment, worker, action, resource, phase, now, adapter)
             reason = self._since_invoke(assignment, phase, reason, request_id)
-            self._record(assignment, worker, phase, reason, request_id, resource, now=now)
+            self._record(assignment, worker, phase, reason, request_id, resource, now=now, adapter=adapter)
             if reason != "approved":
                 raise PermissionError("Access denied")
+            return self._released(assignment)
 
 
 class MetadataTool:
-    def __init__(self, authority, verify, provider, *, field="region"):
+    def __init__(self, authority, verify, provider, *, field="region", adapter=None):
         # The host fixes the one releasable field when wiring the provider.
         if field not in ("region", "status"):
             raise ValueError("Unsupported metadata field")
         self.field = field
+        self.adapter = adapter  # The implementation the host approved for pinned capabilities
         self.authority = authority
         self.verify = verify
         self.provider = provider
@@ -593,11 +705,12 @@ class MetadataTool:
         handle, action, resource = message["handle"], message["action"], message["resource"]
 
         def check(phase):
-            self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
-                worker, handle, action, resource, request_id, phase), resource)
+            return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
+                worker, handle, action, resource, request_id, phase, self.adapter), resource)
 
         check("invoke")
         # Never hold the authority lock across I/O. Cancellation may win before release.
         metadata = self.provider(resource, request_id)
-        check("release")
-        return {self.field: metadata[self.field]}
+        # A pinned definition fixes the fields. The adapter's extra output never passes.
+        fields = check("release") or (self.field,)
+        return {field: metadata[field] for field in fields}

@@ -534,7 +534,12 @@ Test a reply arriving between registration and worker exit. Verify that the obli
 
 <a id="p46"></a>
 
-### P46 · Capability changes must never silently expand authority — Proposed
+### P46 · Capability changes must never silently expand authority — Partial
+
+**Local evidence.** An owner can [pin a capability](../tests/test_authorization.py): the approval names a registered, versioned definition of the fields an operation may release, and the assignment records its SHA-256 digest. The trusted host keeps the registry outside the portable evaluator. A definition never changes under its version, even after removal. At invoke and release the host checks that the pinned definition is still registered unchanged and that the tool's adapter is approved for that digest, before any read is charged or the provider is called. The release contains only the pinned fields: a new version that adds `status`, an adapter whose output gains `status` without a version change, and a host that rewires its own projection all leave a region-only assignment releasing region only. An unapproved adapter causes zero provider calls and spends no read. Withdrawing the adapter during a read withholds the pending result. Each decision records the definition digest and the adapter, and [SQLite](../tests/test_sqlite_authorization.py) journals the pinned definition and disputes an edited one.
+
+**Still to prove.** An assignment approved without a capability still uses the host's single projection, so it is not protected against a rewired host. Adapter approval names an implementation, not its configuration or code digest. There is no compatible-replacement rule, and definitions are not kept for long-term verification under P26.
+
 
 Keep immutable, versioned capability definitions in a trusted registry outside the portable evaluator. Record the capability ID, readable version, digest algorithm and digest of the canonical definition alongside the minimal approved scope in the immutable assignment. Preserve the referenced definition for verification under P26. A new version cannot grant additional access to an existing assignment.
 
