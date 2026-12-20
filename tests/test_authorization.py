@@ -406,6 +406,64 @@ class AuthorizationCases:
         self.assertEqual(self.lab.statuses["alpha"], "ready")
         self.assertEqual(self.auth.events[-1]["reason"], "expired")
 
+    def paused_commit(self):
+        """Hold the next commit after its commit check passed, until the returned event is set."""
+        entered, resume = Event(), Event()
+        commit = self.lab.commit
+
+        def paused(staged):
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            commit(staged)
+
+        return patch.object(self.lab, "commit", paused), entered, resume
+
+    def test_an_ending_waits_for_a_commit_already_decided(self):
+        self.auth.stewards = self.STEWARDS
+        enders = [
+            ("cancel", lambda handle: self.auth.close(self.owner, handle, "cancelled")),
+            ("surrender", lambda handle: self.auth.surrender(self.a, handle, "host")),
+            ("restrict", lambda handle: self.auth.restrict("organization", "organization", "alpha")),
+        ]
+        for name, end in enders:
+            with self.subTest(ender=name):
+                handle = self.approval(action="metadata.write", request_key=f"write-{name}")
+                start = len(self.lab.writes)
+                paused, entered, resume = self.paused_commit()
+                with paused, ThreadPoolExecutor(2) as executor:
+                    write = executor.submit(self.write, handle)
+                    try:
+                        self.assertTrue(entered.wait(5))
+                        ending = executor.submit(end, handle)
+                        # Not acknowledged while the decided commit runs.
+                        with self.assertRaises(TimeoutError):
+                            ending.result(timeout=0.3)
+                    finally:
+                        resume.set()
+                    self.assertEqual(write.result(timeout=5), {"committed": True})
+                    ending.result(timeout=5)
+                self.assertEqual([step for step, _, _ in self.lab.writes[start:]], ["prepare", "commit"])
+                self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
+                self.denied_write(handle)
+
+    def test_a_commit_that_outlasts_the_wait_is_kept_as_a_late_effect(self):
+        handle = self.writer()
+        paused, entered, resume = self.paused_commit()
+        with patch("authorization.COMMIT_WAIT", 0.2), paused, ThreadPoolExecutor(1) as executor:
+            write = executor.submit(self.write, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+            finally:
+                resume.set()
+            self.assertEqual(write.result(timeout=5), {"committed": True})
+        # The effect landed after the cancellation, and the record says it may have.
+        self.assertEqual(self.lab.statuses["alpha"], "held")
+        request_id = self.lab.writes[0][2]
+        self.assertEqual([e["phase"] for e in self.auth.events if e["request_id"] == request_id],
+                         ["invoke", "release", "failed"])
+        self.assertEqual([e["phase"] for e in self.auth.events][-2:], ["failed", "cancelled"])
+
     def test_read_and_write_approvals_do_not_cross(self):
         reader = self.approval()
         writer = self.writer()

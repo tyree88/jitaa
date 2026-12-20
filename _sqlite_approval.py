@@ -496,6 +496,7 @@ class _SQLiteApprovals(Authority):
             bound = self._assignments.get(handle)
             if not self._live() or self._fenced or not bound or bound.owner != owner:
                 raise PermissionError("Closure denied")
+            self._drain()
             try:
                 with closing(self._connect()) as db, db:
                     self._begin(db)
@@ -520,6 +521,7 @@ class _SQLiteApprovals(Authority):
             if not self._live() or self._fenced:
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                 raise PermissionError("Restriction denied")
+            self._drain()
             now = self._restriction_time(phase, actor, resource)
             try:
                 with closing(self._connect()) as db, db:

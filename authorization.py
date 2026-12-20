@@ -6,13 +6,15 @@ import re
 import secrets
 from dataclasses import dataclass
 from math import isfinite
-from threading import RLock
+from threading import Condition, RLock
 from types import MappingProxyType
 
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]{0,2}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 FIELDS = ("region", "status")
+# Seconds an ending waits for writes already past their commit check (P07). Real time: it bounds I/O.
+COMMIT_WAIT = 2.0
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
                      "propose", "collect", "recall", "escalate", "take", "write"})
@@ -116,6 +118,8 @@ class Authority:
         self._escalations = {}  # P39: case reference -> a worker's case for broader authority and the owner's answer
         self._references = {}   # P39: every reference a worker was given -> its case reference
         self._invoked = {}  # request id -> (suspensions, reference) when its invoke was approved
+        self._committing = {}  # request id -> reference of a write past its commit check, until settled or failed
+        self._settled = Condition(self._lock)
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -218,6 +222,7 @@ class Authority:
             assignment = self._assignments.get(handle)
             if not assignment or assignment.owner != owner:
                 raise PermissionError("Closure denied")
+            self._drain()
             if assignment.status(self.clock()) in OPEN:
                 assignment.state = outcome
                 self._record(assignment, owner, outcome, "approved", secrets.token_hex(12))
@@ -324,7 +329,19 @@ class Authority:
     def _failed(self, handle, request_id):
         """The assignment whose approved invoke this host-issued request ID names, or None."""
         assignment, invoked = self._assignments.get(handle), self._invoked.pop(request_id, None)
+        if self._committing.pop(request_id, None):
+            self._settled.notify_all()
         return assignment if assignment and invoked and invoked[1] == assignment.reference else None
+
+    def _drain(self):
+        """Caller holds the lock. An ending waits for commits already decided, so none lands after it.
+
+        One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07).
+        Waiting releases the lock, so a hung store never blocks other decisions."""
+        # shortcut: waits for every in-flight commit, not only the ending's; scope it per assignment under contention.
+        if not self._settled.wait_for(lambda: not self._committing, COMMIT_WAIT):
+            for request_id, reference in list(self._committing.items()):
+                self.fail(self._handles.get(reference), request_id)
 
     def fail(self, handle, request_id):
         """The provider failed after an approved invoke. Keep the failure until the owner reviews it.
@@ -635,12 +652,15 @@ class Authority:
             if reason == "approved" and before is not None and assignment.request.action == "metadata.write":
                 # A commit follows. Keep the invoke until settle or fail reports the outcome (P30).
                 self._invoked[request_id] = before
+                self._committing[request_id] = assignment.reference
         return reason
 
     def settle(self, request_id):
         """The store committed an approved write. It can no longer be reported as failed."""
         with self._lock:
             self._invoked.pop(request_id, None)
+            if self._committing.pop(request_id, None):
+                self._settled.notify_all()
 
     @staticmethod
     def _narrowed(assignment, now, ending):
@@ -653,6 +673,7 @@ class Authority:
     def _narrow(self, phase, actor, level, resource, ending):
         self._steward(phase, actor, level, resource)
         with self._lock:
+            self._drain()
             now = self._restriction_time(phase, actor, resource)
             self._restrictions.add((level, resource))
             self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
@@ -747,7 +768,9 @@ class Authority:
         """The assigned worker ends its own assignment early. Only the owner approves."""
         # For phase surrender, allow means this call ended the assignment.
         # A terminal reason means it had already ended. Both reply alike.
-        reason = self._own("surrender", worker, handle, request_id, self._surrender_step)
+        with self._lock:
+            self._drain()
+            reason = self._own("surrender", worker, handle, request_id, self._surrender_step)
         if reason != "approved" and reason not in TERMINAL:
             raise PermissionError("Access denied")
 

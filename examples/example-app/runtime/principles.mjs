@@ -27,6 +27,7 @@ const checks = {
       'test_broken_sdk.PythonBrokenSDKTests.test_cancelled_read_withholds_canary_from_broken_sdk')],
   P07: [core('test_cancel_only_one_assignment', 'test_cancellation_before_commit_aborts_the_write',
     'test_expiry_before_commit_aborts_the_write', 'test_suspension_before_commit_aborts_the_write_even_once_resumed',
+    'test_an_ending_waits_for_a_commit_already_decided', 'test_a_commit_that_outlasts_the_wait_is_kept_as_a_late_effect',
     'test_read_and_write_approvals_do_not_cross')],
   P08: [sqlite('test_durable_intent_precedes_provider_and_distinguishes_failure'), py('test_model.EvaluationTests.test_denied_delivery_does_not_hide_read')],
   P10: [js('binding.test.mjs', 'each specialist has its own scope'), js('binding.test.mjs', 'order rejects swapped resources')],
