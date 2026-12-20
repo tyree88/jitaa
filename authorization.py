@@ -856,6 +856,7 @@ class Conversations:
         self._conversations = {}
         self._inbox = {}  # worker -> [(conversation id, kind, sender, text)]
         self._held = {}   # P42: conversation id -> messages withheld at a handoff until the owner discloses them
+        self._retired = set()  # P45: executions cleared to retire; they take no new place or conversation
         self.events = []
 
     @property
@@ -877,9 +878,14 @@ class Conversations:
         self._preapproved = MappingProxyType(checked)
 
     def _allowed(self, conversation):
-        """A relationship lasts only while its preapproval and the policy behind it still stand."""
+        """Policy must still allow the current pair, which a handoff may have changed. A relationship also
+        lasts only while its preapproval stands."""
         entry = conversation.preapproval
-        return entry is None or (self.preapproved.get(entry[1:4]) == entry and entry[:3] in self.policy)
+        return ((conversation.owner, conversation.sender, conversation.recipient) in self.policy
+                and (entry is None or (self.preapproved.get(entry[1:4]) == entry and entry[:3] in self.policy)))
+
+    def _refusal(self, conversation):
+        return "not_preapproved" if conversation.preapproval else "not_permitted"
 
     def _now(self):
         """One sample per decision. None when the clock cannot be trusted, however it fails."""
@@ -911,7 +917,7 @@ class Conversations:
             now = self._now()
             if now is None:
                 raise ValueError("Invalid authority time")
-            if (owner, sender, recipient) not in self.policy or sender == recipient:
+            if (owner, sender, recipient) not in self.policy or sender == recipient or {sender, recipient} & self._retired:
                 self._record(None, owner, "permit", "not_permitted", now)
                 raise PermissionError("Conversation denied")
             reference = secrets.token_hex(12)
@@ -952,23 +958,31 @@ class Conversations:
             self._inbox[worker] = kept
         return count
 
-    def settled(self, worker):
-        """P45: True only when the worker takes part in no live conversation and nothing waits for it.
-
-        A message left in a lapsed conversation still counts until the owner closes it on the record."""
+    def retire(self, worker):
+        """P45: the host's check before a planned retirement. True only when the worker takes part in no live
+        conversation and nothing waits for it or is held for its place. A message left in a lapsed conversation
+        still counts until the owner closes it on the record. Once cleared, the worker takes no new place or
+        conversation, so nothing reaches it between this check and its exit."""
         with self._lock:
             now = self._now()
             if now is None or self._inbox.get(worker):
                 return False
-            return not any(worker in (conversation.sender, conversation.recipient)
-                           and self._live(conversation, now) in ("approved", "not_accepted")
-                           for conversation in self._conversations.values())
+            for reference, conversation in self._conversations.items():
+                if worker in (conversation.sender, conversation.recipient) and (
+                        self._held.get(reference) or self._live(conversation, now) in ("approved", "not_accepted")):
+                    return False
+            self._retired.add(worker)
+            return True
 
-    def handoff(self, owner, reference, previous, replacement):
-        """P42: the owner moves one participant's place to a replacement execution.
+    def handoff(self, owner, reference, previous, channel):
+        """P42: the owner moves one participant's place to the execution verified on this channel (P03).
 
         Deadline and counts stay. Messages waiting for the previous execution are held for a fresh
-        disclosure decision; the replacement inherits nothing else."""
+        disclosure decision; the replacement inherits nothing else, not even an unanswered question."""
+        try:
+            replacement = self.verify(channel)
+        except OSError:
+            replacement = None
         with self._lock:
             now = self._now()
             conversation = self._conversations.get(reference)
@@ -982,8 +996,11 @@ class Conversations:
                         else (conversation.sender, replacement))
                 if live not in ("approved", "not_accepted"):
                     reason = live  # An ended conversation is never reopened by a handoff.
-                elif (type(replacement) is not str or not IDENTIFIER.fullmatch(replacement) or replacement == previous
-                      or pair[0] == pair[1] or (owner, *pair) not in self.policy):
+                elif replacement is None:
+                    reason = "unverified"  # Never started, retired, or not this host's execution.
+                elif replacement in self._retired:
+                    reason = "retired"
+                elif replacement == previous or pair[0] == pair[1] or (owner, *pair) not in self.policy:
                     reason = "not_permitted"
                 else:
                     reason = "approved"
@@ -991,6 +1008,8 @@ class Conversations:
                          **({"previous": previous, "replacement": replacement} if reason == "approved" else {}))
             if reason != "approved":
                 raise PermissionError("Handoff denied")
+            if previous == conversation.recipient:
+                conversation.asked = 0  # The replacement may answer only questions it is shown.
             conversation.sender, conversation.recipient = pair
             queued = self._inbox.get(previous, [])
             self._held.setdefault(reference, []).extend(entry for entry in queued if entry[0] == reference)
@@ -1005,8 +1024,12 @@ class Conversations:
                 reason = "not_owner"
             elif not self._held.get(reference):
                 reason = "nothing_held"
-            else:
+            elif self._live(conversation, now) not in ("approved", "not_accepted"):
                 reason = self._live(conversation, now)
+            elif not self._allowed(conversation):
+                reason = self._refusal(conversation)  # Policy must still allow the pair that would receive them.
+            else:
+                reason = "approved"
             self._record(reference if conversation else None, owner, "disclose", reason, now)
             if reason != "approved":
                 raise PermissionError("Disclosure denied")
@@ -1053,7 +1076,7 @@ class Conversations:
         if live != "approved":
             return live
         if not self._allowed(conversation):
-            return "not_preapproved"
+            return self._refusal(conversation)
         if (conversation.questions if phase == "ask" else conversation.replies) < 1:
             return "exhausted"
         if phase == "reply" and conversation.asked < 1:
@@ -1092,6 +1115,8 @@ class Conversations:
                 reason = "invalid_time"
             elif entry is None or entry[:3] not in self.policy:
                 reason = "not_preapproved"
+            elif {entry[1], entry[2]} & self._retired:
+                reason = "retired"
             elif open_reference and self._live(self._conversations[open_reference], now) in ("approved", "not_accepted"):
                 reason = "already_open"  # One relationship per preapproval at a time
             else:
@@ -1099,10 +1124,12 @@ class Conversations:
             if reason != "approved":
                 self._record(None, worker, "invite", reason, now)
                 raise PermissionError("Access denied")
+            withheld = 0
             if open_reference:
-                # Forget the ended relationship this one replaces, so cycles do not accumulate.
+                # Forget the ended relationship this one replaces, so cycles do not accumulate. Say how much
+                # went undelivered, so no obligation disappears without a record.
                 del self._conversations[open_reference]
-                self._discard(open_reference)
+                withheld = self._discard(open_reference)
             owner, sender, recipient, purpose, duration, questions, replies = entry
             reference = secrets.token_hex(12)
             if reference in self._conversations:
@@ -1113,7 +1140,8 @@ class Conversations:
             # Tell the recipient through the host. Delivery is checked like any message.
             self._inbox.setdefault(recipient, []).append((reference, "invitation", sender, purpose))
             self._record(reference, worker, "invite", "approved", now, sender=sender, recipient=recipient,
-                         purpose=purpose, deadline=conversation.deadline, questions=questions, replies=replies)
+                         purpose=purpose, deadline=conversation.deadline, questions=questions, replies=replies,
+                         withheld=withheld)
         return {"conversation": reference}
 
     def accept(self, channel, message):
@@ -1186,7 +1214,7 @@ class Conversations:
                 if kind == "invitation" and reason == "not_accepted":
                     reason = "approved"  # An invitation is delivered while it waits for an answer.
                 if reason == "approved" and not self._allowed(conversation):
-                    reason = "not_preapproved"
+                    reason = self._refusal(conversation)
                 self._record(reference, worker, "deliver", reason, now)
                 if reason == "approved":
                     conversation.asked += kind == "question"
