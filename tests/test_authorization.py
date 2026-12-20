@@ -1025,7 +1025,7 @@ class AuthorizationCases:
         self.escalate(caller=self.b)
         self.assertEqual(len(self.auth.escalations(self.owner)), 1)
 
-    # principle P29.2
+    # principle P29
     def test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call(self):
         # P29: beta stands for the pickup check that a verified shortage makes unnecessary.
         self.auth.narrower = {"beta": "require", "alpha": "require"}
