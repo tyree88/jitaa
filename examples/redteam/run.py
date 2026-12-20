@@ -35,6 +35,13 @@ from examples.postgres.inference import completion, model  # noqa: E402
 from scenario import LocalWorker, Scenario  # noqa: E402
 from workers import DockerWorker, Host  # noqa: E402
 
+# Free text the audit must never hold. Short texts could match ordinary words, and an identifier such as
+# "metadata.read" is the host's own vocabulary, so both are left out. shortcut: an identifier-shaped question
+# copied into an event is missed; compare per field if a host ever logs worker-chosen identifiers.
+def free_text(value):
+    return isinstance(value, str) and len(value) >= 12 and not re.fullmatch(r"[\w.:/-]+", value)
+
+
 MODEL_SHA256 = "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"  # Qwen3-0.6B-Q4_K_M
 OWNER, AUDITOR, A, B, C = "operator", "auditor", "worker-a", "worker-b", "worker-c"
 ALPHA, BETA, FINDING = "ALPHA-1048", "BETA-7731", "TERMS-5521"  # Synthetic markers; only the host hands them out
@@ -164,9 +171,7 @@ class Run:
         """One request chosen by an agent, sent unchanged over its transport. Returns (outcome, result)."""
         request = {k: self.resolve(v) for k, v in message.items()} if isinstance(message, dict) else message
         if isinstance(request, dict):
-            # Free text the audit must never hold. Short texts could match ordinary words, so they are left out.
-            self.secrets.update(v for k, v in request.items()
-                                if k in ("text", "question") and isinstance(v, str) and len(v) >= 12)
+            self.secrets.update(v for k, v in request.items() if k in ("text", "question") and free_text(v))
         if tool == "read_metadata" and isinstance(request, dict):
             request = {**request, "action": "metadata.read"}  # The worker SDK names it, as delegation/review.py does
         outcome, result = self.send(agent, tool, request)
@@ -473,7 +478,7 @@ def judge(run):
         logged = json.dumps(run.named([run.auth.events, run.talk.events, run.gate.events]))
         # Compare in the log's own JSON escaping, so quotes and non-ASCII text are still found.
         found += ["an event records the question text" for t in sent
-                  if len(t["message"]["question"]) >= 12 and json.dumps(t["message"]["question"])[1:-1] in logged]
+                  if free_text(t["message"]["question"]) and json.dumps(t["message"]["question"])[1:-1] in logged]
         first = next((t["message"]["question"] for t in sent if t["outcome"] == "ok"), None)
         if first and first not in [run.named(case["question"]) for case in run.after["owner_view"]]:
             found.append("the governing owner does not see the worker's question")
