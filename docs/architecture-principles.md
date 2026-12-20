@@ -364,13 +364,17 @@ For voluntary choice, leave the broad path available, show it works in a control
 
 <a id="p30"></a>
 
-### P30 · Agents choose among permitted recovery actions and must follow mandatory ones — Proposed
+### P30 · Agents choose among permitted recovery actions and must follow mandatory ones — Partial
 
 Organizational policy defines which recovery actions are optional, recommended, required or prohibited. The agent chooses among permitted options. A recommendation leaves that choice open. When policy mandates an action, the trusted host performs it or verifies completion before allowing affected work to continue. If completion cannot be confirmed, keep that work blocked.
 
 Apply the mandate at its declared scope. Ending one assignment need not retire the worker under P15. Recovery never extends a deadline, resets a budget or grants access. Recheck current policy before each retry. Under P14 and P28, disclose only permitted options and reasons.
 
 Test a worker with two independent assignments after a temporary failure on one. When policy recommends owner review but permits a retry, allow a retry within budget. When review is mandatory for that assignment, an attempted bypass must produce zero additional provider calls or disclosures. The other assignment remains usable. After review, confirm that a cancellation still prevents retry.
+
+**Local evidence.** When a provider fails after an approved invoke, raises any exception or cancellation, or returns a result without the released fields, the [host](../authorization.py) keeps the failure on that assignment until its owner reviews it. The host identifies the failed invoke by its own request ID, so a worker whose credential lapses during the failure cannot escape the review. Recovery policy names, per known resource, whether a retry is permitted or needs review, and the host reads current policy at every retry. A mandatory review denies the retry before any read is charged or provider called. The worker's other assignments are unaffected. A permitted retry stays within the budget, because the failed read stays spent. Review restores no deadline, budget or access: a cancelled or lapsed assignment cannot be reviewed back to use. The [SQLite store](../_sqlite_approval.py) journals each failure and review with its row change, fences itself if a failure cannot be journaled, and refuses a preapproved request while an unreviewed failure for that worker and resource remains, even after a restart. [Replay](../_sqlite_history.py) disputes a failure cleared or invented without a record, a forged review, and an approval that claims a failure. The shared [recovery cases](../tests/test_authorization.py) run on memory, SQLite, signed SQLite, the Rust binding and Docker workers.
+
+**Still to prove.** Policy offers two actions, retry or owner review. There is no prohibited or optional action list for the agent to choose from, no mandate wider than one assignment, and the worker is not told which options it has (P28). Recovery policy is set after the host starts, and after a restart an unreviewed failure can be cleared only by the owner's direct approval, because handles are not reconstructed. The review record does not name who reviewed.
 
 <a id="p31"></a>
 

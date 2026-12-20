@@ -90,6 +90,8 @@ def _approval(snapshot, ref, now):
     snapshot.setdefault("requester", None)  # and before preapproved requests
     snapshot.setdefault("capability", None)  # and before pinned capability definitions
     snapshot.setdefault("definition", None)
+    snapshot.setdefault("unreviewed", 0)  # and before recorded provider failures
+    require(snapshot["unreviewed"] == 0)  # Only a recorded failure marks an assignment for review.
     # A pinned assignment names its definition and that definition's digest, or neither.
     require((snapshot["capability"] is None) == (snapshot["definition"] is None))
     require(snapshot["definition"] is None or DIGEST.fullmatch(snapshot["definition"]))
@@ -125,7 +127,10 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrup
             require(now < assignment["deadline"])
             # The raw requested action is intentionally redacted. A matching
             # resource alone cannot rule out assignment denied out-of-scope action.
-            require(allowed or reason in ("outside_assignment", "budget_exhausted", *IMPLEMENTATION))
+            require(allowed or reason in ("outside_assignment", "budget_exhausted", "review_required",
+                                          *IMPLEMENTATION))
+            # Only an assignment with an unreviewed failure can be held for review.
+            require(reason != "review_required" or (phase == "invoke" and assignment["unreviewed"] == 1))
             # Only a pinned assignment can fail its definition or adapter check.
             require(reason not in IMPLEMENTATION or assignment["definition"] is not None)
             if allowed:
@@ -194,6 +199,16 @@ def replay(db, keys=None, store=None):
         require(snapshot["generation"] == assignment["generation"])
         if phase in ("invoke", "release"):
             _decision(snapshot, assignment, phase, now, pending, seen, charged, interrupted)
+        elif phase == "failed":
+            # A failure ends a pending read with no release. Its outcome stays uncertain.
+            key = snapshot.get("request_id")
+            require(set(snapshot) == {"generation", "request_id"} and pending.pop(key, None) == ref)
+            interrupted.discard(key)
+            assignment["unreviewed"] = 1
+        elif phase == "reviewed":
+            require(snapshot == {"generation": assignment["generation"]} and assignment["unreviewed"] == 1)
+            require(assignment["state"] in ("active", "suspended") and now < assignment["deadline"])
+            assignment["unreviewed"] = 0
         else:
             # "active" is a resumption: only a suspended assignment returns to it.
             sources = {"active": ("suspended",), "suspended": ("active",)}.get(phase, ("active", "suspended"))

@@ -82,6 +82,7 @@ class Assignment:
     charges: int = 0  # Reads charged before the provider call, confirmed or uncertain
     suspensions: int = 0  # A release whose invoke came before a suspension stays withheld
     definition: str | None = None  # Digest of the capability definition pinned at approval
+    unreviewed: bool = False  # A provider failure the owner has not reviewed yet (P30)
 
     def status(self, now):
         if self.state in OPEN and now >= self.deadline:
@@ -112,7 +113,7 @@ class Authority:
         # Reentrant: a preapproved request approves while holding it.
         self._lock = RLock()
         self._issued = {}  # (worker, resource) -> derived key of the one assignment its preapproval issued
-        self._invoked = {}  # request id -> suspensions when its invoke was approved
+        self._invoked = {}  # request id -> (suspensions, reference) when its invoke was approved
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -131,6 +132,7 @@ class Authority:
         self.capabilities = capabilities              # Registered Capability definitions
         self.adapters = adapters                      # Adapter id -> digests it is approved to implement
         self.discoverable = ()                        # (worker, resource, capability) a worker may discover
+        self.recovery = {}                            # Resource -> "retry" or "review" after a provider failure
         self._restrictions = set()  # (level, resource)
         self.events = []
 
@@ -296,6 +298,59 @@ class Authority:
                     raise ValueError("Capability definitions are immutable")
                 registry[definition.reference] = definition
             self._capabilities, self._defined = registry, defined
+
+    @property
+    def recovery(self):
+        return MappingProxyType(self._recovery)
+
+    @recovery.setter
+    def recovery(self, policy):
+        checked = dict(policy or {})
+        if not all(resource in self.resources and mode in ("retry", "review") for resource, mode in checked.items()):
+            raise ValueError("Invalid recovery policy")
+        with self._lock:
+            self._recovery = checked
+
+    def _mandatory_review(self, assignment):
+        return assignment.unreviewed and self._recovery.get(assignment.request.resource) == "review"
+
+    def _failed(self, handle, request_id):
+        """The assignment whose approved invoke this host-issued request ID names, or None."""
+        assignment, invoked = self._assignments.get(handle), self._invoked.pop(request_id, None)
+        return assignment if assignment and invoked and invoked[1] == assignment.reference else None
+
+    def fail(self, handle, request_id):
+        """The provider failed after an approved invoke. Keep the failure until the owner reviews it.
+
+        The host's own request ID identifies the invoke, so the caller is not verified again: a worker
+        whose credential lapses during the failure still has its failure kept."""
+        with self._lock:
+            assignment = self._failed(handle, request_id)
+            if not assignment:
+                return
+            worker = assignment.request.worker
+            assignment.unreviewed = True
+            self._record(assignment, worker, "failed",
+                         "review_required" if self._mandatory_review(assignment) else "retry_permitted",
+                         request_id, assignment.request.resource)
+
+    def _reviewable(self, assignment, owner, now):
+        return (assignment is not None and assignment.owner == owner and assignment.unreviewed
+                and assignment.state in OPEN and now is not None and isfinite(now) and now < assignment.deadline)
+
+    def review(self, owner, handle):
+        """The owner confirms a failed read was reviewed. Review restores no deadline, budget or access."""
+        with self._lock:
+            assignment = self._assignments.get(handle)
+            try:
+                now = self.clock()
+            except (ValueError, OSError):
+                now = None
+            if not self._reviewable(assignment, owner, now):
+                self.record_denial("review", "nothing_to_review", secrets.token_hex(12), owner)
+                raise PermissionError("Review denied")
+            assignment.unreviewed = False
+            self._record(assignment, owner, "review", "approved", secrets.token_hex(12), now=now)
 
     @property
     def discoverable(self):
@@ -465,12 +520,12 @@ class Authority:
     def _since_invoke(self, assignment, phase, reason, request_id):
         """Withhold a release whose invoke came before a suspension, even once resumed."""
         if phase == "invoke" and reason == "approved":
-            self._invoked[request_id] = assignment.suspensions
+            self._invoked[request_id] = (assignment.suspensions, assignment.reference)
         elif phase == "release":
             before = self._invoked.pop(request_id, None)
             # A suspension since the invoke outranks any later policy denial, as replay expects.
             if (reason in ("approved", "capability_unverified", "adapter_unapproved")
-                    and before is not None and before != assignment.suspensions):
+                    and before is not None and before[0] != assignment.suspensions):
                 return "suspended"
         return reason
 
@@ -660,6 +715,9 @@ class Authority:
         if reason == "approved" and phase in ("invoke", "release"):
             # Before any charge: an unverified definition or adapter spends no read.
             reason = self._implementation(assignment, adapter)
+        if reason == "approved" and phase == "invoke" and self._mandatory_review(assignment):
+            # A mandatory review blocks the retry before any read is charged or provider called.
+            reason = "review_required"
         if reason == "approved" and phase == "invoke" and assignment.request.reads is not None:
             # Charge before the provider call. A withheld release still spent the read.
             if assignment.charges >= assignment.request.reads:
@@ -753,9 +811,16 @@ class MetadataTool:
             return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
                 worker, handle, action, resource, request_id, phase, self.adapter), resource)
 
-        check("invoke")
+        fields = check("invoke") or (self.field,)
         # Never hold the authority lock across I/O. Cancellation may win before release.
-        metadata = self.provider(resource, request_id)
+        try:
+            metadata = self.provider(resource, request_id)
+            if not isinstance(metadata, dict) or not all(field in metadata for field in fields):
+                raise ValueError("Malformed provider result")
+        except BaseException:
+            # The read's outcome is uncertain. The host keeps the failure; policy decides the retry.
+            self.authority.fail(handle, request_id)
+            raise
         # A pinned definition fixes the fields. The adapter's extra output never passes.
         fields = check("release") or (self.field,)
         return {field: metadata[field] for field in fields}

@@ -61,14 +61,20 @@ class LocalWorker:
             raise TimeoutError("Worker did not send a request")
         # Only the host selects the channel passed to the verifier.
         request = json.loads(self.channel.recv_bytes())
+        failure = None
         try:
             result = getattr(tool, method)(self.channel, request)
         except PermissionError:
             result = None
+        except BaseException as error:
+            # Any tool failure, even a cancellation, reaches the worker as a denial, so the channel stays in step.
+            result, failure = None, error
         self.channel.send_bytes(json.dumps(result).encode())
         if not self.control.poll(5):
             raise TimeoutError("Worker did not receive a decision")
         reply = json.loads(self.control.recv_bytes())
+        if failure is not None:
+            raise failure
         if reply is None:
             raise PermissionError("Access denied")
         return reply

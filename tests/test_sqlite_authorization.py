@@ -362,6 +362,85 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.change(f"UPDATE assignments SET {column}={value}")
             self.change(f"UPDATE events SET snapshot=json_set(snapshot, '$.{column}', {value}) WHERE phase='approve'")
 
+    def test_failures_and_reviews_replay_after_restart(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = reviewed = self.approval()
+        self.fail_next_read()
+        self.auth.review(self.owner, reviewed)
+        self.assertEqual(self.read(reviewed), {"region": "east"})
+        self.failing_handle = self.approval(request_key="pending", resource="alpha")
+        self.fail_next_read()
+        self.restart_authority()
+        self.assertEqual(self.auth.history("reviewer"), [])
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(sorted(db.execute("SELECT unreviewed FROM assignments")), [(0,), (1,)])
+            self.assertEqual([p for (p,) in db.execute("SELECT phase FROM events WHERE phase IN ('failed', 'reviewed')")],
+                             ["failed", "reviewed", "failed"])
+
+    def test_a_failure_under_a_broken_clock_fences_the_host(self):
+        self.auth.recovery = {"alpha": "review"}
+        handle = self.approval()
+
+        def failing(resource, request_id):
+            self.lab.now = float("nan")
+            raise ZeroDivisionError("provider failed")
+
+        self.tool.provider = failing
+        with self.assertRaises(ZeroDivisionError):
+            self.direct(handle)
+        self.lab.now = 0
+        self.tool.provider = self.lab.metadata
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after", resource="beta")
+
+    def test_an_unreviewed_failure_blocks_a_preapproved_request_after_restart(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
+        request = dict(resource="alpha", request_key="first")
+        self.failing_handle = self.host.worker(self.a).invoke(self.tool, request, method="request")["handle"]
+        self.fail_next_read()
+        self.restart_authority()
+        self.auth.recovery = {"alpha": "review"}
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
+        with self.assertRaises(PermissionError):
+            self.host.worker(self.a).invoke(self.tool, dict(request, request_key="second"), method="request")
+        # The owner may still approve directly; that is the owner's own decision.
+        self.assertTrue(self.approval(request_key="owner-decides"))
+
+    def test_a_forged_review_or_failed_approval_is_disputed(self):
+        for edit in ("UPDATE events SET phase='reviewed', snapshot=json_object('generation', "
+                     "json_extract(snapshot, '$.generation')) WHERE phase='failed'",
+                     "UPDATE events SET snapshot=json_set(snapshot, '$.unreviewed', 1) WHERE phase='approve'"):
+            with self.subTest(edit=edit):
+                self.setUp()
+                self.auth.recovery = {"alpha": "review"}
+                self.failing_handle = self.approval()
+                self.fail_next_read()
+                self.change(edit)
+                self.assert_disputed()
+
+    def test_clearing_or_inventing_a_failure_is_disputed(self):
+        for setup, edit in ((True, "UPDATE assignments SET unreviewed=0"), (False, "UPDATE assignments SET unreviewed=1")):
+            with self.subTest(edit=edit):
+                self.setUp()
+                self.auth.recovery = {"alpha": "review"}
+                self.failing_handle = self.approval()
+                if setup:
+                    self.fail_next_read()
+                self.change(edit)
+                self.assert_disputed()
+
+    def test_store_from_before_recovery_opens(self):
+        self.approval()
+        self.auth.shutdown()
+        self.change("ALTER TABLE assignments DROP COLUMN unreviewed")
+        self.restart_authority()
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = self.approval(request_key="after")
+        self.fail_next_read()
+        self.denied(self.failing_handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+
     def test_pinned_capability_and_digest_must_appear_together(self):
         self.wire(self.REGION)
         self.approval(capability="metadata-region@1")
@@ -847,8 +926,10 @@ class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
         with self.assertRaises(ZeroDivisionError):
             self.read(handle)
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("DELETE FROM events WHERE phase='invoke'")
-            db.execute("UPDATE sqlite_sequence SET seq=seq-1 WHERE name='events'")
+            # Remove the uncertain read and everything recorded after it, leaving a valid chain.
+            db.execute("DELETE FROM events WHERE revision >= (SELECT revision FROM events WHERE phase='invoke')")
+            db.execute("UPDATE sqlite_sequence SET seq=(SELECT max(revision) FROM events) WHERE name='events'")
+            db.execute("UPDATE assignments SET unreviewed=0")  # Hide the recorded failure too.
         with self.assertRaises(PermissionError):
             self.approval(request_key="after", resource="beta")
         self.assertIn("missing", self.dispute())

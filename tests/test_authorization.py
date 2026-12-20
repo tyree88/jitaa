@@ -1075,6 +1075,164 @@ class AuthorizationCases:
 
         self.tool.provider = changed_adapter
 
+    def fail_next_read(self):
+        """The next provider call fails after its invoke was approved, so the read's outcome is uncertain."""
+        provider = self.tool.provider
+
+        def failing(resource, request_id):
+            self.tool.provider = provider
+            raise ZeroDivisionError("provider failed")
+
+        self.tool.provider = failing
+        with self.assertRaises(ZeroDivisionError):
+            self.read(self.failing_handle)
+
+    def test_a_recommended_review_still_permits_a_retry_within_budget(self):
+        self.auth.recovery = {"alpha": "retry"}
+        self.failing_handle = handle = self.approval(reads=2)
+        self.fail_next_read()
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]),
+                         ("failed", "retry_permitted"))
+        self.assertEqual(self.read(handle), {"region": "east"})
+        # Recovery never resets the budget: the failed read stays spent.
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "budget_exhausted")
+
+    def test_a_mandatory_review_blocks_the_retry_without_a_provider_call(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = handle = self.approval()
+        other = self.approval(request_key="other", resource="beta")
+        self.fail_next_read()
+        self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+        for _ in range(2):
+            self.denied(handle)
+            self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+        # The mandate applies to this assignment only. The worker and its other assignment carry on.
+        self.assertEqual(self.read(other, resource="beta"), {"region": "west"})
+        self.auth.review(self.owner, handle)
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_a_failure_is_kept_even_if_the_worker_does_not_verify_at_that_moment(self):
+        # The worker's credential lapses while the provider fails, then verifies again.
+        self.auth.recovery = {"alpha": "review"}
+        handle = self.approval()
+        verify, lapsed = self.tool.verify, []
+        self.tool.verify = lambda channel: None if lapsed else verify(channel)
+
+        def failing(resource, request_id):
+            lapsed.append(True)
+            raise ZeroDivisionError("provider failed")
+
+        self.tool.provider = failing
+        with self.assertRaises(ZeroDivisionError):
+            self.direct(handle)
+        lapsed.clear()
+        self.tool.provider = self.lab.metadata
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+
+    def test_any_provider_failure_or_malformed_result_is_kept(self):
+        class Cancelled(BaseException):
+            pass
+
+        self.auth.recovery = {"alpha": "review"}
+        for number, outcome in enumerate((Cancelled("cancelled"), {}, None, ["east"])):
+            with self.subTest(outcome=outcome):
+                handle = self.approval(request_key="outcome-" + str(number))
+
+                def provider(resource, request_id):
+                    if isinstance(outcome, BaseException):
+                        raise outcome
+                    return outcome
+
+                self.tool.provider = provider
+                with self.assertRaises(BaseException):
+                    self.direct(handle)
+                self.tool.provider = self.lab.metadata
+                self.denied(handle)
+                self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+
+    def test_a_review_hold_charges_nothing(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = handle = self.approval(reads=2)
+        self.fail_next_read()
+        for _ in range(3):
+            self.denied(handle)
+        self.auth.review(self.owner, handle)
+        # One read was spent by the failure; the held attempts spent none, so one remains.
+        self.assertEqual(self.read(handle), {"region": "east"})
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "budget_exhausted")
+
+    def test_recovery_policy_names_known_resources(self):
+        for policy in ({"alpha ": "review"}, {"zeta": "review"}, {"alpha": "maybe"}):
+            with self.subTest(policy=policy), self.assertRaises(ValueError):
+                self.auth.recovery = policy
+
+    def test_current_policy_decides_each_retry(self):
+        self.auth.recovery = {"alpha": "retry"}
+        self.failing_handle = handle = self.approval(reads=5)
+        self.fail_next_read()
+        self.auth.recovery = {"alpha": "review"}
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+        self.auth.recovery = {}
+        self.assertEqual(self.read(handle), {"region": "east"})
+        # A permitted retry is not a review. The failure stays unreviewed.
+        self.auth.recovery = {"alpha": "review"}
+        self.denied(handle)
+        self.auth.review(self.owner, handle)
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_review_cannot_revive_or_extend_an_assignment(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = cancelled = self.approval()
+        self.fail_next_read()
+        self.auth.close(self.owner, cancelled, "cancelled")
+        with self.assertRaises(PermissionError):
+            self.auth.review(self.owner, cancelled)
+        self.denied(cancelled)
+        self.assertEqual(self.auth.events[-1]["reason"], "cancelled")
+        self.failing_handle = lapsed = self.approval(request_key="lapsed")
+        self.fail_next_read()
+        self.lab.now = 300
+        with self.assertRaises(PermissionError):
+            self.auth.review(self.owner, lapsed)
+        self.denied(lapsed)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+
+    def test_only_the_owner_reviews_an_actual_failure(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = handle = self.approval()
+        with self.assertRaises(PermissionError):
+            self.auth.review(self.owner, handle)
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]),
+                         ("review", "nothing_to_review"))
+        self.fail_next_read()
+        for owner, target in (("backup", handle), (self.owner, "unknown-handle")):
+            with self.subTest(owner=owner), self.assertRaises(PermissionError):
+                self.auth.review(owner, target)
+        self.auth.review(self.owner, handle)
+        self.assertEqual((self.auth.events[-1]["principal"], self.auth.events[-1]["reason"]), (self.owner, "approved"))
+        with self.assertRaises(PermissionError):
+            self.auth.review(self.owner, handle)
+
+    def test_a_review_under_a_broken_clock_is_denied_and_can_be_repeated(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = handle = self.approval()
+        self.fail_next_read()
+        self.lab.now = float("nan")
+        with self.assertRaises(PermissionError):
+            self.auth.review(self.owner, handle)
+        self.lab.now = 1
+        self.auth.review(self.owner, handle)
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_recovery_policy_is_validated(self):
+        for policy in ({"alpha": "maybe"}, {1: "review"}, {"alpha": None}, ["alpha"]):
+            with self.subTest(policy=policy), self.assertRaises(ValueError):
+                self.auth.recovery = policy
+
     def discover(self, resource="alpha", caller=None):
         worker = self.host.worker(self.a if caller is None else caller)
         return worker.invoke(self.tool, {"resource": resource}, method="discover")["capabilities"]
@@ -1471,6 +1629,22 @@ class AuthorizationCases:
 class AuthorizationTests(AuthorizationCases, unittest.TestCase):
     def launch(self, alias):
         return LocalWorker()
+
+    def test_a_cancelled_provider_keeps_the_channel_in_step(self):
+        class Cancelled(BaseException):
+            pass
+
+        handle = self.approval(reads=3)
+
+        def cancelled(resource, request_id):
+            raise Cancelled("cancelled")
+
+        self.tool.provider = cancelled
+        with self.assertRaises(Cancelled):
+            self.read(handle)
+        self.tool.provider = self.lab.metadata
+        # The worker got a denial for the cancelled call, so the next exchange lines up.
+        self.assertEqual(self.read(handle), {"region": "east"})
 
 
 class EngineSelectionTests(unittest.TestCase):
