@@ -12,12 +12,27 @@ from types import MappingProxyType
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]{0,2}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+# An approved adapter: its ID and the digest of its configuration (P46.5).
+BINDING = re.compile(IDENTIFIER.pattern + "@" + DIGEST.pattern)
 FIELDS = ("region", "status")
 # Seconds an ending waits for writes already past their commit check (P07). Real time: it bounds I/O.
 COMMIT_WAIT = 2.0
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
                      "propose", "collect", "recall", "escalate", "take", "write"})
+
+
+def binding(adapter, configuration):
+    """The name an approval gives an adapter as configured, or None when either part cannot be named.
+
+    A changed configuration is a different adapter, so it needs its own approval (P46.5)."""
+    if type(adapter) is not str or not IDENTIFIER.fullmatch(adapter):
+        return None
+    try:
+        canonical = json.dumps(configuration, separators=(",", ":"), sort_keys=True)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return f"{adapter}@sha256:{hashlib.sha256(canonical.encode()).hexdigest()}"
 
 
 @dataclass(frozen=True)
@@ -509,7 +524,7 @@ class Authority:
     def adapters(self, policy):
         checked = {}
         for adapter, digests in dict(policy or {}).items():
-            if (type(adapter) is not str or not IDENTIFIER.fullmatch(adapter)
+            if (type(adapter) is not str or not BINDING.fullmatch(adapter)
                     or not isinstance(digests, (set, frozenset, list, tuple))
                     or not all(type(digest) is str and DIGEST.fullmatch(digest) for digest in digests)):
                 raise ValueError("Invalid adapter approval")
@@ -979,12 +994,14 @@ class Authority:
 
 
 class MetadataTool:
-    def __init__(self, authority, verify, provider, *, field="region", adapter=None, store=None):
+    def __init__(self, authority, verify, provider, *, field="region", adapter=None, configuration=None, store=None):
         # The host fixes the one releasable field when wiring the provider.
         if field not in ("region", "status"):
             raise ValueError("Unsupported metadata field")
         self.field = field
         self.adapter = adapter  # The implementation the host approved for pinned capabilities
+        # What the provider runs with. Each check names the adapter by it, so a change needs a new approval (P46.5).
+        self.configuration = {} if configuration is None else configuration
         self.authority = authority
         self.verify = verify
         self.provider = provider
@@ -1068,7 +1085,8 @@ class MetadataTool:
 
         def check(phase):
             return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
-                worker, handle, action, resource, request_id, phase, self.adapter), resource)
+                worker, handle, action, resource, request_id, phase, binding(self.adapter, self.configuration)),
+                resource)
 
         fields = check("invoke") or (self.field,)
         # Never hold the authority lock across I/O. Cancellation may win before release.
@@ -1095,7 +1113,8 @@ class MetadataTool:
 
         def check(phase):
             return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
-                worker, handle, "metadata.write", resource, request_id, phase, self.adapter), resource)
+                worker, handle, "metadata.write", resource, request_id, phase,
+                binding(self.adapter, self.configuration)), resource)
 
         check("invoke")
         try:
