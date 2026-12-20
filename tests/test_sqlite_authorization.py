@@ -97,6 +97,32 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assert_history("expired", ["approve", "expired"])
         self.assertEqual(self.read(self.approval(request_key="after-restart")), {"region": "east"})
 
+    def test_status_reads_without_writing(self):
+        handle = self.approval()
+        self.lab.now = 300
+        self.assertEqual(self.status(handle), {"active": False})
+        # Reporting expiry commits no transition. The next decision commits it once.
+        self.assert_history("active", ["approve"])
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+        self.assert_history("expired", ["approve", "expired"])
+        self.auth.shutdown()
+        with self.assertRaises(PermissionError):
+            self.status(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+
+    def test_tampered_row_denies_status_and_is_disputed(self):
+        handle = self.approval()
+        other = self.approval(request_key="other")
+        self.auth.close(self.owner, handle, "cancelled")
+        self.change("UPDATE assignments SET state='active' WHERE state='cancelled'")
+        with self.assertRaises(PermissionError):
+            self.status(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+        # The consistency check records a dispute and blocks other work too.
+        self.denied(other)
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
+
     def test_stopped_or_fenced_host_refuses_surrender(self):
         handle = self.approval()
         self.auth._fenced = True
@@ -203,6 +229,8 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
     def test_expiry_and_audit_share_one_time_sample(self):
         clock = Mock(return_value=0)
         self.auth.shutdown()
+        # Workers spawned in setUp can still hold the old lease until they exec (PFL-074).
+        self.path = self.path.with_name("mock-clock.db")
         self.auth = _SQLiteApprovals(self.path, self.permissions, clock)
         self.addCleanup(self.auth.shutdown)
         self.tool.authority = self.auth

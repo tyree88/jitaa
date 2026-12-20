@@ -35,6 +35,7 @@ Bind an independently authenticated worker to an approved operation, resource, r
 21. As a contributor, I want an offline comparison against permissions frozen at issuance, so that I can see what live checks change.
 22. As a maintainer, I want the same behavioral suite across runtimes, so that compatibility claims have reproducible evidence.
 23. As a worker, I want to surrender my own assignment early, so that I hold no authority I no longer need.
+24. As a worker, I want to learn that my own assignment has ended, so that I stop work without learning a reason policy withholds.
 
 ## Implementation Decisions
 
@@ -60,8 +61,9 @@ Bind an independently authenticated worker to an approved operation, resource, r
 | T8 | Inspect the trace with sentinel credentials and private payload fields present in the fixture. | Correlate calls and decision reasons. No usable handles, secrets, prompts or raw payloads appear. |
 | T9 | Replay T4 offline with only the decision strategy changed to a test-only issuance snapshot. | Both allow the first read. The snapshot allows the stale read and the live policy denies it. B succeeds in both. |
 | T10 | Have A surrender its assignment twice, then let the owner close it. Have B, an unknown handle, a malformed message and an unavailable verifier try to surrender. Surrender A during a paused read. | A's reads stop and its other assignment and B continue. Every other caller is denied and changes nothing. Owner closure returns `surrendered`. The paused read makes one provider call and releases nothing. |
+| T11 | Cancel one assignment and let another expire. Have A ask for both statuses with reason disclosure off, then on. Have B and an unknown handle ask. Make the verifier, the authority and the clock unavailable. | Both end alike with disclosure off. Only a disclosed reason appears. B and the unknown handle get the same denial. An unavailable check denies and never reports an end. No status call reads the provider. |
 
-Run T1–T10 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
+Run T1–T11 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
 
 ## Out of Scope
 
