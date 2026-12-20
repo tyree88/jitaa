@@ -265,7 +265,7 @@ class ConversationTests(Mediated, unittest.TestCase):
         self.refused(self.a, "ask", "unverified", conversation=conversation, text="hi")
         self.assertIsNone(self.talk.events[-1]["principal"])
 
-    # principle P35
+    # principle P35 P05.3
     def test_only_listed_methods_route_and_a_wrong_one_exchanges_nothing(self):
         self.assertEqual(METHODS, frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive",
                                              "invite", "accept", "leave", "discover", "propose", "collect",

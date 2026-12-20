@@ -14,7 +14,7 @@ Each entry ends with numbered test clauses, each one observable requirement. Sta
 
 ## How to read this register
 
-Of the 47 principles, **4 are implemented**, **42 are partial** and **1 is proposed**, computed from their tested clauses. Each status applies only to the named behavior and deployment.
+Of the 47 principles, **5 are implemented**, **41 are partial** and **1 is proposed**, computed from their tested clauses. Each status applies only to the named behavior and deployment.
 
 **Core and research layer.** The core is one worker, one assignment, one resource, from approval to end, checked at invocation and again before a read is released or a write commits. P09, P29, P33–P36 and P38–P43 form a research layer about how agents learn from and work with each other. The core claim does not depend on them. Every other principle serves the core.
 
@@ -108,7 +108,7 @@ Bind one owner, worker, operation, canonical resource, recipient and deadline to
 
 <a id="p05"></a>
 
-### P05 · Authorization is independently governed — Partial
+### P05 · Authorization is independently governed — Implemented
 
 The owner approves scope under policy. The trusted host enforces it independently of the requesting agent. The [Playground bridge](../examples/example-app/runtime/bridge.mjs) separates control commands from worker requests and the [host](../examples/example-app/runtime/host.py) retains handles. Other adapters must preserve the [trust boundary](../ARD.md) even when handle delivery differs.
 
