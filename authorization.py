@@ -440,7 +440,8 @@ class Authority:
     def _drain(self, references):
         """Caller holds the lock once. An ending waits for these assignments' decided commits, so none lands after it.
 
-        One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07).
+        One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07). Keeping it drops its
+        registration, so when it returns `committed` quarantines its receipt (P20.3).
         Waiting releases the lock, so a hung store never blocks other decisions."""
         if not self._commits_done.wait_for(lambda: references.isdisjoint(self._committing.values()), COMMIT_WAIT):
             for request_id, reference in list(self._committing.items()):
@@ -760,12 +761,33 @@ class Authority:
                 self._committing[request_id] = assignment.reference
         return reason
 
+    def _receivable(self, assignment, now):
+        """Whether a reading shows a returned commit came before its assignment's deadline."""
+        return usable(now) and now < assignment.deadline
+
     def committed(self, request_id):
-        """The store committed an approved write. It can no longer be reported as failed."""
+        """The store committed an approved write. Return whether the worker may have its receipt.
+
+        Nothing shows whether a commit came before its assignment ended or lapsed when an ending stopped waiting
+        for it (it is no longer registered), or when it returns to a reading that is unusable or at or past the
+        deadline. Its receipt is then quarantined, and the outcome is kept as a failure for review (P20.3).
+        Every ending waits for registered commits, so a registered one returns to a live assignment."""
         with self._lock:
-            self._invoked.pop(request_id, None)
-            if self._committing.pop(request_id, None):
+            reference = self._committing.pop(request_id, None)
+            if reference is not None:
                 self._commits_done.notify_all()
+            handle = self._handles.get(reference)
+            assignment = self._assignments.get(handle)
+            now = self._sample()
+            if assignment is not None and self._receivable(assignment, now):
+                self._invoked.pop(request_id, None)
+                return True
+            # An ending that stopped waiting kept it already; this finds nothing left to keep then.
+            self.fail(handle, request_id)
+            self._record(assignment, assignment.request.worker if assignment else None, "commit", "quarantined",
+                         request_id, assignment.request.resource if assignment else None,
+                         now=now if usable(now) else UNDATED)
+            return False
 
     @staticmethod
     def _narrowed(assignment, now, ending):
@@ -1135,7 +1157,8 @@ class MetadataTool:
             # Whether the effect landed is uncertain. The host keeps the failure for review.
             self.authority.fail(handle, request_id)
             raise
-        self.authority.committed(request_id)
+        if not self.authority.committed(request_id):
+            raise PermissionError("Access denied")
         return {"committed": True}
 
 

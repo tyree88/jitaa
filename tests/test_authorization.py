@@ -499,24 +499,99 @@ class AuthorizationCases:
             self.assertEqual(write.result(timeout=5), {"committed": True})
         self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
 
-    # principle P07
-    def test_a_commit_that_outlasts_the_wait_is_kept_as_a_late_effect(self):
-        handle = self.writer()
+    def late_commit(self, handle, resource, during):
+        """Run one write whose commit is held while `during` runs; return what the worker got and its request ID."""
         paused, entered, resume = self.paused_commit()
         with patch("authorization.COMMIT_WAIT", 0.2), paused, ThreadPoolExecutor(1) as executor:
+            write = executor.submit(self.write, handle, resource=resource)
+            try:
+                self.assertTrue(entered.wait(5))
+                during()
+            finally:
+                resume.set()
+            try:
+                reply = write.result(timeout=5)
+            except PermissionError as denial:
+                reply = denial
+        return reply, self.lab.writes[-1][2]
+
+    # principle P20.3 P07
+    def test_a_commit_whose_order_against_an_ending_is_unknown_is_quarantined(self):
+        # PFL-152: a commit still running when an ending stopped waiting for it gave the worker a receipt after its
+        # assignment ended, though nothing showed which came first.
+        self.auth.stewards = self.STEWARDS
+        enders = [
+            ("cancel", "alpha", lambda handle: self.auth.close(self.owner, handle, "cancelled")),
+            ("surrender", "alpha", lambda handle: self.auth.surrender(self.a, handle, "host")),
+            ("restrict", "alpha", lambda handle: self.auth.restrict("organization", "organization", "alpha")),
+            # Resumed before the commit returns: the assignment is active again, and the order is still unknown.
+            ("suspend", "beta", lambda handle: (self.auth.suspend("beta-owner", "owner", "beta"),
+                                                self.auth.lift("beta-owner", "owner", "beta"),
+                                                self.auth.resume(self.owner, handle))),
+        ]
+        for name, resource, end in enders:
+            with self.subTest(ender=name):
+                handle = self.approval(action="metadata.write", resource=resource, request_key=f"late-{name}")
+                reply, request_id = self.late_commit(handle, resource, lambda: end(handle))
+                # The worker gets the same denial as any refused write, not a receipt.
+                self.assertIsInstance(reply, PermissionError)
+                self.assertEqual(str(reply), "Access denied")
+                # The effect may have landed. The outcome is kept as a failure and the receipt marked quarantined.
+                self.assertEqual(self.lab.statuses[resource], "held")
+                self.assertEqual([(e["phase"], e["reason"]) for e in self.auth.events
+                                  if e["request_id"] == request_id],
+                                 [("invoke", "approved"), ("release", "approved"), ("failed", "retry_permitted"),
+                                  ("commit", "quarantined")])
+                self.lab.statuses[resource] = "ready"
+
+    # principle P20.3
+    def test_a_commit_that_returns_past_its_deadline_or_without_a_clock_is_quarantined(self):
+        # A commit that returns in time, on a working clock, is acknowledged once.
+        handle = self.approval(action="metadata.write", request_key="in-time")
+        reply, request_id = self.late_commit(handle, "alpha", lambda: setattr(self.lab, "now", 1))
+        self.assertEqual(reply, {"committed": True})
+        self.assertNotIn("commit", [e["phase"] for e in self.auth.events if e["request_id"] == request_id])
+        # One that returns at or past the deadline lapsed at an unknown point against it.
+        for index, reading in enumerate((EXAMPLE["duration"], EXAMPLE["duration"] + 1)):
+            with self.subTest(reading=reading):
+                self.lab.now = 0
+                handle = self.approval(action="metadata.write", request_key=f"late-{index}")
+                reply, request_id = self.late_commit(handle, "alpha", lambda: setattr(self.lab, "now", reading))
+                self.assertIsInstance(reply, PermissionError)
+                self.assertEqual([(e["phase"], e["reason"]) for e in self.auth.events
+                                  if e["request_id"] == request_id][-2:],
+                                 [("failed", "retry_permitted"), ("commit", "quarantined")])
+        # One that returns with no usable reading cannot be placed at all. SQLite cannot date the failure and fences.
+        self.lab.now = 0
+        handle = self.approval(action="metadata.write", request_key="no-clock")
+        reply, request_id = self.late_commit(handle, "alpha", lambda: setattr(self.lab, "now", float("nan")))
+        self.assertIsInstance(reply, PermissionError)
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"], self.auth.events[-1]["time"]),
+                         ("commit", "quarantined", None))
+
+    # principle P20.3
+    def test_a_quarantined_commit_that_then_fails_is_kept_once(self):
+        handle = self.writer()
+        entered, resume = Event(), Event()
+
+        def failing(staged):
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            raise OSError("store")
+
+        with patch("authorization.COMMIT_WAIT", 0.2), patch.object(self.lab, "commit", failing), \
+                ThreadPoolExecutor(1) as executor:
             write = executor.submit(self.write, handle)
             try:
                 self.assertTrue(entered.wait(5))
-                self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+                self.auth.close(self.owner, handle, "cancelled")
             finally:
                 resume.set()
-            self.assertEqual(write.result(timeout=5), {"committed": True})
-        # The effect landed after the cancellation, and the record says it may have.
-        self.assertEqual(self.lab.statuses["alpha"], "held")
-        request_id = self.lab.writes[0][2]
+            with self.assertRaises(OSError):
+                write.result(timeout=5)
+        request_id = self.lab.writes[-1][2]
         self.assertEqual([e["phase"] for e in self.auth.events if e["request_id"] == request_id],
                          ["invoke", "release", "failed"])
-        self.assertEqual([e["phase"] for e in self.auth.events][-2:], ["failed", "cancelled"])
 
     # principle P23.3
     def test_each_assignment_records_who_requested_it_apart_from_who_approved_it(self):

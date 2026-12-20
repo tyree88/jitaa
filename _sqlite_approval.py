@@ -469,6 +469,10 @@ class _SQLiteApprovals(Authority):
         assignment.unreviewed = phase == "failed"
         return assignment, now
 
+    def _receivable(self, assignment, now):
+        # A fenced host, stopped ones included, cannot place a returned commit against anything it may have missed.
+        return not self._fenced and super()._receivable(assignment, now)
+
     def fail(self, handle, request_id):
         with self._lock:
             bound = self._failed(handle, request_id)
