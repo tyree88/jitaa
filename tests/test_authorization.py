@@ -999,14 +999,16 @@ class AuthorizationCases:
         self.assertEqual([e["reason"] for e in self.auth.events if e["phase"] == "request"], ["approval_denied"])
         self.denied(own_alpha)
         self.assertEqual(self.auth.events[-1]["reason"], "narrower_required")
-        # The context belongs to one owner's commission. Another owner's assignment carries on.
+        # The context belongs to one owner. shortcut: it covers that owner's every commission (PFL-121).
         self.assertEqual(self.read(other_owner), {"region": "east"})
         # Nothing was charged or ended: current policy decides each check, and the worker may still give it up.
         self.auth.narrower = {"beta": "recommend"}
         self.assertEqual(self.read(held, resource="beta"), {"region": "west"})
         self.assertEqual(self.surrender(held), {"active": False})
         self.assertEqual([target for target, _ in self.lab.calls], ["alpha", "alpha", "beta"])
+        # Pins PFL-121: the settled context lives in host memory, so a restart forgets it until the host settles again.
         self.restart_authority()
+        self.auth.narrower = {"alpha": "require"}
         self.assertTrue(self.approval(request_key="after-restart"))
 
     def test_a_recommended_narrower_operation_leaves_the_choice_to_the_agent(self):
@@ -1046,43 +1048,59 @@ class AuthorizationCases:
         self.assertEqual(self.read(sibling), {"region": "east"})
 
     def test_an_explanation_alone_never_makes_an_exception(self):
-        self.auth.narrower = {"beta": "review"}
-        self.auth.settle(self.owner, "beta")
-        reference = self.escalate(resource="beta", question="Is a pickup slot open today?")["reference"]
-        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
-            self.take(reference)
-        # The owner reviews the case while the requirement applies and grants one bounded exception.
-        self.auth.offer(self.owner, reference, duration=10, reads=1)
-        handle = self.take(reference)["handle"]
-        self.assertEqual(self.read(handle, resource="beta"), {"region": "west"})
-        self.denied(handle, resource="beta")
-        self.assertEqual(self.auth.events[-1]["reason"], "budget_exhausted")
-        # No other assignment shares the exception.
-        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
-            self.approval(resource="beta", request_key="direct")
-        self.assertEqual(len(self.lab.calls), 1)
-
-    def test_only_a_review_policy_and_a_current_offer_make_an_exception(self):
-        # Under require the owner's offer grants nothing.
+        # No policy-defined exception exists yet, so neither a case nor an owner's offer gets past a requirement.
         self.auth.narrower = {"beta": "require"}
         self.auth.settle(self.owner, "beta")
-        reference = self.escalate(resource="beta")["reference"]
+        reference = self.escalate(resource="beta", question="Is a pickup slot open today?")["reference"]
         self.auth.offer(self.owner, reference, duration=10, reads=1)
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
             self.take(reference)
         self.assertEqual(self.auth.events[-1]["reason"], "approval_denied")
-        # An offer made before the context settled is not an exception to it.
-        self.auth.narrower = {"alpha": "review"}
+        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+            self.approval(resource="beta", request_key="direct")
+        # An offer made before the context settled is decided afresh when taken.
+        self.auth.narrower = {"alpha": "require"}
         early = self.escalate()["reference"]
         self.auth.offer(self.owner, early, duration=10, reads=1)
         self.auth.settle(self.owner, "alpha")
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
             self.take(early)
-        self.assertEqual(self.auth.events[-1]["reason"], "approval_denied")
         self.assertEqual(self.lab.calls, [])
 
+    def test_a_suspension_still_outranks_a_requirement_at_release(self):
+        # Replay expects "suspended" for any release whose invoke came before a suspension.
+        self.auth.stewards = self.STEWARDS
+        entered, resume = Event(), Event()
+        self.auth.narrower = {"alpha": "require"}
+        handle = self.approval()
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.suspend("organization", "organization", "alpha")
+                self.auth.lift("organization", "organization", "alpha")
+                self.auth.resume(self.owner, handle)
+                self.auth.settle(self.owner, "alpha")
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.tool.provider = self.lab.metadata
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("release", "suspended"))
+        # The store still replays its history, so it serves the next read.
+        self.auth.narrower = {}
+        self.assertEqual(self.read(handle), {"region": "east"})
+
     def test_narrowing_policy_and_context_are_validated(self):
-        for policy in ({"zeta": "require"}, {"alpha": "maybe"}, {"alpha": None}):
+        for policy in ({"zeta": "require"}, {"alpha": "maybe"}, {"alpha": None}, {"alpha": "review"}):
             with self.subTest(policy=policy), self.assertRaises(ValueError):
                 self.auth.narrower = policy
         for owner, resource in ((self.owner, "zeta"), ("", "alpha"), (None, "alpha")):

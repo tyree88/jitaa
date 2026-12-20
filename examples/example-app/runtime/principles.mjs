@@ -7,6 +7,7 @@ const root = fileURLToPath(new URL('../../..', import.meta.url))
 
 const py = (...ids) => ({ label: ids.join(' '), cwd: root, env: { PYTHONPATH: 'tests' }, argv: ['python3', '-B', '-m', 'unittest', '-v', ...ids] })
 const relay = (...ids) => ({ label: ids.join(' '), cwd: app, env: { PYTHONPATH: '../..:runtime' }, argv: ['python3', '-B', 'test/relay.py', '-v', ...ids] })
+const order = (...ids) => ({ label: ids.join(' '), cwd: app, env: { PYTHONPATH: '../..:runtime' }, argv: ['python3', '-B', 'test/minimize.py', '-v', ...ids] })
 // Run the file directly. Under `node --test` a filter that matches nothing still reports the file as one passing test.
 export const js = (file, pattern) => ({ label: file + ' · ' + pattern, cwd: app, argv: [process.execPath, '--test-name-pattern=' + pattern, 'test/' + file] })
 const core = (...names) => py(...names.map(name => 'test_authorization.AuthorizationTests.' + name))
@@ -97,6 +98,19 @@ const checks = {
   P09: [py(...['a_retained_finding_answers_later_after_its_worker_exits',
     'reuse_is_withheld_after_a_purpose_change_or_withdrawal_or_when_stale',
     'reuse_counts_toward_a_protected_limit_and_reveals_no_count'].map(name => 'test_declassification.DeclassificationTests.test_' + name))],
+  P29: [core('test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call',
+    'test_a_recommended_narrower_operation_leaves_the_choice_to_the_agent',
+    'test_a_requirement_that_settles_during_a_read_withholds_the_release',
+    'test_an_explanation_alone_never_makes_an_exception', 'test_a_suspension_still_outranks_a_requirement_at_release',
+    'test_narrowing_policy_and_context_are_validated'),
+    sqlite('test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call',
+      'test_a_suspension_still_outranks_a_requirement_at_release'),
+    order(...['commission_table_holds_for_either_strategy_under_a_requirement',
+      'the_broad_path_stays_available_under_a_recommendation', 'a_verified_pickup_blocker_settles_the_stock_check',
+      'eligible_pickup_is_never_granted_unless_the_agent_asks_and_policy_allows',
+      'an_unused_pickup_grant_is_surrendered_before_expiry', 'surrender_during_a_paused_pickup_read_discloses_nothing',
+      'the_report_tells_voluntary_surrender_from_host_enforcement_cancellation_and_expiry'].map(name => 'SQLiteOrderTests.test_' + name)),
+    js('order.test.mjs', '(ship|report) ')],
   P30: [core('test_a_recommended_review_still_permits_a_retry_within_budget',
     'test_a_mandatory_review_blocks_the_retry_without_a_provider_call', 'test_current_policy_decides_each_retry',
     'test_review_cannot_revive_or_extend_an_assignment', 'test_only_the_owner_reviews_an_actual_failure',

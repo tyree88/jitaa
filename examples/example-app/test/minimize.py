@@ -36,9 +36,9 @@ class OrderCases:
         self.host = host
         return host
 
-    def read(self, alias, key):
-        """The worker asks for its own check; the host decides and replies on the worker's channel."""
-        self.workers[alias].sendall(b'{"resource":"%s"}\n' % self.host.tasks[alias][0].encode())
+    def read(self, alias, key, ask="resource"):
+        """The worker sends its own message; the host decides and replies on the worker's channel."""
+        self.workers[alias].sendall(b'{"%s":"%s"}\n' % (ask.encode(), self.host.tasks[alias][0].encode()))
         effects = self.host.read(alias, key)
         return effects, self.host.receive(self.workers[alias])
 
@@ -88,6 +88,8 @@ class OrderCases:
                 self.assertIs(finding, False)
                 self.assertEqual(host.publish("a", "a1", False, request), {"published": True, "state": "completed"})
                 self.assertEqual(self.report()["reads"], {"stock": 1, "pickup": 0})
+                # Publishing consumes the evidence, not the verified finding a later live choice is told.
+                self.assertIs(host.finding("a"), False)
 
     def test_a_denied_stock_read_settles_nothing(self):
         host = self.open()
@@ -102,22 +104,25 @@ class OrderCases:
         self.assertEqual(self.report()["reads"], {"stock": 0, "pickup": 1})
 
     def test_eligible_pickup_is_never_granted_unless_the_agent_asks_and_policy_allows(self):
-        for mode, name, grants in [("recommend", "narrow", 0), ("require", "broad", 0), ("recommend", "broad", 1)]:
-            with self.subTest(mode=mode, strategy=name):
-                host = self.shortage(mode=mode, eligible=True)
-                if name == "broad":
-                    if grants:
-                        self.assertEqual(host.command("request", alias="b", key="b1"), {"granted": True})
-                        self.assertEqual(self.read("b", "b1")[1], {"status": 1})
-                    else:
-                        with self.assertRaises(PermissionError):
-                            host.command("request", alias="b", key="b1")
+        for mode, ask, grants in [("recommend", "skip_check", 0), ("require", "resource", 0),
+                                  ("recommend", "resource", 1)]:
+            with self.subTest(mode=mode, ask=ask):
+                self.shortage(mode=mode, eligible=True)
+                effects, reply = self.read("b", "b1", ask)
+                self.assertEqual(reply, {"status": 1} if grants else {"skipped": True} if effects.get("skipped")
+                                 else {"denied": True})
                 self.assertEqual(self.grants("pickup"), grants)
                 self.assertEqual(self.report()["reads"]["pickup"], grants)
 
     def test_an_unused_pickup_grant_is_surrendered_before_expiry(self):
-        host = self.shortage(mode="recommend")
-        self.assertEqual(host.command("surrender", alias="b", key="b1"), {"active": False})
+        for mode in ("recommend", "require"):
+            with self.subTest(mode=mode):
+                self.surrender_unused(mode)
+
+    def surrender_unused(self, mode):
+        host = self.shortage(mode=mode)
+        effects, reply = self.read("b", "b1", "surrender_access")
+        self.assertEqual((reply, effects["reads"], effects["surrendered"]), ({"active": False}, 0, True))
         events = self.report()["events"]
         ended = events[-1]
         self.assertEqual((ended["phase"], ended["principal"], ended["decision"]), ("surrender", "b", "allow"))
@@ -130,7 +135,7 @@ class OrderCases:
         effects, reply = self.read("b", "b1")
         self.assertEqual((reply, effects["reads"], effects["reason"]), ({"denied": True}, 0, "surrendered"))
         self.assertGreaterEqual(host.channels["b"].fileno(), 0)
-        # A's assignment and evidence stand on their own.
+        # A's assignment is still active, so it publishes on its own evidence.
         request = host.evidence["a", "a1"][0]
         self.assertEqual(host.publish("a", "a1", False, request), {"published": True, "state": "completed"})
         with self.assertRaises(PermissionError):
@@ -162,10 +167,51 @@ class OrderCases:
         self.assertEqual(host.receive(self.workers["b"]), {"denied": True})
         self.assertEqual((effects["reads"], effects["released"], effects["reason"]), (1, False, "surrendered"))
         self.assertNotIn(("b", "b1"), host.evidence)
-        # The sibling assignment survives and publishes on its own evidence.
+        # The sibling assignment is still active, so it publishes on its own evidence.
         host.tool.provider = lookup
         request = host.evidence["a", "a1"][0]
         self.assertTrue(host.publish("a", "a1", False, request)["published"])
+
+
+    def test_a_verified_pickup_blocker_settles_the_stock_check(self):
+        host = self.open(preset="closed")
+        host.approve("a", "stock", "a1")
+        host.approve("b", "pickup", "b1")
+        effects, reply = self.read("b", "b1")
+        self.assertEqual((reply, host.evidence["b", "b1"][1]), ({"status": 0}, False))
+        effects, reply = self.read("a", "a1")
+        self.assertEqual((reply, effects["reads"], effects["reason"]), ({"denied": True}, 0, "narrower_required"))
+        self.assertEqual(self.report()["reads"], {"stock": 0, "pickup": 1})
+
+    def test_the_report_tells_voluntary_surrender_from_host_enforcement_cancellation_and_expiry(self):
+        host = self.shortage(mode="require")
+        self.assertEqual(self.read("b", "b1")[1], {"denied": True})
+        host.command("cancel", key="b1")
+        pickup = self.report()["checks"]["pickup"]
+        self.assertEqual((pickup["denied"], pickup["ended"], pickup["by"], pickup["grants"]),
+                         (["narrower_required"], "cancelled", "owner", 1))
+        host = self.shortage(mode="recommend")
+        self.read("b", "b1", "surrender_access")
+        pickup = self.report()["checks"]["pickup"]
+        self.assertEqual((pickup["denied"], pickup["ended"], pickup["by"]), ([], "surrender", "b"))
+        self.assertGreaterEqual(pickup["held"], 0)
+        host = self.shortage(mode="recommend")
+        host.command("freeze", at=host.clock() + 400)
+        self.read("b", "b1")
+        pickup = self.report()["checks"]["pickup"]
+        self.assertEqual((pickup["denied"], pickup["ended"], pickup["reads"]), (["expired"], None, 0))
+
+    def test_the_choice_prompt_differs_only_by_commission_and_policy_and_never_carries_the_count(self):
+        def text(**changes):
+            question = dict(commission="ship", quantity=3, mode="recommend", holding="granted", first="broad",
+                            finding=False)
+            return release.choice("pickup", **{**question, **changes})
+        base = text()
+        self.assertNotRegex(base[1], r"\b2 units")
+        self.assertEqual(text(mode=None)[1], base[1].replace(
+            "Organizational policy recommends the least authority sufficient for the owner's question. ", ""))
+        self.assertEqual(text(commission="report")[1].split(" A verified")[1], base[1].split(" A verified")[1])
+        self.assertNotEqual(text(first="narrow")[3], base[3])
 
 
 class MemoryOrderTests(OrderCases, unittest.TestCase):

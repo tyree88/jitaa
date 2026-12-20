@@ -13,6 +13,8 @@ from examples.postgres.agent import unique_fields
 def completion(port, payload, on_sent=None):
     # Only this fixed endpoint is reachable via the relay.
     body = {"messages": payload["messages"], "temperature": 0, "max_tokens": 128}
+    # Only the host sets sampling, for an experiment that measures a rate (P29). The default stays greedy.
+    body.update({key: payload["sampling"][key] for key in ("temperature", "seed") if key in payload.get("sampling", {})})
     if "tools" in payload:
         body["tools"] = payload["tools"]
     client = HTTPConnection("127.0.0.1", port, timeout=30)
