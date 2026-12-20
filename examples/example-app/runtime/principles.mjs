@@ -35,13 +35,13 @@ export function strays(dir = root) {
   try {
     // Markdown is prose: a fenced example of a tag is not a tag.
     return execFileSync('git', ['grep', '-lE', '--untracked', '^[[:space:]]*(#|//)[[:space:]]*principle[[:space:]]+P[0-9]', '--', '.', ':!*.md'],
-      { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(f => f && !SCANNED.test(f))
+      { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).split('\n').filter(f => f && !SCANNED.test(f))
   } catch (error) {
     if (error.status === 1) return [] // git grep exits 1 when nothing matches.
     // shortcut: outside a git checkout (or without git) there is no file list, so strays go unreported rather than
-    // break the page; the repository's own runs always have one.
-    if (error.status === 128 || error.code === 'ENOENT') return []
-    throw error
+    // break the page; the repository's own runs always have one. Any other git failure stops the scan.
+    if (error.code === 'ENOENT' || /not a git repository/.test(error.stderr)) return []
+    throw new Error('git grep failed in ' + dir + ': ' + (error.stderr || error.message).trim())
   }
 }
 
@@ -76,7 +76,12 @@ export function classes(dir = root + 'tests') {
         // Python keeps only the last definition, so a tag above an earlier one would credit the wrong body.
         if (test && Object.hasOwn(cls.tests, test)) throw new Error(file + ': ' + cls.name + ' defines ' + test + ' twice')
         if (test) cls.tests[test] = false
-      } else if (test && !/^\s*#/.test(line) && new RegExp('super\\([^)]*\\)\\.' + test + '\\(').test(line)) cls.tests[test] = true
+      } else if (test && new RegExp('^\\s*super\\([^)]*\\)\\.' + test + '\\(').test(line)) {
+        // shortcut: only a line that starts with the call counts, so a call in an inline comment or after a docstring's
+        // opening quotes does not; one behind `if False:` or on a docstring's inner line still does. Parse with ast if
+        // a test ever does that.
+        cls.tests[test] = true
+      }
     }
   }
   return all
@@ -165,9 +170,10 @@ export function register(found = evidence(), text = readFileSync(root + 'docs/ar
       if (!clause || clause[1] !== clause[3] || clause[2] !== clause[4] || 'P' + clause[3] !== current?.id || +clause[4] <= last)
         throw new Error('register clause out of place after ' + (current?.id ?? 'no heading') + '.' + last + ': ' + line.slice(0, 60))
       current.clauses.push({ id: current.id + '.' + +clause[4], n: +clause[4], text: plain(clause[5]) })
-    } else if (current && !/^(<a id|#)/.test(line)) {
-      // Directly after a clause any text continues it (lazily), and after blank lines indented text still does.
-      if (line.trim() && (last || (item && /^\s/.test(line))))
+    } else if (current && !/^(#{1,6}(\s|$)|<a id="[^"]*"><\/a>\s*$)/.test(line)) {
+      // Directly after a clause any text but a new list item continues it (lazily). After blank lines, text indented
+      // to the item's own text, two spaces or a tab, still does.
+      if (line.trim() && ((last && !/^([-*+]|\d{1,9}[.)])(\s|$)/.test(line)) || (item && /^( {2}| ?\t)/.test(line))))
         throw new Error('register clause wraps after ' + current.clauses.at(-1).id + ': keep it on one line')
       current.lines.push(line)
     }

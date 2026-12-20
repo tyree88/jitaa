@@ -40,8 +40,12 @@ test('a clause line the scanner cannot read fails instead of turning into prose'
   assert.throws(() => register([{ test: 'x', ids: ['P04.99'], axes: [] }], doc), /P04\.99 is not in the register/)
   // A clause that wraps would lose its second line.
   const clause = doc.split('\n').find(l => l.startsWith(line))
-  for (const wrapped of ['\n  and a second line', '\nand a lazy second line', '\n\n  and an indented paragraph'])
+  for (const wrapped of ['\n  and a second line', '\nand a lazy second line', '\n\n  and an indented paragraph',
+    '\n#185 is not a heading, so the line continues the clause', '\n<a id="x"></a> starts no anchor line, so the line continues'])
     assert.throws(() => register([], doc.replace(clause, clause + wrapped)), /register clause wraps/, JSON.stringify(wrapped))
+  // A new list item, or a paragraph indented less than a list item's text, does not continue the clause.
+  for (const after of ['\n- Note: a plain bullet after the clause.', '\n\n A paragraph indented by one space.'])
+    assert.doesNotThrow(() => register([], doc.replace(clause, clause + after)), JSON.stringify(after))
 })
 
 test('every tag names a principle or clause in the register', () => {
@@ -104,7 +108,11 @@ test('a tagged case runs only in test classes that run its own body', t => {
   // Python keeps only the last of two definitions, so a tag above the first would credit the wrong body.
   // A commented-out super() call runs nothing.
   writeFileSync(join(dir, 'test_d.py'), 'class DTests(Cases, unittest.TestCase):\n    def test_x(self):\n        # super().test_x()\n        pass\n')
-  assert.deepEqual(tagged(join(dir, 'cases.py')).map(e => e.test), ['test_b.BTests.test_x'])
+  // Nor does a call in an inline comment or a docstring. A statement that starts with the call does.
+  writeFileSync(join(dir, 'test_e.py'), 'class ETests(Cases, unittest.TestCase):\n    def test_x(self):\n        pass  # super().test_x()\n')
+  writeFileSync(join(dir, 'test_f.py'), 'class FTests(Cases, unittest.TestCase):\n    def test_x(self):\n        """Unlike super().test_x(), skip the body."""\n')
+  writeFileSync(join(dir, 'test_g.py'), 'class GTests(Cases, unittest.TestCase):\n    def test_x(self):\n        super().test_x()  # the shared body\n')
+  assert.deepEqual(tagged(join(dir, 'cases.py')).map(e => e.test), ['test_b.BTests.test_x', 'test_g.GTests.test_x'])
   writeFileSync(join(dir, 'test_c.py'), 'class CTests(unittest.TestCase):\n    def test_y(self):\n        pass\n\n    def test_y(self):\n        pass\n')
   assert.throws(() => classes(dir), /CTests defines test_y twice/)
 })
@@ -120,8 +128,16 @@ test('a principle tag in a file the scanner does not read is found', t => {
   }
   assert.deepEqual(strays(dir), ['lab/probe.py', 'rust/tests/parity.rs'])
   assert.deepEqual(strays(), [])
-  // Outside a git checkout the scan cannot look, so it reports nothing rather than break the page.
+  // Outside a git checkout, or without git, the scan cannot look, so it reports nothing rather than break the page.
   assert.deepEqual(strays(tmpdir()), [])
+  const path = process.env.PATH
+  t.after(() => { process.env.PATH = path; delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER })
+  process.env.PATH = ''
+  assert.deepEqual(strays(dir), [])
+  // Any other git failure stops the scan: an empty list would hide every stray.
+  process.env.PATH = path
+  process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1'
+  assert.throws(() => strays(dir), /dubious ownership/)
 })
 
 test('tags in shared cases, relay tests and JS tests each reach a command', () => {
