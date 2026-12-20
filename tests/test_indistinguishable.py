@@ -48,9 +48,9 @@ REPEATS = 7
 CORE_OPERATIONS = frozenset({"approve", "invoke", "status", "surrender", "request", "escalate", "take", "close",
                              "restrict", "suspend", "lift", "resume", "offer", "decline"})
 STEPS = 300  # Operations per random run
-# Forward only for now: the host still revives a lapsed assignment whose expiry no decision committed when the
-# clock steps back. Add a backward step once that is fixed; the driver's model already keeps expiry for good.
-CLOCK_STEPS = (0, 1, 4, 12)
+# Backward steps included: once the host has been asked about a handle past its deadline, it keeps the expiry for
+# good (PFL-139). A step back before any call on the handle sees its deadline is not detected, and is not modelled.
+CLOCK_STEPS = (0, 1, 4, 12, -4, -8)
 
 
 class TimingFinding(UserWarning):
@@ -511,10 +511,15 @@ def drive(s, rng, steps):
                 else "past its deadline" if held["expired"]
                 else "out of reads" if reads and held["reads"] is not None and held["used"] >= held["reads"] else None)
 
+    def seen(handle, caller, resource):
+        """A call by the assigned worker past the deadline makes the host commit the expiry, allowed or not, so from
+        then on the handle must never live again (PFL-139). A peer's call commits nothing."""
+        held = model.get(handle)
+        if held and (held["worker"], held["resource"]) == (caller, resource) and s.lab.now >= held["deadline"]:
+            held["expired"] = True
+
     def tick():
         s.lab.now = max(0, s.lab.now + rng.choice(CLOCK_STEPS))
-        for held in model.values():
-            held["expired"] = held["expired"] or s.lab.now >= held["deadline"]  # Once seen to lapse, never live again
 
     def done(caller):
         return s.transcripts[caller][-1][1] == "ok"
@@ -549,6 +554,7 @@ def drive(s, rng, steps):
         handle, worker, resource = recent()
         caller, target = who(worker), who(resource)
         s.call(caller, "invoke", handle=handle, resource=target, **READ)
+        seen(handle, caller, target)
         if done(caller):
             s.reached["invoke"] += 1
             if not finding("a read was allowed on an assignment", refusal(handle, caller, target)):
@@ -558,6 +564,7 @@ def drive(s, rng, steps):
         handle, worker, _ = recent()
         caller = who(worker)
         reply = s.call(caller, method, handle=handle)
+        seen(handle, caller, model[handle]["resource"] if handle in model else None)
         if not done(caller):
             return
         s.reached[method] += 1
@@ -1001,10 +1008,8 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
                  "saw restricted")):
             with self.subTest(name):
                 self.assertTrue(self.caught(hole, expected), f"{name} went unnoticed")
-        # The host itself still revives some lapsed assignments on a clock that steps back, so this catches it too.
-        # The seeded hole, which never commits expiry, keeps the check honest once the host keeps expiry for good.
-        with self.subTest("an expiry that heals when the clock steps back"), patch.object(
-                sys.modules[__name__], "CLOCK_STEPS", CLOCK_STEPS + (-4, -8)):
+        # A read that never commits the expiry it sees lets the handle live again after the clock steps back.
+        with self.subTest("an expiry that heals when the clock steps back"):
             heals = patch.object(Assignment, "status", lambda assignment, now: "expired"
                                  if assignment.state in OPEN and now >= assignment.deadline else assignment.state)
             self.assertTrue(self.caught(heals, "past its deadline"), "a revived assignment went unnoticed")
