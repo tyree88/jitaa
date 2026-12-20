@@ -959,6 +959,14 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
     def test_shared_read_contract(self):
         super().test_shared_read_contract()
 
+    # principle P29
+    def test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call(self):
+        super().test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call()
+
+    # principle P29
+    def test_a_suspension_still_outranks_a_requirement_at_release(self):
+        super().test_a_suspension_still_outranks_a_requirement_at_release()
+
 
 K1, K2 = b"1" * 32, b"2" * 32
 

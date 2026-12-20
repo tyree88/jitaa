@@ -345,7 +345,7 @@ class AuthorizationCases:
             [(e["phase"], e["decision"], e["operation"]) for e in self.auth.events if e["request_id"] == request_id],
             [("invoke", "allow", "metadata.write"), ("release", "allow", "metadata.write")])
         self.assertEqual(self.lab.calls, [])
-        # A settled write cannot be reported as failed later.
+        # A committed write cannot be reported as failed later.
         events = len(self.auth.events)
         self.auth.fail(handle, request_id)
         self.assertEqual(len(self.auth.events), events)
@@ -438,7 +438,7 @@ class AuthorizationCases:
 
         return patch.object(self.lab, "commit", paused), entered, resume
 
-    # principle P07.2
+    # principle P07
     def test_an_ending_waits_for_a_commit_already_decided(self):
         self.auth.stewards = self.STEWARDS
         enders = [
@@ -1239,7 +1239,7 @@ class AuthorizationCases:
         self.escalate(caller=self.b)
         self.assertEqual(len(self.auth.escalations(self.owner)), 1)
 
-    # principle P29.2
+    # principle P29
     def test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call(self):
         # P29: beta stands for the pickup check that a verified shortage makes unnecessary.
         self.auth.narrower = {"beta": "require", "alpha": "require"}
@@ -1310,6 +1310,27 @@ class AuthorizationCases:
         self.assertEqual(len(self.lab.calls), 1)
         self.tool.provider = self.lab.metadata
         self.assertEqual(self.read(sibling), {"region": "east"})
+
+    # principle P07 P29
+    def test_a_requirement_applies_to_writes_at_approval_invoke_and_commit(self):
+        self.auth.narrower = {"alpha": "require"}
+        handle = self.writer()
+        prepare = self.lab.prepare
+
+        def settling(resource, value, request_id):
+            self.auth.settle(self.owner, "alpha")
+            return prepare(resource, value, request_id)
+
+        # The requirement settles while the value is staged: the commit check withholds it.
+        self.lab.prepare = settling
+        self.denied_write(handle, staged=1)
+        self.assertEqual([(e["phase"], e["reason"]) for e in self.auth.events][-1], ("release", "narrower_required"))
+        self.lab.prepare = prepare
+        self.denied_write(handle)
+        self.assertEqual([(e["phase"], e["reason"]) for e in self.auth.events][-1], ("invoke", "narrower_required"))
+        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+            self.approval(action="metadata.write", request_key="write-2")
+        self.assertEqual(self.lab.statuses["alpha"], "ready")
 
     # principle P29
     def test_an_explanation_alone_never_makes_an_exception(self):

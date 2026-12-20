@@ -120,7 +120,7 @@ class Authority:
         self._escalations = {}  # P39: case reference -> a worker's case for broader authority and the owner's answer
         self._references = {}   # P39: every reference a worker was given -> its case reference
         self._invoked = {}  # request id -> (suspensions, reference) when its invoke was approved
-        self._committing = {}  # request id -> reference of a write past its commit check, until settled or failed
+        self._committing = {}  # request id -> reference of a write past its commit check, until committed or failed
         self._commits_done = Condition(self._lock)
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
@@ -692,7 +692,7 @@ class Authority:
                     and before is not None and before[0] != assignment.suspensions):
                 return "suspended"
             if reason == "approved" and before is not None and assignment.request.action == "metadata.write":
-                # A commit follows. Keep the invoke until settle or fail reports the outcome (P30).
+                # A commit follows. Keep the invoke until `committed` or `fail` reports the outcome (P30).
                 self._invoked[request_id] = before
                 self._committing[request_id] = assignment.reference
         return reason
