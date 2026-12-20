@@ -15,7 +15,7 @@ DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 FIELDS = ("region", "status")
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
-                     "propose", "collect"})
+                     "propose", "collect", "recall"})
 
 
 @dataclass(frozen=True)
@@ -1149,10 +1149,11 @@ class Declassifier:
     MAX_AGE = 300    # Seconds after which recorded evidence is too old to declassify
     OUTPUT_LIMIT = 64
 
-    def __init__(self, policy, clock, verify, release=None, protected=(), audiences=None):
+    def __init__(self, policy, clock, verify, release=None, protected=None, audiences=None):
         self.policy = policy  # (proposer, recipient, purpose, source, transform, parameter)
-        self.protected = protected  # P33: sources whose exact value no recipient may learn
+        self.protected = protected or {}  # P33: source -> range of values it can take; no exact value is released
         self.audiences = audiences or {}  # P34: relay -> the verified recipient it serves
+        self.reuse = ()  # P09: (recipient, purpose, source, transform, parameter) a retained finding may answer
         self.clock = clock
         self.verify = verify
         # Host check at release, such as the source's restrictions and whether the two may communicate.
@@ -1161,19 +1162,38 @@ class Declassifier:
         self._evidence = {}    # reference -> (source, value, observed_at, reader), recorded by the host only
         self._decisions = {}
         self._latest = {}      # (proposer, recipient, purpose, evidence) -> its one decision
-        self._disclosed = {}   # (recipient, source) -> [(transform, parameter, output)] delivered so far
+        self._known = {}       # (audience, source) -> (low, high) delivered so far, None where unbounded
+        self._retained = {}    # P09: source -> (newest observation, {(evidence, transform, parameter, output)})
         self.events = []
+
+    @property
+    def reuse(self):
+        return self._reuse
+
+    @reuse.setter
+    def reuse(self, entries):
+        checked = frozenset(entries)
+        if not all(type(entry) is tuple and len(entry) == 5
+                   and all(type(value) is str and IDENTIFIER.fullmatch(value) for value in entry[:3])
+                   and entry[3] in self.TRANSFORMS and type(entry[4]) is int for entry in checked):
+            raise ValueError("Invalid reuse policy")
+        self._reuse = checked
 
     @property
     def protected(self):
         return self._protected
 
     @protected.setter
-    def protected(self, sources):
-        checked = frozenset(sources)
-        if not all(type(source) is str and IDENTIFIER.fullmatch(source) for source in checked):
+    def protected(self, ranges):
+        """source -> (lowest, highest) value it can take, None where unbounded. Any recipient may know the range."""
+        def bound(end):
+            return end is None or type(end) is int
+        if not isinstance(ranges, dict) or not all(
+                type(source) is str and IDENTIFIER.fullmatch(source) and type(span) is tuple and len(span) == 2
+                and all(bound(end) for end in span) and (None in span or span[0] < span[1])
+                for source, span in ranges.items()):
             raise ValueError("Invalid protected sources")
-        self._protected = checked
+        self._protected = MappingProxyType(dict(ranges))
 
     @property
     def audiences(self):
@@ -1181,30 +1201,49 @@ class Declassifier:
 
     @audiences.setter
     def audiences(self, mapping):
+        # A relay serves a recipient that is not itself a relay: no chains, no cycles, no self-service.
         if not isinstance(mapping, dict) or not all(
-                type(name) is str and IDENTIFIER.fullmatch(name) and name != mapping[name] for name in mapping
-        ) or not all(type(served) is str and IDENTIFIER.fullmatch(served) for served in mapping.values()):
+                type(name) is str and IDENTIFIER.fullmatch(name) for name in mapping
+        ) or not all(type(served) is str and IDENTIFIER.fullmatch(served) and served not in mapping
+                     for served in mapping.values()):
             raise ValueError("Invalid audiences")
         self._audiences = MappingProxyType(dict(mapping))
 
     def _audience(self, recipient):
         return self._audiences.get(recipient, recipient)
 
-    def _reveals(self, recipient, source, now, transform, parameter, output):
-        """P33, P34: would this answer, with what its ultimate recipient has or may still receive, pin the value?"""
-        audience = self._audience(recipient)
-        known = [answer for (to, about), answers in self._disclosed.items()
-                 if about == source and self._audience(to) == audience for answer in answers]
-        known += [(d.transform, d.parameter, d.output) for d in self._decisions.values()
-                  if d.source == source and self._audience(d.recipient) == audience
-                  and d.state == "approved" and now < d.deadline]
-        low = high = None
-        for name, threshold, answer in known + [(transform, parameter, output)]:
-            if name == "at-least" and answer:
-                low = threshold if low is None else max(low, threshold)
-            elif name == "at-least":
-                high = threshold - 1 if high is None else min(high, threshold - 1)
-        return low is not None and high is not None and low >= high
+    @staticmethod
+    def _intersect(first, second):
+        return (max((end for end in (first[0], second[0]) if end is not None), default=None),
+                min((end for end in (first[1], second[1]) if end is not None), default=None))
+
+    @staticmethod
+    def _answer_range(transform, parameter, output):
+        """The values an answer leaves possible."""
+        if transform != "at-least":
+            return (0, 0)  # A meaning the limit cannot judge reads as pinning, so the limit fails closed.
+        return (parameter, None) if output else (None, parameter - 1)
+
+    def _learn(self, audience, source, transform, parameter, output):
+        # One range per audience and source, kept for every source in case it is protected later.
+        key = (audience, source)
+        self._known[key] = self._intersect(self._known.get(key, (None, None)),
+                                           self._answer_range(transform, parameter, output))
+
+    def _pins(self, audience, source, now, transform, parameter, skip=None):
+        """P33, P34: could either answer, with what the audience has or may still receive, pin or contradict the value?
+
+        Judged on the question alone, so whether the host answers never depends on the value."""
+        span = self._intersect(self._known.get((audience, source), (None, None)), self._protected[source])
+        for reference, decision in self._decisions.items():
+            if decision.state == "approved" and now >= decision.deadline:
+                decision.state = "expired"  # Final, so a clock that steps back cannot revive it.
+            if (reference != skip and decision.state == "approved" and decision.source == source
+                    and self._audience(decision.recipient) == audience):
+                span = self._intersect(span, self._answer_range(decision.transform, decision.parameter,
+                                                                decision.output))
+        return any(low is not None and high is not None and low >= high for low, high in (
+            self._intersect(span, self._answer_range(transform, parameter, output)) for output in (True, False)))
 
     @property
     def policy(self):
@@ -1242,6 +1281,13 @@ class Declassifier:
     def forget(self, reference):
         with self._lock:
             self._evidence.pop(reference, None)
+            # Findings resting on withdrawn evidence go too, so recall cannot answer from them.
+            for source, (observed, findings) in list(self._retained.items()):
+                kept = {finding for finding in findings if finding[0] != reference}
+                if kept:
+                    self._retained[source] = (observed, kept)
+                else:
+                    del self._retained[source]
 
     def _record(self, decision, actor, phase, reason, now, **terms):
         # Record the decision and its terms, never the output or the confidential value.
@@ -1292,8 +1338,8 @@ class Declassifier:
                 # Exact text only: a label, an added count or another encoding never passes.
                 reason = "approved" if message["output"] == json.dumps(output) else "output_mismatch"
                 if (reason == "approved" and key[3] in self._protected
-                        and self._reveals(key[1], key[3], now, key[4], self._policy[key], output)):
-                    reason = "inference_limit"  # Combined with earlier answers, this one would reveal the value.
+                        and self._pins(self._audience(key[1]), key[3], now, key[4], self._policy[key])):
+                    reason = "inference_limit"  # Combined with other answers, an answer could reveal the value.
             if reason != "approved":
                 self._record(None, worker, "propose", reason, now)
                 raise PermissionError("Access denied")
@@ -1324,7 +1370,7 @@ class Declassifier:
                 # Another worker can neither learn about nor spoil someone else's decision.
                 reason = "unknown_decision" if decision is None else "not_recipient"
             elif decision.state != "approved":
-                reason = "already_collected" if decision.state == "collected" else "withheld"
+                reason = {"collected": "already_collected", "expired": "expired"}.get(decision.state, "withheld")
             elif now is None:
                 reason = "invalid_time"
             elif now >= decision.deadline:
@@ -1336,20 +1382,68 @@ class Declassifier:
                 reason = "unknown_evidence"
             elif now - evidence[2] > self.MAX_AGE:
                 reason = "stale_evidence"
+            elif decision.source in self._protected and self._pins(
+                    self._audience(worker), decision.source, now, decision.transform, decision.parameter, reference):
+                reason = "inference_limit"  # Rechecked with current policy and everything delivered since.
             elif not self._releasable(decision):
                 reason = "release_refused"
             else:
                 reason = "approved"
             if decision is not None and worker == decision.recipient and decision.state == "approved":
                 # A failed release check withholds the decision for good. A new proposal is needed.
-                decision.state = "collected" if reason == "approved" else "withheld"
+                decision.state = {"approved": "collected", "expired": "expired"}.get(reason, "withheld")
             self._record(reference if decision else None, worker, "collect", reason, now)
             if reason != "approved":
                 raise PermissionError("Access denied")
-            self._disclosed.setdefault((decision.recipient, decision.source), []).append(
-                (decision.transform, decision.parameter, decision.output))
+            # Counted against the audience at delivery, so a later relay mapping cannot reset it.
+            self._learn(self._audience(worker), decision.source, decision.transform, decision.parameter,
+                        decision.output)
+            # The organization keeps the finding, independently of any worker's memory. Only the newest
+            # observation of a source answers later, so an older one cannot outvote a change.
+            observed, findings = self._retained.get(decision.source, (evidence[2], set()))
+            if evidence[2] > observed:
+                observed, findings = evidence[2], set()
+            if evidence[2] == observed:
+                findings.add((decision.evidence, decision.transform, decision.parameter, decision.output))
+                self._retained[decision.source] = (observed, findings)
             # A digest ties the answer to its evidence without handing out a usable reference.
             return {"output": decision.output, "provenance": {
                 "evidence": hashlib.sha256(decision.evidence.encode()).hexdigest(), "source": decision.source,
                 "observed_at": evidence[2], "transform": decision.transform, "proposer": decision.proposer,
                 "purpose": decision.purpose}}
+
+    def recall(self, channel, message):
+        """P09: answer from a retained finding, after checking current permission, purpose, fit and freshness."""
+        worker = self._admit(channel, message, {"source", "transform", "threshold", "purpose"}, "recall")
+        if (not all(IDENTIFIER.fullmatch(message[key]) for key in ("source", "purpose"))
+                or not re.fullmatch(r"[0-9]{1,9}", message["threshold"])):
+            self._record(None, worker, "recall", "malformed_request", self._now())
+            raise PermissionError("Access denied")
+        source, transform, purpose = message["source"], message["transform"], message["purpose"]
+        threshold = int(message["threshold"])
+        with self._lock:
+            now = self._now()
+            observed = output = None
+            if now is None:
+                reason = "invalid_time"
+            elif (worker, purpose, source, transform, threshold) not in self._reuse:
+                reason = "not_permitted"  # Checked first, so others learn nothing about retained findings.
+            elif source in self._protected and self._pins(self._audience(worker), source, now, transform, threshold):
+                reason = "inference_limit"  # Judged before any finding is read, so it reveals none.
+            else:
+                observed, findings = self._retained.get(source, (None, ()))
+                # At least k establishes at least any lower threshold; not at least k, any higher one.
+                answers = {answer for _, name, parameter, answer in findings
+                           if name == transform and (parameter >= threshold if answer else parameter <= threshold)}
+                if len(answers) != 1:
+                    reason = "not_established"  # No finding, or findings from one moment that disagree.
+                elif now - observed > self.MAX_AGE:
+                    reason = "stale_evidence"
+                else:
+                    reason, output = "approved", answers.pop()
+            self._record(None, worker, "recall", reason, now,
+                         **({"purpose": purpose, "source": source} if reason == "approved" else {}))
+            if reason != "approved":
+                raise PermissionError("Access denied")
+            self._learn(self._audience(worker), source, transform, threshold, output)
+        return {"output": output, "provenance": {"source": source, "observed_at": observed, "transform": transform}}

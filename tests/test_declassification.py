@@ -117,7 +117,8 @@ class DeclassificationTests(unittest.TestCase):
         self.gate.policy = {(self.specialist, self.sales, "order-1001", "stock-alpha", "at-least", 3),
                             ("specialist-b", self.sales, "order-1002", "stock-alpha", "at-least", 4),
                             ("specialist-b", self.sales, "order-1003", "stock-beta", "at-least", 4)}
-        self.gate.protected = {"stock-alpha"}
+        # Counts are never below zero; that floor is part of what the recipient could know.
+        self.gate.protected = {"stock-alpha": (0, None)}
         return (self.gate.record("stock-alpha", value, self.specialist),
                 self.gate.record("stock-alpha", value, "specialist-b"))
 
@@ -203,6 +204,59 @@ class DeclassificationTests(unittest.TestCase):
         self.assertIs(self.collect(self.propose("false", "specialist-b", evidence=beta, recipient="relay",
                                                 purpose="order-1003"), caller="relay")["output"], False)
 
+    def recall(self, caller, threshold, purpose="order-1001", source="stock-alpha"):
+        return self.send(caller, "recall", source=source, transform="at-least", threshold=str(threshold),
+                         purpose=purpose)
+
+    def test_a_retained_finding_answers_later_after_its_worker_exits(self):
+        # P09: sales collected "at least three"; the specialist then exits. Worker C may reuse the finding.
+        self.collect(self.propose())
+        self.host.retire(self.specialist)
+        self.gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3),
+                           (self.other, "order-1001", "stock-alpha", "at-least", 2),
+                           (self.other, "order-1001", "stock-alpha", "at-least", 5)}
+        self.assertEqual(self.recall(self.other, 3), {"output": True, "provenance": {
+            "source": "stock-alpha", "observed_at": 0, "transform": "at-least"}})
+        # At least three implies at least two, but cannot establish five.
+        self.assertIs(self.recall(self.other, 2)["output"], True)
+        self.refused(self.other, "recall", "not_established", source="stock-alpha", transform="at-least",
+                     threshold="5", purpose="order-1001")
+
+    def test_reuse_is_withheld_after_a_purpose_change_or_withdrawal_or_when_stale(self):
+        self.collect(self.propose())
+        self.gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3)}
+        self.refused(self.other, "recall", "not_permitted", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-2002")
+        self.refused(self.sales, "recall", "not_permitted", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-1001")
+        self.lab.now = Declassifier.MAX_AGE + 1
+        self.refused(self.other, "recall", "stale_evidence", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-1001")
+        self.lab.now = 1
+        self.gate.reuse = frozenset()
+        # The finding is still accurate, but permission was withdrawn.
+        self.refused(self.other, "recall", "not_permitted", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-1001")
+
+    def test_reuse_counts_toward_a_protected_limit_and_reveals_no_count(self):
+        three, four = self.protect()
+        # Worker C received "not at least four"; the host retains that finding.
+        self.gate.policy = self.gate.policy | {("specialist-b", self.other, "order-1002", "stock-alpha", "at-least", 4)}
+        self.collect(self.propose("false", "specialist-b", evidence=four, recipient=self.other, purpose="order-1002"),
+                     caller=self.other)
+        self.answer("three", three)
+        # Reusing it for sales would pin the protected count with sales' own "at least three".
+        self.gate.reuse = {(self.sales, "order-1002", "stock-alpha", "at-least", 4)}
+        self.refused(self.sales, "recall", "inference_limit", source="stock-alpha", transform="at-least",
+                     threshold="4", purpose="order-1002")
+        self.assertTrue(all(3 not in event.values() and 4 not in event.values() for event in self.gate.events
+                            if event["phase"] == "recall"))
+        for message in ({}, {"source": "stock-alpha", "transform": "at-least", "threshold": "x", "purpose": "p"},
+                        {"source": "stock-alpha", "transform": "at-least", "threshold": "-1", "purpose": "p"}):
+            with self.subTest(message=message), self.assertRaises(PermissionError):
+                self.send(self.other, "recall", **message)
+            self.assertEqual(self.gate.events[-1]["reason"], "malformed_request")
+
     def test_policy_and_evidence_are_validated(self):
         for entry in (("specialist", "sales", "order-1001", "stock-alpha", "unknown", 3),
                       ("specialist", "sales", "order-1001", "stock-alpha", "at-least", True),
@@ -217,15 +271,147 @@ class DeclassificationTests(unittest.TestCase):
                 self.gate.record(source, value, reader)
         with self.assertRaises(TypeError):
             Declassifier.TRANSFORMS["exact"] = lambda value, parameter: value
-        for protected in ({"Bad"}, {1}, {""}):
+        for protected in ({"Bad": (0, None)}, {1: (0, None)}, {"": (0, None)}, {"stock-alpha"},
+                          {"stock-alpha": (0,)}, {"stock-alpha": (5, 5)}, {"stock-alpha": ("0", None)},
+                          {"stock-alpha": (True, None)}):
             with self.subTest(protected=protected), self.assertRaises(ValueError):
                 self.gate.protected = protected
-        for audiences in ({"relay": "Bad"}, {1: "sales"}, {"relay": "relay"}, [("relay", "sales")]):
+        for reuse in ({("sales", "order-1001", "stock-alpha", "exact", 3)}, {("sales", "order-1001", "stock-alpha")},
+                      {("sales", "order-1001", "stock-alpha", "at-least", True)}):
+            with self.subTest(reuse=reuse), self.assertRaises(ValueError):
+                self.gate.reuse = reuse
+        for audiences in ({"relay": "Bad"}, {1: "sales"}, {"relay": "relay"}, [("relay", "sales")],
+                          {"relay-b": "relay", "relay": "sales"}, {"relay": "sales", "sales": "relay"}):
             with self.subTest(audiences=audiences), self.assertRaises(ValueError):
                 self.gate.audiences = audiences
         self.gate.audiences = {"relay": self.sales}
         with self.assertRaises(TypeError):
             self.gate.audiences["other"] = self.sales
+
+    def test_a_refusal_does_not_depend_on_the_protected_value(self):
+        # Sales holds "at least three". Whether "at least four" is answered must not tell sales the count.
+        for value in (3, 5):
+            with self.subTest(value=value):
+                self.setUp()
+                three, four = self.protect(value)
+                self.answer("three", three)
+                self.refused("specialist-b", "propose", "inference_limit", evidence=four, transform="at-least",
+                             recipient=self.sales, purpose="order-1002", output=json.dumps(value >= 4))
+
+    def test_the_lowest_possible_value_counts(self):
+        # A count of zero is pinned by "not at least one" alone, so that question is never answered.
+        for value in (0, 5):
+            with self.subTest(value=value):
+                self.setUp()
+                self.protect()
+                self.gate.policy = self.gate.policy | {(self.specialist, self.sales, "order-1005", "stock-alpha",
+                                                        "at-least", 1)}
+                evidence = self.gate.record("stock-alpha", value, self.specialist)
+                self.refused(self.specialist, "propose", "inference_limit", evidence=evidence, transform="at-least",
+                             recipient=self.sales, purpose="order-1005", output=json.dumps(value >= 1))
+
+    def test_release_rechecks_the_limit_with_current_policy(self):
+        for change in ("protected", "audiences"):
+            with self.subTest(change=change):
+                self.setUp()
+                three, four = self.protect()
+                self.gate.protected = {}
+                self.host.start("relay")
+                self.gate.policy = self.gate.policy | {("specialist-b", "relay", "order-1002", "stock-alpha",
+                                                        "at-least", 4)}
+                first = self.answer("three", three, collect=False)
+                if change == "protected":
+                    second = self.answer("four", four, collect=False)
+                    self.gate.protected = {"stock-alpha": (0, None)}
+                    caller = self.sales
+                else:
+                    self.gate.protected = {"stock-alpha": (0, None)}
+                    second = self.propose("false", "specialist-b", evidence=four, recipient="relay",
+                                          purpose="order-1002")
+                    self.gate.audiences = {"relay": self.sales}
+                    caller = "relay"
+                delivered = []
+                for decision, who in ((first, self.sales), (second, caller)):
+                    try:
+                        delivered.append(self.collect(decision, caller=who)["output"])
+                    except PermissionError:
+                        pass
+                self.assertLessEqual(len(delivered), 1)
+
+    def test_an_expired_decision_never_returns_when_the_clock_steps_back(self):
+        three, four = self.protect()
+        first = self.answer("three", three, collect=False)
+        self.lab.now = Declassifier.LIFETIME
+        # Nobody touched the expired answer, so it no longer counts and "not at least four" is released.
+        self.assertIs(self.answer("four", four), False)
+        self.lab.now = 1
+        self.refused(self.sales, "collect", "expired", decision=first)
+
+    def test_a_contradicting_answer_is_refused(self):
+        three, _ = self.protect()
+        self.answer("three", three)
+        # The count later falls to one; "not at least two" would contradict "at least three".
+        self.gate.policy = self.gate.policy | {("specialist-b", self.sales, "order-1004", "stock-alpha", "at-least", 2)}
+        lower = self.gate.record("stock-alpha", 1, "specialist-b")
+        self.refused("specialist-b", "propose", "inference_limit", evidence=lower, transform="at-least",
+                     recipient=self.sales, purpose="order-1004", output="false")
+
+    def test_unprotected_answers_are_not_combined(self):
+        three, four = self.protect()
+        self.gate.protected = {}
+        self.assertEqual((self.answer("three", three), self.answer("four", four)), (True, False))
+
+    def test_a_recalled_answer_counts_toward_later_proposals(self):
+        three, four = self.protect()
+        self.gate.policy = self.gate.policy | {("specialist-b", self.other, "order-1002", "stock-alpha", "at-least", 4)}
+        self.collect(self.propose("false", "specialist-b", evidence=four, recipient=self.other, purpose="order-1002"),
+                     caller=self.other)
+        self.gate.reuse = {(self.sales, "order-1002", "stock-alpha", "at-least", 4)}
+        self.assertIs(self.recall(self.sales, 4, purpose="order-1002")["output"], False)
+        self.refused(self.specialist, "propose", "inference_limit", evidence=three, transform="at-least",
+                     recipient=self.sales, purpose="order-1001", output="true")
+        # Permission is checked before findings: no permission and no finding still reads as not permitted.
+        self.refused(self.sales, "recall", "not_permitted", source="stock-unknown", transform="at-least",
+                     threshold="1", purpose="order-1001")
+
+    def test_recall_answers_only_from_the_newest_unwithdrawn_findings(self):
+        self.collect(self.propose())
+        self.gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3)}
+        self.gate.forget(self.evidence)
+        self.refused(self.other, "recall", "not_established", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-1001")
+        # A newer observation replaces an older one, even when it answers a different question.
+        self.setUp()
+        self.collect(self.propose())
+        self.host.start("specialist-b")
+        self.gate.policy = self.gate.policy | {("specialist-b", self.sales, "order-1002", "stock-alpha", "at-least", 4)}
+        self.lab.now = 100
+        empty = self.gate.record("stock-alpha", 0, "specialist-b")
+        self.collect(self.propose("false", "specialist-b", evidence=empty, purpose="order-1002"))
+        self.gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3)}
+        self.refused(self.other, "recall", "not_established", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-1001")
+        # Two observations from the same moment that disagree establish nothing.
+        self.setUp()
+        self.collect(self.propose())
+        self.host.start("specialist-b")
+        self.gate.policy = self.gate.policy | {("specialist-b", self.sales, "order-1002", "stock-alpha", "at-least", 2)}
+        low = self.gate.record("stock-alpha", 1, "specialist-b")
+        self.collect(self.propose("false", "specialist-b", evidence=low, purpose="order-1002"))
+        self.gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3)}
+        self.refused(self.other, "recall", "not_established", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-1001")
+
+    def test_a_relayed_answer_stays_with_its_recipient_after_the_mapping_changes(self):
+        three, four = self.protect()
+        self.host.start("relay")
+        self.gate.policy = self.gate.policy | {("specialist-b", "relay", "order-1002", "stock-alpha", "at-least", 4)}
+        self.gate.audiences = {"relay": self.sales}
+        self.collect(self.propose("false", "specialist-b", evidence=four, recipient="relay", purpose="order-1002"),
+                     caller="relay")
+        self.gate.audiences = {}
+        self.refused(self.specialist, "propose", "inference_limit", evidence=three, transform="at-least",
+                     recipient=self.sales, purpose="order-1001", output="true")
 
     def test_policy_binds_the_source_and_the_reader(self):
         # Evidence from another source, even one the specialist read, does not fit this policy.
@@ -259,7 +445,9 @@ class DeclassificationTests(unittest.TestCase):
         decision = self.propose()
         self.lab.now = Declassifier.LIFETIME
         self.refused(self.sales, "collect", "expired", decision=decision)
-        self.refused(self.sales, "collect", "withheld", decision=decision)
+        # Expiry is final: the decision stays expired even if the clock steps back.
+        self.lab.now = 1
+        self.refused(self.sales, "collect", "expired", decision=decision)
         self.lab.now = Declassifier.MAX_AGE + 1
         self.refused(self.specialist, "propose", "stale_evidence", evidence=self.evidence, transform="at-least",
                      recipient=self.sales, purpose="order-1001", output="true")
