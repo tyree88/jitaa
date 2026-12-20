@@ -1,6 +1,7 @@
 """Private single-host fixture. Trusted local POSIX directory, one host generation."""
 
 import hashlib
+import hmac
 import os
 from pathlib import Path
 
@@ -15,6 +16,12 @@ from dataclasses import replace
 
 from authorization import IDENTIFIER, OPEN, TERMINAL, UNDATED, Assignment, Authority, Request, usable
 
+
+# The revocation registry: one row per restricted or suspended resource and level, in its own file, so a
+# restriction outlives a failed journal (P22, P31.7). Entries are signed when the journal is.
+_REGISTRY = """CREATE TABLE IF NOT EXISTS revocations (
+    level TEXT NOT NULL, resource TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, recorded_at REAL NOT NULL,
+    key_id TEXT, algorithm TEXT, signature TEXT, PRIMARY KEY (level, resource))"""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS disputes (
@@ -116,9 +123,13 @@ class _SQLiteApprovals(Authority):
     LEASE_WAIT = 1  # Seconds to wait for a lease that a just-forked child may still share
 
     def __init__(self, path, permissions, clock, *, reviewers=(), reconcilers=(), keys=None, signing=None,
-                 store=None, **options):
+                 store=None, registry=None, **options):
         """keys: key id -> secret bytes. signing names the key for new records. store names this journal,
-        so its chain cannot be spliced into another. All three come from host configuration, never the file."""
+        so its chain cannot be spliced into another. All three come from host configuration, never the file.
+        registry: the path of a separate revocation registry, or None for none."""
+        if registry is not None and Path(registry).resolve() == Path(path).resolve():
+            raise ValueError("The registry must be its own store")
+        self._registry = None if registry is None else Path(registry).resolve()
         if keys is not None or signing is not None or store is not None:
             keys = dict(keys or {})
             if (not all(type(key_id) is str and IDENTIFIER.fullmatch(key_id) and type(secret) is bytes
@@ -185,6 +196,12 @@ class _SQLiteApprovals(Authority):
                         values = rotation_values({"recorded_at": self.clock()})
                         db.execute("INSERT INTO rotations (recorded_at, link, key_id, algorithm, signature) "
                                    "VALUES (?, ?, ?, ?, ?)", (*values, *self._sign(db, "rotations", values)))
+            if self._registry is not None and not self._fenced:
+                try:
+                    self._apply_registry()
+                except Exception:
+                    # A registry the host cannot read or trust leaves its revocation state unknown (P22).
+                    self._fenced = True
         except BaseException:
             self._lease.close()
             raise
@@ -544,28 +561,112 @@ class _SQLiteApprovals(Authority):
             self._record(assignment, owner, state, "approved", secrets.token_hex(12), now=now)
             return state
 
+    def _registered(self):
+        db = sqlite3.connect(self._registry, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA synchronous = FULL")  # Confirmed means on disk.
+        db.execute(_REGISTRY)
+        return db
+
+    def _seal(self, values):
+        if self._keys is None:
+            return None, None, None
+        return self._signing, ALGORITHM, signature(self._keys[self._signing], f"registry:{self._store}", "revocations",
+                                                   (*values, self._signing, ALGORITHM))
+
+    def _register(self, phase, level, resource, actor, now):
+        """Record a restriction or suspension in the registry, keeping the stronger action. True once it holds.
+
+        A lift deletes the entry first and raises if it cannot, so nothing changes."""
+        try:
+            with closing(self._registered()) as registry:
+                if phase == "lift":
+                    registry.execute("DELETE FROM revocations WHERE level=? AND resource=?", (level, resource))
+                    return False
+                held = registry.execute("SELECT action FROM revocations WHERE level=? AND resource=?",
+                                        (level, resource)).fetchone()
+                if held is None or (held["action"], phase) == ("suspend", "restrict"):
+                    values = (phase, level, resource, actor, float(now) + 0.0)
+                    registry.execute("INSERT OR REPLACE INTO revocations (action, level, resource, actor, recorded_at, "
+                                     "key_id, algorithm, signature) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                     (*values, *self._seal(values)))
+                return True
+        except (sqlite3.Error, OSError):
+            if phase == "lift":
+                raise
+            return False  # The journal may still confirm it (P22.2).
+
+    def _trusted(self, row):
+        """One registry entry's values, or ValueError for an entry the host would not have written."""
+        values = (row["action"], row["level"], row["resource"], row["actor"], row["recorded_at"])
+        if (row["action"] not in ("restrict", "suspend") or row["level"] not in ("owner", "organization")
+                or type(row["actor"]) is not str or not row["actor"] or not usable(row["recorded_at"])):
+            raise ValueError("Invalid registry entry")
+        Request("worker", "metadata.read", row["resource"], "worker", 1, "check")
+        if self._keys is not None:
+            secret = self._keys.get(row["key_id"])
+            if (secret is None or row["algorithm"] != ALGORITHM or type(row["signature"]) is not str
+                    or not hmac.compare_digest(row["signature"], signature(
+                        secret, f"registry:{self._store}", "revocations", (*values, row["key_id"], ALGORITHM)))):
+                raise ValueError("Unsigned registry entry")
+        return values
+
+    def _apply_registry(self):
+        """At start, journal each registry entry the journal lacks, once, dated by the entry (P22.3)."""
+        with closing(self._registered()) as registry:
+            entries = [self._trusted(row) for row in registry.execute(
+                "SELECT * FROM revocations ORDER BY recorded_at, level, resource")]
+        with closing(self._connect()) as db, db:
+            self._begin(db)
+            for action, level, resource, actor, recorded_at in entries:
+                held = db.execute("SELECT 1 FROM restrictions WHERE level=? AND resource=?", (level, resource)).fetchone()
+                latest = db.execute("SELECT action FROM restriction_events WHERE level=? AND resource=? "
+                                    "ORDER BY revision DESC LIMIT 1", (level, resource)).fetchone()
+                if held is None:
+                    db.execute("INSERT INTO restrictions VALUES (?, ?)", (level, resource))
+                elif (latest[0], action) != ("suspend", "restrict"):
+                    continue  # Journaled already. An escalation the journal missed is journaled below.
+                self._journal_restriction(db, action, level, resource, actor, recorded_at)
+
     def _restriction(self, actor, level, resource, change):
-        """Commit one restriction change and its journal entry, or fence the host."""
+        """Commit one restriction change and its journal entry, or fence the host.
+
+        With a registry, a restriction or suspension is recorded there first, so it is confirmed even when the
+        journal then fails or the host is already fenced (P22.1, P31.7). Without one, an unconfirmed restriction
+        blocks the host."""
         phase = change.__name__
         self._steward(phase, actor, level, resource)
+        emergency = self._registry is not None and phase != "lift"
         with self._lock:
-            if not self._live() or self._fenced:
+            if not self._live() or (self._fenced and not emergency):
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                 raise PermissionError("Restriction denied")
-            self._drain(self._on(resource))
-            if not self._live() or self._fenced:
+            if not self._fenced:
+                self._drain(self._on(resource))
+            if not self._live() or (self._fenced and not emergency):
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                 raise PermissionError("Restriction denied")
             now = self._restriction_time(phase, actor, resource)
             try:
-                with closing(self._connect()) as db, db:
-                    self._begin(db)
-                    ended = change(db, now)
-            except (sqlite3.Error, ValueError, OSError, PermissionError):
-                # No independent revocation store: an unconfirmed restriction blocks the host.
-                self._fenced = True
+                registered = self._registry is not None and self._register(phase, level, resource, actor, now)
+            except (sqlite3.Error, OSError):
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
-                raise
+                raise PermissionError("Restriction denied") from None
+            if self._fenced and not registered:
+                self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
+                raise PermissionError("Restriction denied")
+            ended = []
+            try:
+                if not self._fenced:
+                    with closing(self._connect()) as db, db:
+                        self._begin(db)
+                        ended = change(db, now)
+            except BaseException as error:
+                # An unconfirmed restriction blocks the host. One the registry confirmed still fences it.
+                self._fenced = True
+                if not (registered and isinstance(error, Exception)):
+                    self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
+                    raise
             self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
             for assignment, state in ended:
                 self._apply(assignment, state)

@@ -31,11 +31,13 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
     def launch(self, alias):
         return LocalWorker()
 
+    registry = None  # The independent revocation registry's path, when a test uses one (P22, P31.7)
+
     def open_authority(self, clock=None):
         keys, signing, store = self.keyring or (None, None, None)
         authority = _SQLiteApprovals(self.path, self.permissions, clock or self.lab.clock,
                                      reviewers={"reviewer"}, reconcilers={"reconciler"},
-                                     keys=keys, signing=signing, store=store)
+                                     keys=keys, signing=signing, store=store, registry=self.registry)
         self.addCleanup(authority.shutdown)
         return authority
 
@@ -211,6 +213,173 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assert_history("active", ["approve"])
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM restrictions").fetchone()[0], 0)
+
+    def use_registry(self):
+        self.registry = self.path.with_name("revocations.db")
+        self.restart_authority()
+        self.auth.stewards = self.STEWARDS
+
+    def journal_down(self):
+        """The journal's store fails every write and read; the registry is a separate file."""
+        return unittest.mock.patch.object(self.auth, "_connect", side_effect=sqlite3.OperationalError("disk I/O"))
+
+    def registry_down(self):
+        return unittest.mock.patch.object(self.auth, "_registered", side_effect=sqlite3.OperationalError("registry"))
+
+    def restrictions_journaled(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT action, level, resource FROM restriction_events ORDER BY revision").fetchall()
+
+    def registry_entries(self):
+        with closing(sqlite3.connect(self.registry)) as db:
+            return db.execute("SELECT action, level, resource FROM revocations ORDER BY level, resource").fetchall()
+
+    def restarted(self):
+        self.restart_authority()
+        self.auth.stewards = self.STEWARDS
+
+    # principle P22.1 P31.7
+    def test_a_restriction_is_confirmed_by_the_registry_while_the_journal_fails(self):
+        # PFL-153: a restriction whose journal write failed raised and fenced the host in memory only, so a restart
+        # forgot it and approvals on the resource resumed.
+        self.use_registry()
+        handle = self.approval()
+        entered, resume = Event(), Event()
+
+        def paused_read(resource, request_id):
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return self.lab.metadata(resource, request_id)
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            pending = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                with self.journal_down():
+                    # Confirmed by the registry: no error, though the journal could not record it.
+                    self.auth.restrict("organization", "organization", "alpha")
+            finally:
+                resume.set()
+            # The pending release and the next read are both refused.
+            with self.assertRaises(PermissionError):
+                pending.result(timeout=5)
+        self.tool.provider = self.lab.metadata
+        self.denied(handle)
+        self.assertEqual(self.registry_entries(), [("restrict", "organization", "alpha")])
+        # Restarted on a working journal, twice: the restriction holds and is journaled once.
+        for attempt in range(2):
+            self.restarted()
+            with self.assertRaises(PermissionError):
+                self.approval(request_key=f"after-{attempt}")
+        self.assertEqual(self.restrictions_journaled(), [("restrict", "organization", "alpha")])
+
+    # principle P22.3 P31.7
+    def test_after_recovery_one_revocation_holds_and_a_replay_adds_none(self):
+        self.use_registry()
+        with self.journal_down():
+            self.auth.restrict("organization", "organization", "alpha")
+            # The failed write fenced the host. The registry still confirms an emergency suspension.
+            self.auth.suspend("beta-owner", "owner", "beta")
+        self.restarted()
+        # The stewards replay both requests on the recovered host: nothing more is recorded anywhere.
+        self.auth.restrict("organization", "organization", "alpha")
+        self.auth.suspend("beta-owner", "owner", "beta")
+        self.restarted()
+        expected = [("restrict", "organization", "alpha"), ("suspend", "owner", "beta")]
+        self.assertEqual(self.restrictions_journaled(), expected)
+        self.assertEqual(self.registry_entries(), expected)
+        for resource in ("alpha", "beta"):
+            with self.subTest(resource=resource), self.assertRaises(PermissionError):
+                self.approval(request_key=f"blocked-{resource}", resource=resource)
+        # A lift the registry cannot record changes nothing.
+        with self.registry_down(), self.assertRaises(PermissionError):
+            self.auth.lift("organization", "organization", "alpha")
+        self.assertEqual(self.restrictions_journaled(), expected)
+        # A lift clears the registry first, so a restart does not bring the restriction back.
+        self.auth.lift("organization", "organization", "alpha")
+        self.restarted()
+        self.assertEqual(self.registry_entries(), [("suspend", "owner", "beta")])
+        self.assertEqual(self.read(self.approval(request_key="fresh")), {"region": "east"})
+
+    # principle P22.2
+    def test_a_restriction_neither_store_confirms_is_reported_and_one_store_suffices(self):
+        self.use_registry()
+        handle = self.approval()
+        with self.journal_down(), self.registry_down(), self.assertRaises(sqlite3.OperationalError):
+            self.auth.restrict("organization", "organization", "alpha")
+        self.denied(handle)
+        self.assertTrue(self.auth._fenced)
+        self.restarted()
+        self.assertEqual(self.restrictions_journaled(), [])
+        # With only the registry down, the journal confirms it.
+        with self.registry_down():
+            self.auth.restrict("organization", "organization", "alpha")
+        self.assertFalse(self.auth._fenced)
+        self.assertEqual(self.restrictions_journaled(), [("restrict", "organization", "alpha")])
+
+    # principle P31.7
+    def test_an_escalation_from_suspension_survives_a_journal_failure(self):
+        self.use_registry()
+        self.auth.suspend("organization", "organization", "alpha")
+        with self.journal_down():
+            self.auth.restrict("organization", "organization", "alpha")
+        self.restarted()
+        self.assertEqual(self.restrictions_journaled(), [("suspend", "organization", "alpha"),
+                                                         ("restrict", "organization", "alpha")])
+
+    # principle P22.1
+    def test_an_interruption_after_the_registry_write_fences_the_host(self):
+        self.use_registry()
+        with unittest.mock.patch.object(self.auth, "_journal_restriction", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.auth.restrict("organization", "organization", "alpha")
+        self.assertTrue(self.auth._fenced)
+        self.restarted()
+        self.assertEqual(self.restrictions_journaled(), [("restrict", "organization", "alpha")])
+
+    # principle P22.1 P20.2
+    def test_an_undatable_restriction_writes_no_registry_entry(self):
+        self.use_registry()
+        for fault in (float("nan"), 10 ** 400):
+            with self.subTest(fault=fault):
+                self.lab.now = fault
+                with self.journal_down(), self.assertRaises(PermissionError):
+                    self.auth.restrict("organization", "organization", "alpha")
+        self.lab.now = 0
+        self.assertEqual(self.registry_entries(), [])
+        self.assertFalse(self.auth._fenced)
+
+    # principle P22.3 P31.7
+    def test_a_registry_entry_the_host_cannot_trust_fences_and_applies_nothing(self):
+        self.use_registry()
+        with self.journal_down():
+            self.auth.restrict("organization", "organization", "alpha")
+        self.auth.shutdown()
+        original = self.registry.read_bytes()
+        edits = ["UPDATE revocations SET recorded_at='NaN'", "UPDATE revocations SET action='lift'",
+                 "UPDATE revocations SET level='team'", "UPDATE revocations SET actor=''",
+                 "UPDATE revocations SET resource='Bad Name'"]
+        if self.keyring:
+            # A signed registry also refuses a well-formed entry it did not sign.
+            edits += ["UPDATE revocations SET actor='alpha-owner'", "UPDATE revocations SET signature=NULL"]
+        for edit in edits:
+            with self.subTest(edit=edit):
+                self.registry.write_bytes(original)
+                with closing(sqlite3.connect(self.registry)) as db, db:
+                    db.execute(edit)
+                self.restart_authority()
+                self.assertTrue(self.auth._fenced)
+                self.assertEqual(self.restrictions_journaled(), [])
+        # The untouched entry applies.
+        self.registry.write_bytes(original)
+        self.restarted()
+        self.assertEqual(self.restrictions_journaled(), [("restrict", "organization", "alpha")])
+
+    def test_the_registry_must_be_its_own_store(self):
+        with self.assertRaises(ValueError):
+            _SQLiteApprovals(self.path.with_name("other.db"), self.permissions, self.lab.clock,
+                             registry=self.path.with_name("other.db"))
 
     # principle P24
     def test_read_budget_survives_restart(self):
