@@ -835,9 +835,9 @@ class Authority:
         return current, assignment.state if current == "invalid_time" else current
 
     def _status_step(self, assignment, now):
-        # Report expiry without committing it. The next decision commits it once.
+        # Commit the expiry the worker is told of, so a clock that steps back cannot revive it (PFL-139).
         current = self._live_state(assignment, now)
-        return ("approved" if current == "active" else current), assignment.state
+        return ("approved" if current == "active" else current), (assignment.state if current == "invalid_time" else current)
 
     def surrender(self, worker, handle, request_id):
         """The assigned worker ends its own assignment early. Only the owner approves."""

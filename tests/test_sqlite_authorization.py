@@ -141,12 +141,12 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertEqual(self.read(self.approval(request_key="after-restart")), {"region": "east"})
 
     # principle P28
-    def test_status_reads_without_writing(self):
+    def test_status_commits_the_expiry_it_reports(self):
         handle = self.approval()
         self.lab.now = 300
         self.assertEqual(self.status(handle), {"active": False})
-        # Reporting expiry commits no transition. The next decision commits it once.
-        self.assert_history("active", ["approve"])
+        # The expiry the worker is told of is committed once (PFL-139), so the next decision adds no transition.
+        self.assert_history("expired", ["approve", "expired"])
         self.denied(handle)
         self.assertEqual(self.auth.events[-1]["reason"], "expired")
         self.assert_history("expired", ["approve", "expired"])

@@ -1532,6 +1532,20 @@ class AuthorizationCases:
         self.assertEqual((ending["phase"], ending["decision"], ending["time"]),
                          ("expired", "allow", EXAMPLE["duration"]))
 
+    # principle P20.2
+    def test_a_clock_that_steps_back_cannot_revive_an_expired_assignment(self):
+        # PFL-139: once the host tells the worker its assignment expired, a clock that steps back cannot revive it.
+        handle = self.approval()
+        self.lab.now = EXAMPLE["duration"]
+        self.assertFalse(self.auth.status(self.a, handle, "status-at-deadline")["active"])
+        self.lab.now = EXAMPLE["duration"] - 1
+        with self.assertRaises(PermissionError):
+            self.read(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+        self.lab.now = EXAMPLE["duration"] + 1
+        with self.assertRaises(PermissionError):
+            self.read(handle)
+
     # principle P37
     def test_request_survives_a_clock_fault_after_approval(self):
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1)}
