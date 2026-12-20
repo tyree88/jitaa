@@ -23,12 +23,14 @@ def _approval(snapshot, ref, now):
     require(re.fullmatch("[a-f0-9]{32}", snapshot["generation"]))
     require(re.fullmatch("[a-f0-9]{64}", snapshot["key_hash"]))
     require(snapshot["state"] == "active" and snapshot["worker"] == snapshot["recipient"])
-    Request(snapshot["worker"], snapshot["action"], snapshot["resource"], snapshot["recipient"], snapshot["duration"], "check")
+    snapshot.setdefault("reads", None)  # Journals from before read budgets
+    Request(snapshot["worker"], snapshot["action"], snapshot["resource"], snapshot["recipient"],
+            snapshot["duration"], "check", snapshot["reads"])
     require(type(snapshot["owner"]) is str and snapshot["owner"])
     require(math.isfinite(snapshot["deadline"]) and snapshot["deadline"] == now + snapshot["duration"] > now)
 
 
-def _decision(snapshot, assignment, phase, now, pending, seen):
+def _decision(snapshot, assignment, phase, now, pending, seen, charged):
     require(snapshot["kind"] == "authorization" and snapshot["phase"] == phase and snapshot["time"] == now)
     require(snapshot["assignment"] == assignment["reference"] and snapshot["worker"] == assignment["worker"])
     require(snapshot["operation"] == assignment["action"] and snapshot["approved_resource"] == assignment["resource"])
@@ -47,14 +49,20 @@ def _decision(snapshot, assignment, phase, now, pending, seen):
             require(now < assignment["deadline"])
             # The raw requested action is intentionally redacted. A matching
             # resource alone cannot rule out assignment denied out-of-scope action.
-            require(allowed or reason == "outside_assignment")
+            require(allowed or reason in ("outside_assignment", "budget_exhausted"))
             if allowed:
                 require(snapshot["requested_resource"] == assignment["resource"])
+            budget, used = assignment["reads"], charged.get(assignment["reference"], 0)
+            if reason == "budget_exhausted":
+                require(phase == "invoke" and budget is not None and used >= budget)
+            elif allowed and phase == "invoke" and budget is not None:
+                require(used < budget)
     if phase == "invoke":
         require(key not in seen)
         seen.add(key)
         if allowed:
             pending[key] = assignment["reference"]
+            charged[assignment["reference"]] = charged.get(assignment["reference"], 0) + 1
     else:
         require(pending.pop(key, None) == assignment["reference"])
 
@@ -83,7 +91,7 @@ def _restrictions(db):
 
 
 def replay(db):
-    facts, pending, seen = {}, {}, set()
+    facts, pending, seen, charged = {}, {}, set(), {}
     # Every revocation must have a restriction recorded at the same instant.
     causes = _restrictions(db)
     revision = 0
@@ -102,7 +110,7 @@ def replay(db):
         assignment = facts[ref]
         require(snapshot["generation"] == assignment["generation"])
         if phase in ("invoke", "release"):
-            _decision(snapshot, assignment, phase, now, pending, seen)
+            _decision(snapshot, assignment, phase, now, pending, seen, charged)
         else:
             require(phase in ("cancelled", "completed", "expired", "revoked", "surrendered") and assignment["state"] == "active")
             require(snapshot == {"generation": assignment["generation"], "state": phase})

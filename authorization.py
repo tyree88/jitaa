@@ -17,6 +17,7 @@ class Request:
     recipient: str
     duration: int
     request_key: str
+    reads: int | None = None  # Provider reads this assignment may spend; None means no limit
 
     def __post_init__(self):
         # Reject ambiguous names instead of rewriting them before the provider call.
@@ -27,6 +28,8 @@ class Request:
             raise ValueError("Unsupported operation")
         if type(self.duration) is not int or not 1 <= self.duration <= 300:
             raise ValueError("Expected 1 to 300 seconds")
+        if self.reads is not None and (type(self.reads) is not int or not 1 <= self.reads <= 1000):
+            raise ValueError("Expected 1 to 1000 reads")
 
 
 @dataclass
@@ -36,6 +39,7 @@ class Assignment:
     reference: str
     deadline: float
     state: str = "active"
+    charges: int = 0  # Reads charged before the provider call, confirmed or uncertain
 
     def status(self, now):
         if self.state == "active" and now >= self.deadline:
@@ -50,7 +54,8 @@ TERMINAL = ("cancelled", "completed", "expired", "revoked", "surrendered")
 class Authority:
     """The host authenticates owners and workers. Workers can only call the protected tool."""
 
-    def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=()):
+    def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=(),
+                 organization_reads=None, owner_reads=None):
         if engine == "rust":
             from _ephemeral_authorization import evaluate
 
@@ -65,13 +70,15 @@ class Authority:
         self.clock = clock
         self.disclosed = disclosed
         self.stewards = stewards
-        self._restrictions = set()  # (level, resource)
-        self._lock = Lock()
         # Retry history contains no bearer handles. Both live indexes belong
         # to this host generation only. Worker aliases are never recycled.
         self._requests = {}      # (owner, request key) -> assignment
         self._handles = {}       # public reference -> live handle
         self._assignments = {}   # live handle -> assignment
+        self.organization_reads = organization_reads  # Shared read pool, or None for no limit
+        self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
+        self._restrictions = set()  # (level, resource)
+        self._lock = Lock()
         self.events = []
 
     def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None):
@@ -126,10 +133,10 @@ class Authority:
                     raise PermissionError("Approval denied")
                 return handle
 
+            now = self.clock()
+            self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
-            assignment = Assignment(
-                owner, request, secrets.token_hex(12), self.clock() + request.duration
-            )
+            assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration)
             self._assignments[handle] = assignment
             self._record(assignment, owner, "approve", "approved", secrets.token_hex(12))
             self._handles[assignment.reference] = handle
@@ -173,6 +180,69 @@ class Authority:
                    and IDENTIFIER.fullmatch(e[2]) for e in entries):
             raise ValueError("Invalid steward policy")
         self._stewards = entries
+
+    @property
+    def organization_reads(self):
+        return self._organization_reads
+
+    @organization_reads.setter
+    def organization_reads(self, reads):
+        if reads is not None and (type(reads) is not int or reads < 0):
+            raise ValueError("Invalid read pool")
+        if reads is not None:
+            self._no_unbudgeted_assignments()
+        self._organization_reads = reads
+
+    @property
+    def owner_reads(self):
+        return self._owner_reads
+
+    @owner_reads.setter
+    def owner_reads(self, pools):
+        pools = dict(pools or {})
+        if not all(type(reads) is int and reads >= 0 for reads in pools.values()):
+            raise ValueError("Invalid read pool")
+        if pools:
+            self._no_unbudgeted_assignments()
+        self._owner_reads = pools
+
+    def _no_unbudgeted_assignments(self):
+        # A pool cannot count an assignment that has no read limit.
+        if any(a.state == "active" and a.request.reads is None for a in self._assignments.values()):
+            raise ValueError("Unbudgeted assignments are still active")
+
+    def _memory_holdings(self, actor, now):
+        for held in self._requests.values():
+            if held.request.reads is None:
+                continue
+            if held.state == "active" and now >= held.deadline:
+                # Record expiry before freeing reads, so a clock that steps back cannot reuse them.
+                held.state = "expired"
+                self._record(held, actor, "expired", "approved", secrets.token_hex(12), now=now)
+            yield held.owner, self._held(held, now)
+
+    @staticmethod
+    def _held(assignment, now):
+        """Reads an assignment keeps from the pools: its whole limit while it can still read."""
+        live = assignment.state == "active" and now < assignment.deadline
+        return assignment.request.reads if live else assignment.charges
+
+    def _reserve(self, owner, request, now, holdings):
+        """Raise unless the request fits every pool. holdings: (owner, reads held) per budgeted assignment."""
+        if self.organization_reads is None and not self.owner_reads:
+            return
+        if request.reads is None:
+            raise ValueError("Expected a read budget")
+        if not isfinite(now):
+            # A live reservation looks ended under an invalid clock. Refuse instead.
+            raise ValueError("Invalid authority time")
+        holdings = list(holdings)
+        shared = sum(held for _, held in holdings)
+        own = sum(held for holder, held in holdings if holder == owner)
+        if ((self.organization_reads is not None and shared + request.reads > self.organization_reads)
+                or (owner in self.owner_reads and own + request.reads > self.owner_reads[owner])):
+            raise PermissionError("Approval denied")
+
     def _steward(self, phase, actor, level, resource):
         if (actor, level, resource) not in self.stewards:
             self.record_denial(phase, "not_steward", secrets.token_hex(12), actor, resource)
@@ -325,7 +395,12 @@ class Authority:
             reason = "outside_assignment"
         else:
             reason = "approved"
-
+        if reason == "approved" and phase == "invoke" and assignment.request.reads is not None:
+            # Charge before the provider call. A withheld release still spent the read.
+            if assignment.charges >= assignment.request.reads:
+                reason = "budget_exhausted"
+            else:
+                assignment.charges += 1
         return reason
 
     def authorize(self, worker, handle, action, resource, request_id, phase):

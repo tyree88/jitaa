@@ -19,6 +19,7 @@
 | Operation | Trusted inputs and checks | Observable outcome |
 |---|---|---|
 | Approve | Verify owner and policy. Bind owner, worker, operation, canonical resource, recipient, deadline and request key. | Create one active assignment. Repeat identical owner-scoped requests idempotently. Return a conflict on changed inputs. Never reactivate a terminal assignment. |
+| Read budget | When a read pool applies, the approval names its read limit. Reserve that limit from the organization pool and the owner's pool in the same step, or refuse. | Each approved invocation spends one read before the provider call, so the last read goes to one request only. A withheld release still spends its read. An ended assignment keeps only the reads it spent, confirmed or uncertain; the rest returns to the pools. |
 | Invoke | Resolve the caller independently from the channel. Derive the action from the tool method and the resource from the validated arguments actually used. Match the complete tuple to current state. | Execute only the checked operation against that exact resource. Denial makes zero provider calls. |
 | Release | Verify the intended recipient, worker binding, live state and deadline again. Filter to permitted fields. | Return an approved finding or withhold it. No raw provider payload crosses the boundary. |
 | Cancel or complete | Authenticate the owner for closure. Serialize changes with decisions. Repeated close requests return the recorded terminal outcome. | Acknowledge only after commit. Unauthorized callers cannot change state. |

@@ -272,13 +272,17 @@ An agent may request work outside its own scope. The resource owner must indepen
 
 <a id="p24"></a>
 
-### P24 · Execution is constrained by hierarchical resource budgets — Proposed
+### P24 · Execution is constrained by hierarchical resource budgets — Partial
 
 Share a budget across the investigation. Reserve capacity for specialists where needed and enforce organization, investigation, assignment and resource-owner limits together. An agent may request more capacity but may allocate only the available capacity it has permission to delegate. A reservation reduces the shared pool immediately.
 
 Reserve capacity atomically before execution. Count confirmed provider reads even if release is denied. Charge each operation once across retries. On completion explicitly release unused capacity after confirming retirement. On failure or reservation expiry, trigger reconciliation. Confirm retirement before returning unused capacity and keep uncertain operations reserved until their outcomes are established.
 
 Test two concurrent requests for the last read. Only one may proceed. For a retired specialist with 20 reserved reads, five confirmed and two uncertain, return 13 to the pool. Replaying recovery must return zero additional reads. If one uncertain read occurred and the other did not, charge one and return one.
+
+**Local evidence.** An approval can name a read limit. When the host sets an [organization or owner read pool](../tests/test_authorization.py), every approval must name one, and the limit is reserved from each pool at once or the approval is refused. A retry reserves nothing more. Each approved invocation spends one read under the authority lock before the provider call, so of two requests for the last read only one proceeds and the other makes zero provider calls. A withheld release still spends its read. An ended assignment keeps only the reads it spent, confirmed or uncertain: with 20 reserved, five confirmed and two uncertain, cancellation returns 13, once. An assignment past its deadline is recorded as expired before its reads return, so a clock that steps back cannot spend them again, and a pool cannot be set while an assignment without a read limit is active. In SQLite the reservations [survive restart](../tests/test_sqlite_authorization.py): earlier generations keep their spent reads, replay checks each read against its limit, and an edited limit is a dispute. The memory and SQLite stores and both engines agree.
+
+**Still to prove.** Reconcile uncertain reads, so one that did not occur returns to the pool; until then every uncertain read stays spent. Add the investigation level, delegation of capacity an agent holds, and requests for more capacity. The journal is not authenticated, so a consistent rewrite can return an uncertain read (PFL-078).
 
 ## Authorization references and cryptography
 
