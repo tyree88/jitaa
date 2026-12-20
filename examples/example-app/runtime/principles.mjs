@@ -77,6 +77,8 @@ const checks = {
   P42: [py(...['a_handoff_withholds_the_waiting_reply_until_the_owner_discloses_it',
     'only_the_owner_hands_off_a_live_conversation_to_a_permitted_worker',
     'revoking_after_a_handoff_withholds_the_reply_for_good'].map(name => 'test_conversations.HandoffTests.test_' + name))],
+  P44: [py(...['executions_of_one_agent_cannot_see_or_use_each_others_commission',
+    'only_a_permitted_finding_crosses_and_revocation_withholds_the_reply'].map(name => 'test_conversations.ActivationTests.test_' + name))],
   P09: [py(...['a_retained_finding_answers_later_after_its_worker_exits',
     'reuse_is_withheld_after_a_purpose_change_or_withdrawal_or_when_stale',
     'reuse_counts_toward_a_protected_limit_and_reveals_no_count'].map(name => 'test_declassification.DeclassificationTests.test_' + name))],

@@ -515,5 +515,68 @@ class HandoffTests(Mediated, unittest.TestCase):
         self.assertEqual(self.inbox(self.c), [])
         self.assertTrue(all("Yes." not in repr(event) for event in self.talk.events))
 
+
+class ActivationTests(unittest.TestCase):
+    """P44: two executions of one organizational agent share no authority or context by default."""
+
+    def setUp(self):
+        self.lab = Scenario()
+        self.owner, self.a, self.b, self.c = self.lab.owner, "worker-a", "worker-b", "worker-c"
+        identity = ("spiffe://lab.test", "sales")
+        self.host = Host(lambda alias: LocalWorker(), agents={identity: "agent-sales"})
+        self.addCleanup(self.host.close)
+        for alias in (self.a, self.b):
+            self.host.start(alias, identity=identity)
+        self.identity = identity
+        self.auth = Authority({(self.owner, self.a, "alpha"), (self.owner, self.b, "beta")}, self.lab.clock)
+        self.tool = MetadataTool(self.auth, self.host.verify, self.lab.metadata)
+        self.handles = {worker: self.auth.approve(self.owner, worker=worker, action="metadata.read",
+                                                  resource=resource, recipient=worker, duration=30,
+                                                  request_key="commission-" + worker)
+                        for worker, resource in ((self.a, "alpha"), (self.b, "beta"))}
+
+    def call(self, worker, method, **message):
+        return self.host.worker(worker).invoke(self.tool, message, method)
+
+    def test_executions_of_one_agent_cannot_see_or_use_each_others_commission(self):
+        self.assertEqual(self.host.agent(self.a), self.host.agent(self.b))
+        for worker, other in ((self.a, self.b), (self.b, self.a)):
+            with self.subTest(worker=worker):
+                self.assertEqual(self.call(worker, "status", handle=self.handles[worker]), {"active": True})
+                for method, extra in (("status", {}), ("invoke", {"action": "metadata.read", "resource": "beta"})):
+                    with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                        self.call(worker, method, handle=self.handles[other], **extra)
+        # An event that starts another execution of the agent gives it nothing.
+        self.host.start(self.c, identity=self.identity)
+        for handle in self.handles.values():
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                self.call(self.c, "status", handle=handle)
+        talk = Conversations(set(), self.lab.clock, self.host.verify)
+        self.assertEqual(self.host.worker(self.c).invoke(talk, {}, "receive"), {"messages": []})
+
+    def test_only_a_permitted_finding_crosses_and_revocation_withholds_the_reply(self):
+        talk = Conversations({(self.owner, self.a, self.b)}, self.lab.clock, self.host.verify)
+
+        def send(worker, method, **message):
+            return self.host.worker(worker).invoke(talk, message, method)
+
+        conversation = talk.permit(self.owner, self.a, self.b, "region-check", 30)
+        send(self.a, "ask", conversation=conversation, text="Is beta in the west region?")
+        self.assertEqual([m["text"] for m in send(self.b, "receive")["messages"]], ["Is beta in the west region?"])
+        # B answers from its own commission; A never gets B's handle or a read of beta.
+        self.assertEqual(self.call(self.b, "invoke", handle=self.handles[self.b], action="metadata.read",
+                                   resource="beta"), {"region": "west"})
+        send(self.b, "reply", conversation=conversation, text="Yes.")
+        self.assertEqual([m["text"] for m in send(self.a, "receive")["messages"]], ["Yes."])
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.call(self.a, "invoke", handle=self.handles[self.b], action="metadata.read", resource="beta")
+        # A second exchange is revoked before release: the pending reply is withheld.
+        second = talk.permit(self.owner, self.a, self.b, "region-check", 30)
+        send(self.a, "ask", conversation=second, text="And alpha?")
+        send(self.b, "receive")
+        send(self.b, "reply", conversation=second, text="No.")
+        talk.revoke(self.owner, second)
+        self.assertEqual(send(self.a, "receive"), {"messages": []})
+
 if __name__ == "__main__":
     unittest.main()
