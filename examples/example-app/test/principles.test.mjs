@@ -2,11 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { playground } from '../runtime/api.mjs'
-import { CheckRequired, axes, check, checks, classes, evidence, js, register, status, tagged } from '../runtime/principles.mjs'
+import { CheckRequired, axes, check, checks, classes, evidence, js, register, status, strays, tagged } from '../runtime/principles.mjs'
 
 test('the register lists every principle once with its documented status', () => {
   const list = register()
@@ -37,6 +38,9 @@ test('a clause line the scanner cannot read fails instead of turning into prose'
   assert.deepEqual(register([], doc.replace(/- <a id="p04-4"><\/a>[^\n]*\n/, '')).find(p => p.id === 'P04').clauses.map(c => c.id),
     ['P04.1', 'P04.2', 'P04.3', 'P04.5'])
   assert.throws(() => register([{ test: 'x', ids: ['P04.99'], axes: [] }], doc), /P04\.99 is not in the register/)
+  // A clause that wraps would lose its second line.
+  const clause = doc.split('\n').find(l => l.startsWith(line))
+  assert.throws(() => register([], doc.replace(clause, clause + '\n  and a second line')), /register clause wraps/)
 })
 
 test('every tag names a principle or clause in the register', () => {
@@ -78,19 +82,48 @@ test('axes name every suite that runs a tagged test', t => {
   assert.deepEqual(axes(table, 'cases.py', 'Cases', 'test_y'), ['memory'])
   writeFileSync(join(dir, 'test_diamond.py'), 'class Left(Cases):\n    pass\n\nclass Right(Cases):\n    pass\n\nclass DiamondTests(Left, Right):\n    pass\n')
   assert.throws(() => axes(classes(dir), 'cases.py', 'Cases', 'test_x'), /inherits a class twice/)
-  const of = name => evidence().find(e => typeof e.test === 'string' ? e.test.endsWith('.' + name) : e.test.name === name).axes
-  assert.deepEqual(of('AuthorizationTests.test_only_one_request_gets_the_last_read'), ['memory', 'sqlite', 'signed', 'rust', 'docker'])
-  assert.deepEqual(of('SQLiteAuthorizationTests.test_read_budget_survives_restart'), ['sqlite', 'signed'])
-  assert.deepEqual(of('SignedSQLiteAuthorizationTests.test_every_record_is_signed_in_one_chain'), ['signed'])
-  assert.deepEqual(of('denial starts no worker'), [])
+  // Axes are the suites the check runs. The Rust binding and Docker suites inherit the case but run elsewhere.
+  const of = name => evidence().find(e => typeof e.test === 'string' ? e.test.endsWith('.' + name) : e.test.name === name)
+  const shared = of('SignedSQLiteAuthorizationTests.test_only_one_request_gets_the_last_read')
+  assert.deepEqual([shared.axes, shared.elsewhere], [['memory', 'sqlite', 'signed'], ['rust', 'docker']])
+  assert.deepEqual(of('SQLiteAuthorizationTests.test_read_budget_survives_restart').axes, ['sqlite', 'signed'])
+  assert.deepEqual(of('SignedSQLiteAuthorizationTests.test_every_record_is_signed_in_one_chain').axes, ['signed'])
+  assert.deepEqual(of('denial starts no worker').axes, [])
+})
+
+test('a tagged case runs only in test classes that run its own body', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'runners-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  writeFileSync(join(dir, 'cases.py'), 'class Cases:\n    # principle P04.1\n    def test_x(self):\n        assert False\n')
+  // An override without super() runs another body, so it is not evidence for the tag.
+  writeFileSync(join(dir, 'test_a.py'), 'class ATests(Cases, unittest.TestCase):\n    def test_x(self):\n        pass\n')
+  assert.throws(() => tagged(join(dir, 'cases.py')), /no test class runs Cases\.test_x/)
+  writeFileSync(join(dir, 'test_b.py'), 'class BTests(Cases, unittest.TestCase):\n    pass\n')
+  assert.deepEqual(tagged(join(dir, 'cases.py')).map(e => e.test), ['test_b.BTests.test_x'])
+  // Python keeps only the last of two definitions, so a tag above the first would credit the wrong body.
+  writeFileSync(join(dir, 'test_c.py'), 'class CTests(unittest.TestCase):\n    def test_y(self):\n        pass\n\n    def test_y(self):\n        pass\n')
+  assert.throws(() => classes(dir), /CTests defines test_y twice/)
+})
+
+test('a principle tag in a file the scanner does not read is found', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'strays-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  for (const [file, text] of [['tests/test_a.py', '    # principle P04\n'], ['lab/probe.py', '    # principle P04.1\n'],
+    ['rust/tests/parity.rs', '// principle P10\n'], ['examples/example-app/test/relay.py', '    # principle P02\n'], ['docs/notes.md', 'a principle P04 in prose\n']]) {
+    mkdirSync(join(dir, file, '..'), { recursive: true })
+    writeFileSync(join(dir, file), text)
+  }
+  assert.deepEqual(strays(dir), ['lab/probe.py', 'rust/tests/parity.rs'])
+  assert.deepEqual(strays(), [])
 })
 
 test('tags in shared cases, relay tests and JS tests each reach a command', () => {
   const argv = id => checks()[id].flatMap(c => c.argv)
-  // A shared case runs in the test class of its own file. SQLite counts only where SQLite tags it.
+  // A shared case runs in every test class that runs its body, in any test file.
   assert.ok(argv('P17').includes('test_authorization.AuthorizationTests.test_shared_read_contract'))
   assert.ok(argv('P17').includes('test_sqlite_authorization.SQLiteAuthorizationTests.test_shared_read_contract'))
-  assert.ok(!argv('P04').some(a => a.includes('SQLite')))
+  assert.ok(argv('P17').includes('test_sqlite_authorization.SignedSQLiteAuthorizationTests.test_shared_read_contract'))
   assert.ok(argv('P06').includes('test_broken_sdk.PythonBrokenSDKTests.test_control_trusting_cached_allow_discloses_canary'))
   assert.ok(argv('P02').includes('RelayTests.test_bad_assessment_never_publishes'))
   assert.ok(argv('P02').includes('--test-name-pattern=^status checks respond to changed data on either side of each threshold$'))
@@ -132,6 +165,18 @@ test('a tag that cannot be attached to a test fails instead of vanishing', t => 
 test('a filter that matches no test fails the check', async () => {
   const result = await check('X', { X: [js('binding.test.mjs', 'no test has this name')] })
   assert.deepEqual([result.ok, result.ran], [false, 0])
+})
+
+test('an expected failure or a failing todo test is not a pass', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'xfail-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  writeFileSync(join(dir, 'test_xf.py'), 'import unittest\n\nclass XTests(unittest.TestCase):\n    @unittest.expectedFailure\n    def test_x(self):\n        assert False\n')
+  writeFileSync(join(dir, 'todo.test.mjs'), "import { test } from 'node:test'\ntest('t', { todo: true }, () => { throw new Error('x') })\n")
+  const result = await check('X', { X: [
+    { label: 'xfail', cwd: dir, argv: ['python3', '-B', '-m', 'unittest', '-v', 'test_xf'] },
+    { label: 'todo', cwd: dir, argv: [process.execPath, join(dir, 'todo.test.mjs')] },
+  ] })
+  assert.deepEqual(result.commands.map(c => [c.label, c.ok, c.ran]), [['xfail', false, 1], ['todo', false, 1]])
 })
 
 test('coloured runner output still yields the test count', async t => {
