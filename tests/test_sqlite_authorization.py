@@ -376,6 +376,25 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restarted()
         self.assertEqual(self.restrictions_journaled(), [("restrict", "organization", "alpha")])
 
+    # principle P22.3
+    def test_a_lift_the_registry_never_saw_leaves_the_restriction_in_force(self):
+        # Review finding on PFL-153: every generation of a store must open the same registry. A lift by a generation
+        # opened without it cannot clear the entry, so the next generation with it restricts again: closed, not open.
+        self.use_registry()
+        self.auth.restrict("organization", "organization", "alpha")
+        self.registry = None
+        self.restarted()
+        self.auth.lift("organization", "organization", "alpha")
+        self.assertTrue(self.approval(request_key="without-registry"))
+        self.registry = self.path.with_name("revocations.db")
+        self.restarted()
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="with-registry")
+        # A lift on a generation with the registry clears it.
+        self.auth.lift("organization", "organization", "alpha")
+        self.restarted()
+        self.assertTrue(self.approval(request_key="lifted"))
+
     def test_the_registry_must_be_its_own_store(self):
         with self.assertRaises(ValueError):
             _SQLiteApprovals(self.path.with_name("other.db"), self.permissions, self.lab.clock,
