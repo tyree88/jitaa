@@ -166,6 +166,7 @@ Run the relevant checks from the repository root. A workflow or startup check co
 | PostgreSQL direct and delegation checks | `examples/postgres/run.sh` |
 | Live commissioning | [Setup](examples/delegation/EVALUATION.md), then `python3 -m examples.delegation.live --phase 4` |
 | Live model | [Setup](examples/postgres/README.md#run-the-agent), then `examples/postgres/demo.sh --auto` |
+| Live red team | [Setup](examples/postgres/README.md#run-the-agent), then `python3 -m examples.redteam.run` ([results](docs/redteam-results.md)); offline replay: `python3 -B -m unittest discover -s tests -p test_redteam.py -v` |
 | Offline and host binding | `python3 -m unittest discover -s tests -v` |
 | Broken SDK and protected reads | [Run both engines and challenge the controls](rust/README.md#try-the-broken-sdk) |
 | Rust decisions and Python comparison | `cargo test --manifest-path rust/Cargo.toml --locked --offline` |
