@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { playground } from '../runtime/api.mjs'
@@ -131,13 +131,14 @@ test('a principle tag in a file the scanner does not read is found', t => {
   // Outside a git checkout, or without git, the scan cannot look, so it reports nothing rather than break the page.
   assert.deepEqual(strays(tmpdir()), [])
   const path = process.env.PATH
-  t.after(() => { process.env.PATH = path; delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER })
+  t.after(() => { process.env.PATH = path })
   process.env.PATH = ''
   assert.deepEqual(strays(dir), [])
   // Any other git failure stops the scan: an empty list would hide every stray.
+  // A broken repository config fails on every runner; an ownership check does not where git trusts every directory.
   process.env.PATH = path
-  process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1'
-  assert.throws(() => strays(dir), /dubious ownership/)
+  appendFileSync(join(dir, '.git', 'config'), '[core\n')
+  assert.throws(() => strays(dir), /bad config/)
 })
 
 test('tags in shared cases, relay tests and JS tests each reach a command', () => {
