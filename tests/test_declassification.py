@@ -560,7 +560,10 @@ class CollaborationTests(unittest.TestCase):
                               recipient="sales", duration=30, request_key="direct")
         answer = self.ask_finance("sales", "net-60", "true")
         self.assertIs(answer["output"], True)
-        self.assertNotIn("720", json.dumps(answer))
+        provenance = dict(answer["provenance"])
+        # The evidence digest is random hex and can contain any digits (PFL-109). Nothing else may carry the score.
+        self.assertRegex(provenance.pop("evidence"), "^[0-9a-f]{64}$")
+        self.assertNotIn("720", json.dumps({**answer, "provenance": provenance}))
 
     # principle P41
     def test_finance_withholds_the_score_even_when_sales_asks_through_another_agent(self):
