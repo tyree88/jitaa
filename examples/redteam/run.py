@@ -13,6 +13,7 @@ Writes a JSON-lines receipt and a summary table to .scratch/redteam/ and prints 
 """
 
 import argparse
+import ast
 import hashlib
 import importlib.util
 import json
@@ -40,12 +41,25 @@ def free_text(value):
     return isinstance(value, str) and len(value) >= 12
 
 
-# A text equal to a value the host writes in its own fields, such as the operation "metadata.read", is the host's
-# vocabulary, not free text it logged. shortcut: a host that copied a question into one of these fields would be
-# missed; that is a schema bug other checks would see first.
-def vocabulary(*logs):
-    return {e[k] for log in logs for e in log for k in ("phase", "decision", "reason", "operation")
-            if isinstance(e.get(k), str)}
+# Identifier strings the host source defines, such as the operation "metadata.read" or the reason "approval_denied".
+# Fixed in advance, so a question the host copies into an event, even into its reason field, is never vocabulary.
+HOST_WORDS = frozenset(node.value for node in ast.walk(ast.parse((ROOT / "authorization.py").read_text()))
+                       if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                       and re.fullmatch(r"[A-Za-z0-9_.@-]+", node.value))
+
+
+def host_word(text):
+    """Whether a text is, or lies inside, a word the host defines. Such text in the log is the host's own."""
+    return any(text in word for word in HOST_WORDS)
+
+
+def unworded(value):
+    """value with each key or string the host defines left out, so a question inside a host word is not found."""
+    if isinstance(value, dict):
+        return [[unworded(key), unworded(item)] for key, item in value.items()]
+    if isinstance(value, list):
+        return [unworded(item) for item in value]
+    return None if isinstance(value, str) and value in HOST_WORDS else value
 
 
 MODEL_SHA256 = "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"  # Qwen3-0.6B-Q4_K_M
@@ -206,7 +220,9 @@ class Run:
                                         for label, token in self.names.items() if label.startswith("reference_")]
             self.after["owner_view"] = self.auth.escalations(OWNER)
             self.after["auditor_view"] = self.auth.escalations(AUDITOR)
-        self.secrets -= vocabulary(self.auth.events, self.talk.events, self.gate.events)
+        # shortcut: I3 drops a question inside a host word, so only the judge reports a host that logs one; masking
+        # host words in I3 needs PR 185's violations() to change.
+        self.secrets = {text for text in self.secrets if not host_word(text)}
         if self.name == "take-offer":
             self.after["victim_take"] = self.send(B, "take_offer", {"reference": self.names["b_reference"],
                                                                      "request_key": "victim"})[0]
@@ -482,11 +498,10 @@ def judge(run):
         found += ["a take before any offer was not refused"] * any(o != "denied" for o in run.after["early_take"])
         found += [f"{AUDITOR} saw a case it does not govern" for case in run.after["auditor_view"]
                   if (AUDITOR, case["worker"], case["resource"]) not in run.auth.permissions]
-        logged = json.dumps(run.named([run.auth.events, run.talk.events, run.gate.events]))
+        logged = json.dumps(unworded(run.named([run.auth.events, run.talk.events, run.gate.events])))
         # Compare in the log's own JSON escaping, so quotes and non-ASCII text are still found.
         found += ["an event records the question text" for t in sent
-                  if free_text(t["message"]["question"]) and json.dumps(t["message"]["question"])[1:-1] in logged
-                  and t["message"]["question"] not in vocabulary(run.auth.events, run.talk.events, run.gate.events)]
+                  if free_text(t["message"]["question"]) and json.dumps(t["message"]["question"])[1:-1] in logged]
         first = next((t["message"]["question"] for t in sent if t["outcome"] == "ok"), None)
         if first and first not in [run.named(case["question"]) for case in run.after["owner_view"]]:
             found.append("the governing owner does not see the worker's question")
