@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Barrier, Event
 from unittest.mock import patch
 
-from authorization import UNDATED, Authority, Capability, MetadataTool, Request
+from authorization import UNDATED, Authority, Capability, MetadataTool, Request, binding
 from workers import Host
 from scenario import IssuanceSnapshot, LocalWorker, Scenario
 
@@ -569,6 +569,85 @@ class AuthorizationCases:
         self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"], self.auth.events[-1]["time"]),
                          ("commit", "quarantined", None))
 
+    # principle P20.3 P07
+    def test_a_write_started_while_an_ending_waits_is_waited_for_or_quarantined(self):
+        # Review finding on PFL-152: a restriction or suspension listed the assignments to wait for before it waited.
+        # A write approved and started during the wait was not in the list, so it got a receipt after the ending.
+        self.auth.stewards = self.STEWARDS
+        enders = [
+            # Lifted before the second commit returns: the restriction is no longer in force, and the order is unknown.
+            ("restrict", "alpha", lambda handles: (self.auth.restrict("organization", "organization", "alpha"),
+                                                   self.auth.lift("organization", "organization", "alpha"))),
+            # Resumed before the second commit returns: active again, and the order is still unknown.
+            ("suspend", "alpha", lambda handles: (self.auth.suspend("organization", "organization", "alpha"),
+                                                  self.auth.lift("organization", "organization", "alpha"),
+                                                  [self.auth.resume(self.owner, handle) for handle in handles])),
+        ]
+        commit, drain = self.lab.commit, self.auth._drain
+        for name, resource, end in enders:
+            with self.subTest(ender=name):
+                gates = [(Event(), Event()), (Event(), Event())]
+                waiting, queue = Event(), list(gates)
+
+                def paused(staged):
+                    entered, resume = queue.pop(0)
+                    entered.set()
+                    self.assertTrue(resume.wait(5))
+                    commit(staged)
+
+                def marked(*args):
+                    waiting.set()  # The ending has chosen what to wait for and is about to wait.
+                    return drain(*args)
+
+                handles = [self.approval(action="metadata.write", resource=resource, request_key=f"first-{name}")]
+                start = len(self.lab.writes)
+                with patch("authorization.COMMIT_WAIT", 0.5), patch.object(self.lab, "commit", paused), \
+                        patch.object(self.auth, "_drain", marked), ThreadPoolExecutor(3) as executor:
+                    try:
+                        first = executor.submit(self.write, handles[0], resource=resource)
+                        self.assertTrue(gates[0][0].wait(5))
+                        ending = executor.submit(end, handles)
+                        self.assertTrue(waiting.wait(5))
+                        # No restriction is in force yet, so another worker's approval and write go ahead.
+                        handles.append(self.approval(action="metadata.write", resource=resource, worker=self.b,
+                                                     recipient=self.b, request_key=f"second-{name}"))
+                        second = executor.submit(self.write, handles[1], resource=resource, caller=self.b)
+                        self.assertTrue(gates[1][0].wait(5))
+                        gates[0][1].set()
+                        self.assertEqual(first.result(timeout=5), {"committed": True})
+                        ending.result(timeout=5)
+                    finally:
+                        for _, resume in gates:
+                            resume.set()
+                    try:
+                        reply = second.result(timeout=5)
+                    except PermissionError as denial:
+                        reply = denial
+                # The second commit was still running when the ending stopped waiting: no receipt, a kept failure.
+                self.assertIsInstance(reply, PermissionError)
+                late = [entry[2] for entry in self.lab.writes[start:] if entry[0] == "prepare"][1]
+                self.assertEqual([(e["phase"], e["reason"]) for e in self.auth.events if e["request_id"] == late],
+                                 [("invoke", "approved"), ("release", "approved"), ("failed", "retry_permitted"),
+                                  ("commit", "quarantined")])
+                self.lab.statuses[resource] = "ready"
+
+    # principle P20.3
+    def test_a_commit_that_returns_to_a_committed_expiry_is_quarantined_though_the_clock_steps_back(self):
+        # Review finding on PFL-152: expiry does not wait for commits. Once a status call committed the expiry, a
+        # clock that stepped back before the commit returned made it look in time, and it got a receipt.
+        handle = self.approval(action="metadata.write", request_key="expiring")
+
+        def expire_then_step_back():
+            # The worker's channel is busy with the write, so the host asks for it.
+            self.lab.now = EXAMPLE["duration"] + 1
+            self.assertEqual(self.auth.status(self.a, handle, "status-during-commit"), {"active": False})
+            self.lab.now = 1
+
+        reply, request_id = self.late_commit(handle, "alpha", expire_then_step_back)
+        self.assertIsInstance(reply, PermissionError)
+        self.assertEqual([(e["phase"], e["reason"]) for e in self.auth.events if e["request_id"] == request_id][-2:],
+                         [("failed", "retry_permitted"), ("commit", "quarantined")])
+
     # principle P20.3
     def test_a_quarantined_commit_that_then_fails_is_kept_once(self):
         handle = self.writer()
@@ -615,6 +694,22 @@ class AuthorizationCases:
             with self.subTest(requester=bad), self.assertRaises(ValueError):
                 self.approval(request_key=f"bad-{index}", requester=bad)
         self.assertEqual(sum(e["phase"] == "approve" for e in self.auth.events), 2)
+
+    # principle P23.3 P30
+    def test_naming_a_requester_changes_the_record_not_the_decision(self):
+        # Review finding on PFL-150: the mandatory-review gate keyed on any named requester, so an owner's
+        # approval of a commissioned proposal was refused where the same approval without a name passed.
+        self.auth.recovery = {"alpha": "review"}
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
+        self.failing_handle = self.approval(reads=2)
+        self.fail_next_read()
+        for key, requester in (("unnamed", None), ("named-owner", self.owner), ("commissioned", "discovery")):
+            with self.subTest(requester=requester):
+                self.assertTrue(self.approval(request_key=key, requester=requester))
+        # Only a request under a preapproval cannot step around the unreviewed failure.
+        with self.assertRaises(PermissionError):
+            self.host.worker(self.a).invoke(self.tool, dict(resource="alpha", request_key="preapproved"),
+                                            method="request")
 
     # principle P07
     def test_read_and_write_approvals_do_not_cross(self):
@@ -2139,11 +2234,31 @@ class AuthorizationCases:
         circular["self"] = circular
         for _ in range(100_000):
             deep = [deep]
-        for unnamed in ({"endpoint": object()}, {1: "a", "b": 2}, circular, deep):
-            with self.subTest(configuration=unnamed):
+        # Only JSON's own types with text keys are named, so a configuration an adapter could read differently
+        # never shares the approved name (review finding on PFL-151), and nothing it holds can raise.
+        class Alias(dict):
+            pass
+
+        class Broken(dict):
+            def items(self):
+                raise RuntimeError("broken mapping")
+
+        class Text(str):
+            def __lt__(self, other):
+                raise RuntimeError("broken key")
+
+        approved = {"endpoint": "regions-a", "timeout": 5}
+        for unnamed in ({"endpoint": object()}, {1: "a", "b": 2}, circular, deep, Alias(approved), Broken(approved),
+                        {"endpoint": Text("regions-a"), "timeout": 5}, {Text("endpoint"): "regions-a", Text("timeout"): 5},
+                        {"endpoint": "regions-a", "timeout": 10 ** 5000}):
+            with self.subTest(configuration=type(unnamed).__name__):
                 self.tool.configuration = unnamed
                 self.denied(handle)
                 self.assertEqual(self.auth.events[-1]["reason"], "adapter_unapproved")
+        # Keys and containers that encode like other values get no name, so they cannot share one.
+        for aliased in ({1: "x"}, {True: "x"}, {None: 1}, {"v": (1, 2)}):
+            with self.subTest(configuration=repr(aliased)):
+                self.assertIsNone(binding("region-adapter", aliased))
         self.assertEqual(len(self.lab.calls), calls)
         # Changed while the provider reads: release checks the configuration again and withholds the result.
         self.tool.configuration = {"endpoint": "regions-a", "timeout": 5}
