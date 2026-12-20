@@ -8,7 +8,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from _sqlite_approval import _SQLiteApprovals
+from _sqlite_approval import _Connection, _SQLiteApprovals
 from test_authorization import EXAMPLE
 
 
@@ -23,7 +23,7 @@ def run_host(path, signal, point):
         signal.send(point)
         signal.recv()
 
-    class Boundary(sqlite3.Connection):
+    class Boundary(_Connection):
         def __exit__(self, kind, value, traceback):
             if kind is None and point == "before":
                 pause()
@@ -40,7 +40,7 @@ def run_host(path, signal, point):
         signal.send(handle)
 
     connect = sqlite3.connect
-    with patch.object(sqlite3, "connect", lambda *a, **kw: connect(*a, factory=Boundary, **kw)):
+    with patch.object(sqlite3, "connect", lambda *a, **kw: connect(*a, **{**kw, "factory": Boundary})):
         if point == "cancel":
             host.close("owner", handle, "cancelled")
         else:
