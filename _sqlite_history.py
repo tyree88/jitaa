@@ -33,7 +33,7 @@ def _approval(snapshot, ref, now):
     require(math.isfinite(snapshot["deadline"]) and snapshot["deadline"] == now + snapshot["duration"] > now)
 
 
-def _decision(snapshot, assignment, phase, now, pending, seen, charged):
+def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrupted):
     require(snapshot["kind"] == "authorization" and snapshot["phase"] == phase and snapshot["time"] == now)
     require(snapshot["assignment"] == assignment["reference"] and snapshot["worker"] == assignment["worker"])
     require(snapshot["operation"] == assignment["action"] and snapshot["approved_resource"] == assignment["resource"])
@@ -48,6 +48,9 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged):
             require(reason == ("wrong_worker" if phase == "invoke" else "wrong_recipient"))
         elif assignment["state"] != "active":
             require(reason == assignment["state"])
+        elif phase == "release" and key in interrupted:
+            # A suspension since the invoke withholds its release, even after resumption.
+            require(reason == "suspended")
         else:
             require(now < assignment["deadline"])
             # The raw requested action is intentionally redacted. A matching
@@ -68,6 +71,7 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged):
             charged[assignment["reference"]] = charged.get(assignment["reference"], 0) + 1
     else:
         require(pending.pop(key, None) == assignment["reference"])
+        interrupted.discard(key)
 
 
 def _restrictions(db):
@@ -79,10 +83,10 @@ def _restrictions(db):
         require(event["level"] in ("owner", "organization") and type(event["actor"]) is str and event["actor"])
         Request("worker", "metadata.read", event["resource"], "worker", 1, "check")
         key = (event["level"], event["resource"])
-        if event["action"] == "restrict":
-            require(key not in active)
+        if event["action"] in ("restrict", "suspend"):
+            # A repeat on a restricted key only records the cause of what it ended.
             active.add(key)
-            causes.add((event["resource"], event["recorded_at"]))
+            causes.add((event["resource"], event["recorded_at"], event["action"]))
         else:
             require(event["action"] == "lift" and key in active)
             active.remove(key)
@@ -94,7 +98,7 @@ def _restrictions(db):
 
 
 def replay(db):
-    facts, pending, seen, charged = {}, {}, set(), {}
+    facts, pending, seen, charged, interrupted = {}, {}, set(), {}, set()
     # Every revocation must have a restriction recorded at the same instant.
     causes = _restrictions(db)
     revision = 0
@@ -113,13 +117,19 @@ def replay(db):
         assignment = facts[ref]
         require(snapshot["generation"] == assignment["generation"])
         if phase in ("invoke", "release"):
-            _decision(snapshot, assignment, phase, now, pending, seen, charged)
+            _decision(snapshot, assignment, phase, now, pending, seen, charged, interrupted)
         else:
-            require(phase in ("cancelled", "completed", "expired", "revoked", "surrendered") and assignment["state"] == "active")
+            # "active" is a resumption: only a suspended assignment returns to it.
+            sources = {"active": ("suspended",), "suspended": ("active",)}.get(phase, ("active", "suspended"))
+            require(phase in ("active", "cancelled", "completed", "expired", "revoked", "suspended", "surrendered"))
+            require(assignment["state"] in sources)
             require(snapshot == {"generation": assignment["generation"], "state": phase})
             require((phase == "expired") == (now >= assignment["deadline"]))
-            require(phase != "revoked" or (assignment["resource"], now) in causes)
+            cause = {"revoked": "restrict", "suspended": "suspend"}.get(phase)
+            require(cause is None or (assignment["resource"], now, cause) in causes)
             assignment["state"] = phase
+            if phase == "suspended":
+                interrupted.update(key for key, held in pending.items() if held == ref)
 
     seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='events'").fetchall()
     require([r[0] for r in seq] == ([revision] if revision else []))

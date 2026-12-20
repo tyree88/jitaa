@@ -34,8 +34,9 @@ def case(phase, state, worker, resource, caller, action, target, now):
         authority.close("owner", handle, state)
     elif state == "surrendered":
         authority.surrender(worker, handle, "reference")
-    elif state == "revoked":
-        authority.restrict("steward", "organization", resource)
+    elif state in ("revoked", "suspended"):
+        narrow = authority.restrict if state == "revoked" else authority.suspend
+        narrow("steward", "organization", resource)
         authority.lift("steward", "organization", resource)
     if state != "missing":
         assert assignment.state == state
@@ -58,7 +59,7 @@ if __name__ == "__main__":
     times = (math.nextafter(DEADLINE, -math.inf), DEADLINE, math.nextafter(DEADLINE, math.inf))
     for phase, state, *args, now in product(
         ("invoke", "release"),
-        ("active", "cancelled", "completed", "expired", "revoked", "surrendered", "missing"),
+        ("active", "cancelled", "completed", "expired", "revoked", "surrendered", "suspended", "missing"),
         ("worker-a", "worker-b"),
         ("alpha", "beta"),
         ("worker-a", "worker-b"),

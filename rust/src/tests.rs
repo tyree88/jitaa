@@ -77,6 +77,21 @@ fn terminal_states_survive_later_deadlines() {
 }
 
 #[test]
+fn suspension_denies_until_the_deadline_then_expires() {
+    let mut input = request();
+    input.assignment.as_mut().unwrap().state = State::Suspended;
+    assert_eq!(evaluate(input), deny(Denial::Suspended));
+    input.now = input.assignment.unwrap().deadline;
+    assert!(matches!(
+        evaluate(input),
+        Decision::Deny {
+            reason: Denial::Expired,
+            transition: Some(Transition::Expire)
+        }
+    ));
+}
+
+#[test]
 fn surrender_denies_both_phases_before_the_deadline() {
     for phase in [Phase::Invoke, Phase::Release] {
         let mut input = request();
