@@ -160,10 +160,10 @@ class Authority:
         self.events = []
 
     def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None, adapter=None):
+        if reason == "approved" and not usable(now):
+            # A grant is dated by the sample that decided it, read before the change (PFL-054).
+            raise TypeError("An approved record needs its decision's time")
         if now is None:
-            if reason == "approved":
-                # A grant is dated by the sample that decided it, read before the change (PFL-054).
-                raise TypeError("An approved record needs its decision's time")
             # A denial still needs an event when the clock fails, so it is recorded without a time.
             now = self._sample()
         self.events.append(self._event(assignment, actor, phase, reason, request_id, target, now, adapter))
@@ -243,8 +243,9 @@ class Authority:
 
             definition = self._definition(request)
             now = self._decision_time()
-            if not usable(now + request.duration):
-                raise ValueError("Invalid authority time")  # A deadline no reading can be compared with (PFL-132).
+            if not usable(now + request.duration) or now + request.duration <= now:
+                # A deadline no reading can be compared with, or one already past (PFL-132), as SQLite refuses.
+                raise ValueError("Invalid authority time")
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
@@ -447,7 +448,9 @@ class Authority:
             assignment = self._assignments.get(handle)
             now = self._sample()
             if not self._reviewable(assignment, owner, now):
-                self.record_denial("review", "nothing_to_review", secrets.token_hex(12), owner)
+                # A failed reading still dates nothing; the denial does not read the clock again.
+                self.record_denial("review", "nothing_to_review", secrets.token_hex(12), owner,
+                                   now=UNDATED if now is None else now)
                 raise PermissionError("Review denied")
             assignment.unreviewed = False
             self._record(assignment, owner, "review", "approved", secrets.token_hex(12), now=now)

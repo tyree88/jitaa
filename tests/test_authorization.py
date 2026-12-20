@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import Barrier, Event
 from unittest.mock import patch
 
-from authorization import Authority, Capability, MetadataTool, Request
+from authorization import UNDATED, Authority, Capability, MetadataTool, Request
 from workers import Host
 from scenario import IssuanceSnapshot, LocalWorker, Scenario
 
@@ -2367,7 +2367,33 @@ class MemoryClockCases:
         edge = int(sys.float_info.max) + 2 ** 970 - 1
         with patch.object(self.auth, "clock", return_value=edge), self.assertRaises(ValueError):
             self.approval()
+        # At 1e20 a float cannot add the duration, so the deadline would equal the approval time: already over.
+        self.assertEqual(1e20 + EXAMPLE["duration"], 1e20)
+        with patch.object(self.auth, "clock", return_value=1e20), self.assertRaises(ValueError):
+            self.approval()
         self.assertEqual((self.auth._assignments, self.auth.events), ({}, []))
+
+    # principle P20.2
+    def test_a_review_under_a_faulty_clock_waits_and_reads_the_clock_once(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = handle = self.approval()
+        self.fail_next_read()
+        for fault in CLOCK_FAULTS:
+            with self.subTest(fault=repr(fault)[:24]):
+                start = len(self.auth.events)
+                with patch.object(self.auth, "clock", side_effect=reading(fault)) as clock, \
+                        self.assertRaises(PermissionError):
+                    self.auth.review(self.owner, handle)
+                self.assertEqual(clock.call_count, 1)
+                self.assertEqual([(e["phase"], e["reason"], e["time"]) for e in self.auth.events[start:]],
+                                 [("review", "nothing_to_review", None)])
+        self.auth.review(self.owner, handle)
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_a_grant_cannot_be_recorded_without_a_usable_time(self):
+        for now in (None, UNDATED, float("inf"), True):
+            with self.subTest(now=now), self.assertRaises(TypeError):
+                self.auth._record(None, self.owner, "approve", "approved", "request", now=now)
 
     # principle P20.2
     def test_a_worker_call_about_its_own_assignment_records_any_clock_fault(self):

@@ -716,6 +716,30 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             with self.subTest(fault=repr(fault)[:24], step="read"):
                 clock, handle, start = fresh(fault)
                 worker_denial(lambda: self.read(handle), fault, start, len(self.lab.calls))
+            with self.subTest(fault=repr(fault)[:24], step="release"):
+                clock, handle, start = fresh(fault)
+                clock.side_effect = [0, fault]  # The invoke reads a good clock; the release reads the fault.
+                before = len(self.lab.calls)
+                with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                    self.read(handle)
+                raised = isinstance(fault, BaseException)
+                self.assertEqual((len(self.lab.calls) - before, self.auth.events[-1]["reason"], self.auth._fenced),
+                                 (1, "authority_unavailable" if raised else "invalid_time", raised))
+                self.assertEqual(self.auth._invoked, {}, "the release left its invoke waiting")
+            with self.subTest(fault=repr(fault)[:24], step="review"):
+                clock, handle, _ = fresh(fault)
+                clock.side_effect = None
+                self.auth.recovery = {"alpha": "review"}
+                self.failing_handle = handle
+                self.fail_next_read()
+                start, reads = len(self.auth.events), clock.call_count
+                clock.side_effect = reading(fault)
+                with self.assertRaises(PermissionError):
+                    self.auth.review(self.owner, handle)
+                # A review waits for a working clock. It does not fence the host or read the clock again.
+                self.assertEqual((clock.call_count - reads, self.auth._fenced), (1, False))
+                self.assertEqual([(e["phase"], e["reason"], e["time"]) for e in self.auth.events[start:]],
+                                 [("review", "nothing_to_review", None)])
             with self.subTest(fault=repr(fault)[:24], step="restrict"):
                 clock, handle, start = fresh(fault)
                 with self.assertRaises(PermissionError):
