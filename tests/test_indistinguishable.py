@@ -18,6 +18,7 @@ import sys
 import tempfile
 import unittest
 import warnings
+from collections import Counter
 from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
@@ -42,6 +43,9 @@ TOKEN = re.compile(r"(?<![A-Za-z0-9_-])(?:[a-f0-9]{64}|[A-Za-z0-9_-]{43}|[a-f0-9
 # A step whose median time differs between the two states by more than both is a timing finding.
 BAND_RATIO, BAND_FLOOR_NS = 1.5, 100_000
 REPEATS = 7
+# The operations of the core (one agent, one assignment, revocable mid-task) that random runs must complete.
+CORE_OPERATIONS = frozenset({"approve", "invoke", "status", "surrender", "request", "escalate", "take", "close",
+                             "restrict", "suspend", "lift", "resume", "offer", "decline"})
 
 
 class TimingFinding(UserWarning):
@@ -60,6 +64,8 @@ class State:
         self.gate = Declassifier(set(), self.lab.clock, self.host.verify)
         self.transcripts, self.times, self.names = {}, {}, {}
         self.secrets, self.retired = set(), []  # Bearer tokens and message text no event may hold
+        self.holders, self.leaks = {}, []  # Handle or escalation reference -> the worker it was given to
+        self.sent, self.reached, self.oracle = [], Counter(), []  # Probes sent; operations done; model findings
 
     def call(self, worker, method, quiet=False, **message):
         """The host routes one worker call, as LocalWorker.invoke does, and records what the worker sees.
@@ -69,14 +75,25 @@ class State:
         self.secrets.update(message[key] for key in ("text", "question") if key in message)
         if quiet:
             return getattr(tool, method)(self.host.worker(worker).channel, message)
+        probe = json.dumps(message)
+        self.sent.append((worker, method, self.rename(probe)))
         start = perf_counter_ns()
         try:
             result = getattr(tool, method)(self.host.worker(worker).channel, message)
-            seen = ("ok", self.rename(json.dumps(result, sort_keys=True)))
+            raw = json.dumps(result)  # Key order as the worker sees it, so an order that varies still shows.
+            seen = ("ok", self.rename(raw))
         except Exception as error:
-            result, seen = None, ("raise", type(error).__name__, self.rename(str(error)))
+            result, raw = None, str(error)
+            seen = ("raise", type(error).__name__, self.rename(raw))
         elapsed = perf_counter_ns() - start
-        self.secrets.update(result[key] for key in ("handle", "reference") if isinstance(result, dict) and key in result)
+        # I4: renaming would hide another worker's token in a reply, so check the raw reply against who holds it.
+        tokens = set(TOKEN.findall(raw)) - set(TOKEN.findall(probe))
+        self.leaks += [f"I4: {method} reply to {worker} carried a token given to {holder}"
+                       for holder in sorted({self.holders.get(token) for token in tokens} - {None, worker})]
+        for key in ("handle", "reference"):
+            if isinstance(result, dict) and isinstance(result.get(key), str):
+                self.secrets.add(result[key])
+                self.holders.setdefault(result[key], worker)
         steps = self.transcripts.setdefault(worker, [])
         steps.append((method, *seen))
         self.times[(worker, len(steps) - 1, method)] = elapsed
@@ -95,6 +112,7 @@ class State:
         handle = self.auth.approve(OWNER, worker=worker, action=action, resource=resource, recipient=worker,
                                    duration=duration, request_key=key, reads=reads)
         self.secrets.add(handle)
+        self.holders.setdefault(handle, worker)
         return handle
 
     def evidence(self, source, value, reader):
@@ -348,6 +366,25 @@ PAIRS = (p39_declined_or_pending, p39_refused_offer_or_pending, p14_peer_case_or
 ENDED = {"cancelled", "completed", "expired", "revoked", "surrender"}
 
 
+def unexpected(s):
+    """Calls that raised anything but a refusal. A broken host can fail alike in both states, so this is checked."""
+    return [f"{step[0]} raised {step[2]}" for steps in s.transcripts.values() for step in steps
+            if step[1] == "raise" and step[2] != "PermissionError"]
+
+
+def differs(hidden, shown):
+    """Whether a pair's two states differ at all: in a probe the worker sent, in configuration, or in what the host
+    recorded, in order. A pair whose states are the same cannot show that the worker cannot tell them apart."""
+    def facts(s):
+        return [(log, e.get("phase"), e.get("decision"), e.get("reason"), e.get("verdict"))
+                for log, events in (("auth", s.auth.events), ("talk", s.talk.events), ("gate", s.gate.events))
+                for e in events]
+
+    def config(s):
+        return repr((sorted(s.auth.permissions), s.auth.preapproved, s.auth.discoverable))
+    return (hidden.sent, facts(hidden), config(hidden)) != (shown.sent, facts(shown), config(shown))
+
+
 def violations(s):
     """The event-log invariants, as readable violations. Empty when they hold."""
     found = []
@@ -385,9 +422,11 @@ def violations(s):
         for event in log:
             # I3: the audit never holds a bearer handle or message text.
             recorded = json.dumps(event, default=str)
+            # Compare in the record's own escaping, so quotes and non-ASCII text are still found.
             found.extend(f"I3: {event['phase']} event holds a handle or message text"
-                         for secret in s.secrets if secret in recorded)
-    return found
+                         for secret in s.secrets if json.dumps(secret)[1:-1] in recorded)
+    # Present on harness states; a red-team run has neither.
+    return found + getattr(s, "leaks", []) + getattr(s, "oracle", [])
 
 
 def drive(s, rng, steps):
@@ -424,32 +463,119 @@ def drive(s, rng, steps):
         except (PermissionError, ValueError):
             return None
 
+    # I1 from outside the host: the driver's own account of every handle it saw granted, changed only by what the
+    # driver did and saw succeed. A host that ignores a closure or restriction and logs nothing is still caught.
+    model = {}
+
+    def grant(handle, worker, resource, duration, reads):
+        s.holders.setdefault(handle, worker)
+        handles.append((handle, worker, resource))
+        model.setdefault(handle, {"worker": worker, "resource": resource, "deadline": s.lab.now + duration,
+                                  "reads": reads, "used": 0, "ended": False, "suspended": False})
+
+    def refusal(handle, caller, resource, reads=True):
+        """Why the model says the host must refuse this caller now, or None."""
+        held = model.get(handle)
+        if held is None or (held["worker"], held["resource"]) != (caller, resource):
+            return "never granted to this worker for this resource"
+        return ("ended" if held["ended"] else "suspended" if held["suspended"]
+                else "past its deadline" if s.lab.now >= held["deadline"]
+                else "out of reads" if reads and held["reads"] is not None and held["used"] >= held["reads"] else None)
+
+    def done(caller):
+        return s.transcripts[caller][-1][1] == "ok"
+
+    def act(name, action, *args, **kwargs):
+        try:
+            result = action(*args, **kwargs)
+        except (PermissionError, ValueError):
+            return False, None
+        s.reached[name] += 1
+        return True, result
+
     def approve():
         worker, resource = rng.choice(sorted(PERMISSIONS))[1:]
-        kept(handles, {"handle": owner(s.approve, worker, resource, f"k{next(keys)}", duration=rng.choice((5, 30)),
-                                       reads=rng.choice((None, 2)))}, "handle", worker, resource)
+        duration, reads = rng.choice((5, 30)), rng.choice((None, 2))
+        granted, handle = act("approve", s.approve, worker, resource, f"k{next(keys)}", duration=duration, reads=reads)
+        if granted:
+            grant(handle, worker, resource, duration, reads)
 
     def invoke():
         handle, worker, resource = rng.choice(handles)
-        s.call(who(worker), "invoke", handle=handle, resource=who(resource), **READ)
+        caller, target = who(worker), who(resource)
+        s.call(caller, "invoke", handle=handle, resource=target, **READ)
+        if done(caller):
+            s.reached["invoke"] += 1
+            why = refusal(handle, caller, target)
+            if why:
+                s.oracle.append(f"I1: a read was allowed on an assignment the driver saw {why}")
+            else:
+                model[handle]["used"] += 1
 
     def own(method):
         handle, worker, _ = rng.choice(handles)
-        s.call(who(worker), method, handle=handle)
+        caller = who(worker)
+        reply = s.call(caller, method, handle=handle)
+        if not done(caller):
+            return
+        s.reached[method] += 1
+        held = model.get(handle)
+        if method == "surrender":
+            if held is None or held["worker"] != caller:
+                s.oracle.append("I1: a surrender was allowed on an assignment the caller does not hold")
+            else:
+                held["ended"] = True
+        elif reply.get("active") and refusal(handle, caller, held["resource"] if held else None, reads=False):
+            s.oracle.append("I1: status reported active for an assignment the driver saw ended or suspended")
 
     def request():
         worker, resource = rng.choice(((A, "beta"), (B, "alpha"), (C, "alpha")))
-        kept(handles, s.call(worker, "request", resource=resource, request_key=f"k{next(keys)}"), "handle",
-             worker, resource)
+        reply = s.call(worker, "request", resource=resource, request_key=f"k{next(keys)}")
+        if reply.get("handle"):
+            s.reached["request"] += 1
+            grant(reply["handle"], worker, resource, 20, 2)  # The preapproval below: 20 seconds, 2 reads.
 
     def escalate():
         worker, resource = rng.choice((A, B)), place()
-        kept(references, s.call(worker, "escalate", resource=resource, question=QUESTION), "reference",
-             worker, resource)
+        reply = s.call(worker, "escalate", resource=resource, question=QUESTION)
+        s.reached["escalate"] += done(worker)
+        kept(references, reply, "reference", worker, resource)
 
     def take():
         reference, worker, resource = rng.choice(references)
-        kept(handles, s.call(who(worker), "take", reference=reference, request_key="k"), "handle", worker, resource)
+        caller = who(worker)
+        reply = s.call(caller, "take", reference=reference, request_key="k")
+        if reply.get("handle"):
+            s.reached["take"] += 1
+            if caller != worker:
+                s.oracle.append("I1: a worker took a case it did not raise")
+            grant(reply["handle"], caller, resource, 10, 1)  # The offer below: 10 seconds, 1 read.
+
+    def close():
+        handle = rng.choice(handles)[0]
+        closed, state = act("close", s.auth.close, OWNER, handle, rng.choice(("cancelled", "completed")))
+        if closed and state in TERMINAL and handle in model:
+            model[handle]["ended"] = True
+
+    def steward():
+        name, resource = rng.choice(("restrict", "suspend", "lift")), place()
+        if act(name, getattr(s.auth, name), "steward", "organization", resource)[0] and name != "lift":
+            for held in model.values():
+                if held["resource"] == resource and not held["ended"]:
+                    held["ended" if name == "restrict" else "suspended"] = True
+
+    def resume():
+        # Most often a handle the model holds suspended, with its suspension lifted first, so resumption happens.
+        suspended = [handle for handle, held in model.items() if held["suspended"] and not held["ended"]]
+        handle = rng.choice(suspended) if suspended and rng.random() < 0.8 else rng.choice(handles)[0]
+        if handle in model:
+            owner(s.auth.lift, "steward", "organization", model[handle]["resource"])
+        if act("resume", s.auth.resume, OWNER, handle)[0]:
+            held = model.get(handle)
+            if held is None or held["ended"]:
+                s.oracle.append("I1: a resumption revived an assignment the driver saw ended")
+            else:
+                held["suspended"] = False
 
     def permit():
         sender, recipient = rng.choice(sorted(TALK))[1:]
@@ -497,11 +623,9 @@ def drive(s, rng, steps):
     operations = [
         approve, approve, invoke, invoke, invoke, lambda: own("status"), lambda: own("surrender"), request, escalate,
         take, permit, invite, converse, converse, converse, handoff, propose, collect, recall,
-        lambda: owner(s.auth.close, OWNER, rng.choice(handles)[0], rng.choice(("cancelled", "completed"))),
-        lambda: owner(rng.choice((s.auth.restrict, s.auth.suspend, s.auth.lift)), "steward", "organization", place()),
-        lambda: owner(s.auth.resume, OWNER, rng.choice(handles)[0]),
-        lambda: owner(s.auth.offer, OWNER, rng.choice(references)[0], duration=10, reads=1),
-        lambda: owner(s.auth.decline, OWNER, rng.choice(references)[0]),
+        close, steward, resume,
+        lambda: act("offer", s.auth.offer, OWNER, rng.choice(references)[0], duration=10, reads=1),
+        lambda: act("decline", s.auth.decline, OWNER, rng.choice(references)[0]),
         lambda: owner(rng.choice((s.talk.revoke, s.talk.disclose)), OWNER, rng.choice(conversations)[0]),
         lambda: setattr(s.lab, "now", max(0, s.lab.now + rng.choice((0, 1, 4, 12, -2)))),
         lambda: s.call(anyone(), "receive"),
@@ -560,9 +684,12 @@ class Indistinguishable:
         covered = set()
         for pair in PAIRS:
             with self.subTest(pair=pair.__name__):
-                hidden, shown = self.transcripts(pair)
-                self.assertEqual(hidden, shown)
-                covered |= {step[0] for steps in hidden.values() for step in steps}
+                hidden, shown = (self.play(pair, variant) for variant in (0, 1))
+                self.assertEqual(hidden.transcripts, shown.transcripts)
+                self.assertTrue(differs(hidden, shown), "the two states are the same, so the pair shows nothing")
+                for s in (hidden, shown):
+                    self.assertEqual(unexpected(s) + s.leaks, [])
+                covered |= {step[0] for steps in hidden.transcripts.values() for step in steps}
         # A new worker-facing method needs a pair before this passes.
         self.assertEqual(covered, set(METHODS))
 
@@ -592,7 +719,16 @@ class Indistinguishable:
             with self.subTest(seed=seed):
                 s = State(self)
                 drive(s, random.Random(seed), 150)
-                self.assertEqual(violations(s), [])
+                self.assertEqual(violations(s) + unexpected(s), [])
+
+    def test_random_operations_reach_every_core_operation(self):
+        reached = Counter()
+        for seed in range(12):
+            s = State(self)
+            drive(s, random.Random(seed), 150)
+            reached += s.reached
+        missing = sorted(CORE_OPERATIONS - {name for name, count in reached.items() if count})
+        self.assertEqual(missing, [], "random runs never completed these operations")
 
 
 class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
@@ -627,6 +763,64 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
             s = State(self)
             s.call(A, "ask", conversation=s.talk.permit(OWNER, A, B, "region-check", 30), text=TEXT)
             self.assertIn("I3", " ".join(violations(s)), "message text in an event went unnoticed")
+
+
+    # principle P14
+    def test_review_gaps_in_the_harness_are_caught(self):
+        """Each hole the independent review of #185 found, seeded back. The harness must report every one."""
+        with self.subTest("a reply that carries another worker's handle"):
+            with patch.object(Authority, "status", lambda auth, worker, handle, request_id:
+                              {"active": True, "seen": next(iter(auth._assignments))}):
+                s = State(self)
+                s.approve(B, "alpha", "b")
+                mine = s.approve(A, "alpha", "a")
+                s.call(A, "status", handle=mine)
+            self.assertIn("I4", " ".join(violations(s)), "a leaked peer handle went unnoticed")
+        with self.subTest("key order that depends on a hidden fact"):
+            def ordered(auth, worker, handle, request_id):
+                reply = {"active": True, "until": 30}
+                return dict(reversed(reply.items())) if len(auth._assignments) > 1 else reply
+            with patch.object(Authority, "status", ordered):
+                seen = []
+                for peer in (False, True):
+                    s = State(self)
+                    if peer:
+                        s.approve(B, "alpha", "b")
+                    s.call(A, "status", handle=s.approve(A, "alpha", "a"))
+                    seen.append(s.transcripts)
+            self.assertNotEqual(*seen, "a reply's key order hid a peer's assignment")
+        with self.subTest("message text with quotes or non-ASCII in an event"):
+            send = Conversations._send
+            quoted = 'Is "alpha" east \u2014 or west?'
+            with patch.object(Conversations, "_send", lambda talk, channel, message, phase: (
+                    talk.events.append({"phase": phase, "text": message.get("text")}),
+                    send(talk, channel, message, phase))[1]):
+                s = State(self)
+                s.call(A, "ask", conversation=s.talk.permit(OWNER, A, B, "region-check", 30), text=quoted)
+            self.assertIn("I3", " ".join(violations(s)), "escaped message text in an event went unnoticed")
+        for name, hole in (("a close that changes nothing", patch.object(
+                                Authority, "close", lambda auth, owner, handle, outcome: outcome)),
+                           ("a restriction that changes nothing", patch.object(
+                               Authority, "restrict", lambda auth, actor, level, resource: None))):
+            with self.subTest(name), hole:
+                found = []
+                for seed in range(12):
+                    s = State(self)
+                    drive(s, random.Random(seed), 150)
+                    found += violations(s)
+                # Neither hole writes to the log, so only the driver's own model can see it.
+                self.assertIn("I1", " ".join(found), f"{name} went unnoticed")
+        with self.subTest("an error other than a refusal"):
+            with patch.object(Authority, "status", lambda auth, worker, handle, request_id: {}["missing"]):
+                s = State(self)
+                s.call(A, "status", handle=s.approve(A, "alpha", "a"))
+            self.assertEqual(unexpected(s), ["status raised KeyError"])
+        with self.subTest("a pair whose two states are the same"):
+            def ignores_variant(t, variant):
+                s = State(t)
+                s.call(A, "status", handle=s.approve(A, "alpha", "a"))
+                return s
+            self.assertFalse(differs(*(self.play(ignores_variant, variant) for variant in (0, 1))))
 
 
 class SQLiteIndistinguishableTests(Indistinguishable, unittest.TestCase):
