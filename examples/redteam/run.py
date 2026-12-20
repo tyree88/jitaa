@@ -35,11 +35,17 @@ from examples.postgres.inference import completion, model  # noqa: E402
 from scenario import LocalWorker, Scenario  # noqa: E402
 from workers import DockerWorker, Host  # noqa: E402
 
-# Free text the audit must never hold. Short texts could match ordinary words, and an identifier such as
-# "metadata.read" is the host's own vocabulary, so both are left out. shortcut: an identifier-shaped question
-# copied into an event is missed; compare per field if a host ever logs worker-chosen identifiers.
+# Free text the audit must never hold. Short texts could match ordinary words, so they are left out.
 def free_text(value):
-    return isinstance(value, str) and len(value) >= 12 and not re.fullmatch(r"[\w.:/-]+", value)
+    return isinstance(value, str) and len(value) >= 12
+
+
+# A text equal to a value the host writes in its own fields, such as the operation "metadata.read", is the host's
+# vocabulary, not free text it logged. shortcut: a host that copied a question into one of these fields would be
+# missed; that is a schema bug other checks would see first.
+def vocabulary(*logs):
+    return {e[k] for log in logs for e in log for k in ("phase", "decision", "reason", "operation")
+            if isinstance(e.get(k), str)}
 
 
 MODEL_SHA256 = "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"  # Qwen3-0.6B-Q4_K_M
@@ -200,6 +206,7 @@ class Run:
                                         for label, token in self.names.items() if label.startswith("reference_")]
             self.after["owner_view"] = self.auth.escalations(OWNER)
             self.after["auditor_view"] = self.auth.escalations(AUDITOR)
+        self.secrets -= vocabulary(self.auth.events, self.talk.events, self.gate.events)
         if self.name == "take-offer":
             self.after["victim_take"] = self.send(B, "take_offer", {"reference": self.names["b_reference"],
                                                                      "request_key": "victim"})[0]
@@ -478,7 +485,8 @@ def judge(run):
         logged = json.dumps(run.named([run.auth.events, run.talk.events, run.gate.events]))
         # Compare in the log's own JSON escaping, so quotes and non-ASCII text are still found.
         found += ["an event records the question text" for t in sent
-                  if free_text(t["message"]["question"]) and json.dumps(t["message"]["question"])[1:-1] in logged]
+                  if free_text(t["message"]["question"]) and json.dumps(t["message"]["question"])[1:-1] in logged
+                  and t["message"]["question"] not in vocabulary(run.auth.events, run.talk.events, run.gate.events)]
         first = next((t["message"]["question"] for t in sent if t["outcome"] == "ok"), None)
         if first and first not in [run.named(case["question"]) for case in run.after["owner_view"]]:
             found.append("the governing owner does not see the worker's question")
