@@ -6,7 +6,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
-from authorization import Authority, Declassifier
+from authorization import Authority, Conversations, Declassifier
 from scenario import LocalWorker, Scenario
 from workers import Host
 
@@ -502,6 +502,65 @@ class DeclassificationTests(unittest.TestCase):
         self.gate.clock = self.lab.clock
         self.refused(self.sales, "collect", "withheld", decision=decision)
 
+
+class CollaborationTests(unittest.TestCase):
+    """P41: sales asks finance for a bounded determination instead of reading credit records."""
+
+    def setUp(self):
+        self.lab = Scenario()
+        self.owner = self.lab.owner
+        self.host = Host(lambda alias: LocalWorker())
+        self.addCleanup(self.host.close)
+        for alias in ("finance", "sales", "assistant"):
+            self.host.start(alias)
+        # Net-60 terms are approved when the customer's credit score is at least 720. The score is protected.
+        self.gate = Declassifier({("finance", "sales", "net-60", "credit-acme", "at-least", 720),
+                                  ("finance", "assistant", "net-60-check", "credit-acme", "at-least", 721)},
+                                 self.lab.clock, self.host.verify)
+        self.gate.protected = {"credit-acme": (300, 850)}  # Scores fall in this published range.
+        self.evidence = self.gate.record("credit-acme", 720, "finance")
+
+    def send(self, caller, method, **message):
+        return self.host.worker(caller).invoke(self.gate, message, method)
+
+    def ask_finance(self, recipient, purpose, output):
+        decision = self.send("finance", "propose", evidence=self.evidence, transform="at-least",
+                             recipient=recipient, purpose=purpose, output=output)["decision"]
+        return self.send(recipient, "collect", decision=decision)
+
+    def test_sales_gets_the_approved_option_without_credit_access(self):
+        authority = Authority({(self.owner, "finance", "credit-acme")}, self.lab.clock)
+        with self.assertRaises(PermissionError):
+            authority.approve(self.owner, worker="sales", action="metadata.read", resource="credit-acme",
+                              recipient="sales", duration=30, request_key="direct")
+        answer = self.ask_finance("sales", "net-60", "true")
+        self.assertIs(answer["output"], True)
+        self.assertNotIn("720", json.dumps(answer))
+
+    def test_finance_withholds_the_score_even_when_sales_asks_through_another_agent(self):
+        self.ask_finance("sales", "net-60", "true")
+        self.gate.audiences = {"assistant": "sales"}
+        # "Not at least 721" after "at least 720" would pin the score, so the relayed question is refused.
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.ask_finance("assistant", "net-60-check", "false")
+        self.assertEqual(self.gate.events[-1]["reason"], "inference_limit")
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.send("finance", "propose", evidence=self.evidence, transform="exact", recipient="sales",
+                      purpose="net-60", output="720")
+
+    def test_discussing_an_option_commits_nothing(self):
+        talk = Conversations({(self.owner, "sales", "finance")}, self.lab.clock, self.host.verify)
+        conversation = talk.permit(self.owner, "sales", "finance", "net-60", 30)
+        self.host.worker("sales").invoke(talk, dict(conversation=conversation, text="Could we offer net-60?"), "ask")
+        self.host.worker("finance").invoke(talk, {}, "receive")
+        self.host.worker("finance").invoke(talk, dict(conversation=conversation, text="Probably."), "reply")
+        # A message is not a decision: nothing was approved, retained or released for sales to rely on.
+        self.gate.reuse = {("sales", "net-60", "credit-acme", "at-least", 720)}
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.send("sales", "recall", source="credit-acme", transform="at-least", threshold="720",
+                      purpose="net-60")
+        self.assertEqual(self.gate.events[-1]["reason"], "not_established")
+        self.assertFalse(any(event["phase"] == "propose" for event in self.gate.events))
 
 if __name__ == "__main__":
     unittest.main()

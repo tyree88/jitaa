@@ -517,13 +517,17 @@ Test closing a conversation while a reply awaits release. Withhold the reply and
 
 <a id="p41"></a>
 
-### P41 · Collaboration is a means of minimizing authority — Proposed
+### P41 · Collaboration is a means of minimizing authority — Partial
 
 An agent should consider whether an authorized specialist can satisfy its objective through a bounded determination before acquiring additional direct access. Each participant remains independently responsible for authorization, evidence and disclosure. Collaboration must preserve organizational restrictions across the entire interaction.
 
 Under P23 and P29, assess the authority exercised and information disclosed across all participants. A specialist must independently establish that it may act for this purpose and share the proposed finding with this recipient. Apply P14 to the combined information revealed by repeated questions and counteroffers.
 
 Test whether Sales can obtain an approved payment option without access to credit records. Verify that Finance withholds restricted details even when Sales asks through another agent, and that discussing an option cannot commit the organization to it.
+
+**Local evidence.** Sales has no assignment on the credit record and cannot be given one under current policy. It still learns that net-60 terms are approved, because finance proposes the [declassified](#p36) answer "at least 720" and the host approves only that Boolean, never the score. When sales asks again through an assistant that the host knows serves sales, the [relayed limit](#p34) refuses the answer that would pin the score, and an exact answer is never permitted. A conversation in which finance says an option is probable releases, retains and approves nothing, so sales cannot recall it as a finding. The [collaboration cases](../tests/test_declassification.py) passed when written: they compose P04, P33, P34, P35, P36 and P09 without new code.
+
+**Still to prove.** The host does not suggest a specialist before granting direct access, and it does not read conversation text: a participant can still state a protected value in a message. There is no commitment or counteroffer model, so "cannot commit" holds only because nothing in a conversation is a decision.
 
 <a id="p42"></a>
 
