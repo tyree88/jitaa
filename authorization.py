@@ -308,7 +308,7 @@ class Authority:
             assignment = self._assignments.get(handle)
             if not assignment or assignment.owner != owner:
                 raise PermissionError("Closure denied")
-            self._drain({assignment.reference})
+            self._drain(lambda: {assignment.reference})
             before = assignment.state
             if before not in OPEN:
                 return before  # Nothing left to decide, so no reading is needed.
@@ -452,13 +452,17 @@ class Authority:
             self._commits_done.notify_all()
         return assignment if assignment and invoked and invoked[1] == assignment.reference else None
 
-    def _drain(self, references):
-        """Caller holds the lock once. An ending waits for these assignments' decided commits, so none lands after it.
+    def _drain(self, covered):
+        """Caller holds the lock once. An ending waits for the decided commits of the assignments `covered()` names,
+        so none lands after it.
 
+        Waiting releases the lock, so a hung store never blocks other decisions, and an assignment can be approved
+        and start a commit meanwhile: `covered()` is read again at each wake and at the end, so that commit counts.
         One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07). Keeping it drops its
-        registration, so when it returns `committed` quarantines its receipt (P20.3).
-        Waiting releases the lock, so a hung store never blocks other decisions."""
-        if not self._commits_done.wait_for(lambda: references.isdisjoint(self._committing.values()), COMMIT_WAIT):
+        registration, so when it returns `committed` quarantines its receipt (P20.3). The lock is held from here until
+        the ending is applied, so nothing registers in between."""
+        if not self._commits_done.wait_for(lambda: covered().isdisjoint(self._committing.values()), COMMIT_WAIT):
+            references = covered()
             for request_id, reference in list(self._committing.items()):
                 if reference in references:
                     self.fail(self._handles.get(reference), request_id)
@@ -777,8 +781,11 @@ class Authority:
         return reason
 
     def _receivable(self, assignment, now):
-        """Whether a reading shows a returned commit came before its assignment's deadline."""
-        return usable(now) and now < assignment.deadline
+        """Whether a returned commit came to an active assignment, on a reading before its deadline.
+
+        Expiry does not wait for commits, so a committed expiry is checked by state: a clock that steps back after it
+        must not make the commit look in time."""
+        return usable(now) and assignment.state == "active" and now < assignment.deadline
 
     def committed(self, request_id):
         """The store committed an approved write. Return whether the worker may have its receipt.
@@ -786,7 +793,8 @@ class Authority:
         Nothing shows whether a commit came before its assignment ended or lapsed when an ending stopped waiting
         for it (it is no longer registered), or when it returns to a reading that is unusable or at or past the
         deadline. Its receipt is then quarantined, and the outcome is kept as a failure for review (P20.3).
-        Every ending waits for registered commits, so a registered one returns to a live assignment."""
+        Every ending but expiry waits for registered commits, including ones started during its wait, so a registered
+        one returns to a live assignment unless it expired, which the state shows."""
         with self._lock:
             reference = self._committing.pop(request_id, None)
             if reference is not None:
@@ -815,7 +823,7 @@ class Authority:
     def _narrow(self, phase, actor, level, resource, ending):
         self._steward(phase, actor, level, resource)
         with self._lock:
-            self._drain(self._on(resource))
+            self._drain(lambda: self._on(resource))
             now = self._restriction_time(phase, actor, resource)
             self._restrictions.add((level, resource))
             self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
@@ -912,7 +920,8 @@ class Authority:
         with self._lock:
             bound = self._assignments.get(handle)
             # Only the assigned worker's own surrender waits, so no caller can stall on another's commit.
-            self._drain({bound.reference} if bound and bound.request.worker == worker else set())
+            own = {bound.reference} if bound and bound.request.worker == worker else set()
+            self._drain(lambda: own)
             reason = self._own("surrender", worker, handle, request_id, self._surrender_step)
         if reason != "approved" and reason not in TERMINAL:
             raise PermissionError("Access denied")
