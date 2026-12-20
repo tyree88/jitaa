@@ -69,6 +69,8 @@ const checks = {
     sqlite('test_a_shared_limit_admits_one_of_two_concurrent_reservations'),
     py(...['a_recipient_never_learns_a_protected_exact_value', 'a_pending_decision_counts_and_concurrent_proposals_admit_one',
       'only_what_the_recipient_could_learn_counts'].map(name => 'test_declassification.DeclassificationTests.test_' + name))],
+  P34: [py(...['a_relay_to_the_same_recipient_shares_its_limit', 'a_relay_limit_applies_only_to_its_protected_fact',
+    'policy_and_evidence_are_validated'].map(name => 'test_declassification.DeclassificationTests.test_' + name))],
   P30: [core('test_a_recommended_review_still_permits_a_retry_within_budget',
     'test_a_mandatory_review_blocks_the_retry_without_a_provider_call', 'test_current_policy_decides_each_retry',
     'test_review_cannot_revive_or_extend_an_assignment', 'test_only_the_owner_reviews_an_actual_failure',

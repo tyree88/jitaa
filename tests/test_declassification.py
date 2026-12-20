@@ -172,6 +172,37 @@ class DeclassificationTests(unittest.TestCase):
         self.assertIs(self.collect(self.propose("false", "specialist-b", evidence=beta, purpose="order-1003"))["output"],
                       False)
 
+    def test_a_relay_to_the_same_recipient_shares_its_limit(self):
+        # P34: two reviews with no contact; one answer reaches sales through a relay the host knows serves sales.
+        three, four = self.protect()
+        self.host.start("relay")
+        self.gate.policy = self.gate.policy | {("specialist-b", "relay", "order-1002", "stock-alpha", "at-least", 4)}
+        self.answer("three", three)
+        message = dict(evidence=four, transform="at-least", recipient="relay", purpose="order-1002", output="false")
+        self.gate.audiences = {"relay": self.sales}
+        self.refused("specialist-b", "propose", "inference_limit", **message)
+        # The relay's own answers count toward sales too, in the other direction.
+        self.setUp()
+        three, four = self.protect()
+        self.host.start("relay")
+        self.gate.policy = self.gate.policy | {("specialist-b", "relay", "order-1002", "stock-alpha", "at-least", 4)}
+        self.gate.audiences = {"relay": self.sales}
+        self.assertIs(self.collect(self.propose("false", "specialist-b", evidence=four, recipient="relay",
+                                                purpose="order-1002"), caller="relay")["output"], False)
+        self.refused(self.specialist, "propose", "inference_limit", evidence=three, transform="at-least",
+                     recipient=self.sales, purpose="order-1001", output="true")
+
+    def test_a_relay_limit_applies_only_to_its_protected_fact(self):
+        three, _ = self.protect()
+        self.host.start("relay")
+        self.gate.policy = self.gate.policy | {("specialist-b", "relay", "order-1003", "stock-beta", "at-least", 4)}
+        self.gate.audiences = {"relay": self.sales}
+        self.answer("three", three)
+        # Another product is not limited by stock-alpha's answers, even through the relay.
+        beta = self.gate.record("stock-beta", 3, "specialist-b")
+        self.assertIs(self.collect(self.propose("false", "specialist-b", evidence=beta, recipient="relay",
+                                                purpose="order-1003"), caller="relay")["output"], False)
+
     def test_policy_and_evidence_are_validated(self):
         for entry in (("specialist", "sales", "order-1001", "stock-alpha", "unknown", 3),
                       ("specialist", "sales", "order-1001", "stock-alpha", "at-least", True),
@@ -189,6 +220,12 @@ class DeclassificationTests(unittest.TestCase):
         for protected in ({"Bad"}, {1}, {""}):
             with self.subTest(protected=protected), self.assertRaises(ValueError):
                 self.gate.protected = protected
+        for audiences in ({"relay": "Bad"}, {1: "sales"}, {"relay": "relay"}, [("relay", "sales")]):
+            with self.subTest(audiences=audiences), self.assertRaises(ValueError):
+                self.gate.audiences = audiences
+        self.gate.audiences = {"relay": self.sales}
+        with self.assertRaises(TypeError):
+            self.gate.audiences["other"] = self.sales
 
     def test_policy_binds_the_source_and_the_reader(self):
         # Evidence from another source, even one the specialist read, does not fit this policy.
