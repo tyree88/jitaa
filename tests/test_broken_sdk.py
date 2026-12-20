@@ -165,6 +165,7 @@ class BrokenSDKCases:
         self.assertEqual([(e["phase"], e["decision"], e["reason"]) for e in events],
                          [("invoke", "allow", "approved"), ("release", "deny", reason)])
 
+    # principle P06
     def test_control_trusting_cached_allow_discloses_canary(self):
         authorize = self.auth.authorize
 
@@ -181,6 +182,7 @@ class BrokenSDKCases:
         self.assertTrue(json.loads(raw) == {"result": {"region": payload["region"]}})
         self.check_peer()
 
+    # principle P06
     def test_cancelled_read_withholds_canary_from_broken_sdk(self):
         raw = self.cancel_during_read()
         self.check_withheld(raw, "cancelled")
@@ -233,6 +235,7 @@ class BrokenSDKCases:
         self.check_withheld(raw, "wrong_recipient")
         self.check_peer()
 
+    # principle P16
     def test_client_has_no_direct_provider_route(self):
         def probe(path):
             self.client.control.send_bytes(json.dumps({"probe": str(path)}).encode())
