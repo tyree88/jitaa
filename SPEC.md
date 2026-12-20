@@ -49,6 +49,7 @@ Bind an independently authenticated worker to an approved operation, resource, r
 35. As an organization, I want to require an owner's review before a failed read is retried, so that a failing provider is not retried blindly while other work continues.
 36. As an organization, I want the host to stop a recipient from piecing together a confidential value from several permitted answers, and to share capacity limits across workers, so that collaboration cannot reveal or spend more than any single permission allows.
 37. As an organization, I want a confidential limit to hold even when an answer reaches its recipient through a relay, so that routing a finding through another agent cannot reveal what a direct answer could not.
+38. As an organization, I want each agent to keep one stable identity across its executions while only a verified, approved execution can act, so that I can attribute work to the agent without any execution inheriting another's authority.
 
 ## Implementation Decisions
 
@@ -88,8 +89,9 @@ Bind an independently authenticated worker to an approved operation, resource, r
 | T22 | Give worker A an assignment on alpha with a two-read budget and one on beta. The provider fails once on alpha. Retry under a retry policy, then under a review policy; read beta; the owner reviews and A reads alpha. Cancel another failed assignment and review it. Repeat the failure while A's credential lapses, with a cancellation and with a malformed result; restart and request again under preapproval. | The permitted retry succeeds and the next read exhausts the budget. Under review, the retry is denied with no provider call while beta still reads. After review, alpha reads. Reviewing the cancelled assignment is refused. Every failure variant is kept, and the preapproved request after restart is refused. |
 | T23 | Mark stock-alpha as protected. Specialist A tells sales the count is at least three; specialist B then proposes that it is not at least four. Repeat in reverse order, with the first answer still pending, concurrently, and after the first answer expired undelivered. Give two workers a shared five-read pool and approve three reads for each at once. | The second answer is refused in either order, pending or concurrent, so sales never learns the exact count. After an undelivered expiry it is approved. Only one of the two reservations commits, and new keys or workers cannot bypass the pool. |
 | T24 | With stock-alpha protected, specialist A tells sales the count is at least three. Specialist B, with no contact with A, tells a relay that serves sales that it is not at least four. Repeat in reverse order. Send an answer about stock-beta through the same relay. | B's answer to the relay is refused, and in reverse order A's answer is refused. The stock-beta answer is delivered. |
+| T25 | Map one issuer and subject to the sales agent and start two executions of it. Approve and read with the first; use its handle from the second. Retire the first, approve the second and read; retire it. Start an execution with the same subject from another issuer and read. | The first reads; the second cannot use its handle. The second reads only after its own approval. Both aliases still name the sales agent, and neither verifies after retirement. The other issuer's execution is refused with no provider call. |
 
-Run T1–T24 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
+Run T1–T25 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
 
 ## Out of Scope
 

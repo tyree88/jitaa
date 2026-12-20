@@ -704,6 +704,54 @@ class AuthorizationCases:
                 self.approval(request_key=key, reads=1)
         self.assertEqual(len(self.lab.calls), 8)
 
+    def test_an_agent_outlives_its_executions_but_only_an_execution_holds_authority(self):
+        # P47: one organizational agent, identified by trusted issuer and subject, runs two executions.
+        identity, agent = ("spiffe://lab.test", "sales"), "agent-sales"
+        host = Host(self.launch, agents={identity: agent})
+        self.addCleanup(host.close)
+        first, second = (host.start(alias, identity=identity) for alias in (self.a, self.b))
+        tool = MetadataTool(self.auth, host.verify, self.lab.metadata)
+        message = dict(handle=self.approval(), action="metadata.read", resource="alpha")
+        self.assertEqual(first.invoke(tool, message), {"region": "east"})
+        # The same agent's other execution cannot use the first execution's handle.
+        with self.assertRaises(PermissionError):
+            second.invoke(tool, message)
+        self.assertEqual((host.agent(self.a), host.agent(self.b)), (agent, agent))
+        # A replacement gets its own approval; nothing carries over from the retired execution.
+        host.retire(self.a)
+        self.assertIsNone(host.verify(first.channel))
+        replacement = dict(handle=self.approval(worker=self.b, recipient=self.b, request_key="replacement"),
+                           action="metadata.read", resource="alpha")
+        self.assertEqual(second.invoke(tool, replacement), {"region": "east"})
+        host.retire(self.b)
+        # The agent stays identifiable, and no execution of it can exercise anything.
+        self.assertEqual(host.executions(agent), [self.a, self.b])
+        self.assertEqual((host.verify(first.channel), host.verify(second.channel)), (None, None))
+        # The same subject from another issuer is not this agent, and is refused before any provider call.
+        calls = len(self.lab.calls)
+        intruder = host.start("intruder", identity=("spiffe://other.test", "sales"))
+        self.assertIsNone(host.agent("intruder"))
+        with self.assertRaises(PermissionError):
+            intruder.invoke(tool, dict(message, handle=self.approval(request_key="intruder")))
+        self.assertEqual(len(self.lab.calls), calls)
+        self.assertIsNone(self.auth.events[-1]["principal"])
+
+    def test_agent_identities_are_validated(self):
+        for agents in ({("spiffe://lab.test",): "agent"}, {("issuer", 1): "agent"}, {("issuer", "sales"): ""},
+                       [(("issuer", "sales"), "agent")]):
+            with self.subTest(agents=agents), self.assertRaises(ValueError):
+                Host(self.launch, agents=agents)
+        host = Host(self.launch, agents={("issuer", "sales"): "agent-sales"})
+        self.addCleanup(host.close)
+        with self.assertRaises(ValueError):
+            host.start(self.a, identity="sales")
+        # A host that maps agents admits no execution without an identity, and its mapping cannot be swapped.
+        with self.assertRaises(ValueError):
+            host.start(self.b)
+        with self.assertRaises(AttributeError):
+            host.agents = {("issuer", "sales"): "agent-other"}
+        self.assertEqual(dict(host.agents), {("issuer", "sales"): "agent-sales"})
+
     def test_a_shared_limit_admits_one_of_two_concurrent_reservations(self):
         # P33: two workers, each eligible on its own, share a five-read limit.
         self.auth.organization_reads = 5

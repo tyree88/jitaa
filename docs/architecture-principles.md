@@ -584,13 +584,17 @@ Apply current restrictions at invocation and release under P06 and P18. Deny aff
 
 <a id="p47"></a>
 
-### P47 · Agent identity persists. Authority belongs to a verified execution — Proposed
+### P47 · Agent identity persists. Authority belongs to a verified execution — Partial
 
 Give an organizational agent a stable principal reference even when it has no running workers or active assignments. Identify principals by trusted issuer and subject. For federated identities, verify the mapping to the organizational agent within the correct organization. Record roles such as requester, approver and recipient separately for each operation. A matching name or role alone proves neither identity nor permission.
 
 The trusted host binds each verified execution to its principal under P03. Only a bounded assignment for that execution can authorize protected work under P04. Preserve attribution and outstanding responsibilities under P43 without transferring handles, credentials or grants to concurrent or replacement executions.
 
 Test two executions of one agent. Approve only the first and confirm the second cannot use its handle. Retire both and verify that the agent remains identifiable with zero exercisable authority. A replacement must establish a fresh binding and obtain its own approval. Reject an unmapped identity with the same subject from another issuer before any provider call.
+
+**Local evidence.** The [host](../workers.py) maps a trusted issuer and subject to an organizational agent. Each execution starts with the identity it was launched under and stays bound to its own alias (P03). The agent stays identifiable from every execution's alias after they retire, while a retired execution no longer verifies. Two executions of one agent cannot use each other's handles, and a replacement needs its own approval. The same subject from another issuer is a different principal that no mapping names, so the host never verifies it and the authority refuses it before any provider call. A host that maps agents refuses to start an execution without an identity, and its mapping is fixed when the host starts. The [shared cases](../tests/test_authorization.py) run on the memory, SQLite and signed SQLite stores, through the Rust binding and on the Docker workers.
+
+**Still to prove.** The issuer and subject come from host configuration at launch, not from a verified credential such as the SPIRE lab's SVID. Federated mappings, an agent registry kept outside the host, and outstanding responsibilities that survive every execution (P43) are not built. Audit records the execution alias; the agent is found through the host.
 
 ## Verification and open questions
 
