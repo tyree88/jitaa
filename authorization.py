@@ -222,7 +222,7 @@ class Authority:
             assignment = self._assignments.get(handle)
             if not assignment or assignment.owner != owner:
                 raise PermissionError("Closure denied")
-            self._drain()
+            self._drain({assignment.reference})
             if assignment.status(self.clock()) in OPEN:
                 assignment.state = outcome
                 self._record(assignment, owner, outcome, "approved", secrets.token_hex(12))
@@ -333,15 +333,20 @@ class Authority:
             self._settled.notify_all()
         return assignment if assignment and invoked and invoked[1] == assignment.reference else None
 
-    def _drain(self):
-        """Caller holds the lock. An ending waits for commits already decided, so none lands after it.
+    def _drain(self, references):
+        """Caller holds the lock once. An ending waits for these assignments' decided commits, so none lands after it.
 
         One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07).
         Waiting releases the lock, so a hung store never blocks other decisions."""
-        # shortcut: waits for every in-flight commit, not only the ending's; scope it per assignment under contention.
-        if not self._settled.wait_for(lambda: not self._committing, COMMIT_WAIT):
+        if not self._settled.wait_for(lambda: references.isdisjoint(self._committing.values()), COMMIT_WAIT):
             for request_id, reference in list(self._committing.items()):
-                self.fail(self._handles.get(reference), request_id)
+                if reference in references:
+                    self.fail(self._handles.get(reference), request_id)
+
+    def _on(self, resource):
+        """References of every assignment on a resource, for an ending that applies to all of them."""
+        return {assignment.reference for assignment in self._assignments.values()
+                if assignment.request.resource == resource}
 
     def fail(self, handle, request_id):
         """The provider failed after an approved invoke. Keep the failure until the owner reviews it.
@@ -673,7 +678,7 @@ class Authority:
     def _narrow(self, phase, actor, level, resource, ending):
         self._steward(phase, actor, level, resource)
         with self._lock:
-            self._drain()
+            self._drain(self._on(resource))
             now = self._restriction_time(phase, actor, resource)
             self._restrictions.add((level, resource))
             self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
@@ -769,7 +774,9 @@ class Authority:
         # For phase surrender, allow means this call ended the assignment.
         # A terminal reason means it had already ended. Both reply alike.
         with self._lock:
-            self._drain()
+            bound = self._assignments.get(handle)
+            # Only the assigned worker's own surrender waits, so no caller can stall on another's commit.
+            self._drain({bound.reference} if bound and bound.request.worker == worker else set())
             reason = self._own("surrender", worker, handle, request_id, self._surrender_step)
         if reason != "approved" and reason not in TERMINAL:
             raise PermissionError("Access denied")

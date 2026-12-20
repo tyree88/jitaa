@@ -421,30 +421,57 @@ class AuthorizationCases:
     def test_an_ending_waits_for_a_commit_already_decided(self):
         self.auth.stewards = self.STEWARDS
         enders = [
-            ("cancel", lambda handle: self.auth.close(self.owner, handle, "cancelled")),
-            ("surrender", lambda handle: self.auth.surrender(self.a, handle, "host")),
-            ("restrict", lambda handle: self.auth.restrict("organization", "organization", "alpha")),
+            ("cancel", "alpha", lambda handle: self.auth.close(self.owner, handle, "cancelled")),
+            ("surrender", "alpha", lambda handle: self.auth.surrender(self.a, handle, "host")),
+            ("suspend", "beta", lambda handle: self.auth.suspend("beta-owner", "owner", "beta")),
+            ("restrict", "alpha", lambda handle: self.auth.restrict("organization", "organization", "alpha")),
         ]
-        for name, end in enders:
+        for name, resource, end in enders:
             with self.subTest(ender=name):
-                handle = self.approval(action="metadata.write", request_key=f"write-{name}")
+                handle = self.approval(action="metadata.write", resource=resource, request_key=f"write-{name}")
                 start = len(self.lab.writes)
                 paused, entered, resume = self.paused_commit()
+
+                def acknowledged(handle=handle, end=end):
+                    end(handle)
+                    # What the store had done when the ending was acknowledged.
+                    return self.lab.writes[-1][0]
+
                 with paused, ThreadPoolExecutor(2) as executor:
-                    write = executor.submit(self.write, handle)
+                    write = executor.submit(self.write, handle, resource=resource)
                     try:
                         self.assertTrue(entered.wait(5))
-                        ending = executor.submit(end, handle)
-                        # Not acknowledged while the decided commit runs.
+                        ending = executor.submit(acknowledged)
                         with self.assertRaises(TimeoutError):
                             ending.result(timeout=0.3)
                     finally:
                         resume.set()
                     self.assertEqual(write.result(timeout=5), {"committed": True})
-                    ending.result(timeout=5)
+                    self.assertEqual(ending.result(timeout=5), "commit")
                 self.assertEqual([step for step, _, _ in self.lab.writes[start:]], ["prepare", "commit"])
                 self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
-                self.denied_write(handle)
+                self.denied_write(handle, resource=resource)
+
+    def test_an_ending_waits_only_for_its_own_commits(self):
+        self.auth.stewards = self.STEWARDS
+        alpha = self.writer()
+        beta = self.approval(action="metadata.write", resource="beta", request_key="write-beta")
+        peer = self.approval(action="metadata.write", worker=self.b, recipient=self.b, request_key="write-peer")
+        paused, entered, resume = self.paused_commit()
+        with patch("authorization.COMMIT_WAIT", 5), paused, ThreadPoolExecutor(1) as executor:
+            write = executor.submit(self.write, beta, resource="beta")
+            try:
+                self.assertTrue(entered.wait(5))
+                # Another assignment's commit holds up neither a closure nor a restriction elsewhere.
+                with ThreadPoolExecutor(1) as other:
+                    self.assertEqual(other.submit(self.auth.close, self.owner, alpha, "cancelled").result(timeout=1),
+                                     "cancelled")
+                    other.submit(self.auth.surrender, self.b, peer, "host").result(timeout=1)
+                    other.submit(self.auth.restrict, "organization", "organization", "alpha").result(timeout=1)
+            finally:
+                resume.set()
+            self.assertEqual(write.result(timeout=5), {"committed": True})
+        self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
 
     def test_a_commit_that_outlasts_the_wait_is_kept_as_a_late_effect(self):
         handle = self.writer()
