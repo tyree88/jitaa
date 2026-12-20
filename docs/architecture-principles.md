@@ -406,13 +406,17 @@ Test with cleanup paused. Lift the restriction and retry both a revoked and a su
 
 <a id="p33"></a>
 
-### P33 · Govern what agents can learn and accomplish together — Proposed
+### P33 · Govern what agents can learn and accomplish together — Partial
 
 Authorize each participant independently under P23. Also evaluate what recipients can infer from combined findings and what participants can accomplish through combined actions. Permission to discover, request, commission, act or receive a finding grants none of the other permissions. Collaboration never transfers a participant's authority.
 
 Organizational policy defines the protected facts, shared limits and participants whose activity must be considered together. Before disclosure or action, the trusted host checks relevant prior and pending decisions across agents and assignments. Changing workers must not reset those limits. If the required history is unavailable, withhold the affected output or action. Apply P14 to refusals too.
 
 Test two specialists reporting on the same stock snapshot to one recipient. If exact stock is confidential, prevent the recipient from learning both that three units are available and that four are not. Repeat in reverse order and concurrently. Separately, give two workers a shared five-unit limit under P24. Concurrent requests to reserve three units each must commit at most one reservation, even if both workers are individually eligible.
+
+**Local evidence.** The [declassifier](../authorization.py) treats each source that organizational policy marks as protected as one fact per recipient. Before approving an answer, it combines the answers that recipient has received and those still waiting for it from any proposer. It refuses an answer that, with them, would pin the exact value or contradict them. Changing the proposer does not reset the limit, an answer that expired undelivered does not count, and answers about an unprotected source are not combined. The [declassification tests](../tests/test_declassification.py) cover both orders, a pending answer and two concurrent proposals. Separately, the [shared cases](../tests/test_authorization.py) give two workers, each eligible on its own, one five-read organization pool: of two concurrent three-read approvals only one commits, on every store, through the P24 pool.
+
+**Still to prove.** The guard covers threshold answers over one protected source. Facts that span several sources, combined actions other than read reservations, and relays to the same ultimate recipient (P34) are not considered. Disclosure history lives in host memory and ends with the host, so it cannot withhold when history is unavailable after a restart.
 
 <a id="p34"></a>
 

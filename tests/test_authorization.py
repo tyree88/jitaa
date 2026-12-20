@@ -704,6 +704,26 @@ class AuthorizationCases:
                 self.approval(request_key=key, reads=1)
         self.assertEqual(len(self.lab.calls), 8)
 
+    def test_a_shared_limit_admits_one_of_two_concurrent_reservations(self):
+        # P33: two workers, each eligible on its own, share a five-read limit.
+        self.auth.organization_reads = 5
+        start = Barrier(2)
+
+        def reserve(worker):
+            start.wait(5)
+            try:
+                return self.approval(worker=worker, recipient=worker, request_key="shared-" + worker, reads=3)
+            except PermissionError:
+                return None
+
+        with ThreadPoolExecutor(2) as executor:
+            handles = list(executor.map(reserve, (self.a, self.b)))
+        self.assertEqual(sum(handle is not None for handle in handles), 1)
+        # A different request key or worker cannot bypass the limit.
+        for worker in (self.a, self.b):
+            with self.subTest(worker=worker), self.assertRaises(PermissionError):
+                self.approval(worker=worker, recipient=worker, request_key="again-" + worker, reads=3)
+
     def test_withheld_release_still_spends_the_read(self):
         self.auth.organization_reads = 3
         entered, resume = Event(), Event()

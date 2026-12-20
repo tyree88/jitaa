@@ -3,6 +3,8 @@
 import hashlib
 import json
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from authorization import Authority, Declassifier
 from scenario import LocalWorker, Scenario
@@ -109,6 +111,67 @@ class DeclassificationTests(unittest.TestCase):
                      recipient=self.sales, purpose="order-1001", output="true")
         self.assertIsNone(self.gate.events[-1]["principal"])
 
+    def protect(self, value=3):
+        """Two specialists read the same stock count; its exact value is confidential for sales."""
+        self.host.start("specialist-b")
+        self.gate.policy = {(self.specialist, self.sales, "order-1001", "stock-alpha", "at-least", 3),
+                            ("specialist-b", self.sales, "order-1002", "stock-alpha", "at-least", 4),
+                            ("specialist-b", self.sales, "order-1003", "stock-beta", "at-least", 4)}
+        self.gate.protected = {"stock-alpha"}
+        return (self.gate.record("stock-alpha", value, self.specialist),
+                self.gate.record("stock-alpha", value, "specialist-b"))
+
+    def answer(self, which, evidence, collect=True):
+        caller, purpose, output = ((self.specialist, "order-1001", "true") if which == "three"
+                                   else ("specialist-b", "order-1002", "false"))
+        decision = self.propose(output, caller, evidence=evidence, purpose=purpose)
+        return self.collect(decision)["output"] if collect else decision
+
+    def test_a_recipient_never_learns_a_protected_exact_value(self):
+        # P33: "at least three" and "not at least four" together reveal the count is exactly three.
+        for first, second in (("three", "four"), ("four", "three")):
+            with self.subTest(first=first):
+                self.setUp()
+                evidence = dict(zip(("three", "four"), self.protect()))
+                self.answer(first, evidence[first])
+                caller = self.specialist if second == "three" else "specialist-b"
+                purpose = "order-1001" if second == "three" else "order-1002"
+                self.refused(caller, "propose", "inference_limit", evidence=evidence[second], transform="at-least",
+                             recipient=self.sales, purpose=purpose, output="true" if second == "three" else "false")
+
+    def test_a_pending_decision_counts_and_concurrent_proposals_admit_one(self):
+        three, four = self.protect()
+        self.answer("three", three, collect=False)
+        self.refused("specialist-b", "propose", "inference_limit", evidence=four, transform="at-least",
+                     recipient=self.sales, purpose="order-1002", output="false")
+        self.setUp()
+        three, four = self.protect()
+        start = Barrier(2)
+
+        def race(which, evidence):
+            start.wait(5)
+            try:
+                return self.answer(which, evidence, collect=False)
+            except PermissionError:
+                return None
+
+        with ThreadPoolExecutor(2) as executor:
+            decisions = list(executor.map(race, ("three", "four"), (three, four)))
+        self.assertEqual(sum(decision is not None for decision in decisions), 1)
+
+    def test_only_what_the_recipient_could_learn_counts(self):
+        three, four = self.protect()
+        self.answer("three", three, collect=False)
+        self.lab.now = Declassifier.LIFETIME
+        # The first answer expired undelivered, so sales learned nothing from it.
+        self.refused(self.sales, "collect", "expired", decision=self.gate._latest[
+            (self.specialist, self.sales, "order-1001", three)])
+        self.assertIs(self.answer("four", four), False)
+        # Another source is not protected, so its answers are not combined.
+        beta = self.gate.record("stock-beta", 3, "specialist-b")
+        self.assertIs(self.collect(self.propose("false", "specialist-b", evidence=beta, purpose="order-1003"))["output"],
+                      False)
+
     def test_policy_and_evidence_are_validated(self):
         for entry in (("specialist", "sales", "order-1001", "stock-alpha", "unknown", 3),
                       ("specialist", "sales", "order-1001", "stock-alpha", "at-least", True),
@@ -123,6 +186,9 @@ class DeclassificationTests(unittest.TestCase):
                 self.gate.record(source, value, reader)
         with self.assertRaises(TypeError):
             Declassifier.TRANSFORMS["exact"] = lambda value, parameter: value
+        for protected in ({"Bad"}, {1}, {""}):
+            with self.subTest(protected=protected), self.assertRaises(ValueError):
+                self.gate.protected = protected
 
     def test_policy_binds_the_source_and_the_reader(self):
         # Evidence from another source, even one the specialist read, does not fit this policy.
