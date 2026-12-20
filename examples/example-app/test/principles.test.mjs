@@ -2,8 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { playground } from '../runtime/api.mjs'
-import { CheckRequired, check, js, register } from '../runtime/principles.mjs'
+import { CheckRequired, check, checks, js, register, tagged } from '../runtime/principles.mjs'
 
 test('the register lists every principle once with its documented status', () => {
   const list = register()
@@ -14,9 +17,25 @@ test('the register lists every principle once with its documented status', () =>
     // Every proposal must show the test that would prove it.
     if (p.status === 'Proposed') assert.match(p.proposed, /^Test /, p.id)
     // An implemented or partial principle without a runnable check would overstate the register.
-    if (p.status !== 'Proposed') assert.ok(p.runnable, p.id + ' has no check')
+    if (p.status !== 'Proposed') assert.ok(p.runnable, p.id + ' has no tagged test')
   }
   assert.ok(list.find(p => p.id === 'P19').proposed.startsWith('Test revocation during a partition'))
+})
+
+test('every tag names a principle in the register', () => {
+  const ids = new Set(register().map(p => p.id))
+  for (const id of Object.keys(checks())) assert.ok(ids.has(id), id + ' is tagged on a test but is not in the register')
+})
+
+test('tags in shared cases, relay tests and JS tests each reach a command', () => {
+  const argv = id => checks()[id].flatMap(c => c.argv)
+  // A shared case runs in the test class of its own file. SQLite counts only where SQLite tags it.
+  assert.ok(argv('P17').includes('test_authorization.AuthorizationTests.test_shared_read_contract'))
+  assert.ok(argv('P17').includes('test_sqlite_authorization.SQLiteAuthorizationTests.test_shared_read_contract'))
+  assert.ok(!argv('P04').some(a => a.includes('SQLite')))
+  assert.ok(argv('P06').includes('test_broken_sdk.PythonBrokenSDKTests.test_control_trusting_cached_allow_discloses_canary'))
+  assert.ok(argv('P02').includes('RelayTests.test_bad_assessment_never_publishes'))
+  assert.ok(argv('P02').includes('--test-name-pattern=^status checks respond to changed data on either side of each threshold$'))
 })
 
 test('every mapped check runs at least one real test and passes', { timeout: 300_000 }, async () => {
@@ -36,9 +55,31 @@ test('a labelled limit and a mid-paragraph test are both read from the register'
   assert.equal(find('P32').claim, '')
 })
 
+test('a tag that cannot be attached to a test fails instead of vanishing', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tags-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  const fails = (file, text, reason) => {
+    writeFileSync(join(dir, file), text)
+    assert.throws(() => tagged(join(dir, file)), reason)
+  }
+  fails('helper.py', 'class ATests:\n    # principle P04\n    def helper(self):\n        pass\n', /directly above a test/)
+  fails('empty.py', 'class ATests:\n    # principle\n    def test_x(self):\n        pass\n', /names no principle/)
+  fails('header.py', 'class ATests(\n        Base):\n    # principle P04\n    def test_x(self):\n        pass\n', /class header/)
+  fails('loop.test.mjs', 'for (const name of names) {\n  // principle P04\n  test(name, () => {})\n}\n', /directly above a test/)
+})
+
 test('a filter that matches no test fails the check', async () => {
   const result = await check('X', { X: [js('binding.test.mjs', 'no test has this name')] })
   assert.deepEqual([result.ok, result.ran], [false, 0])
+})
+
+test('coloured runner output still yields the test count', async t => {
+  // A server started from a colour terminal passes FORCE_COLOR to every nested runner.
+  const before = process.env.FORCE_COLOR
+  process.env.FORCE_COLOR = '1'
+  t.after(() => before === undefined ? delete process.env.FORCE_COLOR : process.env.FORCE_COLOR = before)
+  const result = await check('X', { X: [js('principles.test.mjs', '^every tag names a principle in the register$')] })
+  assert.deepEqual([result.ok, result.ran], [true, 1])
 })
 
 test('a principle without an implementation reports that a check is required', async t => {

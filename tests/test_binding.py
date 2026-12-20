@@ -43,6 +43,7 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(host.verify(replacement.channel), "worker-c")
         self.assertIsNone(host.verify(original.channel))
 
+    # principle P03
     def test_replacement_of_same_workload_needs_its_own_approval(self):
         lab = Scenario()
         host = Host(lambda _: Proof())
