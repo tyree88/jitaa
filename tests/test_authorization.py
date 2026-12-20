@@ -45,7 +45,7 @@ class AuthorizationCases:
         self.addCleanup(self.host.close)
         for alias in self.lab.workers:
             self.host.start(alias)
-        self.tool = MetadataTool(self.auth, self.host.verify, self.lab.metadata)
+        self.tool = MetadataTool(self.auth, self.host.verify, self.lab.metadata, store=self.lab)
 
     def test_bounded_request(self):
         for key, values in {
@@ -302,6 +302,86 @@ class AuthorizationCases:
         self.assertEqual(release["phase"], "release")
         self.assertEqual(release["request_id"], self.lab.calls[0][1])
         self.assertEqual(release["reason"], "cancelled")
+
+    def write(self, handle, value="held", caller=None, **changes):
+        message = dict(handle=handle, resource="alpha", value=value)
+        message.update(changes)
+        worker = self.host.worker(self.a if caller is None else caller)
+        return worker.invoke(self.tool, message, method="write")
+
+    def denied_write(self, *args, staged=0, **kwargs):
+        before = len(self.lab.writes)
+        with self.assertRaises(PermissionError):
+            self.write(*args, **kwargs)
+        # A denied commit staged once and aborted; any other denial touched the store not at all.
+        self.assertEqual([step for step, _, _ in self.lab.writes[before:]], ["prepare", "abort"] * staged)
+
+    def writer(self, **changes):
+        return self.approval(action="metadata.write", request_key="write-1", **changes)
+
+    def test_write_commits_once_after_two_checks(self):
+        handle = self.writer()
+        self.assertEqual(self.write(handle), {"committed": True})
+        self.assertEqual(self.lab.statuses, {"alpha": "held", "beta": "ready"})
+        request_id = self.lab.writes[0][2]
+        self.assertEqual(self.lab.writes, [("prepare", "alpha", request_id), ("commit", "alpha", request_id)])
+        self.assertEqual(
+            [(e["phase"], e["decision"], e["operation"]) for e in self.auth.events if e["request_id"] == request_id],
+            [("invoke", "allow", "metadata.write"), ("release", "allow", "metadata.write")])
+        self.assertEqual(self.lab.calls, [])
+
+    def test_cancellation_before_commit_aborts_the_write(self):
+        entered, resume = Event(), Event()
+        handle = self.writer()
+        prepare = self.lab.prepare
+
+        def paused(resource, value, request_id):
+            staged = prepare(resource, value, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return staged
+
+        with patch.object(self.lab, "prepare", paused), ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.write, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.close(self.owner, handle, "cancelled")
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.assertEqual([step for step, _, _ in self.lab.writes], ["prepare", "abort"])
+        self.assertEqual(self.lab.statuses["alpha"], "ready")
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("release", "cancelled"))
+        self.denied_write(handle)
+
+    def test_expiry_before_commit_aborts_the_write(self):
+        handle = self.writer(duration=10)
+        prepare = self.lab.prepare
+
+        def slow(resource, value, request_id):
+            self.lab.now = 10
+            return prepare(resource, value, request_id)
+
+        with patch.object(self.lab, "prepare", slow):
+            self.denied_write(handle, staged=1)
+        self.assertEqual(self.lab.statuses["alpha"], "ready")
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+
+    def test_read_and_write_approvals_do_not_cross(self):
+        reader = self.approval()
+        writer = self.writer()
+        self.denied_write(reader)
+        # The method fixes the operation: invoke reads, even when the message names the write.
+        self.denied(writer)
+        self.denied(writer, action="metadata.write")
+        self.denied_write(writer, caller=self.b)
+        self.denied_write(writer, resource="beta")
+        for value in ("Not valid", "", "a" * 65, "../alpha"):
+            self.denied_write(writer, value=value)
+        self.assertEqual(self.lab.writes, [])
+        self.assertEqual(self.write(writer), {"committed": True})
+        self.assertEqual(self.read(reader), {"region": "east"})
 
     def surrender(self, handle, caller=None, **changes):
         message = dict(handle=handle, **changes)

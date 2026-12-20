@@ -15,7 +15,7 @@ DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 FIELDS = ("region", "status")
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
-                     "propose", "collect", "recall", "escalate", "take"})
+                     "propose", "collect", "recall", "escalate", "take", "write"})
 
 
 @dataclass(frozen=True)
@@ -61,7 +61,7 @@ class Request:
         for value in (self.worker, self.resource, self.recipient, self.request_key):
             if type(value) is not str or not IDENTIFIER.fullmatch(value):
                 raise ValueError("Invalid identifier")
-        if self.action != "metadata.read":
+        if self.action not in ("metadata.read", "metadata.write"):
             raise ValueError("Unsupported operation")
         if type(self.duration) is not int or not 1 <= self.duration <= 300:
             raise ValueError("Expected 1 to 300 seconds")
@@ -175,7 +175,7 @@ class Authority:
     def approve(self, owner, *, requester=None, **fields):
         """requester names a worker that asked under a preapproval, for the record."""
         request = Request(**fields)
-        # This read-only tool returns its finding directly to the calling worker.
+        # The tool returns a finding or a write receipt directly to the calling worker.
         scope = (owner, request.worker, request.resource)
         if scope not in self.permissions or request.recipient != request.worker:
             raise PermissionError("Approval denied")
@@ -800,8 +800,9 @@ class Authority:
 
     def _evaluate(self, assignment, worker, action, resource, phase, now, adapter=None):
         """Caller serializes the decision and any lazy expiry with its journal."""
-        # Specialist launch and bind still use the Python reference.
-        if self._engine == "rust" and phase not in ("launch", "bind"):
+        # Specialist launch and bind, and every write decision, still use the Python reference.
+        if self._engine == "rust" and phase not in ("launch", "bind") and not (
+                assignment and assignment.request.action == "metadata.write"):
             reason = self._rust_reason(phase, worker, action, resource, assignment, now)
         elif not assignment:
             reason = "unknown_assignment"
@@ -851,7 +852,7 @@ class Authority:
 
 
 class MetadataTool:
-    def __init__(self, authority, verify, provider, *, field="region", adapter=None):
+    def __init__(self, authority, verify, provider, *, field="region", adapter=None, store=None):
         # The host fixes the one releasable field when wiring the provider.
         if field not in ("region", "status"):
             raise ValueError("Unsupported metadata field")
@@ -860,6 +861,7 @@ class MetadataTool:
         self.authority = authority
         self.verify = verify
         self.provider = provider
+        self.store = store  # prepare, commit and abort for metadata.write; None offers no writes
 
     def _admit(self, message, keys, phase, request_id):
         if (
@@ -931,6 +933,10 @@ class MetadataTool:
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle", "action", "resource"}, "invoke", request_id)
         handle, action, resource = message["handle"], message["action"], message["resource"]
+        if action == "metadata.write":
+            # The method fixes the operation. A write assignment never reads through invoke.
+            self.authority.record_denial("invoke", "malformed_request", request_id)
+            raise PermissionError("Access denied")
 
         def check(phase):
             return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
@@ -949,6 +955,40 @@ class MetadataTool:
         # A pinned definition fixes the fields. The adapter's extra output never passes.
         fields = check("release") or (self.field,)
         return {field: metadata[field] for field in fields}
+
+    def write(self, channel, message):
+        """P07: stage one status value, then commit it only if the assignment is still live."""
+        request_id = secrets.token_hex(12)
+        self._admit(message, {"handle", "resource", "value"}, "invoke", request_id)
+        handle, resource, value = message["handle"], message["resource"], message["value"]
+        if self.store is None or not IDENTIFIER.fullmatch(value):
+            self.authority.record_denial("invoke", "malformed_request", request_id)
+            raise PermissionError("Access denied")
+
+        def check(phase):
+            return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
+                worker, handle, "metadata.write", resource, request_id, phase, self.adapter), resource)
+
+        check("invoke")
+        try:
+            staged = self.store.prepare(resource, value, request_id)
+        except BaseException:
+            self.authority.fail(handle, request_id)
+            raise
+        # For a write, release is the commit decision. Nothing is visible before it passes.
+        try:
+            check("release")
+        except BaseException:
+            self.store.abort(staged)
+            raise
+        # shortcut: a cancellation after this check cannot stop the commit; atomic provider fencing would.
+        try:
+            self.store.commit(staged)
+        except BaseException:
+            # Whether the effect landed is uncertain. The host keeps the failure for review.
+            self.authority.fail(handle, request_id)
+            raise
+        return {"committed": True}
 
 
 @dataclass
