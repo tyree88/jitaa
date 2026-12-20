@@ -109,7 +109,7 @@ class Review:
         self.authority = Authority({("owner", self.alias, self.resource)}, commissioner.clock)
         self._handle = self.authority.approve(
             "owner", worker=self.alias, recipient=self.alias, resource=self.resource,
-            action=proposal.action, duration=seconds, request_key=key,
+            action=proposal.action, duration=seconds, request_key=key, requester=proposal.requester,
         )
         self._lock = Lock()
         self._claimed = False

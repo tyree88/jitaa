@@ -517,6 +517,29 @@ class AuthorizationCases:
                          ["invoke", "release", "failed"])
         self.assertEqual([e["phase"] for e in self.auth.events][-2:], ["failed", "cancelled"])
 
+    # principle P23.3
+    def test_each_assignment_records_who_requested_it_apart_from_who_approved_it(self):
+        # PFL-150: an approval recorded only the approving owner, so an assignment another agent asked for
+        # did not say who asked. The requester is recorded, never trusted: it grants nothing.
+        own = self.approval()
+        asked = self.approval(request_key="asked", requester="discovery")
+        self.assertEqual([(e["principal"], e["requester"]) for e in self.auth.events if e["phase"] == "approve"],
+                         [(self.owner, self.owner), (self.owner, "discovery")])
+        # A retry under the same key cannot change who asked.
+        with self.assertRaises(ValueError):
+            self.approval(request_key="asked", requester="other")
+        self.assertEqual(self.approval(request_key="asked", requester="discovery"), asked)
+        # Every later decision on the assignment names the same requester and approver.
+        self.read(asked)
+        self.denied(own, caller=self.b)
+        self.assertEqual([(e["phase"], e["requester"]) for e in self.auth.events[-3:]],
+                         [("invoke", "discovery"), ("release", "discovery"), ("invoke", self.owner)])
+        # A name the journal can hold safely, or none: free text, a handle or a non-string is refused.
+        for index, bad in enumerate(("", "Bad Name", "x" * 65, own, 7, ["discovery"])):
+            with self.subTest(requester=bad), self.assertRaises(ValueError):
+                self.approval(request_key=f"bad-{index}", requester=bad)
+        self.assertEqual(sum(e["phase"] == "approve" for e in self.auth.events), 2)
+
     # principle P07
     def test_read_and_write_approvals_do_not_cross(self):
         reader = self.approval()
