@@ -96,6 +96,18 @@ class Assignment:
 TERMINAL = ("cancelled", "completed", "expired", "revoked", "surrendered")
 # States that can still end, by time or by a decision. Only the owner resumes a suspended one.
 OPEN = ("active", "suspended")
+
+
+# A denial whose one reading failed: recorded with no time, without reading the clock again.
+UNDATED = float("nan")
+
+
+def usable(now):
+    """True for an int or float that dates a decision. Not bool, text, NaN, infinity or an int a float cannot hold."""
+    try:
+        return type(now) in (int, float) and isfinite(now)
+    except OverflowError:
+        return False
 # P29 modes. No policy-defined exception exists yet, so a requirement has none.
 NARROWING = ("recommend", "require")
 
@@ -160,7 +172,7 @@ class Authority:
         # Only copy approved aliases. Raw messages and handles can contain secrets.
         request = assignment.request if assignment else None
         return {
-            "time": now if now is not None and isfinite(now) else None,
+            "time": now if usable(now) else None,
             "request_id": request_id,
             "assignment": assignment.reference if assignment else None,
             "principal": actor,
@@ -186,16 +198,16 @@ class Authority:
         must still be denied and recorded (EA-REV-001). NaN and infinity are returned for the caller to refuse."""
         try:
             now = self.clock()
-            isfinite(now)
-            return now
+            isfinite(now)  # Raises for text and for an int a float cannot hold.
         except Exception:
             return None
+        return now if type(now) in (int, float) else None
 
     def _decision_time(self):
         """The one reading that decides and dates an owner's change. A reading that cannot date it refuses the
         change before anything moves."""
         now = self._sample()
-        if type(now) not in (int, float) or not isfinite(now):
+        if not usable(now):
             raise ValueError("Invalid authority time")
         return now
 
@@ -231,6 +243,8 @@ class Authority:
 
             definition = self._definition(request)
             now = self._decision_time()
+            if not usable(now + request.duration):
+                raise ValueError("Invalid authority time")  # A deadline no reading can be compared with (PFL-132).
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
@@ -251,11 +265,13 @@ class Authority:
                 raise PermissionError("Closure denied")
             self._drain({assignment.reference})
             before = assignment.state
+            if before not in OPEN:
+                return before  # Nothing left to decide, so no reading is needed.
             now = self._decision_time()
             if assignment.status(now) in OPEN:
                 assignment.state = outcome
                 self._record(assignment, owner, outcome, "approved", secrets.token_hex(12), now=now)
-            elif before in OPEN:
+            else:
                 # The close found it lapsed. Record the expiry, as SQLite does.
                 self._record(assignment, owner, assignment.state, "approved", secrets.token_hex(12), now=now)
             return assignment.state
@@ -777,12 +793,9 @@ class Authority:
 
     def _restriction_time(self, phase, actor, resource):
         # A change that cannot be dated is refused without fencing, so both stores agree. See PFL-071.
-        try:
-            now = self.clock()
-        except (ValueError, OSError):
-            now = None
-        if type(now) not in (float, int) or not isfinite(now):
-            self.record_denial(phase, "invalid_time", secrets.token_hex(12), actor, resource)
+        now = self._sample()
+        if not usable(now):
+            self.record_denial(phase, "invalid_time", secrets.token_hex(12), actor, resource, now=UNDATED)
             raise PermissionError("Restriction denied")
         return now
 

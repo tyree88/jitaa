@@ -13,7 +13,7 @@ import time
 from contextlib import closing
 from dataclasses import replace
 
-from authorization import IDENTIFIER, OPEN, TERMINAL, Assignment, Authority, Request
+from authorization import IDENTIFIER, OPEN, TERMINAL, Assignment, Authority, Request, usable
 
 
 _SCHEMA = """
@@ -106,6 +106,10 @@ class _InvalidTime(ValueError):
     """An invalid clock sample denies the operation without a storage fault."""
 
 
+class _ClockUnavailable(OSError):
+    """The clock raised. Every raising clock is one fault, so the host fences wherever it fences on OSError."""
+
+
 class _SQLiteApprovals(Authority):
     """One instance per host generation. Open a separate connection per operation."""
 
@@ -126,8 +130,11 @@ class _SQLiteApprovals(Authority):
         self._order = []
 
         def checked_clock():
-            now = clock()
-            if type(now) not in (float, int) or not math.isfinite(now):
+            try:
+                now = clock()
+            except Exception as error:  # Any type, not only OSError (EA-REV-001, PFL-059).
+                raise _ClockUnavailable("Authority clock unavailable") from error
+            if not usable(now):
                 raise _InvalidTime("Invalid authority time")
             return now
 
@@ -285,7 +292,11 @@ class _SQLiteApprovals(Authority):
                 raise PermissionError("Approval denied")
             with db:
                 self._begin(db)
-                now = self.clock()
+                try:
+                    now = self.clock()
+                except (_InvalidTime, _ClockUnavailable):
+                    # Refused without fencing, as in memory. Nothing was written.
+                    raise ValueError("Invalid authority time") from None
                 # A committed restriction refuses new approvals and retries alike.
                 if db.execute("SELECT 1 FROM restrictions WHERE resource=?",
                               (request.resource,)).fetchone():
@@ -512,6 +523,9 @@ class _SQLiteApprovals(Authority):
                     now = self.clock()
                     state = "expired" if now >= assignment.deadline else outcome
                     self._transition(db, assignment, state, now)
+            except (_InvalidTime, _ClockUnavailable):
+                # An owner's change that cannot be dated is refused without fencing, as in memory (PFL-054).
+                raise ValueError("Invalid authority time") from None
             except (sqlite3.Error, ValueError, OSError):
                 self._fenced = True
                 raise
