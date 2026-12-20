@@ -499,6 +499,10 @@ class _SQLiteApprovals(Authority):
             bound = self._assignments.get(handle)
             if not self._live() or self._fenced or not bound or bound.owner != owner:
                 raise PermissionError("Closure denied")
+            self._drain({bound.reference})
+            # The host may have stopped or fenced while the lock was released.
+            if not self._live() or self._fenced:
+                raise PermissionError("Closure denied")
             try:
                 with closing(self._connect()) as db, db:
                     self._begin(db)
@@ -520,6 +524,10 @@ class _SQLiteApprovals(Authority):
         phase = change.__name__
         self._steward(phase, actor, level, resource)
         with self._lock:
+            if not self._live() or self._fenced:
+                self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
+                raise PermissionError("Restriction denied")
+            self._drain(self._on(resource))
             if not self._live() or self._fenced:
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                 raise PermissionError("Restriction denied")
@@ -683,5 +691,8 @@ class _SQLiteApprovals(Authority):
                     assignment.state, assignment.charges = candidate.state, candidate.charges
             self.events.append(event)
             if event["decision"] != "allow":
+                # A write whose commit decision did not commit has no commit to wait for.
+                if self._committing.pop(request_id, None):
+                    self._commits_done.notify_all()
                 raise PermissionError("Access denied")
             return self._released(assignment)

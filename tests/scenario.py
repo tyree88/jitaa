@@ -13,9 +13,27 @@ class Scenario:
     workers: tuple[str, str] = ("worker-a", "worker-b")
     now: int = 0
     calls: list = field(default_factory=list)
+    # A synthetic store whose writes stay invisible until committed.
+    statuses: dict = field(default_factory=lambda: {"alpha": "ready", "beta": "ready"})
+    staged: dict = field(default_factory=dict)
+    writes: list = field(default_factory=list)  # (step, resource, request id)
 
     def clock(self):
         return self.now
+
+    def prepare(self, resource, value, request_id):
+        self.writes.append(("prepare", resource, request_id))
+        self.staged[request_id] = (resource, value)
+        return request_id
+
+    def commit(self, staged):
+        resource, value = self.staged.pop(staged)
+        self.writes.append(("commit", resource, staged))
+        self.statuses[resource] = value
+
+    def abort(self, staged):
+        resource, _ = self.staged.pop(staged)
+        self.writes.append(("abort", resource, staged))
 
     def metadata(self, resource, request_id):
         self.calls.append((resource, request_id))

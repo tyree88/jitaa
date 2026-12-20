@@ -64,7 +64,7 @@ class State:
         self.lab = Scenario()
         self.host = case.host
         self.auth = case.store(permissions, self.lab)
-        self.tool = MetadataTool(self.auth, self.host.verify, self.lab.metadata)
+        self.tool = MetadataTool(self.auth, self.host.verify, self.lab.metadata, store=self.lab)
         self.talk = Conversations(TALK, self.lab.clock, self.host.verify)
         self.gate = Declassifier(set(), self.lab.clock, self.host.verify)
         self.transcripts, self.times, self.names = {}, {}, {}
@@ -137,8 +137,8 @@ class State:
             return digest or self.names.setdefault(token, f"<{len(self.names)}>")
         return TOKEN.sub(name, text)
 
-    def approve(self, worker, resource, key, duration=30, reads=None):
-        handle = self.auth.approve(OWNER, worker=worker, action="metadata.read", resource=resource, recipient=worker,
+    def approve(self, worker, resource, key, duration=30, reads=None, action="metadata.read"):
+        handle = self.auth.approve(OWNER, worker=worker, action=action, resource=resource, recipient=worker,
                                    duration=duration, request_key=key, reads=reads)
         self.hold(handle, worker)
         return handle
@@ -215,6 +215,28 @@ def p28_cancelled_or_expired(t, variant):
     s.call(A, "status", handle=handle)
     s.call(A, "invoke", handle=handle, resource="alpha", **READ)
     s.call(A, "surrender", handle=handle)
+    s.call(A, "status", handle=handle)
+    return s
+
+
+def p14_peer_write_or_unknown(t, variant):
+    s = State(t)
+    theirs = s.approve(B, "alpha", "b", action="metadata.write")
+    s.approve(A, "alpha", "a", action="metadata.write")
+    probe = secrets.token_urlsafe() if variant else theirs
+    s.call(A, "write", handle=probe, resource="alpha", value="held")
+    s.call(B, "write", handle=theirs, resource="alpha", value="held")
+    return s
+
+
+def p28_write_cancelled_or_expired(t, variant):
+    s = State(t)
+    handle = s.approve(A, "alpha", "a", action="metadata.write")
+    s.lab.now = 5
+    if variant:
+        s.auth.close(OWNER, handle, "cancelled")
+    s.lab.now = 31
+    s.call(A, "write", handle=handle, resource="alpha", value="held")
     s.call(A, "status", handle=handle)
     return s
 
@@ -330,9 +352,11 @@ def p28_suspended_or_revoked(t, variant):
     s = State(t)
     s.auth.stewards = STEWARDS
     handle = s.approve(A, "alpha", "a")
+    writer = s.approve(A, "alpha", "w", action="metadata.write")
     (s.auth.restrict if variant else s.auth.suspend)("steward", "organization", "alpha")
     s.call(A, "status", handle=handle)
     s.call(A, "invoke", handle=handle, resource="alpha", **READ)
+    s.call(A, "write", handle=writer, resource="alpha", value="held")
     s.call(A, "surrender", handle=handle)
     s.call(A, "status", handle=handle)
     return s
@@ -365,7 +389,7 @@ PAIRS = (p39_declined_or_pending, p39_refused_offer_or_pending, p14_peer_case_or
          p28_cancelled_or_expired, p38_known_or_unknown_resource, p37_refused_or_missing_preapproval,
          p33_protected_value, p14_peer_decision_or_unknown, p40_revoked_or_expired, p42_waiting_or_not_at_handoff,
          p45_retiring_or_not_preapproved, p14_peer_conversation_or_unknown, p28_suspended_or_revoked,
-         p36_peer_evidence_or_unknown, p09_retained_or_not)
+         p36_peer_evidence_or_unknown, p09_retained_or_not, p14_peer_write_or_unknown, p28_write_cancelled_or_expired)
 
 
 ENDED = {"cancelled", "completed", "expired", "revoked", "surrender"}

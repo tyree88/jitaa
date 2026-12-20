@@ -152,6 +152,9 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrup
     else:
         require(pending.pop(key, None) == assignment["reference"])
         interrupted.discard(key)
+        if allowed and assignment["action"] == "metadata.write":
+            # Its commit may still fail. Marked, so a second release for the key is still disputed.
+            pending[key] = ("commit", assignment["reference"])
 
 
 def _restrictions(db):
@@ -201,9 +204,10 @@ def replay(db, keys=None, store=None):
         if phase in ("invoke", "release"):
             _decision(snapshot, assignment, phase, now, pending, seen, charged, interrupted)
         elif phase == "failed":
-            # A failure ends a pending read with no release. Its outcome stays uncertain.
+            # A failure ends a pending read with no release, or a write after its commit decision.
+            # Its outcome stays uncertain.
             key = snapshot.get("request_id")
-            require(set(snapshot) == {"generation", "request_id"} and pending.pop(key, None) == ref)
+            require(set(snapshot) == {"generation", "request_id"} and pending.pop(key, None) in (ref, ("commit", ref)))
             interrupted.discard(key)
             assignment["unreviewed"] = 1
         elif phase == "reviewed":

@@ -46,7 +46,7 @@ class AuthorizationCases:
         self.addCleanup(self.host.close)
         for alias in self.lab.workers:
             self.host.start(alias)
-        self.tool = MetadataTool(self.auth, self.host.verify, self.lab.metadata)
+        self.tool = MetadataTool(self.auth, self.host.verify, self.lab.metadata, store=self.lab)
 
     # principle P04.1
     def test_bounded_request(self):
@@ -317,6 +317,220 @@ class AuthorizationCases:
         self.assertEqual(release["phase"], "release")
         self.assertEqual(release["request_id"], self.lab.calls[0][1])
         self.assertEqual(release["reason"], "cancelled")
+
+    def write(self, handle, value="held", caller=None, **changes):
+        message = dict(handle=handle, resource="alpha", value=value)
+        message.update(changes)
+        worker = self.host.worker(self.a if caller is None else caller)
+        return worker.invoke(self.tool, message, method="write")
+
+    def denied_write(self, *args, staged=0, **kwargs):
+        before = len(self.lab.writes)
+        with self.assertRaises(PermissionError):
+            self.write(*args, **kwargs)
+        # A denied commit staged once and aborted; any other denial touched the store not at all.
+        self.assertEqual([step for step, _, _ in self.lab.writes[before:]], ["prepare", "abort"] * staged)
+
+    def writer(self, **changes):
+        return self.approval(action="metadata.write", request_key="write-1", **changes)
+
+    # principle P07.2
+    def test_write_commits_once_after_two_checks(self):
+        handle = self.writer()
+        self.assertEqual(self.write(handle), {"committed": True})
+        self.assertEqual(self.lab.statuses, {"alpha": "held", "beta": "ready"})
+        request_id = self.lab.writes[0][2]
+        self.assertEqual(self.lab.writes, [("prepare", "alpha", request_id), ("commit", "alpha", request_id)])
+        self.assertEqual(
+            [(e["phase"], e["decision"], e["operation"]) for e in self.auth.events if e["request_id"] == request_id],
+            [("invoke", "allow", "metadata.write"), ("release", "allow", "metadata.write")])
+        self.assertEqual(self.lab.calls, [])
+        # A committed write cannot be reported as failed later.
+        events = len(self.auth.events)
+        self.auth.fail(handle, request_id)
+        self.assertEqual(len(self.auth.events), events)
+
+    def interrupted_write(self, handle, interrupt, reason):
+        """Pause after the store stages the value, interrupt, then let the write reach its commit check."""
+        entered, resume = Event(), Event()
+        prepare = self.lab.prepare
+
+        def paused(resource, value, request_id):
+            staged = prepare(resource, value, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return staged
+
+        with patch.object(self.lab, "prepare", paused), ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.write, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                interrupt()
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.assertEqual([step for step, _, _ in self.lab.writes], ["prepare", "abort"])
+        self.assertEqual(self.lab.statuses["alpha"], "ready")
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("release", reason))
+
+    # principle P07.2
+    def test_cancellation_before_commit_aborts_the_write(self):
+        handle = self.writer()
+        self.interrupted_write(handle, lambda: self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+        self.denied_write(handle)
+
+    # principle P07.2
+    def test_suspension_before_commit_aborts_the_write_even_once_resumed(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.writer()
+
+        def suspend_and_resume():
+            self.auth.suspend("organization", "organization", "alpha")
+            self.auth.lift("organization", "organization", "alpha")
+            self.auth.resume(self.owner, handle)
+
+        self.interrupted_write(handle, suspend_and_resume, "suspended")
+        self.assertEqual(self.write(handle), {"committed": True})
+
+    # principle P07 P30
+    def test_a_failed_prepare_or_commit_is_kept_for_review(self):
+        self.auth.recovery = {"alpha": "review"}
+        for step in ("prepare", "commit"):
+            with self.subTest(step=step):
+                handle = self.approval(action="metadata.write", request_key=f"write-{step}")
+
+                def failing(*args):
+                    raise ZeroDivisionError("store failed")
+
+                with patch.object(self.lab, step, failing), self.assertRaises(ZeroDivisionError):
+                    self.write(handle)
+                self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]),
+                                 ("failed", "review_required"))
+                self.denied_write(handle)
+                self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+                self.auth.review(self.owner, handle)
+                self.assertEqual(self.write(handle), {"committed": True})
+
+    # principle P07.2
+    def test_expiry_before_commit_aborts_the_write(self):
+        handle = self.writer(duration=10)
+        prepare = self.lab.prepare
+
+        def slow(resource, value, request_id):
+            self.lab.now = 10
+            return prepare(resource, value, request_id)
+
+        with patch.object(self.lab, "prepare", slow):
+            self.denied_write(handle, staged=1)
+        self.assertEqual(self.lab.statuses["alpha"], "ready")
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+
+    def paused_commit(self):
+        """Hold the next commit after its commit check passed, until the returned event is set."""
+        entered, resume = Event(), Event()
+        commit = self.lab.commit
+
+        def paused(staged):
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            commit(staged)
+
+        return patch.object(self.lab, "commit", paused), entered, resume
+
+    # principle P07
+    def test_an_ending_waits_for_a_commit_already_decided(self):
+        self.auth.stewards = self.STEWARDS
+        enders = [
+            ("cancel", "alpha", lambda handle: self.auth.close(self.owner, handle, "cancelled")),
+            ("surrender", "alpha", lambda handle: self.auth.surrender(self.a, handle, "host")),
+            ("suspend", "beta", lambda handle: self.auth.suspend("beta-owner", "owner", "beta")),
+            ("restrict", "alpha", lambda handle: self.auth.restrict("organization", "organization", "alpha")),
+        ]
+        for name, resource, end in enders:
+            with self.subTest(ender=name):
+                handle = self.approval(action="metadata.write", resource=resource, request_key=f"write-{name}")
+                start = len(self.lab.writes)
+                paused, entered, resume = self.paused_commit()
+
+                def acknowledged(handle=handle, end=end):
+                    end(handle)
+                    # What the store had done when the ending was acknowledged.
+                    return self.lab.writes[-1][0]
+
+                with paused, ThreadPoolExecutor(2) as executor:
+                    write = executor.submit(self.write, handle, resource=resource)
+                    try:
+                        self.assertTrue(entered.wait(5))
+                        ending = executor.submit(acknowledged)
+                        with self.assertRaises(TimeoutError):
+                            ending.result(timeout=0.3)
+                    finally:
+                        resume.set()
+                    self.assertEqual(write.result(timeout=5), {"committed": True})
+                    self.assertEqual(ending.result(timeout=5), "commit")
+                self.assertEqual([step for step, _, _ in self.lab.writes[start:]], ["prepare", "commit"])
+                self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
+                self.denied_write(handle, resource=resource)
+
+    # principle P07
+    def test_an_ending_waits_only_for_its_own_commits(self):
+        self.auth.stewards = self.STEWARDS
+        alpha = self.writer()
+        beta = self.approval(action="metadata.write", resource="beta", request_key="write-beta")
+        peer = self.approval(action="metadata.write", worker=self.b, recipient=self.b, request_key="write-peer")
+        paused, entered, resume = self.paused_commit()
+        with patch("authorization.COMMIT_WAIT", 5), paused, ThreadPoolExecutor(1) as executor:
+            write = executor.submit(self.write, beta, resource="beta")
+            try:
+                self.assertTrue(entered.wait(5))
+                # Another assignment's commit holds up neither a closure nor a restriction elsewhere.
+                with ThreadPoolExecutor(1) as other:
+                    self.assertEqual(other.submit(self.auth.close, self.owner, alpha, "cancelled").result(timeout=1),
+                                     "cancelled")
+                    other.submit(self.auth.surrender, self.b, peer, "host").result(timeout=1)
+                    other.submit(self.auth.restrict, "organization", "organization", "alpha").result(timeout=1)
+            finally:
+                resume.set()
+            self.assertEqual(write.result(timeout=5), {"committed": True})
+        self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
+
+    # principle P07
+    def test_a_commit_that_outlasts_the_wait_is_kept_as_a_late_effect(self):
+        handle = self.writer()
+        paused, entered, resume = self.paused_commit()
+        with patch("authorization.COMMIT_WAIT", 0.2), paused, ThreadPoolExecutor(1) as executor:
+            write = executor.submit(self.write, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+            finally:
+                resume.set()
+            self.assertEqual(write.result(timeout=5), {"committed": True})
+        # The effect landed after the cancellation, and the record says it may have.
+        self.assertEqual(self.lab.statuses["alpha"], "held")
+        request_id = self.lab.writes[0][2]
+        self.assertEqual([e["phase"] for e in self.auth.events if e["request_id"] == request_id],
+                         ["invoke", "release", "failed"])
+        self.assertEqual([e["phase"] for e in self.auth.events][-2:], ["failed", "cancelled"])
+
+    # principle P07
+    def test_read_and_write_approvals_do_not_cross(self):
+        reader = self.approval()
+        writer = self.writer()
+        self.denied_write(reader)
+        # The method fixes the operation: invoke reads, even when the message names the write.
+        self.denied(writer)
+        self.denied(writer, action="metadata.write")
+        self.assertEqual((self.auth.events[-1]["principal"], self.auth.events[-1]["reason"]),
+                         (self.a, "outside_assignment"))
+        self.denied_write(writer, caller=self.b)
+        self.denied_write(writer, resource="beta")
+        for value in ("Not valid", "", "a" * 65, "../alpha"):
+            self.denied_write(writer, value=value)
+        self.assertEqual(self.lab.writes, [])
+        self.assertEqual(self.write(writer), {"committed": True})
+        self.assertEqual(self.read(reader), {"region": "east"})
 
     def surrender(self, handle, caller=None, **changes):
         message = dict(handle=handle, **changes)
@@ -1096,6 +1310,27 @@ class AuthorizationCases:
         self.assertEqual(len(self.lab.calls), 1)
         self.tool.provider = self.lab.metadata
         self.assertEqual(self.read(sibling), {"region": "east"})
+
+    # principle P07 P29
+    def test_a_requirement_applies_to_writes_at_approval_invoke_and_commit(self):
+        self.auth.narrower = {"alpha": "require"}
+        handle = self.writer()
+        prepare = self.lab.prepare
+
+        def settling(resource, value, request_id):
+            self.auth.settle(self.owner, "alpha")
+            return prepare(resource, value, request_id)
+
+        # The requirement settles while the value is staged: the commit check withholds it.
+        self.lab.prepare = settling
+        self.denied_write(handle, staged=1)
+        self.assertEqual([(e["phase"], e["reason"]) for e in self.auth.events][-1], ("release", "narrower_required"))
+        self.lab.prepare = prepare
+        self.denied_write(handle)
+        self.assertEqual([(e["phase"], e["reason"]) for e in self.auth.events][-1], ("invoke", "narrower_required"))
+        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+            self.approval(action="metadata.write", request_key="write-2")
+        self.assertEqual(self.lab.statuses["alpha"], "ready")
 
     # principle P29
     def test_an_explanation_alone_never_makes_an_exception(self):

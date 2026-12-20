@@ -57,6 +57,41 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
                                  ORDER BY revision""").fetchall()
             self.assertEqual([row[0] for row in rows], phases)
 
+    # principle P07
+    def test_a_failed_commit_decision_leaves_no_wait_behind(self):
+        handle = self.writer()
+        append = self.auth._append
+
+        def failing(db, assignment, phase, now, snapshot):
+            if phase == "release":
+                raise sqlite3.OperationalError("disk I/O error")
+            return append(db, assignment, phase, now, snapshot)
+
+        with unittest.mock.patch.object(self.auth, "_append", failing):
+            self.denied_write(handle, staged=1)
+        # The host fenced. An ending finds no commit left to wait for.
+        with unittest.mock.patch("authorization.COMMIT_WAIT", 5), ThreadPoolExecutor(1) as pool:
+            with self.assertRaises(PermissionError):
+                pool.submit(self.auth.surrender, self.a, handle, "host").result(timeout=1)
+
+    # principle P07
+    def test_a_host_that_stops_during_the_wait_ends_nothing(self):
+        handle = self.writer()
+        paused, entered, resume = self.paused_commit()
+        with paused, ThreadPoolExecutor(2) as executor:
+            write = executor.submit(self.write, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                ending = executor.submit(self.auth.close, self.owner, handle, "cancelled")
+                with self.assertRaises(TimeoutError):
+                    ending.result(timeout=0.3)
+                self.auth.shutdown()
+            finally:
+                resume.set()
+            self.assertEqual(write.result(timeout=5), {"committed": True})
+            with self.assertRaises(PermissionError):
+                ending.result(timeout=5)
+
     # principle P32
     def test_competing_terminal_reasons(self):
         handle = self.approval()

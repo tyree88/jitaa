@@ -16,6 +16,8 @@ Each entry ends with numbered test clauses, each one observable requirement. Sta
 
 Of the 47 principles, **4 are implemented**, **42 are partial** and **1 is proposed**, computed from their tested clauses. Each status applies only to the named behavior and deployment.
 
+**Core and research layer.** The core is one worker, one assignment, one resource, from approval to end, checked at invocation and again before a read is released or a write commits. P09, P29, P33–P36 and P38–P43 form a research layer about how agents learn from and work with each other. The core claim does not depend on them. Every other principle serves the core.
+
 The baseline is [merged revision ae302bd](https://github.com/tyree88/ephemeral-agents/commit/ae302bddebb4ccf853b671a76c3577086e436e5c). Read P01 with [P37](#p37) for the division between an agent's choices and the organization's authority. Start with [P29](#p29) for the next experiment. [Verification and open questions](#verification-and-open-questions) connects the design to reproducible checks.
 
 | Decision | Principles | Boundary |
@@ -133,7 +135,13 @@ The [protected tool](../authorization.py) checks before provider access and agai
 
 ### P07 · Revocation terminates authority. Compensation addresses consequences. — Partial
 
-Revoking one assignment leaves the worker and unrelated assignments able to continue under their own permissions. [Cancellation tests](../tests/test_authorization.py) cover reads. **Proposed for writes:** recheck at commit where supported, prefer atomic enforcement by the provider, and define when to retain, reverse or escalate a committed effect. Recovery needs independent authority. A pre-commit check alone leaves a race.
+Revoking one assignment leaves the worker and unrelated assignments able to continue under their own permissions. [Cancellation tests](../tests/test_authorization.py) cover reads.
+
+**Local evidence for writes.** An owner can approve `metadata.write` for one resource. The [write method](../authorization.py) fixes its operation, checks the live assignment, has the store stage the value, and checks again before the store commits. A cancellation, expiry or suspension while the value is staged aborts it: zero commits, even if the owner resumes the assignment first. A read approval cannot write and a write approval cannot read, even when the invoke message names the write. A write spends one read from the assignment's budget, as an invoke does. A failed prepare or commit is kept as a provider failure until reviewed when policy requires it (P30); SQLite replay accepts a failure after a write's commit decision ([PFL-128](../PITFALLS.md#local-authorization)). Memory, SQLite and the Rust engine run the same [write cases](../tests/test_authorization.py); under the Rust engine, write decisions use the Python reference. See [T33](../SPEC.md).
+
+Cancellation, surrender, restriction and suspension wait for the writes of the assignments they end that are already past their commit check, so no commit lands after the ending is acknowledged. Other assignments' commits neither delay the ending nor get recorded by it. The wait is bounded (`COMMIT_WAIT`, two seconds) and releases the authority lock, so a hung store never blocks revocation or other decisions (P22). A commit still running at the bound is kept as a provider failure: the record says its effect may land after the ending ([PFL-127](../PITFALLS.md#local-authorization)).
+
+**Still to prove.** Expiry is not acknowledged, so a commit decided just before the deadline can land just after it. Atomic enforcement by the provider, such as a commit fenced on the assignment's current revision, would remove the bound. Define when to retain, reverse or escalate a committed effect. Recovery needs independent authority. Waits are host-local: another host's ending does not wait.
 
 **Test.**
 

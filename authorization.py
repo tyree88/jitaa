@@ -6,16 +6,18 @@ import re
 import secrets
 from dataclasses import dataclass
 from math import isfinite
-from threading import RLock
+from threading import Condition, RLock
 from types import MappingProxyType
 
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]{0,2}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 FIELDS = ("region", "status")
+# Seconds an ending waits for writes already past their commit check (P07). Real time: it bounds I/O.
+COMMIT_WAIT = 2.0
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
-                     "propose", "collect", "recall", "escalate", "take"})
+                     "propose", "collect", "recall", "escalate", "take", "write"})
 
 
 @dataclass(frozen=True)
@@ -61,7 +63,7 @@ class Request:
         for value in (self.worker, self.resource, self.recipient, self.request_key):
             if type(value) is not str or not IDENTIFIER.fullmatch(value):
                 raise ValueError("Invalid identifier")
-        if self.action != "metadata.read":
+        if self.action not in ("metadata.read", "metadata.write"):
             raise ValueError("Unsupported operation")
         if type(self.duration) is not int or not 1 <= self.duration <= 300:
             raise ValueError("Expected 1 to 300 seconds")
@@ -118,6 +120,8 @@ class Authority:
         self._escalations = {}  # P39: case reference -> a worker's case for broader authority and the owner's answer
         self._references = {}   # P39: every reference a worker was given -> its case reference
         self._invoked = {}  # request id -> (suspensions, reference) when its invoke was approved
+        self._committing = {}  # request id -> reference of a write past its commit check, until committed or failed
+        self._commits_done = Condition(self._lock)
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -180,7 +184,7 @@ class Authority:
     def approve(self, owner, *, requester=None, **fields):
         """requester names a worker that asked under a preapproval, for the record."""
         request = Request(**fields)
-        # This read-only tool returns its finding directly to the calling worker.
+        # The tool returns a finding or a write receipt directly to the calling worker.
         scope = (owner, request.worker, request.resource)
         if scope not in self.permissions or request.recipient != request.worker:
             raise PermissionError("Approval denied")
@@ -226,6 +230,7 @@ class Authority:
             assignment = self._assignments.get(handle)
             if not assignment or assignment.owner != owner:
                 raise PermissionError("Closure denied")
+            self._drain({assignment.reference})
             if assignment.status(self.clock()) in OPEN:
                 assignment.state = outcome
                 self._record(assignment, owner, outcome, "approved", secrets.token_hex(12))
@@ -361,7 +366,24 @@ class Authority:
     def _failed(self, handle, request_id):
         """The assignment whose approved invoke this host-issued request ID names, or None."""
         assignment, invoked = self._assignments.get(handle), self._invoked.pop(request_id, None)
+        if self._committing.pop(request_id, None):
+            self._commits_done.notify_all()
         return assignment if assignment and invoked and invoked[1] == assignment.reference else None
+
+    def _drain(self, references):
+        """Caller holds the lock once. An ending waits for these assignments' decided commits, so none lands after it.
+
+        One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07).
+        Waiting releases the lock, so a hung store never blocks other decisions."""
+        if not self._commits_done.wait_for(lambda: references.isdisjoint(self._committing.values()), COMMIT_WAIT):
+            for request_id, reference in list(self._committing.items()):
+                if reference in references:
+                    self.fail(self._handles.get(reference), request_id)
+
+    def _on(self, resource):
+        """References of every assignment on a resource, for an ending that applies to all of them."""
+        return {assignment.reference for assignment in self._assignments.values()
+                if assignment.request.resource == resource}
 
     def fail(self, handle, request_id):
         """The provider failed after an approved invoke. Keep the failure until the owner reviews it.
@@ -669,7 +691,18 @@ class Authority:
             if (reason in ("approved", "capability_unverified", "adapter_unapproved", "narrower_required")
                     and before is not None and before[0] != assignment.suspensions):
                 return "suspended"
+            if reason == "approved" and before is not None and assignment.request.action == "metadata.write":
+                # A commit follows. Keep the invoke until `committed` or `fail` reports the outcome (P30).
+                self._invoked[request_id] = before
+                self._committing[request_id] = assignment.reference
         return reason
+
+    def committed(self, request_id):
+        """The store committed an approved write. It can no longer be reported as failed."""
+        with self._lock:
+            self._invoked.pop(request_id, None)
+            if self._committing.pop(request_id, None):
+                self._commits_done.notify_all()
 
     @staticmethod
     def _narrowed(assignment, now, ending):
@@ -682,6 +715,7 @@ class Authority:
     def _narrow(self, phase, actor, level, resource, ending):
         self._steward(phase, actor, level, resource)
         with self._lock:
+            self._drain(self._on(resource))
             now = self._restriction_time(phase, actor, resource)
             self._restrictions.add((level, resource))
             self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
@@ -776,7 +810,11 @@ class Authority:
         """The assigned worker ends its own assignment early. Only the owner approves."""
         # For phase surrender, allow means this call ended the assignment.
         # A terminal reason means it had already ended. Both reply alike.
-        reason = self._own("surrender", worker, handle, request_id, self._surrender_step)
+        with self._lock:
+            bound = self._assignments.get(handle)
+            # Only the assigned worker's own surrender waits, so no caller can stall on another's commit.
+            self._drain({bound.reference} if bound and bound.request.worker == worker else set())
+            reason = self._own("surrender", worker, handle, request_id, self._surrender_step)
         if reason != "approved" and reason not in TERMINAL:
             raise PermissionError("Access denied")
 
@@ -837,8 +875,9 @@ class Authority:
 
     def _evaluate(self, assignment, worker, action, resource, phase, now, adapter=None):
         """Caller serializes the decision and any lazy expiry with its journal."""
-        # Specialist launch and bind still use the Python reference.
-        if self._engine == "rust" and phase not in ("launch", "bind"):
+        # Specialist launch and bind, and every write decision, still use the Python reference.
+        if self._engine == "rust" and phase not in ("launch", "bind") and not (
+                assignment and assignment.request.action == "metadata.write"):
             reason = self._rust_reason(phase, worker, action, resource, assignment, now)
         elif not assignment:
             reason = "unknown_assignment"
@@ -892,7 +931,7 @@ class Authority:
 
 
 class MetadataTool:
-    def __init__(self, authority, verify, provider, *, field="region", adapter=None):
+    def __init__(self, authority, verify, provider, *, field="region", adapter=None, store=None):
         # The host fixes the one releasable field when wiring the provider.
         if field not in ("region", "status"):
             raise ValueError("Unsupported metadata field")
@@ -901,6 +940,7 @@ class MetadataTool:
         self.authority = authority
         self.verify = verify
         self.provider = provider
+        self.store = store  # prepare, commit and abort for metadata.write; None offers no writes
 
     def _admit(self, message, keys, phase, request_id):
         if (
@@ -972,6 +1012,11 @@ class MetadataTool:
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle", "action", "resource"}, "invoke", request_id)
         handle, action, resource = message["handle"], message["action"], message["resource"]
+        if action == "metadata.write":
+            # The method fixes the operation. A write assignment never reads through invoke.
+            self._decide(channel, "invoke", request_id, lambda worker: self.authority.record_denial(
+                "invoke", "outside_assignment", request_id, worker, resource))
+            raise PermissionError("Access denied")
 
         def check(phase):
             return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
@@ -990,6 +1035,41 @@ class MetadataTool:
         # A pinned definition fixes the fields. The adapter's extra output never passes.
         fields = check("release") or (self.field,)
         return {field: metadata[field] for field in fields}
+
+    def write(self, channel, message):
+        """P07: stage one status value, then commit it only if the assignment is still live."""
+        request_id = secrets.token_hex(12)
+        self._admit(message, {"handle", "resource", "value"}, "invoke", request_id)
+        handle, resource, value = message["handle"], message["resource"], message["value"]
+        if self.store is None or not IDENTIFIER.fullmatch(value):
+            self.authority.record_denial("invoke", "malformed_request", request_id)
+            raise PermissionError("Access denied")
+
+        def check(phase):
+            return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
+                worker, handle, "metadata.write", resource, request_id, phase, self.adapter), resource)
+
+        check("invoke")
+        try:
+            staged = self.store.prepare(resource, value, request_id)
+        except BaseException:
+            self.authority.fail(handle, request_id)
+            raise
+        # For a write, release is the commit decision. Nothing is visible before it passes.
+        try:
+            check("release")
+        except BaseException:
+            self.store.abort(staged)
+            raise
+        # shortcut: a cancellation after this check cannot stop the commit; atomic provider fencing would.
+        try:
+            self.store.commit(staged)
+        except BaseException:
+            # Whether the effect landed is uncertain. The host keeps the failure for review.
+            self.authority.fail(handle, request_id)
+            raise
+        self.authority.committed(request_id)
+        return {"committed": True}
 
 
 @dataclass

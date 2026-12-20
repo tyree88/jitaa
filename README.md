@@ -127,6 +127,14 @@ The [cancellation sequence and its frozen control](https://github.com/tyree88/ep
 
 Checking only approval-time permissions makes **`1, 1, 1, 1`** calls across those four attempts. Live checks make **`1, 0, 1, 1`**. The [in-flight cancellation test](https://github.com/tyree88/ephemeral-agents/blob/8aef6479461aac3ecea713ef9e91f40289900b52/tests/test_authorization.py#L280-L304) pauses a read and verifies that the second check withholds the result. The [scope test](https://github.com/tyree88/ephemeral-agents/blob/8aef6479461aac3ecea713ef9e91f40289900b52/tests/test_authorization.py#L157-L169) verifies that substituting `beta` for `alpha` adds zero calls. Request IDs link decisions to provider calls without recording handles or payloads.
 
+Writes follow the same rule. An owner can approve `metadata.write` for one bucket. The store stages the worker's value where no one can see it, and the tool checks the live assignment again before it commits. If the owner cancels, or the deadline passes, while the value is staged, the store aborts it and nothing is written. A cancellation that arrives after that second check waits for the commit to finish, so no write lands after the owner is told it was cancelled. If the commit is still running after two seconds, the cancellation goes ahead and records the write as a possible late effect for review. A read approval cannot write and a write approval cannot read. See the [write cases](tests/test_authorization.py) and [T33](SPEC.md).
+
+## Scope: the core and the research layer
+
+**The core** is one worker, one assignment, one resource, from approval to end. The tool checks the live assignment when the worker calls it, and again before the effect leaves the host: before a read's result is released, or before a write commits. The core claim rests on these checks and the principles that serve them.
+
+**The research layer** covers how agents share what they learn and work with each other: retained findings, conversations, inference and relay limits, declassification, discovery, escalation, specialists, handoff and obligations ([P09](docs/architecture-principles.md#p09), [P29](docs/architecture-principles.md#p29), [P33–P36](docs/architecture-principles.md#p33), [P38–P43](docs/architecture-principles.md#p38)). It is built and tested, but the core does not depend on it. A live experiment found that a small model never chose narrower access by itself ([#188](https://github.com/tyree88/ephemeral-agents/pull/188)), so lower permission comes from host policy, not from the agent's restraint.
+
 ---
 
 ## Examples & labs
