@@ -329,10 +329,14 @@ class AuthorizationCases:
             [(e["phase"], e["decision"], e["operation"]) for e in self.auth.events if e["request_id"] == request_id],
             [("invoke", "allow", "metadata.write"), ("release", "allow", "metadata.write")])
         self.assertEqual(self.lab.calls, [])
+        # A settled write cannot be reported as failed later.
+        events = len(self.auth.events)
+        self.auth.fail(handle, request_id)
+        self.assertEqual(len(self.auth.events), events)
 
-    def test_cancellation_before_commit_aborts_the_write(self):
+    def interrupted_write(self, handle, interrupt, reason):
+        """Pause after the store stages the value, interrupt, then let the write reach its commit check."""
         entered, resume = Event(), Event()
-        handle = self.writer()
         prepare = self.lab.prepare
 
         def paused(resource, value, request_id):
@@ -345,15 +349,49 @@ class AuthorizationCases:
             future = executor.submit(self.write, handle)
             try:
                 self.assertTrue(entered.wait(5))
-                self.auth.close(self.owner, handle, "cancelled")
+                interrupt()
             finally:
                 resume.set()
             with self.assertRaises(PermissionError):
                 future.result(timeout=5)
         self.assertEqual([step for step, _, _ in self.lab.writes], ["prepare", "abort"])
         self.assertEqual(self.lab.statuses["alpha"], "ready")
-        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("release", "cancelled"))
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("release", reason))
+
+    def test_cancellation_before_commit_aborts_the_write(self):
+        handle = self.writer()
+        self.interrupted_write(handle, lambda: self.auth.close(self.owner, handle, "cancelled"), "cancelled")
         self.denied_write(handle)
+
+    def test_suspension_before_commit_aborts_the_write_even_once_resumed(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.writer()
+
+        def suspend_and_resume():
+            self.auth.suspend("organization", "organization", "alpha")
+            self.auth.lift("organization", "organization", "alpha")
+            self.auth.resume(self.owner, handle)
+
+        self.interrupted_write(handle, suspend_and_resume, "suspended")
+        self.assertEqual(self.write(handle), {"committed": True})
+
+    def test_a_failed_prepare_or_commit_is_kept_for_review(self):
+        self.auth.recovery = {"alpha": "review"}
+        for step in ("prepare", "commit"):
+            with self.subTest(step=step):
+                handle = self.approval(action="metadata.write", request_key=f"write-{step}")
+
+                def failing(*args):
+                    raise ZeroDivisionError("store failed")
+
+                with patch.object(self.lab, step, failing), self.assertRaises(ZeroDivisionError):
+                    self.write(handle)
+                self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]),
+                                 ("failed", "review_required"))
+                self.denied_write(handle)
+                self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+                self.auth.review(self.owner, handle)
+                self.assertEqual(self.write(handle), {"committed": True})
 
     def test_expiry_before_commit_aborts_the_write(self):
         handle = self.writer(duration=10)
@@ -375,6 +413,8 @@ class AuthorizationCases:
         # The method fixes the operation: invoke reads, even when the message names the write.
         self.denied(writer)
         self.denied(writer, action="metadata.write")
+        self.assertEqual((self.auth.events[-1]["principal"], self.auth.events[-1]["reason"]),
+                         (self.a, "outside_assignment"))
         self.denied_write(writer, caller=self.b)
         self.denied_write(writer, resource="beta")
         for value in ("Not valid", "", "a" * 65, "../alpha"):

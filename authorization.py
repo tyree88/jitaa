@@ -632,7 +632,15 @@ class Authority:
             if (reason in ("approved", "capability_unverified", "adapter_unapproved")
                     and before is not None and before[0] != assignment.suspensions):
                 return "suspended"
+            if reason == "approved" and before is not None and assignment.request.action == "metadata.write":
+                # A commit follows. Keep the invoke until settle or fail reports the outcome (P30).
+                self._invoked[request_id] = before
         return reason
+
+    def settle(self, request_id):
+        """The store committed an approved write. It can no longer be reported as failed."""
+        with self._lock:
+            self._invoked.pop(request_id, None)
 
     @staticmethod
     def _narrowed(assignment, now, ending):
@@ -935,7 +943,8 @@ class MetadataTool:
         handle, action, resource = message["handle"], message["action"], message["resource"]
         if action == "metadata.write":
             # The method fixes the operation. A write assignment never reads through invoke.
-            self.authority.record_denial("invoke", "malformed_request", request_id)
+            self._decide(channel, "invoke", request_id, lambda worker: self.authority.record_denial(
+                "invoke", "outside_assignment", request_id, worker, resource))
             raise PermissionError("Access denied")
 
         def check(phase):
@@ -988,6 +997,7 @@ class MetadataTool:
             # Whether the effect landed is uncertain. The host keeps the failure for review.
             self.authority.fail(handle, request_id)
             raise
+        self.authority.settle(request_id)
         return {"committed": True}
 
 
