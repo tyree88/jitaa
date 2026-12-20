@@ -15,7 +15,7 @@ DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 FIELDS = ("region", "status")
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
-                     "propose", "collect", "recall"})
+                     "propose", "collect", "recall", "escalate", "take"})
 
 
 @dataclass(frozen=True)
@@ -113,6 +113,7 @@ class Authority:
         # Reentrant: a preapproved request approves while holding it.
         self._lock = RLock()
         self._issued = {}  # (worker, resource) -> derived key of the one assignment its preapproval issued
+        self._escalations = {}  # P39: reference -> a worker's case for broader authority and the owner's answer
         self._invoked = {}  # request id -> (suspensions, reference) when its invoke was approved
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
@@ -477,6 +478,81 @@ class Authority:
                                            request_id, resource, now))
             return {"handle": handle}
 
+    QUESTION_LIMIT = 200
+
+    def escalate(self, worker, resource, question, request_id):
+        """P39: the verified worker makes its case for broader authority. It grants nothing, and the reply is
+        the same whatever the owner later decides, so it reveals nothing the owner keeps private."""
+        with self._lock:
+            if worker is None or not IDENTIFIER.fullmatch(resource) or not 0 < len(question) <= self.QUESTION_LIMIT:
+                self.record_denial("escalate", "unverified" if worker is None else "malformed_request",
+                                   request_id, worker, resource)
+                raise PermissionError("Access denied")
+            # One open case per worker and resource, so asking again does not multiply the owner's queue.
+            reference = next((reference for reference, case in self._escalations.items()
+                              if (case["worker"], case["resource"], case["state"]) == (worker, resource, "pending")),
+                             None) or secrets.token_hex(12)
+            self._escalations.setdefault(reference, {"worker": worker, "resource": resource, "question": question,
+                                                     "state": "pending", "offer": None, "key": None})
+            self.record_denial("escalate", "pending", request_id, worker, resource)
+            return {"reference": reference}
+
+    def escalations(self):
+        """The open cases, for the owners who review them. Workers never see this list."""
+        with self._lock:
+            return [{"reference": reference, "worker": case["worker"], "resource": case["resource"],
+                     "question": case["question"]}
+                    for reference, case in self._escalations.items() if case["state"] == "pending"]
+
+    def offer(self, owner, reference, *, duration, reads):
+        """The owner answers a case with terms of its choosing, often narrower than asked. Still no grant."""
+        with self._lock:
+            case = self._escalations.get(reference)
+            if case is None or case["state"] != "pending":
+                raise PermissionError("Offer denied")
+            # Check the terms now; whether they may be granted is decided again when the worker takes them.
+            Request(case["worker"], "metadata.read", case["resource"], case["worker"], duration, "check", reads)
+            case["state"], case["offer"] = "offered", (owner, duration, reads)
+
+    def decline(self, owner, reference):
+        """The owner declines a case or withdraws an offer. The worker is never told which, or why."""
+        with self._lock:
+            case = self._escalations.get(reference)
+            if case is None or case["state"] not in ("pending", "offered"):
+                raise PermissionError("Decline denied")
+            if case["offer"] and case["offer"][0] != owner:
+                raise PermissionError("Decline denied")
+            case["state"] = "declined"
+            self.record_denial("decline", "approved", None, owner, case["resource"])
+
+    def take(self, worker, reference, request_key, request_id):
+        """The worker takes an offer. A fresh approval under current policy decides; nothing carries over."""
+        with self._lock:
+            case = self._escalations.get(reference)
+            key = case and "e" + hashlib.sha256(f"{worker}\0{reference}\0{request_key}".encode()).hexdigest()[:48]
+            if case is None or case["worker"] != worker:
+                reason = "unknown_case"
+            elif case["state"] not in ("offered", "accepted"):
+                reason = case["state"]  # Pending and declined read the same to the worker.
+            elif case["state"] == "accepted" and case["key"] != key:
+                reason = "already_taken"  # One offer issues one assignment; the same key may retry.
+            else:
+                reason = None
+            if reason:
+                self.record_denial("take", reason, request_id, worker, case and case["resource"])
+                raise PermissionError("Access denied")
+            owner, duration, reads = case["offer"]
+            try:
+                handle = self.approve(owner, requester=worker, worker=worker, action="metadata.read",
+                                      resource=case["resource"], recipient=worker, duration=duration,
+                                      request_key=key, reads=reads)
+            except (PermissionError, ValueError):
+                self.record_denial("take", "approval_denied", request_id, worker, case["resource"])
+                raise PermissionError("Access denied") from None
+            case["state"], case["key"] = "accepted", key
+            self.record_denial("take", "approved", request_id, worker, case["resource"])
+            return {"handle": handle}
+
     @staticmethod
     def _held(assignment, now):
         """Reads an assignment keeps from the pools: its whole limit while it can still read."""
@@ -786,6 +862,20 @@ class MetadataTool:
         self._admit(message, {"resource", "request_key"}, "request", request_id)
         return self._decide(channel, "request", request_id, lambda worker: self.authority.request(
             worker, message["resource"], message["request_key"], request_id), message["resource"])
+
+    def escalate(self, channel, message):
+        """P39: the verified worker makes its case for broader authority. The reply never depends on the outcome."""
+        request_id = secrets.token_hex(12)
+        self._admit(message, {"resource", "question"}, "escalate", request_id)
+        return self._decide(channel, "escalate", request_id, lambda worker: self.authority.escalate(
+            worker, message["resource"], message["question"], request_id), message["resource"])
+
+    def take(self, channel, message):
+        """The verified worker takes the owner's offer, decided afresh under current policy."""
+        request_id = secrets.token_hex(12)
+        self._admit(message, {"reference", "request_key"}, "take", request_id)
+        return self._decide(channel, "take", request_id, lambda worker: self.authority.take(
+            worker, message["reference"], message["request_key"], request_id))
 
     def surrender(self, channel, message):
         """The verified worker gives up its own assignment. The reply never says why."""

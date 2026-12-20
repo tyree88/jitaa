@@ -491,13 +491,17 @@ Policy may use independently verified evidence under P10 and P11 to make a capab
 
 <a id="p39"></a>
 
-### P39 · Broader authority requires proportionate justification — Proposed
+### P39 · Broader authority requires proportionate justification — Partial
 
 An agent may request additional authority when existing evidence and available capabilities are insufficient to accomplish its commissioned objective. Organizational policy determines the justification, evidence and approval required. The authority independently evaluates the request, may offer a narrower alternative and may require continued justification for retaining access. An agent's explanation alone grants no authority.
 
 The organization may keep decision criteria confidential. Ask the agent to identify the unresolved question and cite permitted evidence without requiring it to know a hidden rule. Under P14, P28 and P38, decide separately what the requester may learn. Restrict detailed reasons to authorized reviewers. Offer only alternatives whose existence and relevance may be disclosed. Accepting an offer requires a fresh authorization decision under current policy.
 
 Test two denied requests that differ only in a protected fact. Where policy conceals that difference, compare the visible reasons, alternatives, timing and review status across repeated requests. If a different decision would itself reveal the protected fact, keep that decision inside an authorized review process and expose only a permitted outcome. Test that an offer accepted after withdrawal cannot restore access.
+
+**Local evidence.** A verified worker can make its case for broader authority to the [host](../authorization.py) by naming a resource and the question it cannot answer. The case grants nothing and always returns only a reference, even for a resource that does not exist, and asking again while it is open returns the same case. Owners see open cases with their questions. An owner may offer terms of its own choosing, typically narrower than asked, or decline, which also withdraws an offer. The worker takes an offer only through a fresh approval under current policy, so a declined or withdrawn offer, or one overtaken by a restriction, grants nothing. One offer issues one assignment, and the same key may retry. Every outcome short of a grant reads to the worker as the same denial, whether the case is pending, declined, someone else's or unknown, while the reason stays in the host's record. The [justification cases](../tests/test_authorization.py) run on the memory, SQLite and signed SQLite stores, through the Rust binding and on the Docker workers.
+
+**Still to prove.** Cases live in host memory. The host does not check the cited question against evidence or policy, propose alternatives itself, or require continued justification to keep access. The worker cannot tell an unanswered case from a declined one, which is the point here, so there is no visible review status at all. Response timing is not measured.
 
 ## Conversations and working relationships
 

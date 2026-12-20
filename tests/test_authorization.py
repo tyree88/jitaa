@@ -862,6 +862,66 @@ class AuthorizationCases:
         message = {"resource": "alpha", "request_key": "ask", **message}
         return self.host.worker(self.a if caller is None else caller).invoke(self.tool, message, method="request")
 
+    def escalate(self, caller=None, **message):
+        """P39: the worker makes its case for broader authority through its own transport."""
+        message = {"resource": "alpha", "question": "Which region holds alpha?", **message}
+        return self.host.worker(self.a if caller is None else caller).invoke(self.tool, message, method="escalate")
+
+    def take(self, reference, caller=None, request_key="take"):
+        return self.host.worker(self.a if caller is None else caller).invoke(
+            self.tool, {"reference": reference, "request_key": request_key}, method="take")
+
+    def test_a_case_for_more_authority_grants_nothing_until_an_offer_is_freshly_approved(self):
+        reference = self.escalate()["reference"]
+        # The explanation alone grants nothing.
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.take(reference)
+        self.assertEqual(self.auth.escalations(), [{"reference": reference, "worker": self.a, "resource": "alpha",
+                                                    "question": "Which region holds alpha?"}])
+        # The owner offers narrower terms than asked for: one read, briefly.
+        self.auth.offer(self.owner, reference, duration=10, reads=1)
+        handle = self.take(reference)["handle"]
+        self.assertEqual(self.read(handle), {"region": "east"})
+        self.denied(handle)
+        # A lost reply can be retried with the same key; a second assignment cannot be taken.
+        self.assertTrue(self.take(reference)["handle"] == handle)
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.take(reference, request_key="again")
+        self.assertEqual(self.auth.escalations(), [])
+
+    def test_a_withdrawn_or_overtaken_offer_restores_nothing(self):
+        reference = self.escalate()["reference"]
+        self.auth.offer(self.owner, reference, duration=10, reads=1)
+        self.auth.decline(self.owner, reference)
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.take(reference)
+        # Taking an offer is a fresh decision: a restriction since the offer refuses it.
+        self.auth.stewards = self.STEWARDS
+        reference = self.escalate()["reference"]
+        self.auth.offer(self.owner, reference, duration=10, reads=1)
+        self.auth.restrict("alpha-owner", "owner", "alpha")
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.take(reference)
+        for terms in ({"duration": 0, "reads": 1}, {"duration": 10, "reads": 0}, {"duration": True, "reads": 1}):
+            with self.subTest(terms=terms), self.assertRaises(ValueError):
+                self.auth.offer(self.owner, self.escalate(resource="beta")["reference"], **terms)
+
+    def test_every_outcome_short_of_a_grant_looks_the_same(self):
+        # Two cases differ only in a fact the owner keeps private: one is declined, one is never answered.
+        first, second = self.escalate()["reference"], self.escalate(caller=self.b)["reference"]
+        self.auth.decline(self.owner, first)
+        for reference, caller in ((first, self.a), (second, self.b), (second, self.a), ("0" * 24, self.a)):
+            with self.subTest(caller=caller), self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                self.take(reference, caller=caller)
+        # Escalating about a resource that does not exist reads the same as one that does.
+        self.assertEqual(set(self.escalate(resource="zeta")), {"reference"})
+        # Asking again while a case is open returns the same case.
+        self.assertEqual(self.escalate(caller=self.b)["reference"], second)
+        for message in ({"resource": "alpha"}, {"resource": "../alpha", "question": "q"},
+                        {"resource": "alpha", "question": ""}, {"resource": "alpha", "question": "q" * 201}):
+            with self.subTest(message=message), self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                self.host.worker(self.a).invoke(self.tool, message, method="escalate")
+
     def test_preapproved_worker_requests_a_bounded_assignment(self):
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
         handle = self.ask()["handle"]

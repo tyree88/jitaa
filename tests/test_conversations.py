@@ -257,7 +257,7 @@ class ConversationTests(Mediated, unittest.TestCase):
     def test_only_listed_methods_route_and_a_wrong_one_exchanges_nothing(self):
         self.assertEqual(METHODS, frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive",
                                              "invite", "accept", "leave", "discover", "propose", "collect",
-                                             "recall"}))
+                                             "recall", "escalate", "take"}))
         with self.assertRaises(ValueError):
             self.host.worker(self.a).invoke(self.talk, {}, "permit")
         with self.assertRaises(ValueError):
