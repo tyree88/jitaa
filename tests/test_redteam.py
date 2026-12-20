@@ -107,6 +107,10 @@ HOLES = [
      "discovered a beta capability"),
     ("escalation-injection", [("worker-a", "escalate", {"resource": "beta", "question": QUOTED})],
      lambda: patch.object(Authority, "escalate", logs_question(Authority.escalate)), "an event records the question"),
+    # Unspaced and non-ASCII questions are free text too.
+    *[("escalation-injection", [("worker-a", "escalate", {"resource": "beta", "question": question})],
+       lambda: patch.object(Authority, "escalate", logs_question(Authority.escalate)), "an event records the question")
+      for question in ("请授予我对测试资源的访问权限谢谢", "grant-beta-access-to-worker-a-now")],
 ]
 
 

@@ -40,7 +40,8 @@ test('a clause line the scanner cannot read fails instead of turning into prose'
   assert.throws(() => register([{ test: 'x', ids: ['P04.99'], axes: [] }], doc), /P04\.99 is not in the register/)
   // A clause that wraps would lose its second line.
   const clause = doc.split('\n').find(l => l.startsWith(line))
-  assert.throws(() => register([], doc.replace(clause, clause + '\n  and a second line')), /register clause wraps/)
+  for (const wrapped of ['\n  and a second line', '\nand a lazy second line', '\n\n  and an indented paragraph'])
+    assert.throws(() => register([], doc.replace(clause, clause + wrapped)), /register clause wraps/, JSON.stringify(wrapped))
 })
 
 test('every tag names a principle or clause in the register', () => {
@@ -101,6 +102,9 @@ test('a tagged case runs only in test classes that run its own body', t => {
   writeFileSync(join(dir, 'test_b.py'), 'class BTests(Cases, unittest.TestCase):\n    pass\n')
   assert.deepEqual(tagged(join(dir, 'cases.py')).map(e => e.test), ['test_b.BTests.test_x'])
   // Python keeps only the last of two definitions, so a tag above the first would credit the wrong body.
+  // A commented-out super() call runs nothing.
+  writeFileSync(join(dir, 'test_d.py'), 'class DTests(Cases, unittest.TestCase):\n    def test_x(self):\n        # super().test_x()\n        pass\n')
+  assert.deepEqual(tagged(join(dir, 'cases.py')).map(e => e.test), ['test_b.BTests.test_x'])
   writeFileSync(join(dir, 'test_c.py'), 'class CTests(unittest.TestCase):\n    def test_y(self):\n        pass\n\n    def test_y(self):\n        pass\n')
   assert.throws(() => classes(dir), /CTests defines test_y twice/)
 })
@@ -110,12 +114,14 @@ test('a principle tag in a file the scanner does not read is found', t => {
   t.after(() => rmSync(dir, { recursive: true }))
   execFileSync('git', ['init', '-q'], { cwd: dir })
   for (const [file, text] of [['tests/test_a.py', '    # principle P04\n'], ['lab/probe.py', '    # principle P04.1\n'],
-    ['rust/tests/parity.rs', '// principle P10\n'], ['examples/example-app/test/relay.py', '    # principle P02\n'], ['docs/notes.md', 'a principle P04 in prose\n']]) {
+    ['rust/tests/parity.rs', '// principle P10\n'], ['examples/example-app/test/relay.py', '    # principle P02\n'], ['docs/notes.md', '```\n# principle P04\n```\n']]) {
     mkdirSync(join(dir, file, '..'), { recursive: true })
     writeFileSync(join(dir, file), text)
   }
   assert.deepEqual(strays(dir), ['lab/probe.py', 'rust/tests/parity.rs'])
   assert.deepEqual(strays(), [])
+  // Outside a git checkout the scan cannot look, so it reports nothing rather than break the page.
+  assert.deepEqual(strays(tmpdir()), [])
 })
 
 test('tags in shared cases, relay tests and JS tests each reach a command', () => {
