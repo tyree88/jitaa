@@ -42,7 +42,7 @@ class DeclassificationTests(unittest.TestCase):
             self.send(caller, method, **message)
         self.assertEqual(self.gate.events[-1]["reason"], reason)
 
-    # principle P36
+    # principle P36.1
     def test_only_the_approved_boolean_reaches_the_authorized_recipient(self):
         decision = self.propose()
         self.assertEqual(self.collect(decision), {"output": True, "provenance": {
@@ -52,14 +52,14 @@ class DeclassificationTests(unittest.TestCase):
         self.refused(self.sales, "collect", "already_collected", decision=decision)
         self.refused(self.other, "collect", "not_recipient", decision=self.propose())
 
-    # principle P36
+    # principle P10.1 P36.2
     def test_the_output_must_be_exactly_what_the_host_computes(self):
         for output in ("false", "5", json.dumps({"available": True, "count": 5}), "1", '"true"', "true "):
             with self.subTest(output=output):
                 self.refused(self.specialist, "propose", "output_mismatch", evidence=self.evidence,
                              transform="at-least", recipient=self.sales, purpose="order-1001", output=output)
 
-    # principle P36
+    # principle P36.2
     def test_a_self_declared_label_or_other_use_is_refused(self):
         self.refused(self.specialist, "propose", "malformed_request", evidence=self.evidence, transform="at-least",
                      recipient=self.sales, purpose="order-1001", output="true", label="public")
@@ -83,7 +83,7 @@ class DeclassificationTests(unittest.TestCase):
         self.gate.forget(self.evidence)
         self.refused(self.sales, "collect", "unknown_evidence", decision=decision)
 
-    # principle P36
+    # principle P36.3
     def test_withdrawing_permission_after_verification_withholds_the_answer(self):
         decision = self.propose()
         self.gate.policy = frozenset()
@@ -92,7 +92,7 @@ class DeclassificationTests(unittest.TestCase):
         self.gate.policy = frozenset(self.policy)
         self.refused(self.sales, "collect", "withheld", decision=decision)
 
-    # principle P36
+    # principle P14.1 P36
     def test_a_clock_fault_withholds_and_audit_never_holds_the_output_or_count(self):
         decision = self.propose()
         self.lab.now = float("nan")
@@ -135,7 +135,7 @@ class DeclassificationTests(unittest.TestCase):
         decision = self.propose(output, caller, evidence=evidence, purpose=purpose)
         return self.collect(decision)["output"] if collect else decision
 
-    # principle P33
+    # principle P33.1
     def test_a_recipient_never_learns_a_protected_exact_value(self):
         # P33: "at least three" and "not at least four" together reveal the count is exactly three.
         for first, second in (("three", "four"), ("four", "three")):
@@ -148,7 +148,7 @@ class DeclassificationTests(unittest.TestCase):
                 self.refused(caller, "propose", "inference_limit", evidence=evidence[second], transform="at-least",
                              recipient=self.sales, purpose=purpose, output="true" if second == "three" else "false")
 
-    # principle P33
+    # principle P33.2
     def test_a_pending_decision_counts_and_concurrent_proposals_admit_one(self):
         three, four = self.protect()
         self.answer("three", three, collect=False)
@@ -183,7 +183,7 @@ class DeclassificationTests(unittest.TestCase):
         self.assertIs(self.collect(self.propose("false", "specialist-b", evidence=beta, purpose="order-1003"))["output"],
                       False)
 
-    # principle P34
+    # principle P34.1
     def test_a_relay_to_the_same_recipient_shares_its_limit(self):
         # P34: two reviews with no contact; one answer reaches sales through a relay the host knows serves sales.
         three, four = self.protect()
@@ -204,7 +204,7 @@ class DeclassificationTests(unittest.TestCase):
         self.refused(self.specialist, "propose", "inference_limit", evidence=three, transform="at-least",
                      recipient=self.sales, purpose="order-1001", output="true")
 
-    # principle P34
+    # principle P34.2
     def test_a_relay_limit_applies_only_to_its_protected_fact(self):
         three, _ = self.protect()
         self.host.start("relay")
@@ -220,7 +220,7 @@ class DeclassificationTests(unittest.TestCase):
         return self.send(caller, "recall", source=source, transform="at-least", threshold=str(threshold),
                          purpose=purpose)
 
-    # principle P09
+    # principle P09.1
     def test_a_retained_finding_answers_later_after_its_worker_exits(self):
         # P09: sales collected "at least three"; the specialist then exits. Worker C may reuse the finding.
         self.collect(self.propose())
@@ -235,7 +235,7 @@ class DeclassificationTests(unittest.TestCase):
         self.refused(self.other, "recall", "not_established", source="stock-alpha", transform="at-least",
                      threshold="5", purpose="order-1001")
 
-    # principle P09
+    # principle P09.2 P09.3
     def test_reuse_is_withheld_after_a_purpose_change_or_withdrawal_or_when_stale(self):
         self.collect(self.propose())
         self.gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3)}
@@ -495,14 +495,14 @@ class DeclassificationTests(unittest.TestCase):
             self.host.worker(self.sales).invoke(gate, {"decision": decision}, "collect")
         self.assertEqual(gate.events[-1]["reason"], "withheld")
 
-    # principle P36
+    # principle P36.1
     def test_another_worker_cannot_spoil_a_decision(self):
         decision = self.propose()
         self.refused(self.other, "collect", "not_recipient", decision=decision)
         self.refused(self.specialist, "collect", "not_recipient", decision=decision)
         self.assertEqual(self.collect(decision)["output"], True)
 
-    # principle P36
+    # principle P36.3
     def test_a_changed_threshold_withholds_the_answer(self):
         decision = self.propose()
         self.gate.policy = {(self.specialist, self.sales, "order-1001", "stock-alpha", "at-least", 4)}
@@ -552,7 +552,7 @@ class CollaborationTests(unittest.TestCase):
                              recipient=recipient, purpose=purpose, output=output)["decision"]
         return self.send(recipient, "collect", decision=decision)
 
-    # principle P41
+    # principle P41.1
     def test_sales_gets_the_approved_option_without_credit_access(self):
         authority = Authority({(self.owner, "finance", "credit-acme")}, self.lab.clock)
         with self.assertRaises(PermissionError):
@@ -562,7 +562,7 @@ class CollaborationTests(unittest.TestCase):
         self.assertIs(answer["output"], True)
         self.assertNotIn("720", json.dumps(answer))
 
-    # principle P41
+    # principle P41.2
     def test_finance_withholds_the_score_even_when_sales_asks_through_another_agent(self):
         self.ask_finance("sales", "net-60", "true")
         self.gate.audiences = {"assistant": "sales"}
@@ -574,7 +574,7 @@ class CollaborationTests(unittest.TestCase):
             self.send("finance", "propose", evidence=self.evidence, transform="exact", recipient="sales",
                       purpose="net-60", output="720")
 
-    # principle P41
+    # principle P41.3
     def test_discussing_an_option_commits_nothing(self):
         talk = Conversations({(self.owner, "sales", "finance")}, self.lab.clock, self.host.verify)
         conversation = talk.permit(self.owner, "sales", "finance", "net-60", 30)

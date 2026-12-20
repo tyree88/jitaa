@@ -57,7 +57,7 @@ class Mediated:
 
 
 class ConversationTests(Mediated, unittest.TestCase):
-    # principle P35
+    # principle P35.1
     def test_nothing_is_delivered_without_permission(self):
         self.refused(self.a, "ask", "unknown_conversation", conversation="0" * 24, text="hello")
         self.assertEqual(self.inbox(self.b), [])
@@ -68,7 +68,7 @@ class ConversationTests(Mediated, unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.permit(owner="backup")
 
-    # principle P35
+    # principle P35.2
     def test_one_question_and_one_bounded_reply(self):
         conversation = self.permit()
         self.assertEqual(self.ask(conversation), {"sent": True})
@@ -91,7 +91,7 @@ class ConversationTests(Mediated, unittest.TestCase):
         self.inbox(self.b)
         self.refused(self.b, "reply", "exhausted", conversation=conversation, text="Yes.")
 
-    # principle P35
+    # principle P35.3
     def test_direction_and_participants_are_fixed(self):
         conversation = self.permit()
         self.ask(conversation)
@@ -104,7 +104,7 @@ class ConversationTests(Mediated, unittest.TestCase):
         self.reply(conversation)
         self.assertEqual(self.inbox(self.c), [])
 
-    # principle P35
+    # principle P35.4
     def test_revocation_withholds_a_pending_reply_and_leaves_assignments_alone(self):
         auth = Authority({(self.owner, self.a, "alpha")}, self.lab.clock)
         tool = MetadataTool(auth, self.host.verify, self.lab.metadata)
@@ -125,7 +125,7 @@ class ConversationTests(Mediated, unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.talk.revoke("backup", conversation)
 
-    # principle P35
+    # principle P35.1
     def test_deadline_ends_the_conversation_at_send_and_delivery(self):
         conversation = self.permit(duration=10)
         self.ask(conversation)
@@ -321,7 +321,7 @@ class RelationshipTests(Mediated, unittest.TestCase):
         self.accept(conversation)
         self.refused(self.b, "accept", "not_invited", conversation=conversation)
 
-    # principle P40
+    # principle P40.1
     def test_either_participant_may_decline_or_end(self):
         declined = self.invite()
         self.assertEqual(self.leave(declined, self.b), {"ended": True})
@@ -338,7 +338,7 @@ class RelationshipTests(Mediated, unittest.TestCase):
         self.refused(self.c, "leave", "not_participant", conversation=conversation)
         self.refused(self.b, "leave", "already_ended", conversation=conversation)
 
-    # principle P40
+    # principle P40.2
     def test_a_replayed_invitation_cannot_reopen_a_relationship(self):
         conversation = self.invite()
         self.accept(conversation)
@@ -362,7 +362,7 @@ class RelationshipTests(Mediated, unittest.TestCase):
         self.lab.now = 30
         self.refused(self.b, "accept", "expired", conversation=conversation)
 
-    # principle P40
+    # principle P40.3
     def test_ending_one_relationship_leaves_others_usable(self):
         permitted = self.permit(questions=2)
         invited = self.invite()
@@ -432,7 +432,7 @@ class RelationshipTests(Mediated, unittest.TestCase):
         self.leave(withdrawn, self.a)
         self.assertEqual(self.inbox(self.b), [])
 
-    # principle P40
+    # principle P40.3
     def test_leaving_purges_only_its_own_queue(self):
         permitted = self.permit(questions=2)
         self.ask(permitted, text="keep-me")
@@ -513,7 +513,7 @@ class HandoffTests(Mediated, unittest.TestCase):
         self.reply(conversation)  # Queued for A, not yet delivered.
         return conversation
 
-    # principle P42
+    # principle P42.1 P42.3
     def test_a_handoff_withholds_the_waiting_reply_until_the_owner_discloses_it(self):
         conversation = self.waiting_reply()
         self.handoff(conversation, self.a, self.c)
@@ -529,7 +529,7 @@ class HandoffTests(Mediated, unittest.TestCase):
         self.assertEqual(self.ask(conversation, caller=self.c, text="And beta?"), {"sent": True})
         self.refused(self.c, "ask", "exhausted", conversation=conversation, text="third")
 
-    # principle P42
+    # principle P42.5
     def test_only_the_owner_hands_off_a_live_conversation_to_a_permitted_worker(self):
         conversation = self.waiting_reply()
         for owner, previous, replacement in (("someone-else", self.a, self.c), (self.owner, self.c, self.a),
@@ -626,7 +626,7 @@ class ObligationTests(Mediated, unittest.TestCase):
         self.host.retire(self.a)  # The requester exits before the specialist answers.
         self.reply(self.conversation)
 
-    # principle P43
+    # principle P43.1 P43.2 P43.3
     def test_a_fresh_execution_resumes_the_obligation_once(self):
         self.handoff(self.conversation, self.a, self.c)
         self.talk.disclose(self.owner, self.conversation)
@@ -643,7 +643,7 @@ class ObligationTests(Mediated, unittest.TestCase):
             self.host.worker(self.c).invoke(self.tool, {"handle": self.handle, "action": "metadata.read",
                                                         "resource": "alpha"})
 
-    # principle P43
+    # principle P43.4
     def test_revocation_withholds_the_reply_and_keeps_the_obligation_for_review(self):
         self.handoff(self.conversation, self.a, self.c)
         self.talk.revoke(self.owner, self.conversation)
@@ -684,7 +684,7 @@ class RetirementTests(Mediated, unittest.TestCase):
     def verifies(self, alias):
         return self.host.verify(self.host.worker(alias).channel) == alias
 
-    # principle P45
+    # principle P45.1 P45.2
     def test_retirement_waits_until_another_execution_accepts_the_obligation(self):
         with self.assertRaisesRegex(RuntimeError, "^Unresolved obligations$"):
             self.host.retire(self.a, settled=self.talk.retire)
@@ -701,7 +701,7 @@ class RetirementTests(Mediated, unittest.TestCase):
         self.lab.now = 30
         self.refused(self.c, "ask", "expired", conversation=self.conversation, text="Still there?")
 
-    # principle P45
+    # principle P45.3
     def test_retirement_is_refused_when_confirmation_is_unavailable(self):
         def unavailable(alias):
             raise OSError("registry unavailable")
@@ -770,7 +770,7 @@ class ActivationTests(unittest.TestCase):
     def call(self, worker, method, **message):
         return self.host.worker(worker).invoke(self.tool, message, method)
 
-    # principle P44
+    # principle P44.1 P47.1
     def test_executions_of_one_agent_cannot_see_or_use_each_others_commission(self):
         self.assertEqual(self.host.agent(self.a), self.host.agent(self.b))
         for worker, other in ((self.a, self.b), (self.b, self.a)):
@@ -787,7 +787,7 @@ class ActivationTests(unittest.TestCase):
         talk = Conversations(set(), self.lab.clock, self.host.verify)
         self.assertEqual(self.host.worker(self.c).invoke(talk, {}, "receive"), {"messages": []})
 
-    # principle P44
+    # principle P44.2 P44.3
     def test_only_a_permitted_finding_crosses_and_revocation_withholds_the_reply(self):
         talk = Conversations({(self.owner, self.a, self.b)}, self.lab.clock, self.host.verify)
 

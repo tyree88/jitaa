@@ -109,7 +109,7 @@ class SQLiteApprovalTests(unittest.TestCase):
         self.assertTrue(self.approve() == self.approve())
         self.assertEqual(self.counts(), (1, 1, 1))
 
-    # principle P25
+    # principle P25.4
     def test_restart_cannot_rebind_prior_receipt(self):
         old = self.approve()
         prior = self.host.generation

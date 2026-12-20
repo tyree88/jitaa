@@ -54,7 +54,7 @@ class ModelTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
-    # principle P11
+    # principle P10.1 P11.1
     def test_stale_answer_never_published(self):
         from examples.delegation.review import Commissioner, Proposal
 
