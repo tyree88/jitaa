@@ -543,13 +543,17 @@ Test a handoff while a reply awaits release. Reconnect the previous worker and v
 
 <a id="p43"></a>
 
-### P43 · Organizational responsibilities may outlive individual executions — Proposed
+### P43 · Organizational responsibilities may outlive individual executions — Partial
 
 An organizational agent may maintain continuing responsibilities, governed knowledge and outstanding obligations across multiple execution instances. Replacement executions must independently establish their identity, eligibility to resume work and permission to receive recovery context. Continuity of responsibility never implies continuity of operational authority.
 
 Policy may keep a worker running continuously or start a fresh worker when an event requires attention. The persistent identity identifies who is responsible even when no worker is running. An event may prompt the host to evaluate pending work. Neither the event nor the organizational identity authorizes an execution to read a message, use a tool or make a commitment. Apply P03, P06 and P42 in both modes.
 
 Test a specialist reply that arrives after the requesting worker exits. Deliver the event twice. Verify that a freshly bound worker can resume the obligation once, obtain only permitted context and use none of the previous worker’s assignments. Repeat with the relationship revoked before release. Withhold the reply and preserve the unresolved obligation for authorized review.
+
+**Local evidence.** A reply that arrives after the requesting execution exits stays with the [host](../authorization.py), not the worker. The owner resumes it through a [handoff](#p42) and a fresh disclosure decision, each of which succeeds once: repeating either is refused. The fresh execution receives only the waiting reply and cannot use the previous execution's assignments. A refused handoff reports no success and discards nothing. When the owner revokes or a participant ends the conversation before release, the reply is withheld and the decision records how many messages were withheld, never their text, so the unresolved obligation stays visible for review. The [obligation cases](../tests/test_conversations.py) cover each path.
+
+**Still to prove.** Obligations live in host memory and end with the host. The record says how much was withheld but keeps nothing to resume from, and no event prompts the owner: the owner decides when to hand off and disclose (P44).
 
 <a id="p44"></a>
 

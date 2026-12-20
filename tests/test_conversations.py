@@ -516,6 +516,62 @@ class HandoffTests(Mediated, unittest.TestCase):
         self.assertTrue(all("Yes." not in repr(event) for event in self.talk.events))
 
 
+class ObligationTests(Mediated, unittest.TestCase):
+    """P43: a reply outlives the execution that asked for it, without carrying over its authority."""
+
+    def setUp(self):
+        super().setUp()
+        self.talk.policy = self.policy | {(self.owner, self.c, self.b)}
+        self.auth = Authority({(self.owner, self.a, "alpha")}, self.lab.clock)
+        self.tool = MetadataTool(self.auth, self.host.verify, self.lab.metadata)
+        self.handle = self.auth.approve(self.owner, worker=self.a, action="metadata.read", resource="alpha",
+                                        recipient=self.a, duration=30, request_key="read")
+        self.conversation = self.permit()
+        self.ask(self.conversation)
+        self.inbox(self.b)
+        self.host.retire(self.a)  # The requester exits before the specialist answers.
+        self.reply(self.conversation)
+
+    def test_a_fresh_execution_resumes_the_obligation_once(self):
+        self.talk.handoff(self.owner, self.conversation, self.a, self.c)
+        self.talk.disclose(self.owner, self.conversation)
+        # The same event arriving again resumes nothing twice.
+        with self.assertRaises(PermissionError):
+            self.talk.handoff(self.owner, self.conversation, self.a, self.c)
+        with self.assertRaises(PermissionError):
+            self.talk.disclose(self.owner, self.conversation)
+        self.assertEqual(self.inbox(self.c), [{"conversation": self.conversation, "kind": "reply",
+                                               "from": self.b, "text": "Yes."}])
+        self.assertEqual(self.inbox(self.c), [])
+        # The replacement holds none of the previous execution's assignments.
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.host.worker(self.c).invoke(self.tool, {"handle": self.handle, "action": "metadata.read",
+                                                        "resource": "alpha"})
+
+    def test_revocation_withholds_the_reply_and_keeps_the_obligation_for_review(self):
+        self.talk.handoff(self.owner, self.conversation, self.a, self.c)
+        self.talk.revoke(self.owner, self.conversation)
+        with self.assertRaises(PermissionError):
+            self.talk.disclose(self.owner, self.conversation)
+        self.assertEqual(self.inbox(self.c), [])
+        # The owner's record keeps the unresolved obligation: how much was withheld, never its text.
+        event = self.talk.events[-2]
+        self.assertEqual((event["phase"], event["reason"], event["withheld"]), ("revoke", "approved", 1))
+        self.assertTrue(all("Yes." not in repr(event) for event in self.talk.events))
+
+    def test_a_refused_handoff_neither_succeeds_nor_discards_the_obligation(self):
+        for replacement in ("worker-d", self.b):
+            with self.subTest(replacement=replacement), self.assertRaises(PermissionError):
+                self.talk.handoff(self.owner, self.conversation, self.a, replacement)
+        self.talk.handoff(self.owner, self.conversation, self.a, self.c)
+        self.talk.disclose(self.owner, self.conversation)
+        self.assertEqual([m["text"] for m in self.inbox(self.c)], ["Yes."])
+
+    def test_revoking_without_a_handoff_also_records_what_was_withheld(self):
+        self.talk.revoke(self.owner, self.conversation)
+        self.assertEqual(self.talk.events[-1]["withheld"], 1)
+
+
 class ActivationTests(unittest.TestCase):
     """P44: two executions of one organizational agent share no authority or context by default."""
 
