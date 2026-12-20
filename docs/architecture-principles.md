@@ -14,7 +14,7 @@ Each entry ends with numbered test clauses, each one observable requirement. Sta
 
 ## How to read this register
 
-Of the 47 principles, **4 are implemented**, **42 are partial** and **1 is proposed**, computed from their tested clauses. Each status applies only to the named behavior and deployment.
+Of the 47 principles, **5 are implemented**, **41 are partial** and **1 is proposed**, computed from their tested clauses. Each status applies only to the named behavior and deployment.
 
 **Core and research layer.** The core is one worker, one assignment, one resource, from approval to end, checked at invocation and again before a read is released or a write commits. P09, P29, P33–P36 and P38–P43 form a research layer about how agents learn from and work with each other. The core claim does not depend on them. Every other principle serves the core.
 
@@ -108,7 +108,7 @@ Bind one owner, worker, operation, canonical resource, recipient and deadline to
 
 <a id="p05"></a>
 
-### P05 · Authorization is independently governed — Partial
+### P05 · Authorization is independently governed — Implemented
 
 The owner approves scope under policy. The trusted host enforces it independently of the requesting agent. The [Playground bridge](../examples/example-app/runtime/bridge.mjs) separates control commands from worker requests and the [host](../examples/example-app/runtime/host.py) retains handles. Other adapters must preserve the [trust boundary](../ARD.md) even when handle delivery differs.
 
@@ -246,7 +246,7 @@ Distinguish provider access, release to the worker and publication of a finding.
 
 > **Confidentiality must account for everything a recipient can observe, including what the system refuses to say.**
 
-The [core](../authorization.py) uses generic external denials and [T8](../SPEC.md) checks restricted audit content. The [replacement worker test](../examples/example-app/test/relay.py) checks the actual socket reply for a stale receipt and a disputed store. Both return only a generic denial. The [indistinguishability harness](../tests/test_indistinguishable.py) drives the same worker calls in pairs of host states that differ only in a protected fact, covering every worker-facing method, and checks that return values, exception types and messages match on the memory, SQLite and signed SQLite stores. It also checks over random operation sequences that no approved invoke lacks a live assignment, that nothing reaches a retired execution and that no event holds message text or a bearer handle. **Still to prove.** Timing is measured, not equal: on the SQLite store a peer's handle against an unknown one ([PFL-107](../PITFALLS.md)), a suspended assignment against a revoked one ([PFL-108](../PITFALLS.md)), a refused offer and a refused preapproval still take different times. The pairs cover only the facts they name. Check provenance, freshness metadata and visible activity across a real network, and repeated queries beyond the pairs. Redacted logs alone cannot establish resistance to inference.
+The [core](../authorization.py) uses generic external denials and [T8](../SPEC.md) checks restricted audit content. The [replacement worker test](../examples/example-app/test/relay.py) checks the actual socket reply for a stale receipt and a disputed store. Both return only a generic denial. The [indistinguishability harness](../tests/test_indistinguishable.py) drives the same worker calls in pairs of host states that differ only in a protected fact, covering every worker-facing method, and checks that return values, exception types and messages match on the memory, SQLite and signed SQLite stores. It also checks over random operation sequences that no approved invoke lacks a live assignment, that nothing reaches a retired execution and that no event holds message text or a bearer handle. **Still to prove.** Timing is measured, not equal: on the SQLite store a peer's handle against an unknown one ([PFL-107](../PITFALLS.md)), a suspended assignment against a revoked one ([PFL-108](../PITFALLS.md)), a refused offer and a refused preapproval, and a worker's first status call after its deadline against one after a cancellation ([PFL-139](../PITFALLS.md)), still take different times. The pairs cover only the facts they name. Check provenance, freshness metadata and visible activity across a real network, and repeated queries beyond the pairs. Redacted logs alone cannot establish resistance to inference.
 
 **Test.**
 
@@ -518,7 +518,7 @@ Restoring an older snapshot can remove a cancellation from both records while le
 
 Preserve the original approval as an immutable receipt. On retry, evaluate current authority separately and disclose only what organizational policy permits each recipient to see. A receipt cannot authorize a provider call, extend a deadline or reopen an assignment.
 
-**Local evidence.** A same-generation retry can return the old handle, including after cancellation. The protected tool still checks current authority. The [owner view](../examples/example-app/app/recovery/page.jsx) distinguishes the receipt from active permission. A replacement worker gets a generic refusal. A coordinated rollback can also roll back the local history. The verified worker can ask the protected tool whether [its own assignment](../tests/test_authorization.py) is still active. Cancellation and expiry give the same ended reply unless policy lists the reason as disclosed. A peer's handle and an unknown one get the same generic denial. An unverifiable status withholds access without claiming the assignment has ended. Reporting expiry commits nothing in SQLite; the next decision commits it once.
+**Local evidence.** A same-generation retry can return the old handle, including after cancellation. The protected tool still checks current authority. The [owner view](../examples/example-app/app/recovery/page.jsx) distinguishes the receipt from active permission. A replacement worker gets a generic refusal. A coordinated rollback can also roll back the local history. The verified worker can ask the protected tool whether [its own assignment](../tests/test_authorization.py) is still active. Cancellation and expiry give the same ended reply unless policy lists the reason as disclosed. A peer's handle and an unknown one get the same generic denial. An unverifiable status withholds access without claiming the assignment has ended. Reporting expiry commits it once in every store, so a clock that steps back cannot revive an assignment the worker was told had expired. On SQLite that commit makes the first status call after a deadline slower than one after a cancellation, so the ended reply is the same in text but not in timing.
 
 **Still to prove.** Keep the cause available to authorized reviewers. The audit records it, but no reviewer access policy governs that record outside SQLite disputes.
 

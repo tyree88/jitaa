@@ -196,6 +196,7 @@ class BrokenSDKCases:
         self.check_denied_before_read("cancelled")
         self.check_peer()
 
+    # principle P16.3
     def test_outage_after_admission_and_stale_retry(self):
         authorize = self.auth.authorize
 
@@ -211,6 +212,7 @@ class BrokenSDKCases:
             self.check_denied_before_read("authority_unavailable")
         self.check_peer()
 
+    # principle P16.3
     def test_verifier_unavailable_at_release_withholds_result(self):
         def verify(channel):
             if self.lab.calls:

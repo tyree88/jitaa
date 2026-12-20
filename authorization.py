@@ -96,6 +96,18 @@ class Assignment:
 TERMINAL = ("cancelled", "completed", "expired", "revoked", "surrendered")
 # States that can still end, by time or by a decision. Only the owner resumes a suspended one.
 OPEN = ("active", "suspended")
+
+
+# A denial whose one reading failed: recorded with no time, without reading the clock again.
+UNDATED = float("nan")
+
+
+def usable(now):
+    """True for an int or float that dates a decision. Not bool, text, NaN, infinity or an int a float cannot hold."""
+    try:
+        return type(now) in (int, float) and isfinite(now)
+    except OverflowError:
+        return False
 # P29 modes. No policy-defined exception exists yet, so a requirement has none.
 NARROWING = ("recommend", "require")
 
@@ -148,21 +160,19 @@ class Authority:
         self.events = []
 
     def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None, adapter=None):
+        if reason == "approved" and not usable(now):
+            # A grant is dated by the sample that decided it, read before the change (PFL-054).
+            raise TypeError("An approved record needs its decision's time")
         if now is None:
-            try:
-                now = self.clock()
-            except (ValueError, OSError):
-                # An early denial still needs an event if the clock rejects
-                # its sample. Never use a missing timestamp to grant access.
-                if reason == "approved":
-                    raise
+            # A denial still needs an event when the clock fails, so it is recorded without a time.
+            now = self._sample()
         self.events.append(self._event(assignment, actor, phase, reason, request_id, target, now, adapter))
 
     def _event(self, assignment, actor, phase, reason, request_id, target, now, adapter=None):
         # Only copy approved aliases. Raw messages and handles can contain secrets.
         request = assignment.request if assignment else None
         return {
-            "time": now if now is not None and isfinite(now) else None,
+            "time": now if usable(now) else None,
             "request_id": request_id,
             "assignment": assignment.reference if assignment else None,
             "principal": actor,
@@ -178,8 +188,28 @@ class Authority:
             "adapter": adapter,
         }
 
-    def record_denial(self, phase, reason, request_id, actor=None, target=None):
-        self._record(None, actor, phase, reason, request_id, target)
+    def record_denial(self, phase, reason, request_id, actor=None, target=None, *, now=None):
+        self._record(None, actor, phase, reason, request_id, target, now=now)
+
+    def _sample(self):
+        """One clock reading, or None when the clock fails or returns something no comparison can use.
+
+        Any fault counts, not only OSError: a clock that raises RuntimeError or returns 10**400 or text
+        must still be denied and recorded (EA-REV-001). NaN and infinity are returned for the caller to refuse."""
+        try:
+            now = self.clock()
+            isfinite(now)  # Raises for text and for an int a float cannot hold.
+        except Exception:
+            return None
+        return now if type(now) in (int, float) else None
+
+    def _decision_time(self):
+        """The one reading that decides and dates an owner's change. A reading that cannot date it refuses the
+        change before anything moves."""
+        now = self._sample()
+        if not usable(now):
+            raise ValueError("Invalid authority time")
+        return now
 
     def approve(self, owner, *, requester=None, **fields):
         """requester names a worker that asked under a preapproval, for the record."""
@@ -212,13 +242,17 @@ class Authority:
                 return handle
 
             definition = self._definition(request)
-            now = self.clock()
+            now = self._decision_time()
+            if not usable(now + request.duration) or now + request.duration <= now:
+                # A deadline no reading can be compared with, or one already past (PFL-132), as SQLite refuses.
+                raise ValueError("Invalid authority time")
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
                                     definition=definition)
+            # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
             self._assignments[handle] = assignment
-            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12))
+            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
             self._handles[assignment.reference] = handle
             self._requests[key] = assignment
             return handle
@@ -231,9 +265,16 @@ class Authority:
             if not assignment or assignment.owner != owner:
                 raise PermissionError("Closure denied")
             self._drain({assignment.reference})
-            if assignment.status(self.clock()) in OPEN:
+            before = assignment.state
+            if before not in OPEN:
+                return before  # Nothing left to decide, so no reading is needed.
+            now = self._decision_time()
+            if assignment.status(now) in OPEN:
                 assignment.state = outcome
-                self._record(assignment, owner, outcome, "approved", secrets.token_hex(12))
+                self._record(assignment, owner, outcome, "approved", secrets.token_hex(12), now=now)
+            else:
+                # The close found it lapsed. Record the expiry, as SQLite does.
+                self._record(assignment, owner, assignment.state, "approved", secrets.token_hex(12), now=now)
             return assignment.state
 
     @property
@@ -350,10 +391,7 @@ class Authority:
             raise ValueError("Invalid context")
         with self._lock:
             self._settled.add((owner, resource))
-            try:
-                now = self.clock()
-            except Exception:
-                now = None  # Settling only narrows, so a clock fault only loses the timestamp.
+            now = self._sample()  # Settling only narrows, so a clock fault only loses the timestamp.
             self.events.append(self._event(None, owner, "settle", "approved", None, resource, now))
 
     def _narrower_required(self, owner, resource):
@@ -408,12 +446,11 @@ class Authority:
         """The owner confirms a failed read was reviewed. Review restores no deadline, budget or access."""
         with self._lock:
             assignment = self._assignments.get(handle)
-            try:
-                now = self.clock()
-            except (ValueError, OSError):
-                now = None
+            now = self._sample()
             if not self._reviewable(assignment, owner, now):
-                self.record_denial("review", "nothing_to_review", secrets.token_hex(12), owner)
+                # A failed reading still dates nothing; the denial does not read the clock again.
+                self.record_denial("review", "nothing_to_review", secrets.token_hex(12), owner,
+                                   now=UNDATED if now is None else now)
                 raise PermissionError("Review denied")
             assignment.unreviewed = False
             self._record(assignment, owner, "review", "approved", secrets.token_hex(12), now=now)
@@ -443,10 +480,7 @@ class Authority:
                            if (entry_worker, entry_resource) == (worker, resource) and reference in self._capabilities)
             listed = [{"capability": reference, "fields": list(self._capabilities[reference].fields)}
                       for reference in found]
-        try:
-            now = self.clock()
-        except Exception:
-            now = None  # Nothing is granted, so any clock fault only loses the timestamp.
+        now = self._sample()  # Nothing is granted, so any clock fault only loses the timestamp.
         # P14: no permission, an unknown resource and nothing registered all look the same.
         reason = "approved" if listed else "nothing_discoverable"
         self.events.append(self._event(None, worker, "discover", reason, request_id, resource if listed else None, now))
@@ -535,12 +569,8 @@ class Authority:
                 raise PermissionError("Access denied") from None
             self._issued[(worker, resource)] = key
             # The assignment is committed. A clock fault now must not lose the handle.
-            try:
-                now = self.clock()
-            except (ValueError, OSError):
-                now = None
             self.events.append(self._event(self._assignments.get(handle), worker, "request", "approved",
-                                           request_id, resource, now))
+                                           request_id, resource, self._sample()))
             return {"handle": handle}
 
     QUESTION_LIMIT = 200
@@ -590,8 +620,9 @@ class Authority:
                 raise PermissionError("Offer denied")
             # Check the terms now; whether they may be granted is decided again when the worker takes them.
             Request(case["worker"], "metadata.read", case["resource"], case["worker"], duration, "check", reads)
+            now = self._decision_time()
             case["state"], case["offer"] = "offered", (owner, duration, reads)
-            self.record_denial("offer", "approved", None, owner, case["resource"])
+            self.record_denial("offer", "approved", None, owner, case["resource"], now=now)
 
     def decline(self, owner, reference):
         """An owner who could grant the case declines it, or withdraws its own offer. The worker is never told
@@ -602,10 +633,11 @@ class Authority:
                 raise PermissionError("Decline denied")
             if case["offer"] and case["offer"][0] != owner:
                 raise PermissionError("Decline denied")
+            now = self._decision_time()
             del self._escalations[reference]
             for given in [given for given, named in self._references.items() if named == reference]:
                 del self._references[given]
-            self.record_denial("decline", "approved", None, owner, case["resource"])
+            self.record_denial("decline", "approved", None, owner, case["resource"], now=now)
 
     def take(self, worker, reference, request_key, request_id):
         """The worker takes an offer. A fresh approval under current policy decides; nothing carries over."""
@@ -638,7 +670,9 @@ class Authority:
                 self.record_denial("take", "ended", request_id, worker, case["resource"])
                 raise PermissionError("Access denied")
             case["state"], case["key"] = "accepted", key
-            self.record_denial("take", "approved", request_id, worker, case["resource"])
+            # The assignment is committed. A clock fault now must not lose the handle.
+            self.events.append(self._event(None, worker, "take", "approved", request_id, case["resource"],
+                                           self._sample()))
             return {"handle": handle}
 
     @staticmethod
@@ -762,12 +796,9 @@ class Authority:
 
     def _restriction_time(self, phase, actor, resource):
         # A change that cannot be dated is refused without fencing, so both stores agree. See PFL-071.
-        try:
-            now = self.clock()
-        except (ValueError, OSError):
-            now = None
-        if type(now) not in (float, int) or not isfinite(now):
-            self.record_denial(phase, "invalid_time", secrets.token_hex(12), actor, resource)
+        now = self._sample()
+        if not usable(now):
+            self.record_denial(phase, "invalid_time", secrets.token_hex(12), actor, resource, now=UNDATED)
             raise PermissionError("Restriction denied")
         return now
 
@@ -775,16 +806,18 @@ class Authority:
         """One call by the assigned worker about its own assignment."""
         with self._lock:
             assignment = self._assignments.get(handle)
-            now = self.clock()
+            now = self._sample()
             # Compare time only after the handle and worker match, so a peer
             # cannot trigger lazy expiry. The sample itself is taken first.
             if not assignment:
                 reason = "unknown_assignment"
             elif worker != assignment.request.worker:
                 reason = "wrong_worker"
+            elif now is None:
+                reason = "clock_unavailable"
             else:
                 reason, assignment.state = step(assignment, now)
-            self._record(assignment, worker, phase, reason, request_id, now=now)
+            self.events.append(self._event(assignment, worker, phase, reason, request_id, None, now))
             return reason
 
     @staticmethod
@@ -802,9 +835,9 @@ class Authority:
         return current, assignment.state if current == "invalid_time" else current
 
     def _status_step(self, assignment, now):
-        # Report expiry without committing it. The next decision commits it once.
+        # Commit the expiry the worker is told of, so a clock that steps back cannot revive it (PFL-139).
         current = self._live_state(assignment, now)
-        return ("approved" if current == "active" else current), assignment.state
+        return ("approved" if current == "active" else current), (assignment.state if current == "invalid_time" else current)
 
     def surrender(self, worker, handle, request_id):
         """The assigned worker ends its own assignment early. Only the owner approves."""
@@ -915,13 +948,14 @@ class Authority:
         """Return the fields a pinned assignment may release, or None for the host's projection."""
         with self._lock:
             assignment = self._assignments.get(handle)
-            try:
-                now = self.clock()
-            except (ValueError, OSError):
+            now = self._sample()
+            if now is None:
                 # EA-REV-001: deny a clock that cannot be read, and record it without sampling again.
+                if phase == "release":
+                    self._invoked.pop(request_id, None)
                 self.events.append(self._event(assignment, worker, phase, "clock_unavailable", request_id,
                                                resource, None, adapter))
-                raise PermissionError("Access denied") from None
+                raise PermissionError("Access denied")
             reason = self._evaluate(assignment, worker, action, resource, phase, now, adapter)
             reason = self._since_invoke(assignment, phase, reason, request_id)
             self._record(assignment, worker, phase, reason, request_id, resource, now=now, adapter=adapter)

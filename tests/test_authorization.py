@@ -1,11 +1,14 @@
 import json
+import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from threading import Barrier, Event
 from unittest.mock import patch
 
-from authorization import Authority, Capability, MetadataTool, Request
+from authorization import UNDATED, Authority, Capability, MetadataTool, Request
 from workers import Host
 from scenario import IssuanceSnapshot, LocalWorker, Scenario
 
@@ -1519,6 +1522,30 @@ class AuthorizationCases:
         message = {"resource": "alpha", "request_key": "ask", **message}
         return self.tool.request(self.host.worker(self.a).channel, message)
 
+    # principle P20.2
+    def test_closing_a_lapsed_assignment_records_its_expiry(self):
+        handle = self.approval()
+        reference = self.auth.events[-1]["assignment"]
+        self.lab.now = EXAMPLE["duration"]
+        self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "expired")
+        ending = [e for e in self.auth.events if e["assignment"] == reference][-1]
+        self.assertEqual((ending["phase"], ending["decision"], ending["time"]),
+                         ("expired", "allow", EXAMPLE["duration"]))
+
+    # principle P20.2
+    def test_a_clock_that_steps_back_cannot_revive_an_expired_assignment(self):
+        # PFL-139: once the host tells the worker its assignment expired, a clock that steps back cannot revive it.
+        handle = self.approval()
+        self.lab.now = EXAMPLE["duration"]
+        self.assertFalse(self.auth.status(self.a, handle, "status-at-deadline")["active"])
+        self.lab.now = EXAMPLE["duration"] - 1
+        with self.assertRaises(PermissionError):
+            self.read(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+        self.lab.now = EXAMPLE["duration"] + 1
+        with self.assertRaises(PermissionError):
+            self.read(handle)
+
     # principle P37
     def test_request_survives_a_clock_fault_after_approval(self):
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1)}
@@ -2274,19 +2301,162 @@ class AuthorizationCases:
         self.assertFalse(handle in json.dumps(event, allow_nan=False), "audit included a handle")
 
 
+# Every way a clock can fail to give a usable reading. Each must be denied and recorded, never let through.
+CLOCK_FAULTS = (OSError("synthetic-clock-detail"), ValueError("synthetic-clock-detail"),
+                RuntimeError("synthetic-clock-detail"), OverflowError("synthetic-clock-detail"), 10 ** 400, "now",
+                True, Decimal("5"), Fraction(5))
+
+
+def reading(fault):
+    """A clock side effect: raise the fault, or return it as the reading."""
+    return fault if isinstance(fault, BaseException) else (lambda: fault)
+
+
 class MemoryClockCases:
-    """EA-REV-001: the memory host denies and records a clock it cannot read, then resumes. SQLite fences instead."""
+    """EA-REV-001: the memory host denies and records a clock it cannot read, then resumes. SQLite fences on a clock
+    that raises and records invalid_time for a reading it cannot use (test_sqlite_authorization)."""
+
+    # principle P20.2
+    def test_an_owner_decision_reads_the_clock_once_and_any_fault_changes_nothing(self):
+        # PFL-054, PFL-132: one valid reading decides and dates each change. NaN or infinity would set a deadline
+        # that never passes, so they refuse the change as a fault does.
+        for n, fault in enumerate((*CLOCK_FAULTS, float("nan"), float("inf"))):
+            with self.subTest(fault=repr(fault)[:24]):
+                key = f"fault-{n}"
+                before = (len(self.auth._assignments), len(self.auth.events))
+                with patch.object(self.auth, "clock", side_effect=reading(fault)), self.assertRaises(ValueError):
+                    self.approval(request_key=key)
+                self.assertEqual((len(self.auth._assignments), len(self.auth.events)), before)
+                with patch.object(self.auth, "clock", wraps=self.lab.clock) as clock:
+                    handle = self.approval(request_key=key)
+                self.assertEqual(clock.call_count, 1)
+                events = len(self.auth.events)
+                with patch.object(self.auth, "clock", side_effect=reading(fault)), self.assertRaises(ValueError):
+                    self.auth.close(self.owner, handle, "cancelled")
+                self.assertEqual((self.auth._assignments[handle].state, len(self.auth.events)), ("active", events))
+                with patch.object(self.auth, "clock", wraps=self.lab.clock) as clock:
+                    self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+                self.assertEqual((clock.call_count, len(self.auth.events)), (1, events + 1))
+                # Closing it again decides nothing, so it needs no reading and survives a faulty clock.
+                with patch.object(self.auth, "clock", side_effect=reading(fault)) as clock:
+                    self.assertEqual(self.auth.close(self.owner, handle, "completed"), "cancelled")
+                self.assertEqual((clock.call_count, len(self.auth.events)), (0, events + 1))
+                # An owner's answer to a case is a decision too.
+                case = self.escalate()["reference"]
+                pending = self.auth.escalations(self.owner)
+                events = len(self.auth.events)
+                for decide in (lambda: self.auth.offer(self.owner, case, duration=10, reads=1),
+                               lambda: self.auth.decline(self.owner, case)):
+                    with patch.object(self.auth, "clock", side_effect=reading(fault)), self.assertRaises(ValueError):
+                        decide()
+                    self.assertEqual((self.auth.escalations(self.owner), len(self.auth.events)), (pending, events))
+                with patch.object(self.auth, "clock", wraps=self.lab.clock) as clock:
+                    self.auth.decline(self.owner, case)
+                self.assertEqual((clock.call_count, len(self.auth.events)), (1, events + 1))
+
+    # principle P20.2
+    def test_a_restriction_change_refuses_any_clock_fault_and_records_it(self):
+        # PFL-071: a restriction, suspension, lift or resumption that cannot be dated is refused and recorded.
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        for fault in CLOCK_FAULTS:
+            for name, change in (("restrict", lambda: self.auth.restrict("alpha-owner", "owner", "alpha")),
+                                 ("lift", lambda: self.auth.lift("organization", "organization", "alpha")),
+                                 ("resume", lambda: self.auth.resume(self.owner, handle))):
+                with self.subTest(fault=repr(fault)[:24], change=name):
+                    start = len(self.auth.events)
+                    with patch.object(self.auth, "clock", side_effect=reading(fault)) as clock, \
+                            self.assertRaises(PermissionError):
+                        change()
+                    self.assertEqual(clock.call_count, 1)
+                    self.assertEqual([(e["phase"], e["reason"], e["time"]) for e in self.auth.events[start:]],
+                                     [(name, "invalid_time", None)])
+                    self.assertEqual(self.auth._assignments[handle].state, "suspended")
+                    self.assertEqual(len(self.auth._restrictions), 1)
+
+    # principle P20.2
+    def test_an_approval_whose_deadline_a_float_cannot_hold_is_refused(self):
+        # PFL-132: the reading is finite, but reading plus duration is not, so the deadline could never be checked.
+        edge = int(sys.float_info.max) + 2 ** 970 - 1
+        with patch.object(self.auth, "clock", return_value=edge), self.assertRaises(ValueError):
+            self.approval()
+        # At 1e20 a float cannot add the duration, so the deadline would equal the approval time: already over.
+        self.assertEqual(1e20 + EXAMPLE["duration"], 1e20)
+        with patch.object(self.auth, "clock", return_value=1e20), self.assertRaises(ValueError):
+            self.approval()
+        self.assertEqual((self.auth._assignments, self.auth.events), ({}, []))
+
+    # principle P20.2
+    def test_a_review_under_a_faulty_clock_waits_and_reads_the_clock_once(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.failing_handle = handle = self.approval()
+        self.fail_next_read()
+        for fault in CLOCK_FAULTS:
+            with self.subTest(fault=repr(fault)[:24]):
+                start = len(self.auth.events)
+                with patch.object(self.auth, "clock", side_effect=reading(fault)) as clock, \
+                        self.assertRaises(PermissionError):
+                    self.auth.review(self.owner, handle)
+                self.assertEqual(clock.call_count, 1)
+                self.assertEqual([(e["phase"], e["reason"], e["time"]) for e in self.auth.events[start:]],
+                                 [("review", "nothing_to_review", None)])
+        self.auth.review(self.owner, handle)
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_a_grant_cannot_be_recorded_without_a_usable_time(self):
+        for now in (None, UNDATED, float("inf"), True):
+            with self.subTest(now=now), self.assertRaises(TypeError):
+                self.auth._record(None, self.owner, "approve", "approved", "request", now=now)
+
+    # principle P20.2
+    def test_a_worker_call_about_its_own_assignment_records_any_clock_fault(self):
+        handle = self.approval()
+        for fault in CLOCK_FAULTS:
+            for call in (self.status, self.surrender):
+                with self.subTest(fault=repr(fault)[:24], call=call.__name__):
+                    start = len(self.auth.events)
+                    with patch.object(self.auth, "clock", side_effect=reading(fault)) as clock, \
+                            self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                        call(handle)
+                    self.assertEqual(clock.call_count, 1, "the denial sampled the clock again")
+                    events = self.auth.events[start:]
+                    self.assertEqual([(e["decision"], e["reason"], e["time"]) for e in events],
+                                     [("deny", "clock_unavailable", None)])
+                    self.assertNotIn("synthetic-clock-detail", json.dumps(events))
+        self.assertEqual(self.status(handle), {"active": True})
+
+    # principle P20.2
+    def test_a_clock_fault_after_a_grant_commits_keeps_the_handle(self):
+        for n, fault in enumerate(CLOCK_FAULTS):
+            with self.subTest(fault=repr(fault)[:24]):
+                # The grant reads the clock once; the record of the worker's call reads it again and fails.
+                self.auth.preapproved = {}
+                self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1)}
+                with patch.object(self.auth, "clock", side_effect=[0, fault]) as clock:
+                    handle = self.direct_request(request_key=f"survive-{n}")["handle"]
+                self.assertEqual(clock.call_count, 2)
+                self.assertEqual(self.read(handle), {"region": "east"})
+                case = self.escalate()["reference"]
+                self.auth.offer(self.owner, case, duration=10, reads=1)
+                with patch.object(self.auth, "clock", side_effect=[0, fault]) as clock:
+                    taken = self.take(case)["handle"]
+                self.assertEqual(clock.call_count, 2)
+                self.assertEqual(self.read(taken), {"region": "east"})
+                for phase in ("request", "take"):
+                    grant = [e for e in self.auth.events if e["phase"] == phase and e["decision"] == "allow"][-1]
+                    self.assertIsNone(grant["time"])
 
     def test_clock_failure_denies_without_resampling(self):
         handle = self.approval()
         reference = self.auth.events[-1]["assignment"]
         peer = self.approval(worker=self.b, recipient=self.b, request_key="peer")
-        for error in (OSError, ValueError):
+        for fault in CLOCK_FAULTS:
             for phase in ("invoke", "release"):
-                with self.subTest(error=error.__name__, phase=phase):
+                with self.subTest(fault=repr(fault)[:24], phase=phase):
                     before, start = len(self.lab.calls), len(self.auth.events)
                     samples = [0] if phase == "release" else []
-                    samples.append(error("synthetic-clock-detail"))
+                    samples.append(fault)
                     with patch.object(self.auth, "clock", side_effect=samples) as clock:
                         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
                             self.read(handle)
@@ -2301,6 +2471,8 @@ class MemoryClockCases:
                     self.assertIsNone(event["time"])
                     self.assertTrue(reference and event["assignment"] == reference)
                     self.assertTrue(event["request_id"])
+                    # A release fault ends the invoke too, so nothing is left waiting for an outcome.
+                    self.assertNotIn(event["request_id"], self.auth._invoked)
                     if phase == "release":
                         self.assertEqual(events[0]["decision"], "allow")
                         self.assertTrue(events[0]["request_id"] == event["request_id"] == self.lab.calls[-1][1])

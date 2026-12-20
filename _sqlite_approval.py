@@ -13,7 +13,7 @@ import time
 from contextlib import closing
 from dataclasses import replace
 
-from authorization import IDENTIFIER, OPEN, TERMINAL, Assignment, Authority, Request
+from authorization import IDENTIFIER, OPEN, TERMINAL, UNDATED, Assignment, Authority, Request, usable
 
 
 _SCHEMA = """
@@ -106,6 +106,10 @@ class _InvalidTime(ValueError):
     """An invalid clock sample denies the operation without a storage fault."""
 
 
+class _ClockUnavailable(OSError):
+    """The clock raised. Every raising clock is one fault, so the host fences wherever it fences on OSError."""
+
+
 class _SQLiteApprovals(Authority):
     """One instance per host generation. Open a separate connection per operation."""
 
@@ -126,8 +130,11 @@ class _SQLiteApprovals(Authority):
         self._order = []
 
         def checked_clock():
-            now = clock()
-            if type(now) not in (float, int) or not math.isfinite(now):
+            try:
+                now = clock()
+            except Exception as error:  # Any type, not only OSError (EA-REV-001, PFL-059).
+                raise _ClockUnavailable("Authority clock unavailable") from error
+            if not usable(now):
                 raise _InvalidTime("Invalid authority time")
             return now
 
@@ -285,7 +292,11 @@ class _SQLiteApprovals(Authority):
                 raise PermissionError("Approval denied")
             with db:
                 self._begin(db)
-                now = self.clock()
+                try:
+                    now = self.clock()
+                except (_InvalidTime, _ClockUnavailable):
+                    # Refused without fencing, as in memory. Nothing was written.
+                    raise ValueError("Invalid authority time") from None
                 # A committed restriction refuses new approvals and retries alike.
                 if db.execute("SELECT 1 FROM restrictions WHERE resource=?",
                               (request.resource,)).fetchone():
@@ -447,7 +458,9 @@ class _SQLiteApprovals(Authority):
             if phase == "reviewed":
                 return None, None  # A review waits for a valid clock.
             raise PermissionError("Access denied") from None  # The caller fences: a failure must be kept.
-        except (sqlite3.Error, ValueError, OSError, PermissionError):
+        except (sqlite3.Error, ValueError, OSError, PermissionError) as error:
+            if phase == "reviewed" and isinstance(error, _ClockUnavailable):
+                return None, None  # An owner's review waits for a working clock too, without fencing.
             self._fenced = True
             self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor)
             raise PermissionError("Access denied") from None
@@ -473,13 +486,16 @@ class _SQLiteApprovals(Authority):
 
     def review(self, owner, handle):
         with self._lock:
-            bound, reviewed = self._assignments.get(handle), None
+            bound, reviewed, now, decided = self._assignments.get(handle), None, None, False
             if self._live() and not self._fenced and bound and bound.owner == owner:
                 # Decide on the stored row, inside the transaction that records the review.
+                decided = True
                 reviewed, now = self._recovery_step(handle, "reviewed", owner, lambda assignment, now: (
                     {} if self._reviewable(assignment, owner, now) else None))
             if reviewed is None:
-                self.record_denial("review", "nothing_to_review", secrets.token_hex(12), owner)
+                # After a failed reading the denial does not read the clock again.
+                self.record_denial("review", "nothing_to_review", secrets.token_hex(12), owner,
+                                   now=UNDATED if decided and now is None else now)
                 raise PermissionError("Review denied")
             self._record(bound, owner, "review", "approved", secrets.token_hex(12), now=now)
 
@@ -512,6 +528,9 @@ class _SQLiteApprovals(Authority):
                     now = self.clock()
                     state = "expired" if now >= assignment.deadline else outcome
                     self._transition(db, assignment, state, now)
+            except (_InvalidTime, _ClockUnavailable):
+                # An owner's change that cannot be dated is refused without fencing, as in memory (PFL-054).
+                raise ValueError("Invalid authority time") from None
             except (sqlite3.Error, ValueError, OSError):
                 self._fenced = True
                 raise
@@ -689,6 +708,8 @@ class _SQLiteApprovals(Authority):
             else:
                 if assignment:
                     assignment.state, assignment.charges = candidate.state, candidate.charges
+            if event["decision"] != "allow" and phase == "release":
+                self._invoked.pop(request_id, None)  # A denied release ends its invoke, so nothing waits on it.
             self.events.append(event)
             if event["decision"] != "allow":
                 # A write whose commit decision did not commit has no commit to wait for.

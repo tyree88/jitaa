@@ -16,7 +16,7 @@ from _sqlite_history import ALGORITHM, signature
 from _sqlite_approval import _SQLiteApprovals
 from scenario import LocalWorker
 from workers import Host
-from test_authorization import AuthorizationCases
+from test_authorization import CLOCK_FAULTS, AuthorizationCases, reading
 
 
 class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
@@ -31,9 +31,9 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
     def launch(self, alias):
         return LocalWorker()
 
-    def open_authority(self):
+    def open_authority(self, clock=None):
         keys, signing, store = self.keyring or (None, None, None)
-        authority = _SQLiteApprovals(self.path, self.permissions, self.lab.clock,
+        authority = _SQLiteApprovals(self.path, self.permissions, clock or self.lab.clock,
                                      reviewers={"reviewer"}, reconcilers={"reconciler"},
                                      keys=keys, signing=signing, store=store)
         self.addCleanup(authority.shutdown)
@@ -141,12 +141,12 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assertEqual(self.read(self.approval(request_key="after-restart")), {"region": "east"})
 
     # principle P28
-    def test_status_reads_without_writing(self):
+    def test_status_commits_the_expiry_it_reports(self):
         handle = self.approval()
         self.lab.now = 300
         self.assertEqual(self.status(handle), {"active": False})
-        # Reporting expiry commits no transition. The next decision commits it once.
-        self.assert_history("active", ["approve"])
+        # The expiry the worker is told of is committed once (PFL-139), so the next decision adds no transition.
+        self.assert_history("expired", ["approve", "expired"])
         self.denied(handle)
         self.assertEqual(self.auth.events[-1]["reason"], "expired")
         self.assert_history("expired", ["approve", "expired"])
@@ -663,6 +663,90 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.read(handle)
         self.denied(handle)
         self.assertEqual(len(self.lab.calls), 1)
+
+    # principle P20.2
+    def test_every_clock_fault_is_refused_before_a_change_or_denied_and_recorded(self):
+        """PFL-059, PFL-134: any fault, not only OSError and ValueError. A clock that raises fences the host, as
+        before (EA-REV-001); a reading no comparison can use is recorded as invalid_time. Owner and steward changes
+        refuse without fencing, as in memory."""
+        self.auth.shutdown()
+        stores = iter(range(10 ** 6))
+
+        def fresh(fault):
+            clock = Mock(return_value=0)
+            self.path = self.path.with_name(f"faults-{next(stores)}.db")
+            self.auth = self.tool.authority = self.open_authority(clock)
+            self.auth.stewards = self.STEWARDS
+            handle = self.approval()
+            clock.side_effect = reading(fault)
+            return clock, handle, len(self.auth.events)
+
+        def worker_denial(call, fault, start, before):
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                call()
+            raised = isinstance(fault, BaseException)
+            events = self.auth.events[start:]
+            self.assertEqual([(e["decision"], e["reason"], e["time"]) for e in events],
+                             [("deny", "authority_unavailable" if raised else "invalid_time", None)])
+            self.assertEqual(self.auth._fenced, raised)
+            self.assertEqual(len(self.lab.calls), before)
+            self.assertNotIn("synthetic-clock-detail", json.dumps(self.auth.events))
+
+        for fault in CLOCK_FAULTS:
+            with self.subTest(fault=repr(fault)[:24], step="approve"):
+                clock, _, start = fresh(fault)
+                assignments = dict(self.auth._assignments)
+                with self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
+                    self.approval(request_key="faulted")
+                self.assertEqual((self.auth._assignments, len(self.auth.events), self.auth._fenced),
+                                 (assignments, start, False))
+                clock.side_effect = None
+                self.approval(request_key="faulted")
+            with self.subTest(fault=repr(fault)[:24], step="close"):
+                clock, handle, start = fresh(fault)
+                with self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
+                    self.auth.close(self.owner, handle, "cancelled")
+                self.assertEqual((self.auth._assignments[handle].state, len(self.auth.events), self.auth._fenced),
+                                 ("active", start, False))
+                clock.side_effect = None
+                self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+            with self.subTest(fault=repr(fault)[:24], step="status"):
+                clock, handle, start = fresh(fault)
+                worker_denial(lambda: self.status(handle), fault, start, len(self.lab.calls))
+            with self.subTest(fault=repr(fault)[:24], step="read"):
+                clock, handle, start = fresh(fault)
+                worker_denial(lambda: self.read(handle), fault, start, len(self.lab.calls))
+            with self.subTest(fault=repr(fault)[:24], step="release"):
+                clock, handle, start = fresh(fault)
+                clock.side_effect = [0, fault]  # The invoke reads a good clock; the release reads the fault.
+                before = len(self.lab.calls)
+                with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                    self.read(handle)
+                raised = isinstance(fault, BaseException)
+                self.assertEqual((len(self.lab.calls) - before, self.auth.events[-1]["reason"], self.auth._fenced),
+                                 (1, "authority_unavailable" if raised else "invalid_time", raised))
+                self.assertEqual(self.auth._invoked, {}, "the release left its invoke waiting")
+            with self.subTest(fault=repr(fault)[:24], step="review"):
+                clock, handle, _ = fresh(fault)
+                clock.side_effect = None
+                self.auth.recovery = {"alpha": "review"}
+                self.failing_handle = handle
+                self.fail_next_read()
+                start, reads = len(self.auth.events), clock.call_count
+                clock.side_effect = reading(fault)
+                with self.assertRaises(PermissionError):
+                    self.auth.review(self.owner, handle)
+                # A review waits for a working clock. It does not fence the host or read the clock again.
+                self.assertEqual((clock.call_count - reads, self.auth._fenced), (1, False))
+                self.assertEqual([(e["phase"], e["reason"], e["time"]) for e in self.auth.events[start:]],
+                                 [("review", "nothing_to_review", None)])
+            with self.subTest(fault=repr(fault)[:24], step="restrict"):
+                clock, handle, start = fresh(fault)
+                with self.assertRaises(PermissionError):
+                    self.auth.restrict("alpha-owner", "owner", "alpha")
+                self.assertEqual([(e["phase"], e["reason"], e["time"]) for e in self.auth.events[start:]],
+                                 [("restrict", "invalid_time", None)])
+                self.assertEqual((self.auth._assignments[handle].state, self.auth._fenced), ("active", False))
 
     # principle P20.2
     def test_expiry_and_audit_share_one_time_sample(self):
