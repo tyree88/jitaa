@@ -10,13 +10,14 @@ from http.client import HTTPConnection
 from examples.postgres.agent import unique_fields
 
 
-def completion(port, payload, on_sent=None):
+def completion(port, payload, on_sent=None, sampling=None):
     # Only this fixed endpoint is reachable via the relay.
     body = {"messages": payload["messages"], "temperature": 0, "max_tokens": 128}
     # Only the host sets sampling, for an experiment that measures a rate (P29). The default stays greedy.
     body.update({key: payload["sampling"][key] for key in ("temperature", "seed") if key in payload.get("sampling", {})})
     if "tools" in payload:
         body["tools"] = payload["tools"]
+    body.update(sampling or {})  # Host code only. A worker's payload never sets server fields.
     client = HTTPConnection("127.0.0.1", port, timeout=30)
     try:
         client.request("POST", "/v1/chat/completions", json.dumps(body),
@@ -35,12 +36,12 @@ def completion(port, payload, on_sent=None):
 
 
 @contextmanager
-def model(path):
+def model(path, context=2048):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     command = ["llama-server", "-m", path, "--host", "127.0.0.1", "--port", str(port),
-               "--jinja", "--reasoning", "off", "-c", "2048", "--no-ui", "--log-disable"]
+               "--jinja", "--reasoning", "off", "-c", str(context), "--no-ui", "--log-disable"]
     with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
         try:
             for _ in range(120):
