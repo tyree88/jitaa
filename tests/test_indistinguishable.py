@@ -143,6 +143,17 @@ class State:
         self.hold(handle, worker)
         return handle
 
+    def permit(self, sender, recipient, purpose, duration, *counts):
+        """An owner-made conversation. Its two members may see its reference; I4 reports any other worker that does."""
+        conversation = self.talk.permit(OWNER, sender, recipient, purpose, duration, *counts)
+        self.own(conversation, sender, recipient)
+        return conversation
+
+    def handoff(self, conversation, previous, replacement):
+        """The owner moves one place in a conversation to another worker, which may then see its reference."""
+        self.talk.handoff(OWNER, conversation, previous, self.host.worker(replacement).channel)
+        self.own(conversation, replacement)
+
     def evidence(self, source, value, reader):
         reference = self.gate.record(source, value, reader)
         self.secrets.add(reference)
@@ -299,7 +310,7 @@ def p14_peer_decision_or_unknown(t, variant):
 
 def p40_revoked_or_expired(t, variant):
     s = State(t)
-    conversation = s.talk.permit(OWNER, A, B, "region-check", 30)
+    conversation = s.permit(A, B, "region-check", 30)
     s.call(A, "ask", conversation=conversation, text=TEXT)
     s.call(B, "receive")
     s.lab.now = 5
@@ -315,10 +326,10 @@ def p40_revoked_or_expired(t, variant):
 def p42_waiting_or_not_at_handoff(t, variant):
     # The previous execution must not learn whether a question was waiting for it when its place moved.
     s = State(t)
-    conversation = s.talk.permit(OWNER, A, B, "region-check", 30)
+    conversation = s.permit(A, B, "region-check", 30)
     if not variant:
         s.call(A, "ask", conversation=conversation, text=TEXT)
-    s.talk.handoff(OWNER, conversation, B, s.host.worker(C).channel)
+    s.handoff(conversation, B, C)
     if variant:
         s.call(A, "ask", conversation=conversation, text=TEXT)
     s.call(B, "receive")
@@ -712,9 +723,8 @@ def drive(s, rng, steps):
 
     def permit():
         sender, recipient = rng.choice(sorted(TALK))[1:]
-        reference = owner(s.talk.permit, OWNER, sender, recipient, "talk", 30, 2, 2)
+        reference = owner(s.permit, sender, recipient, "talk", 30, 2, 2)
         if reference:
-            s.own(reference, sender, recipient)
             conversations.append((reference, sender, recipient))
 
     def invite():
@@ -735,10 +745,9 @@ def drive(s, rng, steps):
         third = next(name for name in (A, B, C) if name not in (sender, recipient))
         previous, replacement = rng.choice((sender, recipient)), who(third)
         try:
-            s.talk.handoff(OWNER, reference, previous, s.host.worker(replacement).channel)
+            s.handoff(reference, previous, replacement)
         except PermissionError:
             return
-        s.own(reference, replacement)
         conversations.append((reference, *(replacement if name == previous else name for name in (sender, recipient))))
 
     def propose():
@@ -960,9 +969,9 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
             self.assertIn("I1", " ".join(violations(s)), "an invoke after cancellation went unnoticed")
         with patch.object(Conversations, "retire", lambda talk, worker: True):  # PFL-100 shape
             s = State(self)
-            conversation = s.talk.permit(OWNER, A, C, "region-check", 30)
+            conversation = s.permit(A, C, "region-check", 30)
             s.retire(B)
-            s.talk.handoff(OWNER, conversation, C, s.host.worker(B).channel)
+            s.handoff(conversation, C, B)
             s.call(A, "ask", conversation=conversation, text=TEXT)
             s.call(B, "receive")
             self.assertIn("I2", " ".join(violations(s)), "a delivery after retirement went unnoticed")
@@ -970,7 +979,7 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
         with patch.object(Conversations, "_send", lambda talk, channel, message, phase: (  # logs the message
                 talk.events.append({"phase": phase, "text": message.get("text")}), send(talk, channel, message, phase))[1]):
             s = State(self)
-            s.call(A, "ask", conversation=s.talk.permit(OWNER, A, B, "region-check", 30), text=TEXT)
+            s.call(A, "ask", conversation=s.permit(A, B, "region-check", 30), text=TEXT)
             self.assertIn("I3", " ".join(violations(s)), "message text in an event went unnoticed")
 
 
@@ -1005,7 +1014,7 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
                     talk.events.append({"phase": phase, "text": message.get("text")}),
                     send(talk, channel, message, phase))[1]):
                 s = State(self)
-                s.call(A, "ask", conversation=s.talk.permit(OWNER, A, B, "region-check", 30), text=quoted)
+                s.call(A, "ask", conversation=s.permit(A, B, "region-check", 30), text=quoted)
             self.assertIn("I3", " ".join(violations(s)), "escaped message text in an event went unnoticed")
         # None of these holes writes to the log, so only the driver's own model can see them. Each must be caught by
         # the very runs the invariants test makes.
@@ -1097,6 +1106,13 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
                 s = State(self)
                 s.talk.preapproved = {(OWNER, A, B, "region-check", 30, 1, 1)}
                 s.call(A, "invite", recipient=B, purpose="region-check")
+                s.call(C, "receive")
+            self.assertTrue(leaks(s))
+        with self.subTest("a conversation the owner permitted between two others"):
+            with patch.object(Conversations, "receive", lambda talk, channel, message: {
+                    "messages": [], "open": sorted(talk._conversations)}):
+                s = State(self)
+                s.permit(A, B, "region-check", 30)
                 s.call(C, "receive")
             self.assertTrue(leaks(s))
         with self.subTest("another worker's decision"):
