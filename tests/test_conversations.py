@@ -42,6 +42,14 @@ class Mediated:
         terms.update(changes)
         return self.talk.permit(**terms)
 
+    def handoff(self, conversation, previous, replacement, owner=None):
+        """The host passes the replacement's own channel; an alias with no running worker has none."""
+        try:
+            client = self.host.worker(replacement)
+        except KeyError:
+            client = None
+        return self.talk.handoff(owner or self.owner, conversation, previous, client and client.channel)
+
     def refused(self, caller, method, reason, **message):
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
             self.send(caller, method, **message)
@@ -249,7 +257,7 @@ class ConversationTests(Mediated, unittest.TestCase):
     def test_only_listed_methods_route_and_a_wrong_one_exchanges_nothing(self):
         self.assertEqual(METHODS, frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive",
                                              "invite", "accept", "leave", "discover", "propose", "collect",
-                                             "recall"}))
+                                             "recall", "escalate", "take"}))
         with self.assertRaises(ValueError):
             self.host.worker(self.a).invoke(self.talk, {}, "permit")
         with self.assertRaises(ValueError):
@@ -477,7 +485,7 @@ class HandoffTests(Mediated, unittest.TestCase):
 
     def test_a_handoff_withholds_the_waiting_reply_until_the_owner_discloses_it(self):
         conversation = self.waiting_reply()
-        self.talk.handoff(self.owner, conversation, self.a, self.c)
+        self.handoff(conversation, self.a, self.c)
         # The previous execution can no longer act through the conversation, nor receive the reply.
         self.assertEqual(self.inbox(self.a), [])
         self.refused(self.a, "ask", "not_participant", conversation=conversation, text="again")
@@ -497,18 +505,71 @@ class HandoffTests(Mediated, unittest.TestCase):
                                              (self.owner, self.a, self.a)):
             with self.subTest(owner=owner, previous=previous, replacement=replacement):
                 with self.assertRaises(PermissionError):
-                    self.talk.handoff(owner, conversation, previous, replacement)
+                    self.handoff(conversation, previous, replacement, owner=owner)
         with self.assertRaises(PermissionError):
             self.talk.disclose("someone-else", conversation)
         # An expired conversation cannot be reopened by a handoff.
         self.lab.now = 30
         with self.assertRaises(PermissionError):
-            self.talk.handoff(self.owner, conversation, self.a, self.c)
+            self.handoff(conversation, self.a, self.c)
         self.assertEqual(self.talk.events[-1]["reason"], "expired")
+
+    def test_a_place_goes_only_to_a_running_verified_execution(self):
+        conversation = self.waiting_reply()
+        self.host.retire(self.c)
+        for replacement in (self.c, "worker-d"):
+            with self.subTest(replacement=replacement), self.assertRaises(PermissionError):
+                self.handoff(conversation, self.a, replacement)
+            self.assertEqual(self.talk.events[-1]["reason"], "unverified")
+
+    def test_withdrawn_policy_stops_the_replacement_and_its_disclosure(self):
+        conversation = self.waiting_reply()
+        self.handoff(conversation, self.a, self.c)
+        self.talk.policy = self.policy  # The owner may no longer let C ask B.
+        with self.assertRaises(PermissionError):
+            self.talk.disclose(self.owner, conversation)
+        self.assertEqual(self.talk.events[-1]["reason"], "not_permitted")
+        self.refused(self.c, "ask", "not_permitted", conversation=conversation, text="And beta?")
+        self.assertEqual(self.inbox(self.c), [])
+
+    def test_a_replacement_answers_only_questions_it_is_shown(self):
+        self.talk.policy = self.policy | {(self.owner, self.a, self.c)}
+        seen = self.permit(questions=2, replies=2)
+        self.ask(seen)
+        self.inbox(self.b)  # B saw the question; C never will.
+        self.handoff(seen, self.b, self.c)
+        self.refused(self.c, "reply", "nothing_to_answer", conversation=seen, text="Yes.")
+        # A question still queued at the handoff is held, disclosed and then answerable.
+        queued = self.permit(questions=2, replies=2)
+        self.ask(queued)
+        self.handoff(queued, self.b, self.c)
+        self.talk.disclose(self.owner, queued)
+        self.assertEqual([m["kind"] for m in self.inbox(self.c)], ["question"])
+        self.assertEqual(self.reply(queued, caller=self.c), {"sent": True})
+
+    def test_disclosure_after_the_deadline_is_refused(self):
+        conversation = self.waiting_reply()
+        self.handoff(conversation, self.a, self.c)
+        self.lab.now = 30
+        with self.assertRaises(PermissionError):
+            self.talk.disclose(self.owner, conversation)
+        self.assertEqual(self.talk.events[-1]["reason"], "expired")
+
+    def test_reinviting_after_a_handed_off_relationship_lapses_records_what_was_withheld(self):
+        conversation = self.send(self.a, "invite", recipient=self.b, purpose="region-check")["conversation"]
+        self.send(self.b, "accept", conversation=conversation)
+        self.ask(conversation)
+        self.inbox(self.b)
+        self.reply(conversation)
+        self.handoff(conversation, self.a, self.c)
+        self.lab.now = 30
+        self.send(self.a, "invite", recipient=self.b, purpose="region-check")
+        event = next(e for e in reversed(self.talk.events) if e["phase"] == "invite")
+        self.assertEqual((event["reason"], event["withheld"]), ("approved", 1))
 
     def test_revoking_after_a_handoff_withholds_the_reply_for_good(self):
         conversation = self.waiting_reply()
-        self.talk.handoff(self.owner, conversation, self.a, self.c)
+        self.handoff(conversation, self.a, self.c)
         self.talk.revoke(self.owner, conversation)
         with self.assertRaises(PermissionError):
             self.talk.disclose(self.owner, conversation)
@@ -533,11 +594,11 @@ class ObligationTests(Mediated, unittest.TestCase):
         self.reply(self.conversation)
 
     def test_a_fresh_execution_resumes_the_obligation_once(self):
-        self.talk.handoff(self.owner, self.conversation, self.a, self.c)
+        self.handoff(self.conversation, self.a, self.c)
         self.talk.disclose(self.owner, self.conversation)
         # The same event arriving again resumes nothing twice.
         with self.assertRaises(PermissionError):
-            self.talk.handoff(self.owner, self.conversation, self.a, self.c)
+            self.handoff(self.conversation, self.a, self.c)
         with self.assertRaises(PermissionError):
             self.talk.disclose(self.owner, self.conversation)
         self.assertEqual(self.inbox(self.c), [{"conversation": self.conversation, "kind": "reply",
@@ -549,7 +610,7 @@ class ObligationTests(Mediated, unittest.TestCase):
                                                         "resource": "alpha"})
 
     def test_revocation_withholds_the_reply_and_keeps_the_obligation_for_review(self):
-        self.talk.handoff(self.owner, self.conversation, self.a, self.c)
+        self.handoff(self.conversation, self.a, self.c)
         self.talk.revoke(self.owner, self.conversation)
         with self.assertRaises(PermissionError):
             self.talk.disclose(self.owner, self.conversation)
@@ -562,14 +623,89 @@ class ObligationTests(Mediated, unittest.TestCase):
     def test_a_refused_handoff_neither_succeeds_nor_discards_the_obligation(self):
         for replacement in ("worker-d", self.b):
             with self.subTest(replacement=replacement), self.assertRaises(PermissionError):
-                self.talk.handoff(self.owner, self.conversation, self.a, replacement)
-        self.talk.handoff(self.owner, self.conversation, self.a, self.c)
+                self.handoff(self.conversation, self.a, replacement)
+        self.handoff(self.conversation, self.a, self.c)
         self.talk.disclose(self.owner, self.conversation)
         self.assertEqual([m["text"] for m in self.inbox(self.c)], ["Yes."])
 
     def test_revoking_without_a_handoff_also_records_what_was_withheld(self):
         self.talk.revoke(self.owner, self.conversation)
         self.assertEqual(self.talk.events[-1]["withheld"], 1)
+
+
+class RetirementTests(Mediated, unittest.TestCase):
+    """P45: a planned retirement never abandons an obligation."""
+
+    def setUp(self):
+        super().setUp()
+        self.talk.policy = self.policy | {(self.owner, self.c, self.b)}
+        self.conversation = self.permit()
+        self.ask(self.conversation)
+        self.inbox(self.b)
+        self.reply(self.conversation)  # The reply arrives between registration and the planned exit.
+
+    def verifies(self, alias):
+        return self.host.verify(self.host.worker(alias).channel) == alias
+
+    def test_retirement_waits_until_another_execution_accepts_the_obligation(self):
+        with self.assertRaisesRegex(RuntimeError, "^Unresolved obligations$"):
+            self.host.retire(self.a, settled=self.talk.retire)
+        self.assertTrue(self.verifies(self.a))
+        self.handoff(self.conversation, self.a, self.c)
+        self.host.retire(self.a, settled=self.talk.retire)
+        self.assertIsNone(self.host.worker(self.a))
+        self.talk.disclose(self.owner, self.conversation)
+        self.assertEqual([m["text"] for m in self.inbox(self.c)], ["Yes."])
+        # A duplicate delivery commits nothing twice, and waiting never extended the deadline.
+        with self.assertRaises(PermissionError):
+            self.talk.disclose(self.owner, self.conversation)
+        self.assertEqual(self.inbox(self.c), [])
+        self.lab.now = 30
+        self.refused(self.c, "ask", "expired", conversation=self.conversation, text="Still there?")
+
+    def test_retirement_is_refused_when_confirmation_is_unavailable(self):
+        def unavailable(alias):
+            raise OSError("registry unavailable")
+
+        for settled in (unavailable, lambda alias: "yes", lambda alias: None):
+            with self.subTest(settled=settled), self.assertRaisesRegex(RuntimeError, "^Unresolved obligations$"):
+                self.host.retire(self.a, settled=settled)
+        # Nothing was reported as handed off, and nothing was discarded.
+        self.assertTrue(self.verifies(self.a))
+        self.assertEqual([m["text"] for m in self.inbox(self.a)], ["Yes."])
+
+    def test_a_held_reply_blocks_retirement_of_the_place_it_waits_for(self):
+        self.handoff(self.conversation, self.a, self.c)
+        self.lab.now = 30  # The conversation lapses with the reply still held for C's place.
+        with self.assertRaisesRegex(RuntimeError, "^Unresolved obligations$"):
+            self.host.retire(self.c, settled=self.talk.retire)
+        self.talk.revoke(self.owner, self.conversation)
+        self.host.retire(self.c, settled=self.talk.retire)
+
+    def test_an_execution_cleared_to_retire_takes_no_new_place(self):
+        # Between the check and the exit, the execution still verifies; the mediator must not hand it work.
+        self.assertIs(self.talk.retire(self.c), True)
+        with self.assertRaises(PermissionError):
+            self.handoff(self.conversation, self.a, self.c)
+        self.assertEqual(self.talk.events[-1]["reason"], "retired")
+        with self.assertRaises(PermissionError):
+            self.permit(sender=self.c)
+        self.assertEqual(self.inbox(self.c), [])
+
+    def test_an_execution_with_nothing_outstanding_retires(self):
+        self.host.retire(self.c, settled=self.talk.retire)
+        self.assertIsNone(self.host.worker(self.c))
+        # A reply left in a lapsed conversation is still unresolved until the owner closes it on the record.
+        self.lab.now = 30
+        with self.assertRaisesRegex(RuntimeError, "^Unresolved obligations$"):
+            self.host.retire(self.a, settled=self.talk.retire)
+        self.talk.revoke(self.owner, self.conversation)
+        self.assertEqual(self.talk.events[-1]["withheld"], 1)
+        self.host.retire(self.a, settled=self.talk.retire)
+        # A clock fault confirms nothing.
+        self.lab.now = float("nan")
+        with self.assertRaisesRegex(RuntimeError, "^Unresolved obligations$"):
+            self.host.retire(self.b, settled=self.talk.retire)
 
 
 class ActivationTests(unittest.TestCase):
