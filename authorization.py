@@ -22,15 +22,29 @@ METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply",
                      "propose", "collect", "recall", "escalate", "take", "write"})
 
 
+def _plain(value, depth=0):
+    """Whether a value holds only JSON's own types, with text keys, at most 64 deep.
+
+    Anything else could encode like a different value (a number key, a tuple, a subclass that reads otherwise)."""
+    kind = type(value)
+    if depth > 64:
+        return False
+    if kind is dict:
+        return all(type(key) is str and _plain(item, depth + 1) for key, item in value.items())
+    if kind is list:
+        return all(_plain(item, depth + 1) for item in value)
+    return value is None or kind in (str, int, float, bool)
+
+
 def binding(adapter, configuration):
     """The name an approval gives an adapter as configured, or None when either part cannot be named.
 
     A changed configuration is a different adapter, so it needs its own approval (P46.5)."""
-    if type(adapter) is not str or not IDENTIFIER.fullmatch(adapter):
+    if type(adapter) is not str or not IDENTIFIER.fullmatch(adapter) or not _plain(configuration):
         return None
     try:
         canonical = json.dumps(configuration, separators=(",", ":"), sort_keys=True)
-    except (TypeError, ValueError, RecursionError):
+    except ValueError:  # An integer too long to print.
         return None
     return f"{adapter}@sha256:{hashlib.sha256(canonical.encode()).hexdigest()}"
 
@@ -239,8 +253,9 @@ class Authority:
             raise ValueError("Invalid requester")
         return requester
 
-    def approve(self, owner, *, requester=None, **fields):
-        """requester names the agent that asked: a worker under a preapproval, or a commissioning agent."""
+    def approve(self, owner, *, requester=None, preapproved=False, **fields):
+        """requester names the agent that asked: a worker under a preapproval, or a commissioning agent.
+        preapproved marks a request the host approves for the owner under a preapproval."""
         request = Request(**fields)
         asked = self._requester(owner, requester)
         # The tool returns a finding or a write receipt directly to the calling worker.
@@ -256,7 +271,7 @@ class Authority:
             if self._narrower_required(owner, request.resource):
                 raise PermissionError("Approval denied")
             # A preapproved request cannot step around an unreviewed failure under mandatory review (P30).
-            if requester is not None and any(
+            if preapproved and any(
                     held.unreviewed and (held.request.worker, held.request.resource) == (request.worker, request.resource)
                     and self._mandatory_review(held) for held in self._assignments.values()):
                 raise PermissionError("Approval denied")
@@ -591,7 +606,7 @@ class Authority:
                 raise PermissionError("Access denied")
             try:
                 # Approval applies the owner's permissions, restrictions and read pools as usual.
-                handle = self.approve(owner, requester=worker, worker=worker, action="metadata.read",
+                handle = self.approve(owner, requester=worker, preapproved=True, worker=worker, action="metadata.read",
                                       resource=resource, recipient=worker, duration=duration,
                                       request_key=key, reads=reads)
             except (PermissionError, ValueError):
@@ -688,7 +703,7 @@ class Authority:
                 raise PermissionError("Access denied")
             owner, duration, reads = case["offer"]
             try:
-                handle = self.approve(owner, requester=worker, worker=worker, action="metadata.read",
+                handle = self.approve(owner, requester=worker, preapproved=True, worker=worker, action="metadata.read",
                                       resource=case["resource"], recipient=worker, duration=duration,
                                       request_key=key, reads=reads)
             except (PermissionError, ValueError):
