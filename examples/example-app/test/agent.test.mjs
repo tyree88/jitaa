@@ -39,6 +39,7 @@ test('one application worker continues after denial through a local test endpoin
   assert.deepEqual(await worker.stop(), [0, null])
 })
 
+// principle P02
 test('status checks respond to changed data on either side of each threshold', async () => {
   const { checkStatus } = await import('../runtime/agent.mjs')
   for (const [resource, yes, no] of [

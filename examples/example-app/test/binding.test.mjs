@@ -25,6 +25,7 @@ test('binding, scope and delivery survive a peer presenting the wrong assignment
   assert.ok((await publish('a')).rejected)
 })
 
+// principle P03 P15
 test('retirement reserves the alias and replacement needs fresh approval', async t => {
   const host = await openHost()
   t.after(() => host.close())
@@ -40,6 +41,7 @@ test('retirement reserves the alias and replacement needs fresh approval', async
   assert.equal((await host.read('c', 'fresh', 'alpha')).reads, 1)
 })
 
+// principle P10
 test('each specialist has its own scope and the host checks the finding', async t => {
   const host = await openHost({ example: 'release' })
   t.after(() => host.close())
@@ -55,6 +57,7 @@ test('each specialist has its own scope and the host checks the finding', async 
   })).rejected)
 })
 
+// principle P10 P13
 test('order rejects swapped resources and evidence from a release', async t => {
   const prior = await openHost({ example: 'release' })
   t.after(() => prior.close())
