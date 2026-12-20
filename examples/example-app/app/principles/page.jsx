@@ -13,10 +13,11 @@ async function post(path, body) {
 
 const AXES = { memory: 'memory', sqlite: 'SQLite', signed: 'signed SQLite', rust: 'Rust binding', docker: 'Docker' }
 const suites = axes => axes.map(a => AXES[a]).join(' · ')
+const elsewhere = row => row.elsewhere.length ? ' · not run here: ' + suites(row.elsewhere) : ''
 
 function depth(p) {
   const covered = p.clauses.filter(c => c.tests.length).length
-  return covered + ' of ' + p.clauses.length + ' clauses' + (p.axes.length ? ' · ' + suites(p.axes) : '')
+  return covered + ' of ' + p.clauses.length + ' clauses' + (p.axes.length ? ' · ' + suites(p.axes) : '') + elsewhere(p)
 }
 
 function outcome(p, result, running) {
@@ -64,7 +65,7 @@ export default function Principles() {
     <a href="/">← Playground</a>
     <div className="label">Ephemeral Agents · Principles</div>
     <h1>Run every principle.</h1>
-    <p className="intro">Each principle’s test is split into clauses. Its status counts the clauses that have a tagged test: implemented when all do, partial when some do, proposed when none do. Each row runs those tests on this machine. A passing check shows the local evidence still holds.</p>
+    <p className="intro">Each principle’s test is split into clauses. Its status counts the clauses that have a tagged test: implemented when all do, partial when some do, proposed when none do. Each row runs those tests on this machine in the suites it names. Suites marked “not run here” also run the test, but need the Rust binding or Docker, so Run leaves them out. A passing check shows the local evidence still holds.</p>
     {error && <p role="alert">Could not reach the local host. Reload to reconnect.</p>}
     <div className="summary">
       <span>{count('Implemented')} implemented</span><span>{count('Partial')} partial</span><span>{count('Proposed')} proposed</span>
@@ -97,7 +98,7 @@ export default function Principles() {
             {p.setup && <p>{p.setup}</p>}
             <ol className="clauses">{p.clauses.map(c => <li key={c.id} data-covered={c.tests.length > 0}>
               <span className="id">{c.id}</span><span>{c.text}</span>
-              <span className="axes">{c.tests.length ? c.tests.length + (c.tests.length === 1 ? ' test' : ' tests') + (c.axes.length ? ' · ' + suites(c.axes) : '') : 'No tagged test'}</span>
+              <span className="axes">{c.tests.length ? c.tests.length + (c.tests.length === 1 ? ' test' : ' tests') + (c.axes.length ? ' · ' + suites(c.axes) : '') + elsewhere(c) : 'No tagged test'}</span>
             </li>)}</ol>
             {result?.commands?.map(c => <div key={c.label}>
               <div className="label">{c.ok ? 'Passed' : 'Failed'}</div><pre>{c.label + '\n\n' + c.tail.trim()}</pre>
