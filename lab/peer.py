@@ -9,6 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from authorization import METHODS
+
 
 WORKLOADS = {"tool": 0, "worker-a": 10001, "worker-b": 10002}
 
@@ -89,13 +91,14 @@ class Peer:
                 and self.process.poll() is None and matches(channel, self.role))
 
     def invoke(self, tool, message, method="invoke"):
-        # The host, never the worker, selects the tool method.
+        # The host, never the worker, selects the tool method. Check it before any exchange.
+        if method not in METHODS or not callable(getattr(tool, method, None)):
+            raise ValueError("Unknown tool method")
         self.control.send(json.dumps(message).encode())
         with self.channel.makefile("rb") as stream:
             request = json.loads(stream.readline(8192))
         try:
-            result = {"invoke": tool.invoke, "request": tool.request, "surrender": tool.surrender,
-                  "status": tool.status}[method](self.channel, request)
+            result = getattr(tool, method)(self.channel, request)
         except PermissionError:
             if self.process.poll() is not None:
                 raise

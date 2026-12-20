@@ -4,6 +4,8 @@ import json
 import multiprocessing
 from dataclasses import dataclass, field
 
+from authorization import METHODS
+
 
 @dataclass
 class Scenario:
@@ -51,15 +53,16 @@ class LocalWorker:
         return channel is self.channel and self.process.is_alive()
 
     def invoke(self, tool, message, method="invoke"):
-        # The host, never the worker, selects the tool method.
+        # The host, never the worker, selects the tool method. Check it before any exchange.
+        if method not in METHODS or not callable(getattr(tool, method, None)):
+            raise ValueError("Unknown tool method")
         self.control.send_bytes(json.dumps(message).encode())
         if not self.channel.poll(5):
             raise TimeoutError("Worker did not send a request")
         # Only the host selects the channel passed to the verifier.
         request = json.loads(self.channel.recv_bytes())
         try:
-            result = {"invoke": tool.invoke, "request": tool.request, "surrender": tool.surrender,
-                  "status": tool.status}[method](self.channel, request)
+            result = getattr(tool, method)(self.channel, request)
         except PermissionError:
             result = None
         self.channel.send_bytes(json.dumps(result).encode())

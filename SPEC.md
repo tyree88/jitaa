@@ -41,6 +41,7 @@ Bind an independently authenticated worker to an approved operation, resource, r
 27. As a worker, I want to request access an owner has preapproved for me, so that I can start without waiting while the host still enforces every limit.
 28. As a resource steward, I want to suspend a resource instead of revoking its assignments, so that their owners can resume them unchanged once the emergency is over.
 29. As an owner, I want an assignment to keep the capability version I approved, so that a new definition or a changed adapter never discloses more than I approved.
+30. As an owner, I want two workers to exchange a bounded question and reply only when I permit it, so that agents can collaborate without gaining each other's access.
 
 ## Implementation Decisions
 
@@ -72,8 +73,9 @@ Bind an independently authenticated worker to an approved operation, resource, r
 | T14 | Preapprove worker A for alpha for 30 seconds. A requests alpha twice, then B requests alpha and A requests beta. Withdraw the preapproval and request again. | A gets one assignment, ending at 30 seconds. B and the beta request get nothing. After withdrawal no new assignment is issued, and A's existing assignment keeps its own lifecycle. |
 | T15 | Suspend alpha during a paused read. Lift the suspension and read. Resume as the owner and read; repeat after the original deadline. Suspend, then restrict, then lift both and resume. | The paused read releases nothing. Lifting alone leaves the assignment denied. The owner's resumption restores reads within the original deadline and budget; after the deadline it records expiry with zero provider calls. A revoked assignment never resumes. |
 | T16 | Pin a region-only capability. Register a version that adds status and give the adapter extra output. Read; approve the new version and read; read through an unapproved adapter; withdraw the adapter during a paused read; remove the definition. | The pinned assignment releases region only and the new one region and status. The unapproved adapter makes no provider call and spends no read. The paused release is withheld. A removed definition denies. |
+| T17 | Send without a permit. Permit worker A to ask worker B one question with one reply. A asks; B replies early, then after delivery; A asks again; worker C tries to ask, reply and receive. Revoke while the reply waits. | Nothing is delivered without a permit. B's early reply and A's second question are refused. C is refused and receives nothing. The pending reply is withheld, and A's resource assignment still works. |
 
-Run T1–T16 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
+Run T1–T17 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
 
 ## Out of Scope
 
