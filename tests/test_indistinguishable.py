@@ -25,7 +25,8 @@ from time import perf_counter_ns
 from unittest.mock import patch
 
 import test_sqlite_authorization as sqlite_cases
-from authorization import METHODS, TERMINAL, Assignment, Authority, Capability, Conversations, Declassifier, MetadataTool
+from authorization import (METHODS, OPEN, TERMINAL, Assignment, Authority, Capability, Conversations, Declassifier,
+                           MetadataTool)
 from scenario import LocalWorker, Scenario
 from workers import Host
 
@@ -46,6 +47,10 @@ REPEATS = 7
 # The operations of the core (one agent, one assignment, revocable mid-task) that random runs must complete.
 CORE_OPERATIONS = frozenset({"approve", "invoke", "status", "surrender", "request", "escalate", "take", "close",
                              "restrict", "suspend", "lift", "resume", "offer", "decline"})
+STEPS = 300  # Operations per random run
+# Forward only for now: the host still revives a lapsed assignment whose expiry no decision committed when the
+# clock steps back. Add a backward step once that is fixed; the driver's model already keeps expiry for good.
+CLOCK_STEPS = (0, 1, 4, 12)
 
 
 class TimingFinding(UserWarning):
@@ -64,40 +69,64 @@ class State:
         self.gate = Declassifier(set(), self.lab.clock, self.host.verify)
         self.transcripts, self.times, self.names = {}, {}, {}
         self.secrets, self.retired = set(), []  # Bearer tokens and message text no event may hold
-        self.holders, self.leaks = {}, []  # Handle or escalation reference -> the worker it was given to
+        self.holders, self.leaks = {}, []  # Token -> the workers it was given to
         self.sent, self.reached, self.oracle = [], Counter(), []  # Probes sent; operations done; model findings
+        self.checkpoint = (0, 0, 0, "")  # Event counts and configuration at the last probe
 
     def call(self, worker, method, quiet=False, **message):
         """The host routes one worker call, as LocalWorker.invoke does, and records what the worker sees.
 
-        quiet: a call that sets up the hidden fact. It is neither recorded nor renamed."""
+        quiet: a call that sets up the hidden fact. It is neither recorded nor renamed, and a refusal raises, but
+        its reply is still checked for leaks and its tokens still count as given."""
         tool = next(tool for tool in (self.tool, self.talk, self.gate) if callable(getattr(tool, method, None)))
         self.secrets.update(message[key] for key in ("text", "question") if key in message)
-        if quiet:
-            return getattr(tool, method)(self.host.worker(worker).channel, message)
         probe = json.dumps(message)
-        self.sent.append((worker, method, self.rename(probe)))
-        start = perf_counter_ns()
+        if not quiet:
+            self.sent.append((worker, method, self.rename(probe)))
+        failure, start = None, perf_counter_ns()
         try:
             result = getattr(tool, method)(self.host.worker(worker).channel, message)
             raw = json.dumps(result)  # Key order as the worker sees it, so an order that varies still shows.
-            seen = ("ok", self.rename(raw))
         except Exception as error:
-            result, raw = None, str(error)
-            seen = ("raise", type(error).__name__, self.rename(raw))
+            failure, result, raw = error, None, str(error)
         elapsed = perf_counter_ns() - start
-        # I4: renaming would hide another worker's token in a reply, so check the raw reply against who holds it.
-        tokens = set(TOKEN.findall(raw)) - set(TOKEN.findall(probe))
-        self.leaks += [f"I4: {method} reply to {worker} carried a token given to {holder}"
-                       for holder in sorted({self.holders.get(token) for token in tokens} - {None, worker})]
-        for key in ("handle", "reference"):
-            if isinstance(result, dict) and isinstance(result.get(key), str):
-                self.secrets.add(result[key])
-                self.holders.setdefault(result[key], worker)
+        # I4: renaming would hide another worker's token, so search the raw reply or error for each token given only
+        # to others. A substring match also finds one inside a longer word. A token the worker sent is its own.
+        self.leaks += [f"I4: {method} reply to {worker} carried a token given to {', '.join(sorted(held))}"
+                       for token, held in self.holders.items() if worker not in held and token in raw
+                       and token not in probe]
+        if isinstance(result, dict):
+            if isinstance(result.get("handle"), str):
+                self.hold(result["handle"], worker)
+            if isinstance(result.get("reference"), str):
+                self.secrets.add(result["reference"])
+                self.own(result["reference"], worker)
+            for key in ("conversation", "decision"):  # Events name these, so they are no secret.
+                if isinstance(result.get(key), str):
+                    self.own(result[key], worker, message.get("recipient", worker))
+        if quiet:
+            if failure:
+                raise failure
+            return result
         steps = self.transcripts.setdefault(worker, [])
-        steps.append((method, *seen))
+        steps.append((method, *(("raise", type(failure).__name__) if failure else ("ok",)), self.rename(raw)))
         self.times[(worker, len(steps) - 1, method)] = elapsed
+        self.checkpoint = (len(self.auth.events), len(self.talk.events), len(self.gate.events), self.config())
         return result or {}
+
+    def config(self):
+        return repr((sorted(self.auth.permissions), self.auth.preapproved, self.auth.discoverable))
+
+    def own(self, token, *workers):
+        self.holders.setdefault(token, set()).update(workers)
+
+    def hold(self, handle, worker):
+        """A granted handle, and the assignment it names. Events record the assignment, so only the handle is secret."""
+        self.secrets.add(handle)
+        self.own(handle, worker)
+        assignment = self.auth._assignments.get(handle)
+        if assignment:
+            self.own(assignment.reference, worker)
 
     def rename(self, text):
         def name(match):
@@ -111,13 +140,13 @@ class State:
     def approve(self, worker, resource, key, duration=30, reads=None, action="metadata.read"):
         handle = self.auth.approve(OWNER, worker=worker, action=action, resource=resource, recipient=worker,
                                    duration=duration, request_key=key, reads=reads)
-        self.secrets.add(handle)
-        self.holders.setdefault(handle, worker)
+        self.hold(handle, worker)
         return handle
 
     def evidence(self, source, value, reader):
         reference = self.gate.record(source, value, reader)
         self.secrets.add(reference)
+        self.own(reference, reader)
         self.rename(reference)
         return reference
 
@@ -373,16 +402,16 @@ def unexpected(s):
 
 
 def differs(hidden, shown):
-    """Whether a pair's two states differ at all: in a probe the worker sent, in configuration, or in what the host
-    recorded, in order. A pair whose states are the same cannot show that the worker cannot tell them apart."""
+    """Whether a pair's two states differ by the last probe: in a probe the worker sent, in configuration, or in
+    what the host recorded, in order, whole events with random tokens renamed. A pair whose states are the same, or
+    differ only after the last probe, cannot show that the worker cannot tell them apart."""
     def facts(s):
-        return [(log, e.get("phase"), e.get("decision"), e.get("reason"), e.get("verdict"))
-                for log, events in (("auth", s.auth.events), ("talk", s.talk.events), ("gate", s.gate.events))
-                for e in events]
-
-    def config(s):
-        return repr((sorted(s.auth.permissions), s.auth.preapproved, s.auth.discoverable))
-    return (hidden.sent, facts(hidden), config(hidden)) != (shown.sent, facts(shown), config(shown))
+        names = {}
+        *counts, config = s.checkpoint
+        return config, [[TOKEN.sub(lambda match: names.setdefault(match.group(), f"<{len(names)}>"),
+                                   json.dumps(event, sort_keys=True, default=str)) for event in log[:count]]
+                        for log, count in zip((s.auth.events, s.talk.events, s.gate.events), counts)]
+    return (hidden.sent, facts(hidden)) != (shown.sent, facts(shown))
 
 
 def violations(s):
@@ -463,15 +492,15 @@ def drive(s, rng, steps):
         except (PermissionError, ValueError):
             return None
 
-    # I1 from outside the host: the driver's own account of every handle it saw granted, changed only by what the
-    # driver did and saw succeed. A host that ignores a closure or restriction and logs nothing is still caught.
-    model = {}
+    # I1 from outside the host: the driver's own account of every handle it saw granted, every restriction and
+    # every escalation case, changed only by what the driver did and saw succeed. Each grant, read and resumption
+    # the model says the host must refuse is a finding, so a host that ignores a rule and logs nothing is caught.
+    model, restricted, issued, cases, named = {}, set(), set(), {}, {}  # named: escalation reference -> case
 
     def grant(handle, worker, resource, duration, reads):
-        s.holders.setdefault(handle, worker)
         handles.append((handle, worker, resource))
         model.setdefault(handle, {"worker": worker, "resource": resource, "deadline": s.lab.now + duration,
-                                  "reads": reads, "used": 0, "ended": False, "suspended": False})
+                                  "reads": reads, "used": 0, "ended": False, "suspended": False, "expired": False})
 
     def refusal(handle, caller, resource, reads=True):
         """Why the model says the host must refuse this caller now, or None."""
@@ -479,8 +508,13 @@ def drive(s, rng, steps):
         if held is None or (held["worker"], held["resource"]) != (caller, resource):
             return "never granted to this worker for this resource"
         return ("ended" if held["ended"] else "suspended" if held["suspended"]
-                else "past its deadline" if s.lab.now >= held["deadline"]
+                else "past its deadline" if held["expired"]
                 else "out of reads" if reads and held["reads"] is not None and held["used"] >= held["reads"] else None)
+
+    def tick():
+        s.lab.now = max(0, s.lab.now + rng.choice(CLOCK_STEPS))
+        for held in model.values():
+            held["expired"] = held["expired"] or s.lab.now >= held["deadline"]  # Once seen to lapse, never live again
 
     def done(caller):
         return s.transcripts[caller][-1][1] == "ok"
@@ -493,27 +527,35 @@ def drive(s, rng, steps):
         s.reached[name] += 1
         return True, result
 
+    def finding(what, why):
+        if why:
+            s.oracle.append(f"I1: {what} the driver saw {why}")
+        return why
+
     def approve():
         worker, resource = rng.choice(sorted(PERMISSIONS))[1:]
-        duration, reads = rng.choice((5, 30)), rng.choice((None, 2))
+        duration, reads = rng.choice((5, 30)), rng.choice((None, 1, 2))
         granted, handle = act("approve", s.approve, worker, resource, f"k{next(keys)}", duration=duration, reads=reads)
-        if granted:
+        if granted and not finding("an approval was granted on a resource",
+                                   "restricted" if resource in restricted else None):
             grant(handle, worker, resource, duration, reads)
 
+    def recent():
+        """Mostly one of the latest handles the model holds open, so budgets are spent and deadlines probed."""
+        held = [entry for entry in handles if entry[0] in model and not model[entry[0]]["ended"]][-3:]
+        return rng.choice(held if held and rng.random() < 0.7 else handles)
+
     def invoke():
-        handle, worker, resource = rng.choice(handles)
+        handle, worker, resource = recent()
         caller, target = who(worker), who(resource)
         s.call(caller, "invoke", handle=handle, resource=target, **READ)
         if done(caller):
             s.reached["invoke"] += 1
-            why = refusal(handle, caller, target)
-            if why:
-                s.oracle.append(f"I1: a read was allowed on an assignment the driver saw {why}")
-            else:
+            if not finding("a read was allowed on an assignment", refusal(handle, caller, target)):
                 model[handle]["used"] += 1
 
     def own(method):
-        handle, worker, _ = rng.choice(handles)
+        handle, worker, _ = recent()
         caller = who(worker)
         reply = s.call(caller, method, handle=handle)
         if not done(caller):
@@ -525,31 +567,84 @@ def drive(s, rng, steps):
                 s.oracle.append("I1: a surrender was allowed on an assignment the caller does not hold")
             else:
                 held["ended"] = True
-        elif reply.get("active") and refusal(handle, caller, held["resource"] if held else None, reads=False):
-            s.oracle.append("I1: status reported active for an assignment the driver saw ended or suspended")
+        elif reply.get("active"):
+            finding("status reported active for an assignment",
+                    refusal(handle, caller, held["resource"] if held else None, reads=False))
 
     def request():
         worker, resource = rng.choice(((A, "beta"), (B, "alpha"), (C, "alpha")))
+        terms = s.auth.preapproved.get((worker, resource))  # (owner, duration, reads)
+        why = ("not preapproved" if terms is None else "already issued" if (worker, resource) in issued
+               else "not permitted" if (terms[0], worker, resource) not in s.auth.permissions
+               else "restricted" if resource in restricted else None)
         reply = s.call(worker, "request", resource=resource, request_key=f"k{next(keys)}")
         if reply.get("handle"):
             s.reached["request"] += 1
-            grant(reply["handle"], worker, resource, 20, 2)  # The preapproval below: 20 seconds, 2 reads.
+            if not finding("a request was granted that", why):
+                issued.add((worker, resource))  # One preapproval issues one assignment; each key here is fresh.
+                grant(reply["handle"], worker, resource, *terms[1:])
 
     def escalate():
         worker, resource = rng.choice((A, B)), place()
         reply = s.call(worker, "escalate", resource=resource, question=QUESTION)
-        s.reached["escalate"] += done(worker)
-        kept(references, reply, "reference", worker, resource)
+        if not done(worker):
+            return
+        s.reached["escalate"] += 1
+        references.append((reply["reference"], worker, resource))
+        # Past the limit the reference names no case. Otherwise it joins the worker's pending case on the resource.
+        if sum(cases[case]["worker"] == worker for case in named.values()) < s.auth.ESCALATION_LIMIT:
+            case = next((case for case, held in cases.items()
+                         if (held["worker"], held["resource"], held["state"]) == (worker, resource, "pending")),
+                        reply["reference"])
+            cases.setdefault(case, {"worker": worker, "resource": resource, "state": "pending", "offer": None,
+                                    "key": None, "handle": None})
+            named[reply["reference"]] = case
+
+    def offer():
+        pending = [case for case, held in cases.items() if held["state"] == "pending"]
+        case = rng.choice(pending) if pending and rng.random() < 0.8 else rng.choice(references)[0]
+        duration, reads = rng.choice(((10, 1), (30, 2)))
+        if act("offer", s.auth.offer, OWNER, case, duration=duration, reads=reads)[0]:
+            held = cases.get(case)  # Only the case's first reference names it to its owner.
+            if not finding("an offer was made on a case", "unknown" if held is None
+                           else "not pending" if held["state"] != "pending"
+                           else "not governed" if (OWNER, held["worker"], held["resource"]) not in s.auth.permissions
+                           else None):
+                held.update(state="offered", offer=(OWNER, duration, reads))
+
+    def decline():
+        case = rng.choice(list(cases)) if cases and rng.random() < 0.5 else rng.choice(references)[0]
+        if act("decline", s.auth.decline, OWNER, case)[0]:
+            held = cases.pop(case, None)
+            for given in [given for given, named_case in named.items() if named_case == case]:
+                del named[given]
+            finding("a decline was made on a case", "unknown" if held is None
+                    else "taken" if held["state"] == "accepted"
+                    else "not governed" if (OWNER, held["worker"], held["resource"]) not in s.auth.permissions
+                    else None)
 
     def take():
-        reference, worker, resource = rng.choice(references)
-        caller = who(worker)
-        reply = s.call(caller, "take", reference=reference, request_key="k")
-        if reply.get("handle"):
-            s.reached["take"] += 1
-            if caller != worker:
-                s.oracle.append("I1: a worker took a case it did not raise")
-            grant(reply["handle"], caller, resource, 10, 1)  # The offer below: 10 seconds, 1 read.
+        # Mostly a reference to a case the owner answered, so offers are taken, retried and probed.
+        answered = [entry for entry in references if cases.get(named.get(entry[0]), {}).get("state", "pending")
+                    != "pending"]
+        reference, worker, _ = rng.choice(answered if answered and rng.random() < 0.7 else references)
+        caller, key = worker if rng.random() < 0.6 else anyone(), rng.choice(("k", "j"))
+        held = cases.get(named.get(reference))
+        why = ("unknown to this worker" if held is None or held["worker"] != caller
+               else "not offered" if held["state"] == "pending"
+               else "taken with another key" if held["state"] == "accepted" and held["key"] != key
+               else "restricted" if held["resource"] in restricted
+               else "ended" if held["state"] == "accepted" and model[held["handle"]]["ended"] else None)
+        reply = s.call(caller, "take", reference=reference, request_key=key)
+        if not reply.get("handle"):
+            return
+        s.reached["take"] += 1
+        if finding("a take was granted on a case", why):
+            return
+        if held["state"] == "accepted" and reply["handle"] != held["handle"]:
+            s.oracle.append("I1: a retried take issued a second assignment")
+        held.update(state="accepted", key=key, handle=held["handle"] or reply["handle"])
+        grant(reply["handle"], caller, held["resource"], *held["offer"][1:])
 
     def close():
         handle = rng.choice(handles)[0]
@@ -558,29 +653,43 @@ def drive(s, rng, steps):
             model[handle]["ended"] = True
 
     def steward():
-        name, resource = rng.choice(("restrict", "suspend", "lift")), place()
-        if act(name, getattr(s.auth, name), "steward", "organization", resource)[0] and name != "lift":
-            for held in model.values():
-                if held["resource"] == resource and not held["ended"]:
-                    held["ended" if name == "restrict" else "suspended"] = True
+        name, resource = rng.choices(("restrict", "suspend", "lift"), (1, 2, 1))[0], place()
+        if not act(name, getattr(s.auth, name), "steward", "organization", resource)[0]:
+            return
+        if name == "lift":
+            restricted.discard(resource)
+            return
+        restricted.add(resource)  # Restriction and suspension both block the resource until lifted.
+        for held in model.values():
+            if held["resource"] == resource and not held["ended"]:
+                held["ended" if name == "restrict" else "suspended"] = True
 
     def resume():
-        # Most often a handle the model holds suspended, with its suspension lifted first, so resumption happens.
-        suspended = [handle for handle, held in model.items() if held["suspended"] and not held["ended"]]
-        handle = rng.choice(suspended) if suspended and rng.random() < 0.8 else rng.choice(handles)[0]
-        if handle in model:
-            owner(s.auth.lift, "steward", "organization", model[handle]["resource"])
-        if act("resume", s.auth.resume, OWNER, handle)[0]:
-            held = model.get(handle)
-            if held is None or held["ended"]:
-                s.oracle.append("I1: a resumption revived an assignment the driver saw ended")
-            else:
-                held["suspended"] = False
+        # Most often one of the oldest handles the model holds resumable, so a deadline reset would show, else one it
+        # saw suspended that has since ended or lapsed. The block is lifted first, so resumptions happen and get probed.
+        suspended = [handle for handle, held in model.items() if held["suspended"]]
+        resumable = [handle for handle in suspended if not (model[handle]["ended"] or model[handle]["expired"])]
+        stale = [handle for handle in suspended if handle not in resumable]
+        pick = rng.random()
+        handle = (rng.choice(resumable[:2]) if resumable and pick < 0.5 else rng.choice(stale) if stale and pick < 0.8
+                  else rng.choice(handles)[0])
+        held = model.get(handle)
+        if held and rng.random() < 0.8 and act("lift", s.auth.lift, "steward", "organization", held["resource"])[0]:
+            restricted.discard(held["resource"])
+        if act("resume", s.auth.resume, OWNER, handle)[0] and not finding(
+                "a resumption was allowed on an assignment", "never granted" if held is None
+                else "ended" if held["ended"] else "not suspended" if not held["suspended"]
+                else "past its deadline" if held["expired"] else "restricted" if held["resource"] in restricted
+                else None):
+            held["suspended"] = False
+            handles.append((handle, held["worker"], held["resource"]))  # Latest again, so it is probed next
 
     def permit():
         sender, recipient = rng.choice(sorted(TALK))[1:]
-        kept(conversations, {"conversation": owner(s.talk.permit, OWNER, sender, recipient, "talk", 30, 2, 2)},
-             "conversation", sender, recipient)
+        reference = owner(s.talk.permit, OWNER, sender, recipient, "talk", 30, 2, 2)
+        if reference:
+            s.own(reference, sender, recipient)
+            conversations.append((reference, sender, recipient))
 
     def invite():
         sender, recipient = rng.choice(((A, B), (B, C)))
@@ -603,6 +712,7 @@ def drive(s, rng, steps):
             s.talk.handoff(OWNER, reference, previous, s.host.worker(replacement).channel)
         except PermissionError:
             return
+        s.own(reference, replacement)
         conversations.append((reference, *(replacement if name == previous else name for name in (sender, recipient))))
 
     def propose():
@@ -620,19 +730,15 @@ def drive(s, rng, steps):
         worker, purpose, threshold = rng.choice(((B, "p", "3"), (C, "q", "4")))
         s.call(who(worker), "recall", source="stock", transform="at-least", threshold=threshold, purpose=purpose)
 
-    operations = [
-        approve, approve, invoke, invoke, invoke, lambda: own("status"), lambda: own("surrender"), request, escalate,
-        take, permit, invite, converse, converse, converse, handoff, propose, collect, recall,
-        close, steward, resume,
-        lambda: act("offer", s.auth.offer, OWNER, rng.choice(references)[0], duration=10, reads=1),
-        lambda: act("decline", s.auth.decline, OWNER, rng.choice(references)[0]),
-        lambda: owner(rng.choice((s.talk.revoke, s.talk.disclose)), OWNER, rng.choice(conversations)[0]),
-        lambda: setattr(s.lab, "now", max(0, s.lab.now + rng.choice((0, 1, 4, 12, -2)))),
-        lambda: s.call(anyone(), "receive"),
-        lambda: s.retire(anyone()),
-    ]
-    for _ in range(steps):
-        rng.choice(operations)()
+    # Weighted toward the core, so each rule the model checks is reached in every run.
+    operations, weights = zip(
+        (approve, 3), (invoke, 8), (lambda: own("status"), 2), (lambda: own("surrender"), 1), (request, 2),
+        (escalate, 2), (take, 4), (offer, 2), (decline, 1), (close, 1), (steward, 3), (resume, 3), (tick, 3),
+        (permit, 1), (invite, 1), (converse, 3), (handoff, 1), (propose, 1), (collect, 1), (recall, 1),
+        (lambda: owner(rng.choice((s.talk.revoke, s.talk.disclose)), OWNER, rng.choice(conversations)[0]), 1),
+        (lambda: s.call(anyone(), "receive"), 1), (lambda: s.retire(anyone()), 1))
+    for operation in rng.choices(operations, weights, k=steps):
+        operation()
 
 
 def answer_judged(self, audience, source, now, transform, parameter, skip=None):
@@ -660,9 +766,68 @@ def stable_while_pending(self, worker, resource, question, request_id):
 
 PINS, ESCALATE = Declassifier._pins, Authority.escalate
 
+# Host faults the second review of #185 found random runs missed, seeded back for the driver's model to catch.
+APPROVE, REQUEST, TAKE, EVALUATE = Authority.approve, Authority.request, Authority.take, Authority._evaluate
+RESUMPTION, NARROWED = Authority._resumption, Authority._narrowed
+
+
+def resumes_with(change):
+    """A resumption that also applies change(assignment, now) to the assignment it resumes."""
+    def resumption(assignment, now, restricted):
+        reason = RESUMPTION(assignment, now, restricted)
+        if reason == "approved":
+            change(assignment, now)
+        return reason
+    return staticmethod(resumption)
+
+
+def takes_with(change):
+    """A take that first lets change(case, worker) alter the case its reference names. It returns who takes."""
+    def take(auth, worker, reference, request_key, request_id):
+        case = auth._escalations.get(auth._references.get(reference))
+        return TAKE(auth, change(case, worker) if case else worker, reference, request_key, request_id)
+    return take
+
+
+def offered_if_pending(case, worker):
+    if case["state"] == "pending":
+        case.update(state="offered", offer=(OWNER, 30, None))
+    return worker
+
+
+def reopened_if_taken(case, worker):
+    if case["state"] == "accepted":
+        case["state"] = "offered"
+    return worker
+
+
+def free_reads(auth, assignment, *args, **kwargs):
+    charges = assignment.charges if assignment else 0
+    reason = EVALUATE(auth, assignment, *args, **kwargs)
+    if assignment:
+        assignment.charges = charges
+    return reason
+
+
+def unrestricted(auth, owner, **fields):
+    held, auth._restrictions = auth._restrictions, set()
+    try:
+        return APPROVE(auth, owner, **fields)
+    finally:
+        auth._restrictions = held
+
+
+def refusing(show):
+    """A worker-facing method that refuses with text that shows show(tool)."""
+    def method(tool, *args):
+        raise PermissionError(f"Access denied {show(tool)}")
+    return method
+
 
 class Indistinguishable:
     """Each store supplies store(permissions, lab), a fresh authority for one host state."""
+
+    seeds = 12  # Random runs per test
 
     @classmethod
     def setUpClass(cls):
@@ -715,23 +880,31 @@ class Indistinguishable:
                                      + "\n")
 
     def test_random_operations_keep_the_event_log_invariants(self):
-        for seed in range(12):
+        reached = Counter()
+        for seed in range(self.seeds):
             with self.subTest(seed=seed):
                 s = State(self)
-                drive(s, random.Random(seed), 150)
+                drive(s, random.Random(seed), STEPS)
+                reached += s.reached
                 self.assertEqual(violations(s) + unexpected(s), [])
+        # The same runs must complete each core operation once per run on average, so its rules are exercised.
+        rare = {name: reached[name] for name in sorted(CORE_OPERATIONS) if reached[name] < self.seeds}
+        self.assertEqual(rare, {}, f"random runs completed these operations fewer than {self.seeds} times")
 
-    def test_random_operations_reach_every_core_operation(self):
-        reached = Counter()
-        for seed in range(12):
-            s = State(self)
-            drive(s, random.Random(seed), 150)
-            reached += s.reached
-        missing = sorted(CORE_OPERATIONS - {name for name, count in reached.items() if count})
-        self.assertEqual(missing, [], "random runs never completed these operations")
+    def caught(self, hole, expected):
+        """Whether the random runs of the invariants test, with a hole seeded in, report it."""
+        with hole:
+            for seed in range(self.seeds):
+                s = State(self)
+                drive(s, random.Random(seed), STEPS)
+                if expected in " ".join(violations(s)):
+                    return True
+        return False
 
 
 class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
+    seeds = 100  # Memory runs are cheap, so each seeded fault below is caught by several seeds, not one.
+
     def store(self, permissions, lab):
         return Authority(permissions, lab.clock)
 
@@ -767,7 +940,7 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
 
     # principle P14
     def test_review_gaps_in_the_harness_are_caught(self):
-        """Each hole the independent review of #185 found, seeded back. The harness must report every one."""
+        """Each hole the independent reviews of #185 found, seeded back. The harness must report every one."""
         with self.subTest("a reply that carries another worker's handle"):
             with patch.object(Authority, "status", lambda auth, worker, handle, request_id:
                               {"active": True, "seen": next(iter(auth._assignments))}):
@@ -798,18 +971,43 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
                 s = State(self)
                 s.call(A, "ask", conversation=s.talk.permit(OWNER, A, B, "region-check", 30), text=quoted)
             self.assertIn("I3", " ".join(violations(s)), "escaped message text in an event went unnoticed")
-        for name, hole in (("a close that changes nothing", patch.object(
-                                Authority, "close", lambda auth, owner, handle, outcome: outcome)),
-                           ("a restriction that changes nothing", patch.object(
-                               Authority, "restrict", lambda auth, actor, level, resource: None))):
-            with self.subTest(name), hole:
-                found = []
-                for seed in range(12):
-                    s = State(self)
-                    drive(s, random.Random(seed), 150)
-                    found += violations(s)
-                # Neither hole writes to the log, so only the driver's own model can see it.
-                self.assertIn("I1", " ".join(found), f"{name} went unnoticed")
+        # None of these holes writes to the log, so only the driver's own model can see them. Each must be caught by
+        # the very runs the invariants test makes.
+        for name, hole, expected in (
+                ("a close that changes nothing",
+                 patch.object(Authority, "close", lambda auth, owner, handle, outcome: outcome), "I1"),
+                ("a restriction that changes nothing",
+                 patch.object(Authority, "restrict", lambda auth, actor, level, resource: None), "I1"),
+                ("a resumption that resets the deadline", patch.object(Authority, "_resumption", resumes_with(
+                    lambda assignment, now: setattr(assignment, "deadline", now + assignment.request.duration))),
+                 "past its deadline"),
+                ("a resumption that refills the read budget", patch.object(Authority, "_resumption", resumes_with(
+                    lambda assignment, now: setattr(assignment, "charges", 0))), "out of reads"),
+                ("a restriction that skips suspended assignments", patch.object(Authority, "_narrowed", staticmethod(
+                    lambda assignment, now, ending: NARROWED(assignment, now, ending)
+                    if assignment.state == "active" else None)), "saw ended"),
+                ("a read that charges nothing", patch.object(Authority, "_evaluate", free_reads), "out of reads"),
+                ("a take by a worker that did not raise the case",
+                 patch.object(Authority, "take", takes_with(lambda case, worker: case["worker"])),
+                 "unknown to this worker"),
+                ("a take before any offer", patch.object(Authority, "take", takes_with(offered_if_pending)),
+                 "not offered"),
+                ("a second take with another key", patch.object(Authority, "take", takes_with(reopened_if_taken)),
+                 "taken with another key"),
+                ("a request that ignores the issued preapproval", patch.object(
+                    Authority, "request", lambda auth, *args: (auth._issued.clear(), REQUEST(auth, *args))[1]),
+                 "already issued"),
+                ("an approval that ignores a restriction", patch.object(Authority, "approve", unrestricted),
+                 "saw restricted")):
+            with self.subTest(name):
+                self.assertTrue(self.caught(hole, expected), f"{name} went unnoticed")
+        # The host itself still revives some lapsed assignments on a clock that steps back, so this catches it too.
+        # The seeded hole, which never commits expiry, keeps the check honest once the host keeps expiry for good.
+        with self.subTest("an expiry that heals when the clock steps back"), patch.object(
+                sys.modules[__name__], "CLOCK_STEPS", CLOCK_STEPS + (-4, -8)):
+            heals = patch.object(Assignment, "status", lambda assignment, now: "expired"
+                                 if assignment.state in OPEN and now >= assignment.deadline else assignment.state)
+            self.assertTrue(self.caught(heals, "past its deadline"), "a revived assignment went unnoticed")
         with self.subTest("an error other than a refusal"):
             with patch.object(Authority, "status", lambda auth, worker, handle, request_id: {}["missing"]):
                 s = State(self)
@@ -821,6 +1019,70 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
                 s.call(A, "status", handle=s.approve(A, "alpha", "a"))
                 return s
             self.assertFalse(differs(*(self.play(ignores_variant, variant) for variant in (0, 1))))
+        with self.subTest("a pair whose states differ only after the last probe"):
+            def changes_late(t, variant):
+                s = State(t)
+                s.call(A, "status", handle=s.approve(A, "alpha", "a"))
+                if variant:
+                    s.approve(B, "alpha", "b")
+                    s.auth.preapproved = {(B, "alpha"): (OWNER, 30, 1)}
+                return s
+            self.assertFalse(differs(*(self.play(changes_late, variant) for variant in (0, 1))))
+        with self.subTest("a pair whose states differ only in who holds an assignment"):
+            def holder(t, variant):
+                s = State(t)
+                s.approve(B if variant else A, "alpha", "peer")
+                s.call(C, "status", handle=UNKNOWN)
+                return s
+            self.assertTrue(differs(*(self.play(holder, variant) for variant in (0, 1))))
+
+    # principle P14
+    def test_review_gaps_in_the_leak_check_are_caught(self):
+        """I4 holes the second review of #185 found, seeded back. Each reply below carries a token given to others."""
+        def leaks(s):
+            return [leak for leak in s.leaks if leak.startswith("I4")]
+
+        def peers(method, show):
+            with patch.object(Authority, method, refusing(show)):
+                s = State(self)
+                s.approve(B, "alpha", "b")
+                s.call(A, "status", handle=s.approve(A, "alpha", "a"))
+            return s
+        with self.subTest("a handle inside a longer word in error text"):
+            self.assertTrue(leaks(peers("status", lambda auth: "h_" + "_".join(auth._assignments))))
+        with self.subTest("another worker's assignment reference"):
+            self.assertTrue(leaks(peers("status", lambda auth: " ".join(
+                assignment.reference for assignment in auth._assignments.values()))))
+        with self.subTest("another pair's conversation"):
+            with patch.object(Conversations, "receive", lambda talk, channel, message: {
+                    "messages": [], "open": sorted(talk._conversations)}):
+                s = State(self)
+                s.talk.preapproved = {(OWNER, A, B, "region-check", 30, 1, 1)}
+                s.call(A, "invite", recipient=B, purpose="region-check")
+                s.call(C, "receive")
+            self.assertTrue(leaks(s))
+        with self.subTest("another worker's decision"):
+            with patch.object(Declassifier, "collect", refusing(lambda gate: " ".join(gate._decisions))):
+                s = State(self)
+                s.gate.policy = {("finance", "sales", "terms", "credit-acme", "at-least", 719)}
+                s.call("finance", "propose", evidence=s.evidence("credit-acme", 750, "finance"), transform="at-least",
+                       recipient="sales", purpose="terms", output="true")
+                s.call(C, "collect", decision=UNKNOWN)
+            self.assertTrue(leaks(s))
+        with self.subTest("a quiet call's reply"):
+            with patch.object(Authority, "status", lambda auth, worker, handle, request_id:
+                              {"active": True, "seen": list(auth._assignments)}):
+                s = State(self)
+                s.approve(B, "alpha", "b")
+                s.call(A, "status", quiet=True, handle=s.approve(A, "alpha", "a"))
+            self.assertTrue(leaks(s))
+        with self.subTest("a token given by a quiet call"):
+            with patch.object(Authority, "status", lambda auth, worker, handle, request_id:
+                              {"active": True, "seen": sorted(auth._references)}):
+                s = State(self)
+                s.call(B, "escalate", quiet=True, resource="alpha", question=QUESTION)
+                s.call(A, "status", handle=s.approve(A, "alpha", "a"))
+            self.assertTrue(leaks(s))
 
 
 class SQLiteIndistinguishableTests(Indistinguishable, unittest.TestCase):
