@@ -79,7 +79,7 @@ def replay(db):
         if phase in ("invoke", "release"):
             _decision(snapshot, assignment, phase, now, pending, seen)
         else:
-            require(phase in ("cancelled", "completed", "expired") and assignment["state"] == "active")
+            require(phase in ("cancelled", "completed", "expired", "surrendered") and assignment["state"] == "active")
             require(snapshot == {"generation": assignment["generation"], "state": phase})
             require((phase == "expired") == (now >= assignment["deadline"]))
             assignment["state"] = phase

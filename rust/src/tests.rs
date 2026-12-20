@@ -70,6 +70,18 @@ fn terminal_states_survive_later_deadlines() {
     assert_eq!(evaluate(input), deny(Denial::Completed));
     input.assignment.as_mut().unwrap().state = State::Cancelled;
     assert_eq!(evaluate(input), deny(Denial::Cancelled));
+    input.assignment.as_mut().unwrap().state = State::Surrendered;
+    assert_eq!(evaluate(input), deny(Denial::Surrendered));
+}
+
+#[test]
+fn surrender_denies_both_phases_before_the_deadline() {
+    for phase in [Phase::Invoke, Phase::Release] {
+        let mut input = request();
+        input.phase = phase;
+        input.assignment.as_mut().unwrap().state = State::Surrendered;
+        assert_eq!(evaluate(input), deny(Denial::Surrendered));
+    }
 }
 
 #[test]

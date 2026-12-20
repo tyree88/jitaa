@@ -47,7 +47,10 @@ const checks = {
   P28: [py('test_authorization.ExistingAgentTests.test_receipt_alone_cannot_reissue_a_handle'), sqlite('test_consistent_prefix_is_history_only'),
     relay('RecoveryTests.test_replacement_receives_only_generic_denial')],
   P32: [core('test_completion_and_expiry_are_terminal'), sqlite('test_competing_terminal_reasons')],
-  P37: [py('test_planner.DiscoveryTests.test_proposal_cannot_launch_or_extend_itself'), core('test_cancel_only_one_assignment')],
+  P37: [py('test_planner.DiscoveryTests.test_proposal_cannot_launch_or_extend_itself'),
+    core('test_worker_surrender_ends_only_its_assignment', 'test_only_the_assigned_worker_can_surrender',
+      'test_surrender_during_read_withholds_result', 'test_surrender_and_owner_close_end_in_one_state'),
+    sqlite('test_surrender_survives_restart_and_replays')],
 }
 
 const plain = text => text.trim().replace(/\n/g, ' ').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*|^> /g, '').trim()

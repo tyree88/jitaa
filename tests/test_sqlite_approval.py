@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
@@ -130,6 +131,27 @@ class SQLiteApprovalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.approve()
         self.assertEqual(self.counts(), (0, 0, 0))
+
+    def test_edited_surrender_record_is_disputed(self):
+        for statement in (
+            "UPDATE events SET recorded_at=300 WHERE phase='surrendered'",
+            "UPDATE events SET phase='cancelled' WHERE phase='surrendered'",
+            "UPDATE assignments SET state='active'",
+        ):
+            with self.subTest(statement=statement), tempfile.TemporaryDirectory() as root:
+                path = Path(root) / "history.db"
+                host = _SQLiteApprovals(path, self.permissions, lambda: 0)
+                handle = host.approve("owner", **EXAMPLE)
+                host.surrender(EXAMPLE["worker"], handle, "a" * 24)
+                host.shutdown()
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute(statement)
+                host = _SQLiteApprovals(path, self.permissions, lambda: 0)
+                try:
+                    with self.assertRaises(PermissionError):
+                        host.approve("owner", **{**EXAMPLE, "request_key": "fresh"})
+                finally:
+                    host.shutdown()
 
     def test_disputed_record_blocks_new_work_on_startup(self):
         for statement in (

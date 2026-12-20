@@ -61,6 +61,17 @@ class RustAuthorizationTests(NativeTrace, AuthorizationCases, unittest.TestCase)
              ("release", "cancelled", ("cancelled", False))],
         )
 
+    def test_surrender_during_read_withholds_result(self):
+        with self.trace_native() as trace:
+            super().test_surrender_during_read_withholds_result()
+        self.assertEqual(
+            [(args[0], args[-1][3], result) for args, result in trace],
+            [("invoke", "active", ("approved", False)),
+             ("release", "surrendered", ("surrendered", False)),
+             ("invoke", "active", ("approved", False)),
+             ("release", "active", ("approved", False))],
+        )
+
     def test_rust_checks_both_phases_with_only_decision_facts(self):
         handle = self.approval(request_key="sensitive-input")
 
@@ -124,6 +135,7 @@ class RustAuthorizationTests(NativeTrace, AuthorizationCases, unittest.TestCase)
                 RuntimeError("sensitive-error"), None, "approved", ("approved", 0),
                 ("approved", True), ("expired", True), ("sensitive-error", False),
                 ("cancelled", False), ("completed", False), ("expired", False),
+                ("surrendered", False),
             ):
                 with self.subTest(phase=phase, bad=bad):
                     def faulty(current, *facts):

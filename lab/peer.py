@@ -88,12 +88,13 @@ class Peer:
         return (channel is self.channel and channel.fileno() >= 0
                 and self.process.poll() is None and matches(channel, self.role))
 
-    def invoke(self, tool, message):
+    def invoke(self, tool, message, method="invoke"):
+        # The host, never the worker, selects the tool method.
         self.control.send(json.dumps(message).encode())
         with self.channel.makefile("rb") as stream:
             request = json.loads(stream.readline(8192))
         try:
-            result = tool.invoke(self.channel, request)
+            result = {"invoke": tool.invoke, "surrender": tool.surrender}[method](self.channel, request)
         except PermissionError:
             if self.process.poll() is not None:
                 raise

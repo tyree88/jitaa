@@ -22,12 +22,13 @@
 | Invoke | Resolve the caller independently from the channel. Derive the action from the tool method and the resource from the validated arguments actually used. Match the complete tuple to current state. | Execute only the checked operation against that exact resource. Denial makes zero provider calls. |
 | Release | Verify the intended recipient, worker binding, live state and deadline again. Filter to permitted fields. | Return an approved finding or withhold it. No raw provider payload crosses the boundary. |
 | Cancel or complete | Authenticate the owner for closure. Serialize changes with decisions. Repeated close requests return the recorded terminal outcome. | Acknowledge only after commit. Unauthorized callers cannot change state. |
+| Surrender | Resolve the caller from the channel. Match the assigned worker before any time comparison. Serialize with closure and decisions. | End only that assignment, as `surrendered`, or record expiry if the deadline has passed. Repeated or late surrender changes nothing and gives the same reply. Any other caller is denied without a state change. |
 
 The authority delivers a handle to the assigned worker through a trusted channel. A commissioning flow must keep the handle away from the requester. A caller may operate multiple assignments. Each request names exactly one and never combines privileges across them.
 
 ## Lifecycle and timing
 
-- Approval creates an active assignment. Cancellation, completion or reaching the deadline ends authority. The first terminal transition wins. At exactly the deadline, deny. Server time controls the comparison.
+- Approval creates an active assignment. Cancellation, completion, surrender by the assigned worker or reaching the deadline ends authority. The first terminal transition wins. At exactly the deadline, deny. Server time controls the comparison.
 - Serialize the final admission check and state changes at the decision service. Every invocation gets an independent decision. Never cache an allow across calls. A cancellation acknowledgement guarantees that subsequent decisions see the updated state.
 - An operation admitted earlier may finish. Recheck before releasing its result. Already released data cannot be recalled. If release was authorized before cancellation, delivery may still finish. Do not promise atomic cancellation of external effects.
 - Unknown identity, ambiguous resource, missing assignment, verifier error or unavailable state denies the operation. An outage is not a terminal transition. Recovery must preserve prior cancellations. A local authority restart invalidates all outstanding handles. Reapproval requires a fresh handle.
@@ -66,6 +67,7 @@ The [principles register](docs/architecture-principles.md) distinguishes verifie
 | P03 execution identity, P06 fresh decisions and P20 trusted time | [Shared tests](tests/test_authorization.py) check invocation, recipient and exact expiry. The host authenticates the replacement. Old deadlines never authorize a new generation. |
 | P17 portability | [T1–T9](SPEC.md#persistent-authorization-and-recovery) run with two local stores on Python. Rust decision tests do not establish equivalent storage or enforcement. |
 | P22 revocation precedence and P32 finality | [Failure and restart tests](tests/test_sqlite_authorization.py) show that uncertain withdrawal blocks the running host. No independent revocation store, suspension or automatic resumption is implemented. |
+| P37 surrender | [Shared tests](tests/test_authorization.py) and the [SQLite replay](tests/test_sqlite_authorization.py) show that only the assigned worker can end its own assignment and that a pending release is withheld. Access requests under preapproved policy remain proposed. |
 | P27 history verification | [Local replay](docs/sqlite-recovery.md#reconcile-a-dispute) detects conflicting records. Coordinated rollback and independent checkpoints remain outside the experiment. |
 | P25 reference lifecycle and P28 separation of history, authority and disclosure | [Playground recovery](examples/example-app/runtime/recovery.mjs) exposes a receipt to the local owner. A replacement worker sees only a generic refusal on retry. General policy-controlled history disclosure remains proposed. |
 

@@ -61,10 +61,11 @@ class DockerWorker(StreamWorker):
         except subprocess.SubprocessError as error:
             raise OSError("Container verification unavailable") from error
 
-    def invoke(self, tool, message):
+    def invoke(self, tool, message, method="invoke"):
+        # The host, never the worker, selects the tool method.
         request = self.exchange(message)
         # A dead stream cannot acknowledge denial. Only relay authorized results.
-        result = tool.invoke(self.channel, request)
+        result = {"invoke": tool.invoke, "surrender": tool.surrender}[method](self.channel, request)
         return self.exchange(result)
 
     def close(self):
