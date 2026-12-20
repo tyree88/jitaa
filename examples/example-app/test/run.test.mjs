@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Investigation } from '../runtime/run.mjs'
 
+// principle P01.1
 test('denial starts no worker', async () => {
   const run = new Investigation()
   await run.begin()
@@ -10,6 +11,7 @@ test('denial starts no worker', async () => {
   assert.deepEqual(run.workers, {})
 })
 
+// principle P15.1
 test('one approval, independent revocation, fresh assignment, verified exits', async t => {
   const run = new Investigation()
   await run.begin()

@@ -425,13 +425,13 @@ test('the principles page runs a real check and names a missing implementation',
   await expect(page.locator('.principle')).toHaveCount(47)
   const implemented = page.locator('.principle', { hasText: 'Recheck authority at invocation and release' })
   await implemented.getByRole('button', { name: 'Run P06' }).click()
-  await expect(implemented.locator('.result')).toContainText('5 tests passed', { timeout: 30000 })
+  await expect(implemented.locator('.result')).toContainText('7 tests passed', { timeout: 30000 })
   const proposed = page.locator('.principle', { hasText: 'Offline authority is explicit' })
   await expect(proposed.locator('.result')).toHaveText('Check required')
   await expect(proposed.getByRole('button')).toHaveCount(0)
   await proposed.locator('summary').click()
   await expect(proposed).toContainText('This principle has no implementation yet')
-  // The register's own statuses set the count, so building a principle never breaks this check.
+  // Computed statuses set the count, so tagging a principle's tests never breaks this check.
   const unbuilt = await page.locator('.principle[data-status="Proposed"]').count()
   expect(unbuilt).toBeGreaterThan(0)
   await page.getByRole('button', { name: 'Proposed', exact: true }).click()

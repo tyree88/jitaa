@@ -54,6 +54,7 @@ class ModelTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
+    # principle P10.1 P11.1
     def test_stale_answer_never_published(self):
         from examples.delegation.review import Commissioner, Proposal
 
@@ -205,6 +206,7 @@ class EvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unexpected publication"):
             check_effects("approved", True, 1, 1, Finding(False), ["id"], ["id"], False)
 
+    # principle P08
     def test_denied_delivery_does_not_hide_read(self):
         from examples.delegation.live import check_effects
         with self.assertRaisesRegex(RuntimeError, "Unexpected database activity"):

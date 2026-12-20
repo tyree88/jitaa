@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { openHost } from '../runtime/bridge.mjs'
 
+// principle P10.2
 test('binding, scope and delivery survive a peer presenting the wrong assignment', async t => {
   const host = await openHost()
   t.after(() => host.close())
@@ -25,6 +26,7 @@ test('binding, scope and delivery survive a peer presenting the wrong assignment
   assert.ok((await publish('a')).rejected)
 })
 
+// principle P03.1 P03.2 P15.2
 test('retirement reserves the alias and replacement needs fresh approval', async t => {
   const host = await openHost()
   t.after(() => host.close())
@@ -40,6 +42,7 @@ test('retirement reserves the alias and replacement needs fresh approval', async
   assert.equal((await host.read('c', 'fresh', 'alpha')).reads, 1)
 })
 
+// principle P10.1
 test('each specialist has its own scope and the host checks the finding', async t => {
   const host = await openHost({ example: 'release' })
   t.after(() => host.close())
@@ -55,6 +58,7 @@ test('each specialist has its own scope and the host checks the finding', async 
   })).rejected)
 })
 
+// principle P01.2 P10.2 P13.1
 test('order rejects swapped resources and evidence from a release', async t => {
   const prior = await openHost({ example: 'release' })
   t.after(() => prior.close())

@@ -94,6 +94,8 @@ class Assignment:
 TERMINAL = ("cancelled", "completed", "expired", "revoked", "surrendered")
 # States that can still end, by time or by a decision. Only the owner resumes a suspended one.
 OPEN = ("active", "suspended")
+# P29 modes. No policy-defined exception exists yet, so a requirement has none.
+NARROWING = ("recommend", "require")
 
 
 class Authority:
@@ -135,6 +137,9 @@ class Authority:
         self.adapters = adapters                      # Adapter id -> digests it is approved to implement
         self.discoverable = ()                        # (worker, resource, capability) a worker may discover
         self.recovery = {}                            # Resource -> "retry" or "review" after a provider failure
+        self.narrower = {}                            # P29: resource -> a mode in NARROWING
+        # P29: (owner, resource) the host found settled. shortcut: owner-wide and in memory only (PFL-121).
+        self._settled = set()
         self._restrictions = set()  # (level, resource)
         self.events = []
 
@@ -183,6 +188,9 @@ class Authority:
         with self._lock:
             # A restricted resource refuses new approvals and retries alike.
             if any(resource == request.resource for _, resource in self._restrictions):
+                raise PermissionError("Approval denied")
+            # P29: a required narrower operation refuses new approvals and retries alike.
+            if self._narrower_required(owner, request.resource):
                 raise PermissionError("Approval denied")
             # A preapproved request cannot step around an unreviewed failure under mandatory review (P30).
             if requester is not None and any(
@@ -317,6 +325,35 @@ class Authority:
             raise ValueError("Invalid recovery policy")
         with self._lock:
             self._recovery = checked
+
+    @property
+    def narrower(self):
+        return MappingProxyType(self._narrower)
+
+    @narrower.setter
+    def narrower(self, policy):
+        checked = dict(policy or {})
+        if not all(resource in self.resources and mode in NARROWING for resource, mode in checked.items()):
+            raise ValueError("Invalid narrowing policy")
+        with self._lock:
+            self._narrower = checked
+
+    def settle(self, owner, resource):
+        """P29: the trusted host found verified evidence that settles this owner's commission without another read
+        of resource. Policy decides whether that is a recommendation or a requirement. Host memory only."""
+        if type(owner) is not str or not owner or resource not in self.resources:
+            raise ValueError("Invalid context")
+        with self._lock:
+            self._settled.add((owner, resource))
+            try:
+                now = self.clock()
+            except Exception:
+                now = None  # Settling only narrows, so a clock fault only loses the timestamp.
+            self.events.append(self._event(None, owner, "settle", "approved", None, resource, now))
+
+    def _narrower_required(self, owner, resource):
+        """P29: whether current policy requires the narrower operation for this owner's commission."""
+        return (owner, resource) in self._settled and self._narrower.get(resource) == "require"
 
     def _mandatory_review(self, assignment):
         return assignment.unreviewed and self._recovery.get(assignment.request.resource) == "review"
@@ -629,7 +666,7 @@ class Authority:
         elif phase == "release":
             before = self._invoked.pop(request_id, None)
             # A suspension since the invoke outranks any later policy denial, as replay expects.
-            if (reason in ("approved", "capability_unverified", "adapter_unapproved")
+            if (reason in ("approved", "capability_unverified", "adapter_unapproved", "narrower_required")
                     and before is not None and before[0] != assignment.suspensions):
                 return "suspended"
         return reason
@@ -820,6 +857,10 @@ class Authority:
         if reason == "approved" and phase in ("invoke", "release"):
             # Before any charge: an unverified definition or adapter spends no read.
             reason = self._implementation(assignment, adapter)
+        if reason == "approved" and phase in ("invoke", "release") and self._narrower_required(
+                assignment.owner, assignment.request.resource):
+            # P29: before any read is charged, and again before release (P06).
+            reason = "narrower_required"
         if reason == "approved" and phase == "invoke" and self._mandatory_review(assignment):
             # A mandatory review blocks the retry before any read is charged or provider called.
             reason = "review_required"
