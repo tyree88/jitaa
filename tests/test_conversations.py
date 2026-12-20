@@ -460,5 +460,60 @@ class RelationshipTests(Mediated, unittest.TestCase):
             self.talk.preapproved[(self.a, self.b, "region-check")] = (self.owner, self.a, self.b, "region-check", 300, 10, 10)
 
 
+
+class HandoffTests(Mediated, unittest.TestCase):
+    """P42: an owner moves a conversation to a replacement execution. Nothing carries over by itself."""
+
+    def setUp(self):
+        super().setUp()
+        self.talk.policy = self.policy | {(self.owner, self.c, self.b)}
+
+    def waiting_reply(self):
+        conversation = self.permit(questions=2, replies=2)
+        self.ask(conversation)
+        self.inbox(self.b)
+        self.reply(conversation)  # Queued for A, not yet delivered.
+        return conversation
+
+    def test_a_handoff_withholds_the_waiting_reply_until_the_owner_discloses_it(self):
+        conversation = self.waiting_reply()
+        self.talk.handoff(self.owner, conversation, self.a, self.c)
+        # The previous execution can no longer act through the conversation, nor receive the reply.
+        self.assertEqual(self.inbox(self.a), [])
+        self.refused(self.a, "ask", "not_participant", conversation=conversation, text="again")
+        self.assertEqual(self.inbox(self.c), [])
+        # A fresh disclosure decision lets the replacement receive it, once.
+        self.talk.disclose(self.owner, conversation)
+        self.assertEqual([m["text"] for m in self.inbox(self.c)], ["Yes."])
+        self.assertEqual(self.inbox(self.c), [])
+        # The replacement continues within the original counts and deadline, without repeating work.
+        self.assertEqual(self.ask(conversation, caller=self.c, text="And beta?"), {"sent": True})
+        self.refused(self.c, "ask", "exhausted", conversation=conversation, text="third")
+
+    def test_only_the_owner_hands_off_a_live_conversation_to_a_permitted_worker(self):
+        conversation = self.waiting_reply()
+        for owner, previous, replacement in (("someone-else", self.a, self.c), (self.owner, self.c, self.a),
+                                             (self.owner, self.a, self.b), (self.owner, self.a, "worker-d"),
+                                             (self.owner, self.a, self.a)):
+            with self.subTest(owner=owner, previous=previous, replacement=replacement):
+                with self.assertRaises(PermissionError):
+                    self.talk.handoff(owner, conversation, previous, replacement)
+        with self.assertRaises(PermissionError):
+            self.talk.disclose("someone-else", conversation)
+        # An expired conversation cannot be reopened by a handoff.
+        self.lab.now = 30
+        with self.assertRaises(PermissionError):
+            self.talk.handoff(self.owner, conversation, self.a, self.c)
+        self.assertEqual(self.talk.events[-1]["reason"], "expired")
+
+    def test_revoking_after_a_handoff_withholds_the_reply_for_good(self):
+        conversation = self.waiting_reply()
+        self.talk.handoff(self.owner, conversation, self.a, self.c)
+        self.talk.revoke(self.owner, conversation)
+        with self.assertRaises(PermissionError):
+            self.talk.disclose(self.owner, conversation)
+        self.assertEqual(self.inbox(self.c), [])
+        self.assertTrue(all("Yes." not in repr(event) for event in self.talk.events))
+
 if __name__ == "__main__":
     unittest.main()
