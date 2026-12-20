@@ -835,7 +835,13 @@ class Authority:
         """Return the fields a pinned assignment may release, or None for the host's projection."""
         with self._lock:
             assignment = self._assignments.get(handle)
-            now = self.clock()
+            try:
+                now = self.clock()
+            except (ValueError, OSError):
+                # EA-REV-001: deny a clock that cannot be read, and record it without sampling again.
+                self.events.append(self._event(assignment, worker, phase, "clock_unavailable", request_id,
+                                               resource, None, adapter))
+                raise PermissionError("Access denied") from None
             reason = self._evaluate(assignment, worker, action, resource, phase, now, adapter)
             reason = self._since_invoke(assignment, phase, reason, request_id)
             self._record(assignment, worker, phase, reason, request_id, resource, now=now, adapter=adapter)
