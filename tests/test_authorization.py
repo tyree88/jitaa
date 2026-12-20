@@ -789,6 +789,158 @@ class AuthorizationCases:
                 with self.subTest(**{name: str(value)}), self.assertRaises(ValueError):
                     setattr(self.auth, name, value)
 
+    def ask(self, caller=None, **message):
+        """The worker asks, through its own transport, for access under preapproved policy."""
+        message = {"resource": "alpha", "request_key": "ask", **message}
+        return self.host.worker(self.a if caller is None else caller).invoke(self.tool, message, method="request")
+
+    def test_preapproved_worker_requests_a_bounded_assignment(self):
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
+        handle = self.ask()["handle"]
+        self.assertEqual(self.read(handle), {"region": "east"})
+        # The same request returns the same assignment instead of a second grant.
+        self.assertTrue(self.ask()["handle"] == handle, "retry changed handle")
+        request = [e for e in self.auth.events if e["phase"] == "request"][-1]
+        self.assertEqual((request["principal"], request["reason"]), (self.a, "approved"))
+        approval = [e for e in self.auth.events if e["phase"] == "approve"][-1]
+        self.assertEqual(approval["principal"], self.owner)
+        # The policy fixed the duration.
+        self.lab.now = 30
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+        self.assertFalse(handle in json.dumps(self.auth.events), "audit included a handle")
+
+    def test_eligibility_is_not_a_grant(self):
+        # Without a preapproval nothing is issued.
+        with self.assertRaises(PermissionError):
+            self.ask()
+        self.assertEqual(self.auth.events[-1]["reason"], "not_preapproved")
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5),
+                                 (self.b, "beta"): (self.owner, 30, 5)}
+        # Another worker, or a resource the owner cannot grant, gets nothing.
+        for caller, resource in ((self.b, "alpha"), (self.a, "beta"), (self.b, "beta")):
+            with self.subTest(caller=caller, resource=resource), self.assertRaises(PermissionError):
+                self.ask(caller=caller, resource=resource)
+        handle = self.ask()["handle"]
+        # Withdrawing eligibility stops new requests. The issued assignment keeps its own lifecycle.
+        self.auth.preapproved = {}
+        with self.assertRaises(PermissionError):
+            self.ask(request_key="later")
+        self.assertEqual(self.read(handle), {"region": "east"})
+        self.auth.close(self.owner, handle, "cancelled")
+        self.denied(handle)
+        self.assertEqual(len(self.lab.calls), 1)
+
+    def test_preapproved_request_obeys_restrictions_and_budgets(self):
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1), (self.b, "alpha"): (self.owner, 30, 1)}
+        self.auth.organization_reads = 1
+        handle = self.ask()["handle"]
+        # The pool is full, so the second worker's preapproval issues nothing.
+        with self.assertRaises(PermissionError):
+            self.ask(caller=self.b)
+        self.assertEqual(self.auth.events[-1]["reason"], "approval_denied")
+        self.read(handle)
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "budget_exhausted")
+        self.auth.stewards = self.STEWARDS
+        self.auth.organization_reads = None
+        self.auth.restrict("organization", "organization", "alpha")
+        with self.assertRaises(PermissionError):
+            self.ask(caller=self.b, request_key="restricted")
+        self.assertEqual(self.auth.events[-1]["reason"], "approval_denied")
+
+    def test_worker_request_keys_never_reach_the_owner_keys(self):
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5),
+                                 (self.b, "alpha"): (self.owner, 30, 5)}
+        owned = self.approval(request_key="shared", duration=60)
+        mine = self.ask(request_key="shared")["handle"]
+        peer = self.ask(caller=self.b, request_key="shared")["handle"]
+        self.assertEqual(len({owned, mine, peer}), 3)
+        self.assertEqual(self.read(peer, caller=self.b), {"region": "east"})
+
+    def test_one_preapproval_issues_one_assignment(self):
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
+        self.auth.organization_reads = 20
+        handle = self.ask()["handle"]
+        # A fresh key cannot chain deadlines or drain the shared pool.
+        self.lab.now = 29
+        with self.assertRaises(PermissionError):
+            self.ask(request_key="fresh")
+        self.assertEqual(self.auth.events[-1]["reason"], "already_issued")
+        self.assertTrue(self.ask()["handle"] == handle, "retry changed handle")
+        # Changed terms make the retry fail rather than reissue.
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 60, 5)}
+        with self.assertRaises(PermissionError):
+            self.ask()
+        self.assertEqual(self.auth.events[-1]["reason"], "approval_denied")
+        # Withdrawing and granting again allows one more.
+        self.auth.preapproved = {}
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
+        other = self.ask(request_key="fresh")["handle"]
+        self.assertNotEqual(other, handle)
+        request = [e for e in self.auth.events if e["phase"] == "request" and e["decision"] == "allow"][-1]
+        self.assertIsNotNone(request["assignment"])
+
+    def test_withdrawal_waits_for_a_request_in_progress(self):
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1)}
+        entered, release, withdrawn = Event(), Event(), Event()
+        approve = self.auth.approve
+
+        def paused_approve(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return approve(*args, **kwargs)
+
+        def withdraw():
+            self.auth.preapproved = {}
+            withdrawn.set()
+
+        with patch.object(self.auth, "approve", side_effect=paused_approve), ThreadPoolExecutor(2) as executor:
+            asked = executor.submit(self.direct_request)
+            self.assertTrue(entered.wait(5))
+            executor.submit(withdraw)
+            # The withdrawal cannot return while the request it races is still deciding.
+            self.assertFalse(withdrawn.wait(0.2))
+            release.set()
+            self.assertIn("handle", asked.result(timeout=5))
+            self.assertTrue(withdrawn.wait(5))
+        with self.assertRaises(PermissionError):
+            self.ask(request_key="after")
+
+    def direct_request(self, **message):
+        message = {"resource": "alpha", "request_key": "ask", **message}
+        return self.tool.request(self.host.worker(self.a).channel, message)
+
+    def test_request_survives_a_clock_fault_after_approval(self):
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1)}
+        approve = self.auth.approve
+
+        def approve_then_fail_clock(*args, **kwargs):
+            handle = approve(*args, **kwargs)
+            self.lab.now = float("nan")
+            return handle
+
+        with patch.object(self.auth, "approve", side_effect=approve_then_fail_clock):
+            handle = self.direct_request()["handle"]
+        self.lab.now = 1
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    def test_malformed_or_unverified_requests_are_denied(self):
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
+        channel = self.host.worker(self.a).channel
+        for message in ({"resource": "alpha"}, {"resource": "alpha", "request_key": "k", "duration": "300"},
+                        {"resource": "alpha", "request_key": 3}, ["alpha"]):
+            with self.subTest(message=message), self.assertRaises(PermissionError):
+                self.tool.request(channel, message)
+            self.assertEqual(self.auth.events[-1]["reason"], "malformed_request")
+        with self.assertRaises(PermissionError):
+            self.tool.request(None, {"resource": "alpha", "request_key": "k"})
+        for policy in ({(self.a, "alpha"): ("", 30, 1)}, {(self.a, "alpha"): (self.owner, 301, 1)},
+                       {(self.a, "Alpha"): (self.owner, 30, 1)}, {(self.a, "alpha"): (self.owner, 30, 0)},
+                       {(self.a, "alpha"): (self.owner, 30, None)}):
+            with self.subTest(policy=str(policy)), self.assertRaises(ValueError):
+                self.auth.preapproved = policy
+
     def test_deadline_reached_during_read(self):
         def slow_read(resource, request_id):
             self.lab.now = 300

@@ -1,10 +1,11 @@
 """Task-scoped metadata access. Only the trusted host calls this module."""
 
+import hashlib
 import re
 import secrets
 from dataclasses import dataclass
 from math import isfinite
-from threading import Lock
+from threading import RLock
 
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
@@ -55,7 +56,7 @@ class Authority:
     """The host authenticates owners and workers. Workers can only call the protected tool."""
 
     def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=(),
-                 organization_reads=None, owner_reads=None):
+                 organization_reads=None, owner_reads=None, preapproved=None):
         if engine == "rust":
             from _ephemeral_authorization import evaluate
 
@@ -65,6 +66,9 @@ class Authority:
         elif engine != "python":
             raise ValueError("Unknown authorization engine")
         self._engine = engine
+        # Reentrant: a preapproved request approves while holding it.
+        self._lock = RLock()
+        self._issued = {}  # (worker, resource) -> derived key of the one assignment its preapproval issued
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -77,8 +81,8 @@ class Authority:
         self._assignments = {}   # live handle -> assignment
         self.organization_reads = organization_reads  # Shared read pool, or None for no limit
         self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
+        self.preapproved = preapproved                # (worker, resource) -> (owner, duration, reads)
         self._restrictions = set()  # (level, resource)
-        self._lock = Lock()
         self.events = []
 
     def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None):
@@ -112,7 +116,8 @@ class Authority:
     def record_denial(self, phase, reason, request_id, actor=None, target=None):
         self._record(None, actor, phase, reason, request_id, target)
 
-    def approve(self, owner, **fields):
+    def approve(self, owner, *, requester=None, **fields):
+        """requester names a worker that asked under a preapproval, for the record."""
         request = Request(**fields)
         # This read-only tool returns its finding directly to the calling worker.
         scope = (owner, request.worker, request.resource)
@@ -220,6 +225,56 @@ class Authority:
                 held.state = "expired"
                 self._record(held, actor, "expired", "approved", secrets.token_hex(12), now=now)
             yield held.owner, self._held(held, now)
+
+    @property
+    def preapproved(self):
+        return self._preapproved
+
+    @preapproved.setter
+    def preapproved(self, policy):
+        policy = dict(policy or {})
+        for (worker, resource), (owner, duration, reads) in policy.items():
+            # The terms must form a valid, bounded request for the worker itself.
+            Request(worker, "metadata.read", resource, worker, duration, "check", reads)
+            if type(owner) is not str or not owner or reads is None:
+                raise ValueError("Invalid preapproval")
+        with self._lock:
+            # Withdrawal clears the issue record, so a later grant allows one more assignment.
+            self._issued = {pair: key for pair, key in self._issued.items() if pair in policy}
+            self._preapproved = policy
+
+    def request(self, worker, resource, request_key, request_id):
+        """The verified worker asks for access under preapproved policy. Eligibility is not a grant."""
+        # Hold the lock throughout, so a withdrawal that returns stops every later issue.
+        with self._lock:
+            terms = self.preapproved.get((worker, resource))
+            if terms is None:
+                self.record_denial("request", "not_preapproved", request_id, worker, resource)
+                raise PermissionError("Access denied")
+            owner, duration, reads = terms
+            # Derive the key, so a worker's retries never reach the owner's own request keys.
+            key = "w" + hashlib.sha256(f"{worker}\0{request_key}".encode()).hexdigest()[:48]
+            # One preapproval issues one assignment. A fresh key cannot chain deadlines or drain pools.
+            if self._issued.get((worker, resource), key) != key:
+                self.record_denial("request", "already_issued", request_id, worker, resource)
+                raise PermissionError("Access denied")
+            try:
+                # Approval applies the owner's permissions, restrictions and read pools as usual.
+                handle = self.approve(owner, requester=worker, worker=worker, action="metadata.read",
+                                      resource=resource, recipient=worker, duration=duration,
+                                      request_key=key, reads=reads)
+            except (PermissionError, ValueError):
+                self.record_denial("request", "approval_denied", request_id, worker, resource)
+                raise PermissionError("Access denied") from None
+            self._issued[(worker, resource)] = key
+            # The assignment is committed. A clock fault now must not lose the handle.
+            try:
+                now = self.clock()
+            except (ValueError, OSError):
+                now = None
+            self.events.append(self._event(self._assignments.get(handle), worker, "request", "approved",
+                                           request_id, resource, now))
+            return {"handle": handle}
 
     @staticmethod
     def _held(assignment, now):
@@ -445,6 +500,13 @@ class MetadataTool:
         except (ConnectionError, TimeoutError):
             self.authority.record_denial(phase, "authority_unavailable", request_id, worker, target)
             raise PermissionError("Access denied") from None
+
+    def request(self, channel, message):
+        """The verified worker asks for its own assignment under preapproved policy."""
+        request_id = secrets.token_hex(12)
+        self._admit(message, {"resource", "request_key"}, "request", request_id)
+        return self._decide(channel, "request", request_id, lambda worker: self.authority.request(
+            worker, message["resource"], message["request_key"], request_id), message["resource"])
 
     def surrender(self, channel, message):
         """The verified worker gives up its own assignment. The reply never says why."""
