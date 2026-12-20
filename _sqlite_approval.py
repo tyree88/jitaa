@@ -290,6 +290,9 @@ class _SQLiteApprovals(Authority):
                 if db.execute("SELECT 1 FROM restrictions WHERE resource=?",
                               (request.resource,)).fetchone():
                     raise PermissionError("Approval denied")
+                # P29: a required narrower operation refuses new approvals and retries alike.
+                if self._narrower_required(owner, request.resource):
+                    raise PermissionError("Approval denied")
                 # An unreviewed failure under mandatory review survives restarts. A preapproved
                 # request cannot step around it; only the owner's own approval can.
                 if (requester is not None and self.recovery.get(request.resource) == "review"
@@ -690,6 +693,6 @@ class _SQLiteApprovals(Authority):
             if event["decision"] != "allow":
                 # A write whose commit decision did not commit has no commit to wait for.
                 if self._committing.pop(request_id, None):
-                    self._settled.notify_all()
+                    self._commits_done.notify_all()
                 raise PermissionError("Access denied")
             return self._released(assignment)

@@ -27,11 +27,14 @@ class Session:
         self.tokens = 0
         self.seconds = 0.0
 
-    def ask(self, system, question, *, tool=False):
+    def ask(self, system, question, *, tool=False, sampling=None):
+        """tool: True for the region tool, one tool, or a list of tools offered together."""
         payload = {"messages": [{"role": "system", "content": system},
                                 {"role": "user", "content": question}]}
         if tool:
-            payload["tools"] = [TOOL if tool is True else tool]
+            payload["tools"] = tool if isinstance(tool, list) else [TOOL if tool is True else tool]
+        if sampling:
+            payload["sampling"] = sampling
         start = time.monotonic()
         # One tool choice plus one finding, or two list-only discovery votes.
         if self.calls >= 2 or (tool and self.calls) or start >= self.deadline:

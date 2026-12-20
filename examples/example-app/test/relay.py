@@ -47,6 +47,7 @@ class EvaluationTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
+    # principle P14.2 P28
     def test_replacement_receives_only_generic_denial(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "fixture.db"
@@ -193,6 +194,7 @@ class RelayTests(unittest.TestCase):
             result = future.result()
             self.assertEqual(result, {"reads": 0, "released": False, "inference": "invalid_selection"})
 
+    # principle P02.2
     def test_bad_assessment_never_publishes(self):
         self.model.compare.side_effect = [ModelError("Late model reply"), False]
         for reason in ("timeout", "invalid_reply"):

@@ -84,7 +84,7 @@ export async function openHost({ recoveryFile, conflict = false, example = 'stor
       if (effects.rejected) throw new Error('Host refused turn')
       if (answer.status === 'rejected') return { ...effects, disconnected: true }
       // Only the host can report reads, release, denial and request identity.
-      if (effects.inference || effects.disconnected) return effects
+      if (effects.inference || effects.disconnected || effects.surrendered || effects.skipped) return effects
       if (!effects.released) return { ...effects, denied: true }
       const claim = answer.value
       const field = example === 'storage' ? 'matchesEast' : 'finding'

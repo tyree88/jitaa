@@ -43,11 +43,19 @@ export function role(example, id) {
 export function outcome(event) {
   const a = event?.workers.a?.finding
   const b = event?.workers.b?.finding
-  if (a === undefined || b === undefined) return
-  if (event.example === 'order') {
-    if (!a) return 'This order cannot ship today. Fewer than ' + event.quantity + ' units are available.'
-    return b ? 'This order can ship today.' : 'This order cannot ship today. No pickup slots remain.'
+  if (event?.example === 'order') {
+    const fewer = 'Fewer than ' + event.quantity + ' units are available.'
+    if (event.commission === 'report') {
+      if (a === undefined || b === undefined) return
+      return (a ? 'At least ' + event.quantity + ' units are available.' : fewer) + ' '
+        + (b ? 'A pickup slot is open today.' : 'No pickup slots remain.')
+    }
+    // P29: either verified blocker settles whether the order can ship.
+    if (a === false) return 'This order cannot ship today. ' + fewer
+    if (b === false) return 'This order cannot ship today. No pickup slots remain.'
+    return a && b ? 'This order can ship today.' : undefined
   }
+  if (a === undefined || b === undefined) return
   if (event.example === 'release') {
     if (!a) return 'Hold the release. The build failed.'
     return b ? 'Both release checks passed.' : 'Hold the release. The latest backup is over 24 hours old.'

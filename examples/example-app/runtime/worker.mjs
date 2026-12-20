@@ -33,6 +33,8 @@ process.on('message', async input => {
   try {
     const selection = input.live ? await exchange({ select: input.resource }) : { resource: input.resource }
     if (selection.inconclusive) return process.send(selection)
+    // P29: the model chose the narrow option. The host acts on this worker's verified channel and replies.
+    if (selection.surrender_access || selection.skip_check) return process.send(await exchange(selection))
     const assess = input.live ? value => exchange({ compare: value }) : undefined
     if (!['alpha', 'beta'].includes(input.resource)) {
       return process.send(await checkStatus(exchange, selection, assess, input.quantity))
