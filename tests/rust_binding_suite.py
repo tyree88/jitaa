@@ -9,7 +9,7 @@ from unittest.mock import patch
 import _ephemeral_authorization
 from authorization import Authority, MetadataTool
 from scenario import LocalWorker, Scenario
-from test_authorization import AuthorizationCases, EXAMPLE
+from test_authorization import AuthorizationCases, EXAMPLE, MemoryClockCases
 from test_broken_sdk import BrokenSDKCases
 
 
@@ -45,7 +45,7 @@ class RustBrokenSDKTests(NativeTrace, BrokenSDKCases, unittest.TestCase):
         )
 
 
-class RustAuthorizationTests(NativeTrace, AuthorizationCases, unittest.TestCase):
+class RustAuthorizationTests(NativeTrace, MemoryClockCases, AuthorizationCases, unittest.TestCase):
     def launch(self, alias):
         return LocalWorker()
 
