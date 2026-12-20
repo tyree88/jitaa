@@ -479,13 +479,17 @@ Test two denied requests that differ only in a protected fact. Where policy conc
 
 <a id="p40"></a>
 
-### P40 · Agents collaborate through independently governed communication — Proposed
+### P40 · Agents collaborate through independently governed communication — Partial
 
 Agents may initiate and sustain conversations, exchange permitted context, request work, seek clarification, challenge findings and negotiate alternatives in pursuit of commissioned objectives. Organizational policy independently governs discovery, communication, disclosure, delegation and commitments. Communication alone confers no operational authority. P35 governs the message channel. This principle governs the choices participants can make within it. A question, counteroffer or accepted invitation cannot by itself approve work.
 
 Under preapproved policy, agents may establish a temporary working relationship for a specific purpose. Check both participants' permissions before sharing context. Each may decline or end the relationship. Recheck the permitted audience and purpose before releasing each protected message, including queued replies.
 
 Test closing a conversation while a reply awaits release. Withhold the reply and reject attempts to reopen the relationship by replaying an invitation. An unrelated conversation between the same participants must remain usable.
+
+**Local evidence.** The [conversation mediator](../authorization.py) lets a verified worker invite another only under a preapproval that current policy still allows. The preapproval fixes the purpose, direction, deadline and counts; one preapproval holds at most one live relationship, and duplicate preapprovals are refused. The host delivers the invitation to the invited worker, and nothing else can be sent until that worker accepts. Acceptance, every message and every delivery check again that the preapproval and its policy still stand, so a withdrawal stops the relationship and withholds queued messages. Either participant may decline or end a relationship, which discards its queued messages only, even when the clock is broken; a conversation an owner permitted is ended only by its owner. Accepting twice, accepting after the end or after the deadline, and acting as a third worker are refused, and any clock fault refuses invitations and acceptances. An ended relationship is forgotten when its preapproval opens the next one. The [relationship tests](../tests/test_conversations.py) close a relationship while a reply waits, withdraw policy and preapproval mid-relationship, replay the invitation and keep an unrelated conversation usable. Invitations, acceptances and endings are audited without message text or a refused request's terms.
+
+**Still to prove.** There are no counteroffers, work requests, commitments or context-sharing decisions beyond the fixed recipient. Relationships live in host memory and end with the host, so they cannot continue across executions (P42). Expiry is checked when a conversation is next used, so a clock that steps back before then can still allow a late acceptance.
 
 <a id="p41"></a>
 

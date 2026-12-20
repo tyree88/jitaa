@@ -43,6 +43,7 @@ Bind an independently authenticated worker to an approved operation, resource, r
 29. As an owner, I want an assignment to keep the capability version I approved, so that a new definition or a changed adapter never discloses more than I approved.
 30. As an owner, I want two workers to exchange a bounded question and reply only when I permit it, so that agents can collaborate without gaining each other's access.
 31. As an auditor, I want the host to sign its authorization journal and rotate its keys, so that a rewritten history is detected and older evidence stays verifiable.
+32. As a worker, I want to open a preapproved conversation with another worker and either of us to end it, so that we can collaborate without waiting for an owner and without reopening it later.
 
 ## Implementation Decisions
 
@@ -76,8 +77,9 @@ Bind an independently authenticated worker to an approved operation, resource, r
 | T16 | Pin a region-only capability. Register a version that adds status and give the adapter extra output. Read; approve the new version and read; read through an unapproved adapter; withdraw the adapter during a paused read; remove the definition. | The pinned assignment releases region only and the new one region and status. The unapproved adapter makes no provider call and spends no read. The paused release is withheld. A removed definition denies. |
 | T17 | Send without a permit. Permit worker A to ask worker B one question with one reply. A asks; B replies early, then after delivery; A asks again; worker C tries to ask, reply and receive. Revoke while the reply waits. | Nothing is delivered without a permit. B's early reply and A's second question are refused. C is refused and receives nothing. The pending reply is withheld, and A's resource assignment still works. |
 | T18 | Open a signed store, read, restrict, then rewrite an uncertain read as a denial, and separately delete it while the host runs. Rotate to a new key and read again. Reopen with the superseded key as signer, append a backdated record with it, drop the latest restriction, copy the journal into another store, and open with an unknown key and without keys. | The rewrite is disputed as an invalid signature and the deletion as a missing record. After rotation, old records verify and new records carry the new key. The superseded signer refuses to start; every other case is disputed and names the reason. |
+| T19 | Worker A invites B under a preapproval and asks before B accepts. B reads the invitation and accepts; A asks and B replies. A ends the relationship while the reply waits. B accepts the old invitation again; worker C tries to accept and leave. Withdraw the policy while a reply waits. A uses a separate owner-permitted conversation with B. | B receives the invitation through the host. A's early question is refused. The waiting reply is discarded, and the reply waiting at withdrawal is withheld. The replayed acceptance and C are refused. The other conversation still works and only its owner can end it. |
 
-Run T1–T18 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
+Run T1–T19 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
 
 ## Out of Scope
 
