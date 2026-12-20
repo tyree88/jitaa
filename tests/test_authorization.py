@@ -2277,6 +2277,40 @@ class AuthorizationCases:
 class MemoryClockCases:
     """EA-REV-001: the memory host denies and records a clock it cannot read, then resumes. SQLite fences instead."""
 
+    # principle P20.2
+    def test_a_clock_fault_during_approval_or_closure_leaves_no_unrecorded_change(self):
+        # PFL-054: a decision whose record cannot be written has not taken effect, so a retry repeats it once.
+        real = self.lab.clock
+        for error in (OSError, ValueError):
+            for first_bad in (1, 2, 3):
+                with self.subTest(error=error.__name__, first_bad=first_bad):
+                    reads = []
+
+                    def faulty():
+                        reads.append(1)
+                        if len(reads) >= first_bad:
+                            raise error("clock")
+                        return real()
+
+                    def attempt(action):
+                        reads.clear()
+                        with patch.object(self.auth, "clock", side_effect=faulty):
+                            try:
+                                action()
+                            except (OSError, ValueError, PermissionError):
+                                pass
+
+                    key = f"fault-{error.__name__.lower()}-{first_bad}"
+                    attempt(lambda: self.approval(request_key=key))
+                    handle = self.approval(request_key=key)
+                    approved = {e["assignment"] for e in self.auth.events if e["phase"] == "approve"}
+                    self.assertEqual({a.reference for a in self.auth._assignments.values()}, approved)
+                    reference = next(e["assignment"] for e in reversed(self.auth.events) if e["phase"] == "approve")
+                    attempt(lambda: self.auth.close(self.owner, handle, "cancelled"))
+                    self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+                    closed = [e for e in self.auth.events if e["phase"] == "cancelled" and e["assignment"] == reference]
+                    self.assertEqual(len(closed), 1)
+
     def test_clock_failure_denies_without_resampling(self):
         handle = self.approval()
         reference = self.auth.events[-1]["assignment"]

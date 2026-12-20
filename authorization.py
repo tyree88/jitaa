@@ -217,8 +217,9 @@ class Authority:
             handle = secrets.token_urlsafe()
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
                                     definition=definition)
+            # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
             self._assignments[handle] = assignment
-            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12))
+            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
             self._handles[assignment.reference] = handle
             self._requests[key] = assignment
             return handle
@@ -231,9 +232,10 @@ class Authority:
             if not assignment or assignment.owner != owner:
                 raise PermissionError("Closure denied")
             self._drain({assignment.reference})
-            if assignment.status(self.clock()) in OPEN:
+            now = self.clock()
+            if assignment.status(now) in OPEN:
                 assignment.state = outcome
-                self._record(assignment, owner, outcome, "approved", secrets.token_hex(12))
+                self._record(assignment, owner, outcome, "approved", secrets.token_hex(12), now=now)
             return assignment.state
 
     @property
