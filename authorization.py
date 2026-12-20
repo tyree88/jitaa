@@ -22,15 +22,29 @@ METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply",
                      "propose", "collect", "recall", "escalate", "take", "write"})
 
 
+def _plain(value, depth=0):
+    """Whether a value holds only JSON's own types, with text keys, at most 64 deep.
+
+    Anything else could encode like a different value (a number key, a tuple, a subclass that reads otherwise)."""
+    kind = type(value)
+    if depth > 64:
+        return False
+    if kind is dict:
+        return all(type(key) is str and _plain(item, depth + 1) for key, item in value.items())
+    if kind is list:
+        return all(_plain(item, depth + 1) for item in value)
+    return value is None or kind in (str, int, float, bool)
+
+
 def binding(adapter, configuration):
     """The name an approval gives an adapter as configured, or None when either part cannot be named.
 
     A changed configuration is a different adapter, so it needs its own approval (P46.5)."""
-    if type(adapter) is not str or not IDENTIFIER.fullmatch(adapter):
+    if type(adapter) is not str or not IDENTIFIER.fullmatch(adapter) or not _plain(configuration):
         return None
     try:
         canonical = json.dumps(configuration, separators=(",", ":"), sort_keys=True)
-    except (TypeError, ValueError, RecursionError):
+    except ValueError:  # An integer too long to print.
         return None
     return f"{adapter}@sha256:{hashlib.sha256(canonical.encode()).hexdigest()}"
 

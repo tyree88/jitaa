@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Barrier, Event
 from unittest.mock import patch
 
-from authorization import UNDATED, Authority, Capability, MetadataTool, Request
+from authorization import UNDATED, Authority, Capability, MetadataTool, Request, binding
 from workers import Host
 from scenario import IssuanceSnapshot, LocalWorker, Scenario
 
@@ -2080,11 +2080,31 @@ class AuthorizationCases:
         circular["self"] = circular
         for _ in range(100_000):
             deep = [deep]
-        for unnamed in ({"endpoint": object()}, {1: "a", "b": 2}, circular, deep):
-            with self.subTest(configuration=unnamed):
+        # Only JSON's own types with text keys are named, so a configuration an adapter could read differently
+        # never shares the approved name (review finding on PFL-151), and nothing it holds can raise.
+        class Alias(dict):
+            pass
+
+        class Broken(dict):
+            def items(self):
+                raise RuntimeError("broken mapping")
+
+        class Text(str):
+            def __lt__(self, other):
+                raise RuntimeError("broken key")
+
+        approved = {"endpoint": "regions-a", "timeout": 5}
+        for unnamed in ({"endpoint": object()}, {1: "a", "b": 2}, circular, deep, Alias(approved), Broken(approved),
+                        {"endpoint": Text("regions-a"), "timeout": 5}, {Text("endpoint"): "regions-a", Text("timeout"): 5},
+                        {"endpoint": "regions-a", "timeout": 10 ** 5000}):
+            with self.subTest(configuration=type(unnamed).__name__):
                 self.tool.configuration = unnamed
                 self.denied(handle)
                 self.assertEqual(self.auth.events[-1]["reason"], "adapter_unapproved")
+        # Keys and containers that encode like other values get no name, so they cannot share one.
+        for aliased in ({1: "x"}, {True: "x"}, {None: 1}, {"v": (1, 2)}):
+            with self.subTest(configuration=repr(aliased)):
+                self.assertIsNone(binding("region-adapter", aliased))
         self.assertEqual(len(self.lab.calls), calls)
         # Changed while the provider reads: release checks the configuration again and withholds the result.
         self.tool.configuration = {"endpoint": "regions-a", "timeout": 5}
