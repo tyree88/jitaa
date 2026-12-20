@@ -21,7 +21,7 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class ApprovalTests(unittest.TestCase):
-    # principle P05 P23
+    # principle P05.1 P23.1
     def test_independent_owner(self):
         host = Commissioner()
         proposal = Proposal("alpha")
@@ -183,7 +183,7 @@ input()
                 run.deliver("reviewer")
         self.assertEqual(self.lab.calls, [])
 
-    # principle P13
+    # principle P13.1
     def test_recipient(self):
         for actor in ("discovery", "owner", None):
             with self.assertRaises(PermissionError), self.approve(str(actor).lower()).start(
@@ -228,7 +228,7 @@ input()
             self.assertIsNone(run.worker.process.poll())
             self.assertFalse(self.lab.calls)
 
-    # principle P13
+    # principle P13.1
     def test_late_result(self):
         for stage in ("lookup", "finding"):
             for end in ("cancelled", "expired"):
@@ -280,7 +280,7 @@ input()
         self.assertIn("cleanup", failure.exception.__notes__[0])
         self.assertEqual(self.review.cancel("owner"), "cancelled")
 
-    # principle P23
+    # principle P23.2
     def test_independent_reviews(self):
         for resource in ("alpha", "beta"):
             proposals = discover([{"resource": name} for name in ("alpha", resource)])

@@ -48,7 +48,7 @@ class AuthorizationCases:
             self.host.start(alias)
         self.tool = MetadataTool(self.auth, self.host.verify, self.lab.metadata)
 
-    # principle P04
+    # principle P04.1
     def test_bounded_request(self):
         for key, values in {
             "duration": [0, -1, 301, True, 1.5, "5"],
@@ -63,7 +63,7 @@ class AuthorizationCases:
                 with self.subTest(key=key, value=value), self.assertRaises((TypeError, ValueError)):
                     self.approval(**{key: value})
 
-    # principle P05
+    # principle P04.1 P05.1
     def test_approval_requires_owner_scope(self):
         for owner, change in [
             ("unknown", {}),
@@ -80,7 +80,7 @@ class AuthorizationCases:
         self.assertEqual(len(set(handles)), 1)
         self.assertEqual(len(self.auth.events), 1)
 
-    # principle P04 P25
+    # principle P04.1 P25
     def test_owner_scoped_retries(self):
         first = self.auth.approve(self.owner, **EXAMPLE)
         self.assertTrue(first == self.auth.approve(self.owner, **EXAMPLE), "retry changed handle")
@@ -91,6 +91,7 @@ class AuthorizationCases:
         other = self.auth.approve(self.owner, **dict(beta, request_key="second"))
         self.assertTrue(first != other, "distinct approvals shared a handle")
 
+    # principle P04.2
     def test_new_approval_changes_scope_with_inventory_fixed(self):
         first = self.approval()
         self.denied(first, resource="beta")
@@ -115,7 +116,7 @@ class AuthorizationCases:
             self.read(*args, **kwargs)
         self.assertEqual(len(self.lab.calls), before)
 
-    # principle P17
+    # principle P17.1 P21.1
     def test_shared_read_contract(self):
         handle = self.approval(duration=10)
         self.lab.now = 5
@@ -148,7 +149,7 @@ class AuthorizationCases:
         self.assertEqual(self.auth.events[-1]["reason"], "expired")
         self.assertEqual(len(self.lab.calls), 1)
 
-    # principle P12
+    # principle P12.1
     def test_only_host_selects_status_projection(self):
         def provider(resource, request_id):
             return {"status": 2, "region": "east", "private": "hidden"}
@@ -160,7 +161,7 @@ class AuthorizationCases:
         with self.assertRaises(ValueError):
             MetadataTool(self.auth, self.host.verify, provider, field="private")
 
-    # principle P04 P12
+    # principle P04.2 P12.1
     def test_scope_and_filter(self):
         handle = self.approval()
         self.assertEqual(self.read(handle), {"region": "east"})
@@ -174,7 +175,7 @@ class AuthorizationCases:
         self.denied(handle, action="write")
         self.denied("unknown")
 
-    # principle P04 P32
+    # principle P04.1 P04.5 P32
     def test_completion_and_expiry_are_terminal(self):
         handle = self.approval()
         self.assertEqual(self.auth.close(self.owner, handle, "completed"), "completed")
@@ -189,7 +190,7 @@ class AuthorizationCases:
         self.denied(timed)
         self.assertEqual(self.auth.close(self.owner, timed, "completed"), "expired")
 
-    # principle P18
+    # principle P18.1
     def test_outage_recovery_and_restart(self):
         cancelled = self.approval()
         active = self.approval(request_key="other")
@@ -208,7 +209,7 @@ class AuthorizationCases:
         self.denied(active)
         self.denied(cancelled)
 
-    # principle P14 P21
+    # principle P14.1 P21.1
     def test_redacted_trace(self):
         handle = self.approval(request_key="sensitive-input")
         self.read(handle)
@@ -223,7 +224,7 @@ class AuthorizationCases:
         for value in [handle, "synthetic-secret", "sensitive-input", "synthetic-private-field"]:
             self.assertFalse(value in json.dumps(events), "audit included a sensitive value")
 
-    # principle P04
+    # principle P04.3 P25.2
     def test_channel_identity_is_independent_of_handle(self):
         self.assertNotEqual(self.host.worker(self.a).instance_id, self.host.worker(self.b).instance_id)
         first = self.approval()
@@ -282,7 +283,7 @@ class AuthorizationCases:
             self.assertEqual(self.host.verify(self.host.worker(alias).channel), alias)
         return deltas
 
-    # principle P04 P07
+    # principle P04.4 P06.1 P07.1
     def test_cancel_only_one_assignment(self):
         self.assertEqual(self.cancellation_sequence(), [1, 0, 1, 1])
 
@@ -290,7 +291,7 @@ class AuthorizationCases:
     def test_frozen_permissions_admit_the_stale_read(self):
         self.assertEqual(self.cancellation_sequence(frozen=True), [1, 1, 1, 1])
 
-    # principle P06
+    # principle P06.2 P08.1 P28.1
     def test_cancellation_during_read_withholds_result(self):
         entered, resume = Event(), Event()
         handle = self.approval()
@@ -322,7 +323,7 @@ class AuthorizationCases:
         worker = self.host.worker(self.a if caller is None else caller)
         return worker.invoke(self.tool, message, method="surrender")
 
-    # principle P37
+    # principle P37.2
     def test_worker_surrender_ends_only_its_assignment(self):
         primary = self.approval()
         sibling = self.approval(worker=self.b, recipient=self.b, request_key="peer")
@@ -347,7 +348,7 @@ class AuthorizationCases:
         self.assertEqual(self.read(independent), {"region": "east"})
         self.assertEqual(len(self.lab.calls), 3)
 
-    # principle P37
+    # principle P37.2
     def test_only_the_assigned_worker_can_surrender(self):
         handle = self.approval()
         for args, changes, reason in [
@@ -401,7 +402,7 @@ class AuthorizationCases:
         self.lab.now = 1
         self.assertEqual(self.read(handle), {"region": "east"})
 
-    # principle P37
+    # principle P37.2
     def test_surrender_during_read_withholds_result(self):
         entered, resume = Event(), Event()
         handle = self.approval()
@@ -456,7 +457,7 @@ class AuthorizationCases:
         worker = self.host.worker(self.a if caller is None else caller)
         return worker.invoke(self.tool, {"handle": handle}, method="status")
 
-    # principle P28
+    # principle P28.2 P28.3
     def test_worker_learns_its_assignment_ended_without_the_reason(self):
         cancelled = self.approval()
         timed = self.approval(request_key="timed")
@@ -478,7 +479,7 @@ class AuthorizationCases:
         self.assertEqual(Authority(set(), self.lab.clock, disclosed=["expired"]).disclosed,
                          frozenset({"expired"}))
 
-    # principle P28
+    # principle P28.5
     def test_status_reveals_nothing_to_other_callers(self):
         active = self.approval()
         cancelled = self.approval(request_key="cancelled")
@@ -527,7 +528,7 @@ class AuthorizationCases:
         ("beta-owner", "owner", "beta"),
     })
 
-    # principle P31
+    # principle P31.1 P31.2 P31.3
     def test_restriction_withholds_a_pending_release_and_blocks_new_work(self):
         self.auth.stewards = self.STEWARDS
         entered, resume = Event(), Event()
@@ -567,7 +568,7 @@ class AuthorizationCases:
         self.assertEqual(self.read(beta, resource="beta"), {"region": "west"})
         self.assertEqual(len(self.lab.calls), 3)
 
-    # principle P31
+    # principle P31.4 P31.5
     def test_lifting_one_restriction_leaves_the_others_and_revives_nothing(self):
         self.auth.stewards = self.STEWARDS
         old = self.approval()
@@ -606,7 +607,7 @@ class AuthorizationCases:
         self.assertEqual(self.read(handle), {"region": "east"})
         self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
 
-    # principle P31
+    # principle P31.3
     def test_only_a_steward_can_restrict(self):
         self.auth.stewards = self.STEWARDS
         handle = self.approval()
@@ -681,7 +682,7 @@ class AuthorizationCases:
         self.denied(other, resource="beta")
         self.assertEqual(self.read(other), {"region": "east"})
 
-    # principle P24
+    # principle P24.1
     def test_only_one_request_gets_the_last_read(self):
         entered, resume = Event(), Event()
         handle = self.approval(reads=1)
@@ -706,7 +707,7 @@ class AuthorizationCases:
         invokes = [e["reason"] for e in self.auth.events if e["phase"] == "invoke"]
         self.assertEqual(invokes, ["approved", "budget_exhausted"])
 
-    # principle P24
+    # principle P24.3
     def test_pools_reserve_at_approval_and_keep_spent_reads_after_the_end(self):
         self.auth.organization_reads = 20
         handle = self.approval(reads=20)
@@ -735,7 +736,7 @@ class AuthorizationCases:
                 self.approval(request_key=key, reads=1)
         self.assertEqual(len(self.lab.calls), 8)
 
-    # principle P47
+    # principle P47.1 P47.2 P47.3 P47.4
     def test_an_agent_outlives_its_executions_but_only_an_execution_holds_authority(self):
         # P47: one organizational agent, identified by trusted issuer and subject, runs two executions.
         identity, agent = ("spiffe://lab.test", "sales"), "agent-sales"
@@ -785,7 +786,7 @@ class AuthorizationCases:
             host.agents = {("issuer", "sales"): "agent-other"}
         self.assertEqual(dict(host.agents), {("issuer", "sales"): "agent-sales"})
 
-    # principle P33
+    # principle P33.3
     def test_a_shared_limit_admits_one_of_two_concurrent_reservations(self):
         # P33: two workers, each eligible on its own, share a five-read limit.
         self.auth.organization_reads = 5
@@ -806,7 +807,7 @@ class AuthorizationCases:
             with self.subTest(worker=worker), self.assertRaises(PermissionError):
                 self.approval(worker=worker, recipient=worker, request_key="again-" + worker, reads=3)
 
-    # principle P24
+    # principle P24.2
     def test_withheld_release_still_spends_the_read(self):
         self.auth.organization_reads = 3
         entered, resume = Event(), Event()
@@ -911,7 +912,7 @@ class AuthorizationCases:
         return self.host.worker(self.a if caller is None else caller).invoke(
             self.tool, {"reference": reference, "request_key": request_key}, method="take")
 
-    # principle P39
+    # principle P39.1
     def test_a_case_for_more_authority_grants_nothing_until_an_offer_is_freshly_approved(self):
         reference = self.escalate()["reference"]
         # The explanation alone grants nothing.
@@ -936,7 +937,7 @@ class AuthorizationCases:
             self.take(reference)
         self.assertEqual(self.auth.events[-1]["reason"], "ended")
 
-    # principle P39
+    # principle P39.1 P39.5
     def test_a_withdrawn_or_overtaken_offer_restores_nothing(self):
         reference = self.escalate()["reference"]
         self.auth.offer(self.owner, reference, duration=10, reads=1)
@@ -955,7 +956,7 @@ class AuthorizationCases:
             with self.subTest(terms=terms), self.assertRaises(ValueError):
                 self.auth.offer(self.owner, case, **terms)
 
-    # principle P39
+    # principle P39.2
     def test_every_outcome_short_of_a_grant_looks_the_same(self):
         # Two cases differ only in a fact the owner keeps private: one is declined, one is never answered.
         first, second = self.escalate()["reference"], self.escalate(caller=self.b)["reference"]
@@ -1000,7 +1001,7 @@ class AuthorizationCases:
         self.assertEqual((offered["phase"], offered["principal"], offered["reason"]), ("offer", self.owner, "approved"))
         self.assertTrue(self.take(other, caller=self.b)["handle"])
 
-    # principle P39
+    # principle P39.1
     def test_a_taken_offer_cannot_step_around_a_mandatory_review(self):
         self.auth.recovery = {"alpha": "review"}
         self.failing_handle = self.approval()
@@ -1024,7 +1025,7 @@ class AuthorizationCases:
         self.escalate(caller=self.b)
         self.assertEqual(len(self.auth.escalations(self.owner)), 1)
 
-    # principle P37
+    # principle P37.3
     def test_preapproved_worker_requests_a_bounded_assignment(self):
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
         handle = self.ask()["handle"]
@@ -1041,7 +1042,7 @@ class AuthorizationCases:
         self.assertEqual(self.auth.events[-1]["reason"], "expired")
         self.assertFalse(handle in json.dumps(self.auth.events), "audit included a handle")
 
-    # principle P37
+    # principle P37.3
     def test_eligibility_is_not_a_grant(self):
         # Without a preapproval nothing is issued.
         with self.assertRaises(PermissionError):
@@ -1063,7 +1064,7 @@ class AuthorizationCases:
         self.denied(handle)
         self.assertEqual(len(self.lab.calls), 1)
 
-    # principle P37
+    # principle P37.3
     def test_preapproved_request_obeys_restrictions_and_budgets(self):
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1), (self.b, "alpha"): (self.owner, 30, 1)}
         self.auth.organization_reads = 1
@@ -1092,7 +1093,7 @@ class AuthorizationCases:
         self.assertEqual(len({owned, mine, peer}), 3)
         self.assertEqual(self.read(peer, caller=self.b), {"region": "east"})
 
-    # principle P37
+    # principle P37.3
     def test_one_preapproval_issues_one_assignment(self):
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
         self.auth.organization_reads = 20
@@ -1116,7 +1117,7 @@ class AuthorizationCases:
         request = [e for e in self.auth.events if e["phase"] == "request" and e["decision"] == "allow"][-1]
         self.assertIsNotNone(request["assignment"])
 
-    # principle P37
+    # principle P37.3
     def test_withdrawal_waits_for_a_request_in_progress(self):
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1)}
         entered, release, withdrawn = Event(), Event(), Event()
@@ -1179,7 +1180,7 @@ class AuthorizationCases:
             with self.subTest(policy=str(policy)), self.assertRaises(ValueError):
                 self.auth.preapproved = policy
 
-    # principle P32
+    # principle P32.1
     def test_suspension_withholds_a_pending_release_and_blocks_reads(self):
         self.auth.stewards = self.STEWARDS
         entered, resume = Event(), Event()
@@ -1210,7 +1211,7 @@ class AuthorizationCases:
         self.assertEqual(self.status(handle), {"active": False})
         self.assertEqual(len(self.lab.calls), 1)
 
-    # principle P32
+    # principle P32.1 P32.2
     def test_only_the_owner_resumes_once_every_restriction_clears(self):
         self.auth.stewards = self.STEWARDS
         handle = self.approval(duration=10)
@@ -1233,7 +1234,7 @@ class AuthorizationCases:
         self.assertEqual(self.auth.events[-1]["reason"], "expired")
         self.assertFalse(handle in json.dumps(self.auth.events), "audit included a handle")
 
-    # principle P32
+    # principle P32.3
     def test_resuming_after_the_deadline_expires_instead(self):
         self.auth.stewards = self.STEWARDS
         handle = self.approval(duration=10)
@@ -1262,7 +1263,7 @@ class AuthorizationCases:
         self.denied(handle)
         self.assertEqual(self.auth.events[-1]["reason"], "budget_exhausted")
 
-    # principle P32
+    # principle P32.1 P32.2
     def test_revocation_during_suspension_is_final(self):
         self.auth.stewards = self.STEWARDS
         handle = self.approval()
@@ -1275,7 +1276,7 @@ class AuthorizationCases:
         self.denied(handle)
         self.assertEqual(self.auth.events[-1]["reason"], "revoked")
 
-    # principle P32
+    # principle P32.4
     def test_resumption_never_releases_a_result_read_before_suspension(self):
         self.auth.stewards = self.STEWARDS
         entered, resume = Event(), Event()
@@ -1331,7 +1332,7 @@ class AuthorizationCases:
         with self.assertRaises(ZeroDivisionError):
             self.read(self.failing_handle)
 
-    # principle P30
+    # principle P30.1
     def test_a_recommended_review_still_permits_a_retry_within_budget(self):
         self.auth.recovery = {"alpha": "retry"}
         self.failing_handle = handle = self.approval(reads=2)
@@ -1343,7 +1344,7 @@ class AuthorizationCases:
         self.denied(handle)
         self.assertEqual(self.auth.events[-1]["reason"], "budget_exhausted")
 
-    # principle P30
+    # principle P30.2 P30.3
     def test_a_mandatory_review_blocks_the_retry_without_a_provider_call(self):
         self.auth.recovery = {"alpha": "review"}
         self.failing_handle = handle = self.approval()
@@ -1358,7 +1359,7 @@ class AuthorizationCases:
         self.auth.review(self.owner, handle)
         self.assertEqual(self.read(handle), {"region": "east"})
 
-    # principle P30
+    # principle P30.2
     def test_a_failure_is_kept_even_if_the_worker_does_not_verify_at_that_moment(self):
         # The worker's credential lapses while the provider fails, then verifies again.
         self.auth.recovery = {"alpha": "review"}
@@ -1378,7 +1379,7 @@ class AuthorizationCases:
         self.denied(handle)
         self.assertEqual(self.auth.events[-1]["reason"], "review_required")
 
-    # principle P30
+    # principle P30.2
     def test_any_provider_failure_or_malformed_result_is_kept(self):
         class Cancelled(BaseException):
             pass
@@ -1400,7 +1401,7 @@ class AuthorizationCases:
                 self.denied(handle)
                 self.assertEqual(self.auth.events[-1]["reason"], "review_required")
 
-    # principle P30
+    # principle P30.2
     def test_a_review_hold_charges_nothing(self):
         self.auth.recovery = {"alpha": "review"}
         self.failing_handle = handle = self.approval(reads=2)
@@ -1419,7 +1420,7 @@ class AuthorizationCases:
             with self.subTest(policy=policy), self.assertRaises(ValueError):
                 self.auth.recovery = policy
 
-    # principle P30
+    # principle P30.2
     def test_current_policy_decides_each_retry(self):
         self.auth.recovery = {"alpha": "retry"}
         self.failing_handle = handle = self.approval(reads=5)
@@ -1435,7 +1436,7 @@ class AuthorizationCases:
         self.auth.review(self.owner, handle)
         self.assertEqual(self.read(handle), {"region": "east"})
 
-    # principle P30
+    # principle P30.4
     def test_review_cannot_revive_or_extend_an_assignment(self):
         self.auth.recovery = {"alpha": "review"}
         self.failing_handle = cancelled = self.approval()
@@ -1492,7 +1493,7 @@ class AuthorizationCases:
         worker = self.host.worker(self.a if caller is None else caller)
         return worker.invoke(self.tool, {"resource": resource}, method="discover")["capabilities"]
 
-    # principle P38
+    # principle P38.1
     def test_discovery_lists_only_what_policy_allows(self):
         self.wire(self.REGION, self.BROAD)
         self.auth.discoverable = {(self.a, "alpha", "metadata-region@1"), (self.b, "beta", "metadata-region@2")}
@@ -1506,7 +1507,7 @@ class AuthorizationCases:
         self.assertEqual((hidden["decision"], hidden["reason"], hidden["requested_resource"]),
                          ("deny", "nothing_discoverable", None))
 
-    # principle P38
+    # principle P38.2
     def test_discovery_grants_nothing_and_reads_nothing(self):
         self.wire(self.REGION)
         self.auth.discoverable = {(self.a, "alpha", "metadata-region@1")}
@@ -1519,7 +1520,7 @@ class AuthorizationCases:
             self.host.worker(self.a).invoke(self.tool, {"resource": "alpha", "request_key": "found"}, method="request")
         self.assertEqual(self.auth.events[-1]["reason"], "not_preapproved")
 
-    # principle P38
+    # principle P38.1
     def test_discovery_follows_the_live_registry_and_policy(self):
         self.wire(self.REGION)
         self.auth.discoverable = {(self.a, "alpha", "metadata-region@1"), (self.a, "alpha", "metadata-region@2")}
@@ -1541,7 +1542,7 @@ class AuthorizationCases:
         event = self.auth.events[-1]
         self.assertEqual((event["principal"], event["reason"]), (None, "unverified"))
 
-    # principle P38
+    # principle P38.1
     def test_discovery_keeps_its_policy_and_issues_nothing(self):
         self.wire(self.REGION)
         entries = {(self.a, "alpha", "metadata-region@1")}
@@ -1584,7 +1585,7 @@ class AuthorizationCases:
                 self.host.worker(self.a).invoke(self.tool, message, method="discover")
             self.assertEqual(self.auth.events[-1]["reason"], "malformed_request")
 
-    # principle P46
+    # principle P46.1 P46.2
     def test_a_new_definition_never_widens_a_pinned_assignment(self):
         self.wire(self.REGION)
         pinned = self.approval(capability="metadata-region@1")
@@ -1599,7 +1600,7 @@ class AuthorizationCases:
         event = self.auth.events[-1]
         self.assertEqual((event["capability"], event["adapter"]), (self.REGION.digest, "region-adapter"))
 
-    # principle P46
+    # principle P46.3
     def test_an_unapproved_adapter_makes_no_provider_call(self):
         self.wire(self.REGION)
         handle = self.approval(capability="metadata-region@1", reads=1)
@@ -1613,7 +1614,7 @@ class AuthorizationCases:
         self.tool.adapter = "region-adapter"
         self.assertEqual(self.read(handle), {"region": "east"})
 
-    # principle P46
+    # principle P46.4
     def test_withdrawing_an_adapter_withholds_a_pending_result(self):
         self.wire(self.REGION)
         handle = self.approval(capability="metadata-region@1")
@@ -1642,7 +1643,7 @@ class AuthorizationCases:
         self.auth.adapters = {"region-adapter": {self.REGION.digest}}
         self.assertEqual(self.read(handle), {"region": "east"})
 
-    # principle P46
+    # principle P32.4 P46
     def test_a_suspension_outranks_an_adapter_withdrawn_after_resumption(self):
         self.auth.stewards = self.STEWARDS
         self.wire(self.REGION)
@@ -1700,7 +1701,7 @@ class AuthorizationCases:
             with self.subTest(capability=capability), self.assertRaises(ValueError):
                 Request(self.a, "metadata.read", "alpha", self.a, 30, "check", None, capability)
 
-    # principle P46
+    # principle P46.1
     def test_definitions_are_immutable_and_a_removed_one_denies(self):
         self.wire(self.REGION)
         handle = self.approval(capability="metadata-region@1")
@@ -1711,7 +1712,7 @@ class AuthorizationCases:
         self.denied(handle)
         self.assertEqual(self.auth.events[-1]["reason"], "capability_unverified")
 
-    # principle P46
+    # principle P46.3
     def test_capabilities_must_be_registered_and_well_formed(self):
         self.wire(self.REGION)
         for capability in ("metadata-region@9", "other@1", "Metadata@1", "metadata-region", "metadata-region@0"):
@@ -1764,7 +1765,7 @@ class AuthorizationCases:
         self.auth.resume(self.owner, handle)
         self.assertEqual(self.read(handle), {"region": "east"})
 
-    # principle P32
+    # principle P32.1
     def test_same_level_escalation_revokes_a_suspended_assignment(self):
         self.auth.stewards = self.STEWARDS
         handle = self.approval()
@@ -1808,7 +1809,7 @@ class AuthorizationCases:
             with self.subTest(handle=handle), self.assertRaises(PermissionError):
                 self.auth.resume(self.owner, handle)
 
-    # principle P20
+    # principle P20.1
     def test_deadline_reached_during_read(self):
         def slow_read(resource, request_id):
             self.lab.now = 300
@@ -1820,7 +1821,7 @@ class AuthorizationCases:
         self.assertEqual(len(self.lab.calls), 1)
         self.assertEqual(self.auth.events[-1]["reason"], "expired")
 
-    # principle P20
+    # principle P20.2
     def test_nonfinite_clock_blocks_each_phase(self):
         handle = self.approval()
         for bad_time in (float("nan"), float("inf"), float("-inf")):
@@ -1858,7 +1859,7 @@ class AuthorizationCases:
         self.assertEqual(self.auth.events[-1]["phase"], "release")
         self.assertEqual(self.auth.events[-1]["reason"], "wrong_recipient")
 
-    # principle P06
+    # principle P06.3
     def test_recipient_is_reverified(self):
         def changed_binding(resource, request_id):
             self.host.unbind(self.a)
@@ -1972,7 +1973,7 @@ class EngineSelectionTests(unittest.TestCase):
 
 
 class ExistingAgentTests(unittest.TestCase):
-    # principle P25 P28
+    # principle P25.1 P28
     def test_receipt_alone_cannot_reissue_a_handle(self):
         lab = Scenario()
         permissions = {(lab.owner, EXAMPLE["worker"], EXAMPLE["resource"])}
@@ -1986,6 +1987,7 @@ class ExistingAgentTests(unittest.TestCase):
             restarted.approve(lab.owner, **EXAMPLE)
         self.assertFalse(restarted.events)
 
+    # principle P01.2
     def test_existing_worker_requires_approval(self):
         # The application owns this process before the tool or assignment exists.
         worker = LocalWorker()
