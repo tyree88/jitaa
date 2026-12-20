@@ -290,6 +290,9 @@ class _SQLiteApprovals(Authority):
                 if db.execute("SELECT 1 FROM restrictions WHERE resource=?",
                               (request.resource,)).fetchone():
                     raise PermissionError("Approval denied")
+                # P29: a required narrower operation refuses new approvals and retries alike.
+                if self._narrower_required(owner, request.resource):
+                    raise PermissionError("Approval denied")
                 # An unreviewed failure under mandatory review survives restarts. A preapproved
                 # request cannot step around it; only the owner's own approval can.
                 if (requester is not None and self.recovery.get(request.resource) == "review"

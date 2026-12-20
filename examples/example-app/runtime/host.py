@@ -8,7 +8,7 @@ import sqlite3
 import struct
 import sys
 import time
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, suppress
 
 from authorization import Authority, MetadataTool
 from examples.postgres.agent import unique_fields
@@ -58,6 +58,10 @@ class Host:
             self.quantity, slots = {"standard": (3, 1), "two": (2, 1), "closed": (2, 0)}[preset]
             self.tasks = {"a": ("stock", 2), "b": ("pickup", slots)}
         self.field = "status" if self.tasks else "region"
+        self.commission = "ship"  # P29: the owner's question. "report" asks for both checks.
+        self.choices = {}  # P29: alias -> the live choice its next read asks the model to make
+        self.chosen = {}   # P29: alias -> [tool the model chose or None, sha256 of the prompt it saw]
+        self.sampling = None
         self.listener = listener
         self.cleanup = cleanup
         self.port = None
@@ -65,6 +69,7 @@ class Host:
         self.handles = {}
         self.deadlines = {}
         self.evidence = {}
+        self.findings = {}  # P29: alias -> its verified finding. Publishing consumes evidence, not this.
         self.reads = []
         self.storage = MeasuredStorage(cleanup.enter_context(fixture())) if postgres else None
         self.frozen = None
@@ -88,7 +93,7 @@ class Host:
                     raise ValueError("Missing cancelled fixture")
         self.authority = _SQLiteApprovals(path, self.permissions, self.clock)
         self.cleanup.callback(self.authority.shutdown)
-        self.tool = MetadataTool(self.authority, self.verify, self.lookup)
+        self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
 
     def receipt(self):
         # Private owner projection. Never send journal snapshots to a worker.
@@ -121,7 +126,7 @@ class Host:
         return next((alias for alias, sock in self.channels.items() if sock is channel), None)
 
     def lookup(self, resource, request_id):
-        self.reads.append(request_id)
+        self.reads.append((resource, request_id))
         alias = self.authority.events[-1]["principal"]
         if self.tasks:
             result = {"status": self.tasks[alias][1]}
@@ -162,9 +167,19 @@ class Host:
             if request != {"select": resource}:
                 raise ValueError
             try:
-                selection = release.select(session, resource) if self.tasks else session.select(resource)
-                if selection != {"resource": resource}:
-                    raise live.ModelError("Invalid or missing tool call")
+                if alias in self.choices:
+                    question = release.choice(resource, finding=self.finding("a"), **self.choices[alias])
+                    self.chosen[alias] = [None, question[3]]
+                    tool = self.chosen[alias][0] = release.choose(session, question, self.sampling)
+                    if tool is None:
+                        # No choice is not a failure: the worker keeps what it holds until that ends.
+                        channel.sendall(b'{"inconclusive":true}\n')
+                        return {"reads": 0, "released": False, "inference": "no_choice"}
+                    selection = {"resource": resource} if tool == "read_status" else {tool: resource}
+                else:
+                    selection = release.select(session, resource) if self.tasks else session.select(resource)
+                    if selection != {"resource": resource}:
+                        raise live.ModelError("Invalid or missing tool call")
             except live.ModelError as error:
                 channel.sendall(b'{"inconclusive":true}\n')
                 return {"reads": 0, "released": False, "inference": live.reason(error)}
@@ -172,6 +187,21 @@ class Host:
             request = self.receive(channel)
             if request != selection:
                 raise ValueError
+        # P29: the worker's own message on its verified channel picks the narrow path. Neither reads.
+        if self.tasks and request == {"surrender_access": resource}:
+            try:
+                reply = self.surrender(alias, key)
+            except PermissionError:
+                reply = {"denied": True}
+            channel.sendall(json.dumps(reply).encode() + b"\n")
+            return {"reads": 0, "released": False, "surrendered": reply == {"active": False}}
+        if self.tasks and request == {"skip_check": resource}:
+            channel.sendall(b'{"skipped":true}\n')
+            return {"reads": 0, "released": False, "skipped": True}
+        if request == {"resource": resource} and key not in self.handles and (alias, resource) in self.authority.preapproved:
+            # Asking to read is the worker's request under preapproval. A refusal leaves no handle.
+            with suppress(PermissionError):
+                self.request(alias, key)
         if type(request) is not dict or set(request) != {"resource"}:
             raise ValueError
         message = dict(request, handle=self.handles.get(key, ""), action="metadata.read")
@@ -209,10 +239,63 @@ class Host:
                     if failure:
                         return dict(effects, inference=failure)
                 self.evidence[alias, key] = (event["request_id"], expected)
+                self.findings[alias] = expected
+                if self.tasks and release.settles(self.commission, expected):
+                    for other, (task, _) in self.tasks.items():
+                        if other != alias:
+                            self.authority.settle("owner", task)
         except (ValueError, OSError):
             channel.close()
             return dict(effects, disconnected=True)
         return effects
+
+    def finding(self, alias):
+        """The verified finding the host holds for this alias. The model is told only this."""
+        if alias not in self.findings:
+            raise ValueError("No verified finding")
+        return self.findings[alias]
+
+    def experiment(self, commission, mode, eligible=False, first=None, seed=None, temperature=0):
+        """P29: the owner fixes the commission and policy fixes the mode (None: no policy). Supervisor only."""
+        if not self.tasks or commission not in ("ship", "report") or first not in (None, "broad", "narrow"):
+            raise ValueError("Invalid experiment")
+        self.commission = commission
+        self.authority.narrower = {task: mode for task, _ in self.tasks.values()} if mode else {}
+        resource = self.tasks["b"][0]
+        if eligible:
+            self.authority.preapproved = {("b", resource): ("owner", 60, 1)}
+        if first:
+            self.sampling = {"temperature": temperature, **({"seed": seed} if seed is not None else {})}
+            self.choices["b"] = dict(commission=commission, quantity=self.quantity, mode=mode,
+                                     holding="eligible" if eligible else "granted", first=first)
+        return {}
+
+    def request(self, alias, key):
+        """The worker's ask under preapproval, on its own verified channel."""
+        self.handles[key] = self.tool.request(self.channels[alias],
+                                              {"resource": self.tasks[alias][0], "request_key": key})["handle"]
+
+    def surrender(self, alias, key):
+        """On the worker's verified channel. The supervisor sends it only while a read holds that channel (PFL-072)."""
+        return self.tool.surrender(self.channels[alias], {"handle": self.handles.get(key, "")})
+
+    def report(self):
+        """Private owner projection for the experiment receipts. Events carry no handles.
+        ended/by name how a check's authority ended: surrender by the worker, or completed or cancelled by the
+        owner. None means it was still held: expiry shows in denied, else it ran until host cleanup.
+        shortcut: one assignment per check, as in this experiment."""
+        events, checks = self.authority.events, {}
+        for task, _ in self.tasks.values():
+            mine = [e for e in events if task in (e["approved_resource"], e["requested_resource"])]
+            granted = [e for e in mine if e["phase"] == "approve" and e["decision"] == "allow"]
+            ended = next((e for e in mine if e["assignment"] and e["decision"] == "allow"
+                          and e["phase"] in ("surrender", "completed", "cancelled", "revoked")), None)
+            checks[task] = {"reads": sum(target == task for target, _ in self.reads), "grants": len(granted),
+                            "denied": [e["reason"] for e in mine if e["decision"] == "deny"],
+                            "ended": ended and ended["phase"], "by": ended and ended["principal"],
+                            "held": ended["time"] - granted[0]["time"] if ended and granted else None}
+        return {"events": events, "checks": checks, "reads": {task: c["reads"] for task, c in checks.items()},
+                "chosen": self.chosen, "commission": self.commission, "narrower": dict(self.authority.narrower)}
 
     def publish(self, alias, key, claim, request):
         evidence = self.evidence.pop((alias, key), None)
@@ -233,6 +316,7 @@ class Host:
             return {}
         if op == "restart":
             self.evidence.clear()
+            self.findings.clear()
             self.authority = LabAuthority(self.permissions, self.clock)
             self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
             return {}
@@ -245,7 +329,8 @@ class Host:
         if op == "retire":
             self.channels[params["alias"]].close()
             return {"retired": True}
-        actions = {"bind": self.bind, "approve": self.approve, "read": self.read, "publish": self.publish}
+        actions = {"bind": self.bind, "approve": self.approve, "read": self.read, "publish": self.publish,
+                   "experiment": self.experiment, "surrender": self.surrender, "report": self.report}
         return actions[op](**params)
 
 

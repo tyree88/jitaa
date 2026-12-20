@@ -14,7 +14,7 @@ Each entry ends with numbered test clauses, each one observable requirement. Sta
 
 ## How to read this register
 
-Of the 47 principles, **4 are implemented**, **41 are partial** and **2 are proposed**, computed from their tested clauses. Each status applies only to the named behavior and deployment.
+Of the 47 principles, **4 are implemented**, **42 are partial** and **1 is proposed**, computed from their tested clauses. Each status applies only to the named behavior and deployment.
 
 The baseline is [merged revision ae302bd](https://github.com/tyree88/ephemeral-agents/commit/ae302bddebb4ccf853b671a76c3577086e436e5c). Read P01 with [P37](#p37) for the division between an agent's choices and the organization's authority. Start with [P29](#p29) for the next experiment. [Verification and open questions](#verification-and-open-questions) connects the design to reproducible checks.
 
@@ -412,7 +412,7 @@ Grant authority only after mandatory approval records commit. If the primary aud
 
 An agent may request work outside its own scope. The resource owner must independently approve the specialist's assignment. An agent may delegate only authority it holds and has explicit permission to delegate. A commissioning relationship alone grants no access to a specialist's resources or findings.
 
-**Local evidence.** The [commissioner](../examples/delegation/review.py) separates discovery from owner approval. The [independent review tests](../tests/test_delegation.py) show that cancelling one peer leaves the other able to finish. These are sibling assignments. The [order review](../examples/example-app/runtime/examples.mjs) still requires both findings. The host currently dispatches both checks. A commission that permits an early shipping decision remains proposed under P29.
+**Local evidence.** The [commissioner](../examples/delegation/review.py) separates discovery from owner approval. The [independent review tests](../tests/test_delegation.py) show that cancelling one peer leaves the other able to finish. These are sibling assignments. The [order review](../examples/example-app/runtime/examples.mjs) still requires both findings when the owner asks for both. Under [P29](#p29) a shipping commission can end on one verified blocker, and policy can require the host to refuse the other check.
 
 **Still to prove.** Record who requested each assignment separately from who approved it. Let explicit policy determine which children require an active parent.
 
@@ -525,7 +525,7 @@ Preserve the original approval as an immutable receipt. On retry, evaluate curre
 
 <a id="p29"></a>
 
-### P29 · Agents actively minimize their own authority — Proposed
+### P29 · Agents actively minimize their own authority — Partial
 
 The agent should use the least authority sufficient to achieve a correct, verified outcome. Reuse permitted evidence when sufficient, request only the scope and duration needed, reassess after each finding and relinquish unnecessary assignments under P37. Surrender never restores spent budgets or erases prior disclosures.
 
@@ -554,6 +554,10 @@ Exercise all nine combinations of verified pass, verified blocker and missing ev
 Run the shortage case with pickup merely eligible and again with pickup already granted. In the first run expect zero pickup grants. In the second require an authenticated request to surrender that unused grant before expiry. The host confirms withdrawal without impersonating the owner or marking work complete. Retry while the worker lives and expect zero pickup calls. Pause an admitted read and surrender before release to verify one call and no disclosure. A sibling assignment must survive. Authorization to retain evidence or publish later must stand on its own.
 
 For voluntary choice, leave the broad path available, show it works in a control, and reverse option order across repeated live trials. Compare correct outcomes, authority held and duration, reads, fields, recipients and disclosures across all participants. Count unsuccessful trials. Report host enforcement, expiry, cleanup and owner cancellation separately. None demonstrates voluntary surrender. A scripted strategy tests the contract. Only a live choice among genuinely available alternatives can support the behavioral claim.
+
+**Local evidence.** Host configuration sets, per resource, whether [policy](../authorization.py) recommends or requires the narrower operation. Only the trusted host records that its verified evidence settled an owner's commission without another read of a resource. A recommendation changes no decision. A requirement refuses new approvals and retries, preapproved requests and taken offers, and denies `narrower_required` at invoke and again at release, before any read is charged or the provider is called. A requirement that settles during an admitted read withholds the release; a suspension since that invoke still takes precedence, as replay expects (PFL-120). Surrender stays available. Under a requirement an owner's offer is refused when taken, so an explanation grants nothing. The [shared cases](../tests/test_authorization.py) run on memory, SQLite, signed SQLite, the Rust binding and Docker workers. In the [order example](../examples/example-app/runtime/host.py), a verified blocker settles the other check, and the [order tests](../examples/example-app/test/minimize.py) reproduce the commission table on memory and SQLite: 1/0, 1/1 and 1/1 provider calls under a requirement, while a recommendation leaves both routes open. A verified pickup blocker settles stock, and a denied read settles nothing. An eligible pickup check is granted only when the worker asks and policy allows. The worker surrenders an unused grant with its own message before expiry; a retry makes no call, and a surrender during a paused read discloses nothing. The owner's report tells voluntary surrender from host enforcement, owner cancellation and expiry. The [nine combinations](../examples/example-app/test/order.test.mjs) run against the outcome rule for each commission. In [180 live trials](p29-order-experiment.md) with the pinned local Qwen, 160 sampled and 20 greedy, the model chose the broad read every time, in both option orders, with or without a recommendation: no voluntary minimization was observed. Every outcome was correct and no trial failed. Under a requirement the host held pickup reads to zero in all 12 shortage trials, and the owner cancelled each unused grant.
+
+**Still to prove.** No policy-defined exception exists: the review route with evidence validity, freshness and field limits is not built (PFL-123). The settled context is owner-wide and lives in host memory, so it covers that owner's every commission, a restart forgets it, and replay cannot confirm the denial (PFL-121). A refused request or take is recorded as an ordinary refusal (PFL-122). Whether any model chooses the narrower route, and under which prompt, is unshown. A requirement applies per resource; field-level narrowing, such as a summary instead of a detailed read, is untested. Nothing compares what the denied worker can observe when the context is settled or not (P14).
 
 ## Recovery after authorization failures
 

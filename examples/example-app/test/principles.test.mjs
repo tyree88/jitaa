@@ -63,7 +63,7 @@ test('the register states the status its tagged clauses compute', () => {
   // Work still to prove belongs in a clause, or an implemented heading would overstate it.
   for (const p of list) if (p.computed === 'Implemented' && p.unproven) drift.push(p.id + ' is implemented but names work still to prove')
   const count = s => list.filter(p => p.computed === s).length
-  const stated = /Of the 47 principles, \*\*(\d+) are implemented\*\*, \*\*(\d+) are partial\*\* and \*\*(\d+) are proposed\*\*/
+  const stated = /Of the 47 principles, \*\*(\d+) (?:is|are) implemented\*\*, \*\*(\d+) (?:is|are) partial\*\* and \*\*(\d+) (?:is|are) proposed\*\*/
     .exec(readFileSync(new URL('../../../docs/architecture-principles.md', import.meta.url), 'utf8'))
   assert.ok(stated, 'the register no longer states its counts')
   if (stated.slice(1).map(Number).join() !== [count('Implemented'), count('Partial'), count('Proposed')].join()) drift.push('summary counts')

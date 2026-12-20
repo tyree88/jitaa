@@ -1025,6 +1025,142 @@ class AuthorizationCases:
         self.escalate(caller=self.b)
         self.assertEqual(len(self.auth.escalations(self.owner)), 1)
 
+    # principle P29
+    def test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call(self):
+        # P29: beta stands for the pickup check that a verified shortage makes unnecessary.
+        self.auth.narrower = {"beta": "require", "alpha": "require"}
+        held = self.approval(resource="beta", request_key="held", reads=1)
+        own_alpha = self.approval(request_key="own-alpha")
+        other_owner = self.auth.approve("backup", **dict(EXAMPLE, request_key="other-owner"))
+        self.auth.preapproved = {(self.a, "beta"): (self.owner, 30, 1)}
+        # Before the context settles, the requirement blocks nothing.
+        self.assertEqual(self.read(own_alpha), {"region": "east"})
+        self.auth.settle(self.owner, "beta")
+        self.auth.settle(self.owner, "alpha")
+        self.denied(held, resource="beta")
+        self.assertEqual(self.auth.events[-1]["reason"], "narrower_required")
+        for attempt in (lambda: self.ask(resource="beta"),
+                        lambda: self.approval(resource="beta", request_key="later"),
+                        lambda: self.approval(resource="beta", request_key="held", reads=1)):
+            with self.assertRaisesRegex(PermissionError, "^(Access|Approval) denied$"):
+                attempt()
+        self.assertEqual([e["reason"] for e in self.auth.events if e["phase"] == "request"], ["approval_denied"])
+        self.denied(own_alpha)
+        self.assertEqual(self.auth.events[-1]["reason"], "narrower_required")
+        # The context belongs to one owner. shortcut: it covers that owner's every commission (PFL-121).
+        self.assertEqual(self.read(other_owner), {"region": "east"})
+        # Nothing was charged or ended: current policy decides each check, and the worker may still give it up.
+        self.auth.narrower = {"beta": "recommend"}
+        self.assertEqual(self.read(held, resource="beta"), {"region": "west"})
+        self.assertEqual(self.surrender(held), {"active": False})
+        self.assertEqual([target for target, _ in self.lab.calls], ["alpha", "alpha", "beta"])
+        # Pins PFL-121: the settled context lives in host memory, so a restart forgets it until the host settles again.
+        self.restart_authority()
+        self.auth.narrower = {"alpha": "require"}
+        self.assertTrue(self.approval(request_key="after-restart"))
+
+    # principle P29.1
+    def test_a_recommended_narrower_operation_leaves_the_choice_to_the_agent(self):
+        self.auth.narrower = {"beta": "recommend"}
+        handle = self.approval(resource="beta", request_key="held")
+        self.auth.settle(self.owner, "beta")
+        self.assertEqual(self.read(handle, resource="beta"), {"region": "west"})
+        self.auth.preapproved = {(self.a, "beta"): (self.owner, 30, 1)}
+        self.assertEqual(self.read(self.ask(resource="beta")["handle"], resource="beta"), {"region": "west"})
+
+    # principle P29
+    def test_a_requirement_that_settles_during_a_read_withholds_the_release(self):
+        entered, resume = Event(), Event()
+        self.auth.narrower = {"beta": "require"}
+        handle = self.approval(resource="beta", request_key="held")
+        sibling = self.approval()
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, handle, resource="beta")
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.settle(self.owner, "beta")
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        release = self.auth.events[-1]
+        self.assertEqual((release["phase"], release["reason"]), ("release", "narrower_required"))
+        self.assertEqual(len(self.lab.calls), 1)
+        self.tool.provider = self.lab.metadata
+        self.assertEqual(self.read(sibling), {"region": "east"})
+
+    # principle P29
+    def test_an_explanation_alone_never_makes_an_exception(self):
+        # No policy-defined exception exists yet, so neither a case nor an owner's offer gets past a requirement.
+        self.auth.narrower = {"beta": "require"}
+        self.auth.settle(self.owner, "beta")
+        reference = self.escalate(resource="beta", question="Is a pickup slot open today?")["reference"]
+        self.auth.offer(self.owner, reference, duration=10, reads=1)
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.take(reference)
+        self.assertEqual(self.auth.events[-1]["reason"], "approval_denied")
+        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+            self.approval(resource="beta", request_key="direct")
+        # An offer made before the context settled is decided afresh when taken.
+        self.auth.narrower = {"alpha": "require"}
+        early = self.escalate()["reference"]
+        self.auth.offer(self.owner, early, duration=10, reads=1)
+        self.auth.settle(self.owner, "alpha")
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            self.take(early)
+        self.assertEqual(self.lab.calls, [])
+
+    # principle P29
+    def test_a_suspension_still_outranks_a_requirement_at_release(self):
+        # Replay expects "suspended" for any release whose invoke came before a suspension.
+        self.auth.stewards = self.STEWARDS
+        entered, resume = Event(), Event()
+        self.auth.narrower = {"alpha": "require"}
+        handle = self.approval()
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        with ThreadPoolExecutor(1) as executor:
+            future = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.suspend("organization", "organization", "alpha")
+                self.auth.lift("organization", "organization", "alpha")
+                self.auth.resume(self.owner, handle)
+                self.auth.settle(self.owner, "alpha")
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                future.result(timeout=5)
+        self.tool.provider = self.lab.metadata
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("release", "suspended"))
+        # The store still replays its history, so it serves the next read.
+        self.auth.narrower = {}
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    # principle P29
+    def test_narrowing_policy_and_context_are_validated(self):
+        for policy in ({"zeta": "require"}, {"alpha": "maybe"}, {"alpha": None}, {"alpha": "review"}):
+            with self.subTest(policy=policy), self.assertRaises(ValueError):
+                self.auth.narrower = policy
+        for owner, resource in ((self.owner, "zeta"), ("", "alpha"), (None, "alpha")):
+            with self.subTest(owner=owner, resource=resource), self.assertRaises(ValueError):
+                self.auth.settle(owner, resource)
+        self.assertEqual(dict(self.auth.narrower), {})
+
     # principle P37.3
     def test_preapproved_worker_requests_a_bounded_assignment(self):
         self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
