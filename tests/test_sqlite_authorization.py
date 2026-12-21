@@ -450,6 +450,24 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.approval(request_key="over", reads=1)
 
+    # principle P24.4 P26.1
+    def test_a_consistent_rewrite_is_disputed_only_when_signed(self):
+        # Stop after admission, before any result or failure record exists.
+        self.auth.organization_reads = 1
+        handle = self.approval(reads=1)
+        self.auth.authorize(self.a, handle, "metadata.read", "alpha", "a" * 24, "invoke")
+        self.auth.close(self.owner, handle, "cancelled")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="next", reads=1)
+        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.reason', 'outside_assignment', "
+                    "'$.decision', 'deny') WHERE phase='invoke'")
+        if self.keyring:
+            with self.assertRaises(PermissionError):
+                self.approval(request_key="next", reads=1)
+            self.assertIn("invalid signature", self.dispute())
+        else:
+            self.assertEqual(self.read(self.approval(request_key="next", reads=1)), {"region": "east"})
+
     def tamper_reads(self, reads):
         self.change(f"UPDATE assignments SET reads={reads}")
         self.change(f"UPDATE events SET snapshot=json_set(snapshot, '$.reads', {reads}) WHERE phase='approve'")
@@ -1359,17 +1377,6 @@ class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
         rows = sorted(self.rows() + self.rows("restriction_events"))
         self.assertEqual([link for link, *_ in rows], list(range(1, len(rows) + 1)))
         self.assertTrue(all(k == "k1" and a == "hmac-sha256" and len(sig) == 64 for _, k, a, sig in rows))
-
-    # principle P26.1
-    def test_a_consistent_rewrite_is_disputed(self):
-        # PFL-078: turn an uncertain read into a denial that replay alone would accept.
-        handle = self.approval(reads=1)
-        self.tool.provider = lambda resource, request_id: 1 / 0
-        with self.assertRaises(ZeroDivisionError):
-            self.read(handle)
-        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.reason', 'outside_assignment', "
-                    "'$.decision', 'deny') WHERE phase='invoke'")
-        self.disputed_because("invalid signature")
 
     # principle P26.1
     def test_deleting_a_record_this_host_wrote_is_disputed_while_it_runs(self):
