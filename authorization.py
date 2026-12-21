@@ -4,7 +4,6 @@ import hashlib
 import json
 import re
 import secrets
-from contextlib import suppress
 from dataclasses import dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
@@ -185,6 +184,7 @@ class Authority:
         self._fences = {}  # request id -> its store's revoke, from the commit check until the outcome is known
         self._asking = set()  # request ids a store is being asked to refuse now
         self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
+        self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
         self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
@@ -521,7 +521,7 @@ class Authority:
         unknown = self._unknown({assignment.reference}) & self._late.keys()
         for request_id in unknown:
             self._ask(request_id)
-        return bool(unknown)
+        return bool(unknown) or assignment.reference in self._failing.values()  # A failed commit asks for itself.
 
     def _ask(self, request_id):
         """Caller holds the lock. One question per write at a time, so a worker cannot pile up threads."""
@@ -573,20 +573,23 @@ class Authority:
         True if the assignment ended first, so the worker gets the same denial as for any ended write (P14)."""
         with self._lock:
             taken = request_id not in self._committing
+            assignment = self._assignments.get(handle)
+            self._failing[request_id] = assignment and assignment.reference  # No other write may start meanwhile.
 
             def answered():
                 return request_id not in self._asking
 
             # An ending may have asked already. Ask again if that answer was lost. A refusal leaves nothing to review.
-            if self._commits_done.wait_for(answered, COMMIT_WAIT) and request_id in self._fences:
-                self._ask(request_id)
-                self._commits_done.wait_for(answered, COMMIT_WAIT)
-            assignment = self._assignments.get(handle)
-            ended = (taken or request_id in self._ending or assignment is None
-                     or not self._receivable(assignment, self._sample()))
-            self._ending.discard(request_id)
-            self.fail(handle, request_id)
-            return ended
+            try:
+                if self._commits_done.wait_for(answered, COMMIT_WAIT) and request_id in self._fences:
+                    self._ask(request_id)
+                    self._commits_done.wait_for(answered, COMMIT_WAIT)
+                return (taken or request_id in self._ending or assignment is None
+                        or not self._receivable(assignment, self._sample()))
+            finally:  # Even when interrupted, the failure is kept before another write may start.
+                self._ending.discard(request_id)
+                self.fail(handle, request_id)
+                del self._failing[request_id]
 
     def _on(self, resource):
         """References of every assignment on a resource, for an ending that applies to all of them."""
@@ -1305,8 +1308,10 @@ class MetadataTool:
             check("release")
         except BaseException:
             self.authority.fence(request_id, None)
-            with suppress(Exception):  # The denial stands, and never shows the worker the store's error (P14).
+            try:
                 self.store.abort(staged)
+            except Exception:  # The denial stands, and never shows the worker the store's error (P14).
+                self.authority.record_denial("abort", "abort_failed", request_id, target=resource)
             raise
         try:
             self.store.commit(staged)

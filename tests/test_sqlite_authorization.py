@@ -250,6 +250,13 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()  # Verifies the journal before it opens.
         self.assertTrue(self.approval(request_key="after"))
 
+    # principle P07 P24
+    def test_a_read_denied_for_an_undecided_write_is_disputed(self):
+        handle = self.approval()
+        self.denied(handle, resource="beta")
+        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.reason', 'outcome_unknown') WHERE phase='invoke'")
+        self.assert_disputed()
+
     # principle P22 P07.2
     def test_a_fenced_host_still_asks_the_store_to_refuse_a_write(self):
         self.use_registry()

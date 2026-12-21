@@ -854,6 +854,51 @@ class AuthorizationCases:
                          ("release", "outcome_unknown"))
         self.assertEqual(self.lab.writes[-1][0], "abort")
 
+    # principle P07 P30
+    def test_no_write_starts_while_the_store_is_still_being_asked(self):
+        # Otherwise the second write gets a receipt and the first, still undecided, lands over it.
+        for recovery in ({}, {"alpha": "review"}):
+            for answer in ("committed", "revoked"):
+                with self.subTest(recovery=recovery, answer=answer):
+                    self.auth.recovery = recovery
+                    handle = self.approval(action="metadata.write", request_key=f"{answer}-{len(recovery)}")
+                    asked, resume = Event(), Event()
+
+                    def revoke(request_id):
+                        asked.set()
+                        self.assertTrue(resume.wait(5))
+                        return answer
+
+                    with patch.object(self.lab, "revoke", revoke, create=True), ThreadPoolExecutor(1) as executor:
+                        with patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")):
+                            first = executor.submit(self.write, handle)
+                            self.assertTrue(asked.wait(5))
+                        try:
+                            with self.assertRaises(PermissionError):
+                                self.tool.write(self.host.worker(self.a).channel,
+                                                {"handle": handle, "resource": "alpha", "value": "second"})
+                            self.assertEqual(self.auth.events[-1]["reason"], "outcome_unknown")
+                        finally:
+                            resume.set()
+                        self.assertIsInstance(first.exception(timeout=5), TimeoutError)
+                    self.assertEqual(self.auth._failing, {})
+                    if answer == "committed" and recovery:
+                        self.denied_write(handle)
+                    else:
+                        self.assertEqual(self.write(handle), {"committed": True})
+
+    # principle P07 P30
+    def test_an_interrupt_while_the_store_is_asked_still_keeps_the_failure(self):
+        handle = self.writer()
+        with patch.object(self.lab, "revoke", side_effect=TimeoutError("unreachable"), create=True), \
+                patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")), \
+                patch.object(self.auth._commits_done, "wait_for", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.tool.write(self.host.worker(self.a).channel,
+                                {"handle": handle, "resource": "alpha", "value": "held"})
+        self.assertEqual([e["phase"] for e in self.auth.events].count("failed"), 1)
+        self.assertEqual((self.auth._committing, len(self.auth._late)), ({}, 1))
+
     # principle P07 P28
     def test_a_suspension_outranks_an_undecided_write_at_the_commit_check(self):
         # Replay expects `suspended` for any release whose invoke came before a suspension (PFL-120).
@@ -956,6 +1001,9 @@ class AuthorizationCases:
                 patch.object(self.lab, "abort", side_effect=TimeoutError("store detail")):
             with self.assertRaises(PermissionError):
                 self.write(handle)
+        # The operator still learns that staged data may be left, without the store's message.
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("abort", "abort_failed"))
+        self.assertNotIn("store detail", str(self.auth.events))
 
     # principle P20.3 P07
     def test_a_write_started_while_an_ending_waits_is_waited_for_or_quarantined(self):
