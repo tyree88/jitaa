@@ -258,14 +258,17 @@ class CancelTests(unittest.TestCase):
     def test_no_way_around_the_ledger(self):
         # The tool's own credential can only commit or revoke by request ID.
         for statement in ("UPDATE records SET status = 'x'", "SELECT * FROM records", "SELECT * FROM writes",
-                          "DELETE FROM writes", "INSERT INTO writes VALUES ('x', 'committed')"):
+                          "DELETE FROM writes", "UPDATE host SET number = 0", "INSERT INTO writes VALUES ('x', 'committed')"):
             with self.subTest(statement), self.assertRaises(subprocess.CalledProcessError) as failure:
                 docker("exec", "-i", "-e", "PGUSER=writer", "-e", "PGPASSWORD", self.lab.reader, "psql", "-XqAt",
                        "-v", "ON_ERROR_STOP=1", "-d", "postgres", stdin=statement,
                        env={"PGPASSWORD": self.store.password})
             self.assertIn("permission denied", failure.exception.stderr)
         with self.assertRaises(subprocess.CalledProcessError) as failure:
-            sql(self.lab.reader, "SELECT commit_write('x', 'alpha', 'x')")
+            sql(self.lab.reader, "SELECT commit_write('x', 'alpha', 'x', 1)")
+        self.assertIn("permission denied", failure.exception.stderr)
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            sql(self.lab.reader, "SELECT take_over()")
         self.assertIn("permission denied", failure.exception.stderr)
         # The worker has no route to the database that the tool's client reaches at the same address.
         ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", self.lab.db)
