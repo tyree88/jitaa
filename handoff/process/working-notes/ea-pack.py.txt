@@ -1,0 +1,5 @@
+from pathlib import Path
+html=Path('index.html').read_text().replace('<link rel="stylesheet" href="style.css">','<style>'+Path('style.css').read_text()+'</style>')
+for js in ['art','simulation','app']:
+ html=html.replace(f'<script defer src="{js}.js"></script>','').replace('</body>','<script>\n'+Path(js+'.js').read_text()+'\n</script>\n</body>')
+Path('./handoff/Ephemeral-Agents.html').write_text(html)

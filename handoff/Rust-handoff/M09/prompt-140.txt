@@ -1,0 +1,20 @@
+Work in https://github.com/tyree88/ephemeral-agents on [RUST25] Publish the provider and
+client compatibility matrix. https://github.com/tyree88/ephemeral-agents/issues/140
+
+Implement this issue only after its prerequisites are satisfied. Begin with a failing
+acceptance check. Read AGENTS.md, ADR 0001, BUILD_PLAN.md, ARD.md, SPEC.md, the relevant
+principles and PITFALLS.md. Verify the issue, comments and dependencies on GitHub against
+current main. Check prerequisites #136, #137, #138. Check #125 for explicit maintainer
+approval covering this work before implementation. A closed ticket is insufficient. If
+blocked, return the missing decision or evidence and stop.
+
+Produce a route-by-route compatibility matrix from #136–138. Include #139 only where
+persistent storage is claimed. Distinguish live, controlled, skipped and unsupported
+paths. Record proof strength, provider counts, M3/M7 outcomes, cleanup and retained
+reference routes.
+
+Follow the issue’s acceptance and verification sections. Use isolated fixtures and compare
+independent observations. Stop on unexplained differences. Return a reviewable diff or
+evidence report with revision, commands, expected and observed outcomes, skips, risks and
+next eligible issue. Redact credentials and payloads. Do not merge, deploy, change
+defaults or approve decisions.

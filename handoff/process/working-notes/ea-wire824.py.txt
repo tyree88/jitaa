@@ -1,0 +1,56 @@
+from pathlib import Path
+p=Path('runtime/api.mjs')
+s=p.read_text().replace("import { Recovery }","import { Research } from './research.mjs'\nimport { Recovery }")
+s=s.replace("    let text = ''","    let text = ''\n    req.setEncoding('utf8')").replace("if (text.length > 512)", "if (text.length > (req.url === '/play/research' ? 4096 : 512))")
+i=s.index("    if (req.url === '/play/start')")
+s=s[:i]+"""    if (req.url === '/play/research') {
+      if (run && run.phase !== 'finished') return reply(409)
+      if (typeof input.question !== 'string' || !input.question.trim() || input.question.length > 500 ||
+          /[\\u0000-\\u0008\\u000b-\\u001f\\ud800-\\udfff]/u.test(input.question) ||
+          Object.keys(input).some(k => !['run','question'].includes(k))) return reply(400)
+      const fresh = new Research()
+      sessions.set(sid, fresh)
+      fresh.begin(input.question.trim())
+      return reply(200, { run:fresh.id })
+    }
+""" +s[i:]
+p.write_text(s)
+p=Path('runtime/run.mjs')
+s=p.read_text().replace("import { setTimeout as delay } from 'node:timers/promises'\n","")
+s=s.replace('      ...(details.until ? { until:details.until } : {}),',"      ...(this.example === 'research' && details.trace ? { trace:details.trace } : {}),")
+s=s.replace('const progress = (kind, request, until)', 'const progress = (kind, request)').replace("reason: 'approved', until", "reason: 'approved'")
+i=s.index('  window(kind, ms)');j=s.index('  async automatic()',i)
+s=s[:i]+s[j:]
+s=s.replace("      // Local demonstration windows are deliberate, not measured provider latency.\n      await this.window('scheduled', 2500)", "      this.emit('scheduled')").replace("        await this.window('review', 5000)", "        this.emit('review')")
+p.write_text(s)
+p=Path('runtime/host.py')
+s=p.read_text().replace('from threading import Event, Lock','from threading import Lock').replace('        self.cancelled = {}\n','')
+i=s.index('            hold = 4');j=s.index('        # This local scenario',i)
+s=s[:i]+'''            self.progress("lookup", request_id)
+''' + s[j:]
+s=s.replace('lambda kind, request, until=None: send(serial, progress=kind, request=request, until=until)', 'lambda kind, request: send(serial, progress=kind, request=request)')
+s=s.replace('                    alias = params["alias"]\n                    # Acknowledgement','                    # Acknowledgement')
+s=s.replace('''                        if result.get("state") == "cancelled" and alias in host.cancelled:
+                            host.cancelled[alias].set()
+''','').replace('                    host.cancelled[params["alias"]] = Event()\n','').replace('paced','streamed')
+p.write_text(s)
+p=Path('runtime/bridge.mjs')
+p.write_text(p.read_text().replace('item.progress(message.progress, message.request, message.until)','item.progress(message.progress, message.request)'))
+p=Path('app/use-run.js')
+s=p.read_text().replace("      if (action === 'start') {\n        const result = await send('start', { run, provider, example, preset })","""      if (action === 'start' || action === 'research') {
+        const result = action === 'research' ? await send('research', { run, question:provider }) :
+          await send('start', { run, provider, example, preset })""")
+p.write_text(s)
+p=Path('app/page.jsx')
+s=p.read_text().replace("  const phase = latest?.phase || 'idle'", """  if (latest?.example === 'research') return <main className="guide">
+    <h1>Project research</h1><p>{events[0]?.trace?.question}</p>
+    <a href="/operations">Open research and manage access →</a>
+  </main>
+  const phase = latest?.phase || 'idle'""")
+p.write_text(s)
+p=Path('app/operations/page.jsx')
+s=p.read_text()
+i=s.index('function Countdown');j=s.index('function LiveControls',i)
+s=s[:i]+s[j:]
+s=s.replace('        {phase.until && <Countdown event={phase} key={phase.seq}/>}\n','').replace(' The demo waits 4s before each release and 5s before publication.',"")
+p.write_text(s)

@@ -1,0 +1,14 @@
+const {chromium}=require('./examples/example-app/node_modules/playwright')
+;(async()=>{
+const b=await chromium.launch({channel:'chrome'})
+const p=await b.newPage()
+p.on('pageerror',e=>console.error(e))
+for(const item of process.argv.slice(2)){
+const [width,hash='map']=item.split('-')
+await p.setViewportSize({width:+width,height:width<600?920:960})
+await p.goto('file://'+'./handoff/Ephemeral-Agents.html#'+hash)
+await p.waitForTimeout(220)
+await p.screenshot({path:'./handoff/'+item+'.png',fullPage:true})
+}
+await b.close()
+})()

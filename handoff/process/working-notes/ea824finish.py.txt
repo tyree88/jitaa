@@ -1,0 +1,48 @@
+from pathlib import Path
+p=Path('app/operations/page.jsx')
+s=p.read_text().replace("""  return <div className="opCountdown" aria-hidden="true">
+    <span style={{width:Math.min(100, remaining/(event.until-event.at)*100)+'%'}}/>
+  </div>""","""  const label = {scheduled:'First check',lookup:'Release check',review:'Publication check'}[event.kind]
+  return <>
+    <span className="opClock">{label} {remaining ? 'in '+Math.ceil(remaining/1000)+'s' : 'pending'}</span>
+    <div className="opCountdown" aria-hidden="true">
+      <span style={{width:Math.min(100, remaining/(event.until-event.at)*100)+'%'}}/>
+    </div>
+  </>""")
+s=s.replace('      <div role="status"><h2>{compact ? \'Live access\' : title}</h2>{!compact && <p>{detail}</p>}</div>', '''      <div className="opBrief">
+        <div role="status"><h2>{compact ? 'Live access' : title}</h2>{!compact && <p>{detail}</p>}</div>
+        {phase.until && <Countdown event={phase} key={phase.seq}/>}
+      </div>''').replace('    {phase.until && <Countdown event={phase} key={phase.seq}/> }\n','').replace('    {phase.until && <Countdown event={phase} key={phase.seq}/>}\n  </section>', '  </section>')
+s=s.replace("return 'Only the '+agentName(example,results[0]).toLowerCase()+' agent published'", "return 'Only '+role(example,results[0])+' published a finding'")
+s=s.replace("    ? Math.floor(left/60) + ':' + String(left%60).padStart(2,'0') + ' left'", "    ? 'Grant '+Math.floor(left/60) + ':' + String(left%60).padStart(2,'0')")
+s=s.replace("{upcoming && <p>{model ? 'Requires local Qwen and llama-server. Storage also requires Docker.' : 'Local worker processes run scripted checks on synthetic data.'}</p>}", """{upcoming && (phase === 'idle' || model) && <p>{model
+          ? choice === 'storage' ? 'Local Qwen uses llama-server and PostgreSQL in Docker.' : 'Local Qwen uses llama-server and synthetic data.'
+          : 'Local workers run scripted checks on synthetic data.'}</p>}""")
+s=s.replace('  const interrupted = events.find(', '  const interrupted = events.filter(')
+s=s.replace("{interrupted && phase !== 'raced' && <p>Access was revoked after the lookup. {role(example,interrupted.alias)} received no data.</p>}", """{phase !== 'raced' && interrupted.map(e => <p key={e.seq}>{role(example,e.alias)} received no data because access was revoked after the lookup.</p>)}""")
+s=s.replace('        const stage = inFlight && ({',"""        const moving = inFlight && !replay && ['checking','allowed','lookup','released'].includes(label)
+        const stage = inFlight && ({""").replace("data-moving={Boolean(inFlight && !replay && ['checking','allowed','lookup','released'].includes(label))}",'data-moving={moving}').replace("pending={pending || (inFlight && !replay && ['checking','allowed','lookup','released'].includes(label))}",'pending={pending || moving}')
+s=s.replace('onClick={() => setView(item)}','onClick={() => { setView(item); window.scrollTo(0,0) }}')
+p.write_text(s)
+p=Path('app/operations/operations.css')
+s=p.read_text().replace('.opNode:enabled .opPermission[data-blocked=true] { color:var(--ink); border-bottom:1px dashed }\n','').replace('.opLane .opPermission { border:0!important }\n','').replace('.opLive .opCommands { flex-wrap:nowrap; min-height:118px }','.opLive .opCommands { flex-wrap:nowrap; min-height:134px }\n.opBrief { flex:1; min-width:0 }\n.opClock { display:block; margin-top:6px; font:400 12px/1.4 var(--font-data); color:var(--gold-hi) }').replace('.opLive .opCommands { min-height:168px; padding:12px }','.opLive .opCommands { min-height:181px; padding:12px }')
+s=s.replace('  .opLane .opPermission small { margin-left:0 }','  .opLane .opPermission small { margin-left:0 }')
+p.write_text(s)
+p=Path('runtime/run.mjs')
+s=p.read_text().replace("  emit(kind, alias, details = {}) {\n", "  emit(kind, alias, details = {}) {\n    const at = Date.now()\n").replace('at: Date.now(), kind, alias,','at, kind, alias,').replace('...(details.wait ? { until: Date.now() + details.wait } : {}),','...(details.until ? { until:details.until } : {}),')
+s=s.replace('    const progress = (kind, request) => {','    const progress = (kind, request, until) => {').replace("wait: kind === 'lookup' ? 4000 : 0", 'until')
+s=s.replace("      this.emit('scheduled', undefined, { wait:2500 })\n      await delay(2500)", "      await this.window('scheduled', 2500)").replace("        this.emit('review', undefined, { wait:5000 })\n        await delay(5000)", "        await this.window('review', 5000)").replace("  async automatic() {", """  window(kind, ms) {
+    this.emit(kind, undefined, { until:Date.now()+ms })
+    return delay(ms)
+  }
+
+  async automatic() {""")
+s=s.replace('        await this.revocations.get(alias)\n        if (this.workers', "        await this.revocations.get(alias)\n        if (this.ending || this.phase !== 'automatic') return\n        if (this.workers")
+s=s.replace("      for (const alias of aliases) {\n        if (this.ending || this.phase !== 'automatic') return\n        await this.revocations.get(alias)", "      for (const alias of aliases) {\n        await this.revocations.get(alias)")
+p.write_text(s)
+p=Path('runtime/host.py')
+s=p.read_text().replace('            self.progress("lookup", request_id)','            hold = 4\n            self.progress("lookup", request_id, int((time.time() + hold) * 1000))').replace('self.cancelled[alias].wait(4)','self.cancelled[alias].wait(hold)').replace('lambda kind, request: send(serial, progress=kind, request=request)', 'lambda kind, request, until=None: send(serial, progress=kind, request=request, until=until)')
+p.write_text(s)
+p=Path('runtime/bridge.mjs')
+s=p.read_text().replace('item.progress(message.progress, message.request)','item.progress(message.progress, message.request, message.until)')
+p.write_text(s)

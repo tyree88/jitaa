@@ -1,0 +1,35 @@
+from bundle import *
+allissues=json.loads(gh('issue','list','--state','all','--limit','200','--json','number,title,state,body,labels,milestone'))
+remote={v['number']:v for v in allissues}
+def norm(b):return b.strip().replace('\r\n','\n')
+milestones={m['number']-7:m for m in api('milestones?state=all&per_page=100') if 8<=m['number']<=17}
+assert norm(remote[idx]['body'])==norm(index(idx,par))
+assert remote[idx]['body'].count('<summary>Copy milestone prompt</summary>')==10
+assert {idx,par} <= {x['number'] for x in api('issues/1/sub_issues?per_page=100')}
+for n in (idx,par):
+    assert {x['name'] for x in remote[n]['labels']}=={'ready-for-agent'}
+    assert remote[n]['state']=='OPEN'
+complete=0
+for k,ids in sorted(groups.items()):
+    m=milestones[k]
+    assert m['state']==ms[k]['state'] and m['title']==ms[k]['title']
+    if link(idx) not in m['description']:print('no link yet',k)
+    else:complete+=1
+    assert norm((OUT/f'M{k:02}/prompt.txt').read_text()) in remote[idx]['body']
+    for n in ids:
+        original=issues[n]
+        item=remote[n]
+        actual=norm(item['body'])
+        assert item['state']==original['state'] and item['title']==original['title']
+        assert item['milestone']['number']==m['number']
+        if n!=par:
+            assert {x['name'] for x in item['labels']}=={x['name'] for x in original['labels']}
+        assert actual.startswith(norm(original['body']))
+        assert actual.count('## Agent prompt')==1, n
+        assert link(idx) in actual
+        prompt=(OUT/f'M{k:02}/prompt-{n}.txt').read_text().strip()
+        assert prompt in actual and link(n) in prompt and '## Acceptance' in actual
+        if n>125 and n!=par:assert 'explicit maintainer approval' in ' '.join(prompt.split())
+    print('M'+str(k),ids,'verified')
+assert complete==10
+print('10 linked milestones, 29 issue prompts, 10 milestone prompts, all states and labels verified')

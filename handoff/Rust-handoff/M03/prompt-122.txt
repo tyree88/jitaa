@@ -1,0 +1,17 @@
+Work in https://github.com/tyree88/ephemeral-agents on [RUST7] Prove client mistakes
+cannot bypass the protected provider.
+https://github.com/tyree88/ephemeral-agents/issues/122
+
+Reverify this completed issue. Report drift without reopening it. Read AGENTS.md, ADR
+0001, BUILD_PLAN.md, ARD.md, SPEC.md, the relevant principles and PITFALLS.md. Verify the
+issue, comments and dependencies on GitHub against current main. Check prerequisites #121.
+
+Verify the existing broken-client fixtures against both engines. Compare successful
+projection, zero calls on pre-admission denial, withheld output during authority loss, and
+continued independent peer access. Keep the fixture local.
+
+Follow the issue’s acceptance and verification sections. Use isolated fixtures and compare
+independent observations. Stop on unexplained differences. Return a reviewable diff or
+evidence report with revision, commands, expected and observed outcomes, skips, risks and
+next eligible issue. Redact credentials and payloads. Do not merge, deploy, change
+defaults or approve decisions.

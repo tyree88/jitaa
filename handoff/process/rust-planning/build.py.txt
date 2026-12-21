@@ -1,0 +1,67 @@
+from specs import *
+
+decisions={123,125,143}
+proofs={
+1:"Preserve the Python reference and the meaning of expiry. Compare the decision, restricted reason and state transition for every vector. Count unique inputs after conversion. No live host changes.",
+2:"Rebuild the binding from this checkout and prove separate native checks before dispatch and before release. Compare client-visible output and provider counts under success, exact expiry, cancellation and unavailable authority. Python owns state.",
+3:"Use the existing isolated client fixtures and synthetic data. Verify legitimate delivery first, then independent provider counts and actual worker receipts under cancellation. A denied request before admission produces zero provider calls.",
+4:"Reconcile reference and binding case names, verify broken-client outcomes, and validate archived trial integrity. Apply the frozen five-pair rule per load. Compare install cost and operational risk. Explain both inconclusive results and recommend retain, investigate or approve a bounded trial. Leave the decision to the maintainer.",
+5:"Start with a single writer for in-memory approvals. Prove owner-scoped idempotency under concurrency, immutable scope and deadline, first terminal outcome, restart invalidation, correlated audit and safe handling of unconfirmed closure. Keep provider I/O out of the authority lock.",
+6:"Prove T1–T9 through two real local clients without Python decisions. Admit a read, hold its response, cancel one assignment and let its peer and sibling continue. Compare 1,0,1,1 with the frozen 1,1,1,1 control and measure the M4 workload including transport.",
+7:"Order launch, worker binding, release and independent publication against cancellation. Confirm one launch at most and one use of evidence. Verify the full effect matrix 0/0/0, 1/0/0, 1/1/0, 1/1/1 for reads, releases and findings.",
+8:"Version the worker interface independently of owner commands. The Python and JavaScript clients must reproduce M3 and M7 with no local authorization and no Python decision service. Test stale wrappers, transport loss and an unsupported version.",
+9:"Use isolated provider counters per route. #136 and #137 may run independently after #135. #138 follows #137. #139 requires #112, #114, #128 and #135 only for SQLite. #140 reconciles verified, simulated, skipped and unsupported paths.",
+10:"Package supported combinations locally. Require one live writer at a time in forward and reverse rehearsals. Check pending effects, fresh authority after restart, M3/M4/M7 and recovery. Prepare #143 for the maintainer. Leave defaults, distribution and retirement unchanged."
+}
+def milestone_prompt(m):
+    ids=', '.join('#'+str(i) for i in groups[m])
+    task=('Reverify completed work only. Keep issues closed.' if m<=3 else
+          'Produce the decision packet only. Keep the frozen budget unchanged and stop before M5.' if m==4 else
+          'Work through eligible issues in dependency order, one reviewable change per issue. Stop at the milestone boundary.')
+    return fmt(f"Work in {BASE} on {ms[m]['title']} ({ids}). {ms[m]['html_url']}",
+               context+' '+task+(' '+gate if m>=5 else ''),proofs[m],
+               "Use isolated synthetic fixtures. Never dispatch the same live operation through two authorities. Stop on unexplained behavioral differences. "+finish)
+def issue_prompt(n):
+    i=issues[n]
+    mode='Reverify this completed issue. Report drift without reopening it.' if n<125 else 'Prepare evidence for the maintainer. Do not decide or close the issue.' if n in decisions else 'Implement this issue only after its prerequisites are satisfied. Begin with a failing acceptance check.'
+    deps=re.search(r'^(?:Blocked by:|Depends on) (.*)$',i['body'],re.M)
+    return fmt(f"Work in {BASE} on {i['title']}. {link(n)}",
+               mode+' '+context+(' Check prerequisites '+deps[1].rstrip('.')+'.' if deps else '')+(' '+gate if n>125 else ''),
+               objectives[n]+(f" Review the test inventory in #{groups[4][2]} as evidence for the decision." if n==125 else ""),"Follow the issue’s acceptance and verification sections. Use isolated fixtures and compare independent observations. Stop on unexplained differences. "+finish)
+def index(idx,parity):
+    intro=f"""Part of #1 · [Current build plan]({BASE}/blob/main/BUILD_PLAN.md) · [ADR 0001]({BASE}/blob/main/docs/adr/0001-trusted-runtime.md) · [Operations #201]({link(201)})
+
+## Start here
+
+**First engineering assignment → #{parity}. First maintainer decision → #125.** Select one issue below and copy its Agent prompt for an individual assignment. For a milestone handoff use the prompt in that milestone’s section. Give a single agent ownership of a writable checkout. Confirm current dependencies before work begins.
+
+**Outcome.** One trusted local runtime enforces temporary authority for an existing agent regardless of SDK language. An owner can revoke one assignment without killing the worker, its other assignment or a peer’s independent access.
+
+**Baseline at cb875da.** The Python host owns live identity, state and provider mediation. The optional Rust binding evaluates supplied facts at invocation and release. Operations currently stops the whole gateway execution. No independent Rust host or switch of default is implied by these specs.
+
+**Decision rule.** Only the maintainer can permit the transfer at #125 and later approve the default at #143. An issue being closed or labeled ready does not confer that permission. Follow native dependencies. Keep the supported Python path until each replacement has its own evidence. No live dual dispatch or per-call fallback.
+
+## Shared acceptance contract
+
+- Trace the owner decision through the SDK, protected tool and provider. Independently record admission, provider attempt, release, receipt and any publication. Use non-secret references and synthetic data. Never count directory metadata or an exported trace as proof of authority.
+- Give A access to alpha and beta. Give B independent access to alpha. Hold A’s alpha response, cancel only A/alpha and confirm closure before releasing the barrier. Expect one admitted provider call and no result for that attempt. Retry A/alpha, A/beta and B/alpha on the original sessions. Require additional calls of 0, 1, 1. Whole-execution revocation is a different control.
+- Preserve the [product requirements]({BASE}/blob/main/PRD.md), [architecture]({BASE}/blob/main/ARD.md) and [observable checks]({BASE}/blob/main/SPEC.md). Recheck identity, time, scope, target and recipient. An ambiguous result stays unconfirmed. Never revive an old grant on retry or restart.
+- [Archived M4]({BASE}/blob/main/docs/rust-m4-results.md) had ten passes and two inconclusive comparisons. Read p95 at one worker was 1.1357× and close p99 at ten workers was 1.0939×. Preserve the [frozen plan]({BASE}/blob/main/docs/rust-m4-comparison.md). At 1, 10 and 100 workers compare five pairs each. Read p95 and cancellation p99 must be ≤1.10×, throughput ≥0.90× and peak RSS ≤1.20×. Require four of five pairs and the median to agree. Keep every sample. Any unexplained behavior difference blocks advancement.
+- For the Operations dashboard, distinguish current host, measured engine, revision and observation date. Show archived trials separately from new results. Connect #202, #208–209 and #211–212 to actual operator, gateway, provider and worker observations. Report gaps and skipped routes. The graph cannot approve work.
+
+## Assignment index
+
+| GitHub milestone | Use | Issues |
+| --- | --- | --- |"""
+    cards=[]
+    for m in sorted(ms):
+        use="Verify closed work" if m<4 else "Prepare decision" if m==4 else "Conditional on #125" if m<10 else "Rehearse and review"
+        intro+=f"\n| {mlink(m)} | {use} | "+' · '.join('#'+str(n) for n in groups[m])+' |'
+        lines=[f"## {ms[m]['title']}",mlink(m),ms[m]['description'],f"**Exit evidence.** {proofs[m]}",
+               '\n'.join(f"- [#{n} · {heading(n)}]({link(n)})" for n in groups[m]),"<details>\n<summary>Copy milestone prompt</summary>",code(milestone_prompt(m)),"</details>"]
+        cards.append('\n\n'.join(lines))
+    return intro+"\n\n"+'\n\n'.join(cards)
+def add_prompt(n,idx):
+    m=issues[n]['milestone']['number']-7
+    return issues[n]['body'].strip().replace('\r\n','\n')+f"\n\n## Agent prompt\n\n[Migration handoff #{idx}]({link(idx)}) · {mlink(m)}\n\n"+code(issue_prompt(n))
+

@@ -1,0 +1,95 @@
+from pathlib import Path
+p=Path('app/operations/page.jsx')
+s=p.read_text()
+a=s.index('export default function Operations()')
+b=s.index('  const current = !live.latest',a)
+s=s[:a]+'''const tools = ['Overview','Access map','Requests','Decisions','Assignments','Workers','Resources','Replay']
+const slug = name=>name.toLowerCase().replaceAll(' ','-')
+
+export default function Operations() {
+  const live = useRun()
+  const [choice, setChoice] = useState(null)
+  const [draft,setDraft] = useState({})
+  const [researchDraft,setResearchDraft] = useState()
+  const [panel,setPanel] = useState({name:'Overview'})
+  const [menu,toggle] = useState(false)
+  function choose(mode, name='Overview', replace=false) {
+    setChoice(mode)
+    setPanel({name})
+    toggle(false)
+    const params = mode!=='workloads' ? '?'+mode : name==='Overview' ? '' : '?view='+slug(name)
+    const url = '/operations'+params
+    if (url!==location.pathname+location.search) history[replace?'replaceState':'pushState'](null,'',url)
+    window.scrollTo(0,0)
+  }
+  useEffect(() => {
+    function restore() {
+      const query = new URLSearchParams(location.search)
+      const name = tools.find(item=>slug(item)===query.get('view'))
+      setChoice(query.has('research')?'research':query.has('examples')?'examples':name || query.has('workloads')?'workloads':null)
+      setPanel({name:name || 'Overview'})
+      toggle(false)
+    }
+    restore()
+    window.addEventListener('popstate',restore)
+    return ()=>window.removeEventListener('popstate',restore)
+  }, [])
+''' + s[b:]
+a=s.index('  const [panel,focus]')
+b=s.index('  const mast =',a)
+s=s[:a]+'''  const canBrowse = canSwitch || mode==='workloads'
+  const pending = live.latest?.example==='workloads' && live.latest.phase==='automatic' ?
+    Object.values(live.latest.workers).filter(w=>w.permission==='Pending').length : 0
+  function find() {
+    toggle(false)
+    const input = document.querySelector('main input[type=search], main textarea')
+    if (input) {
+      input.focus()
+      input.scrollIntoView({block:'center'})
+    } else if (canBrowse) choose('workloads','Resources')
+  }
+  useEffect(()=>{
+    function keys(e) {
+      if ((e.metaKey||e.ctrlKey) && e.key.toLowerCase()==='k') {
+        e.preventDefault()
+        find()
+      }
+      if (e.key==='Escape') toggle(false)
+    }
+    window.addEventListener('keydown',keys)
+    return ()=>window.removeEventListener('keydown',keys)
+  },[canBrowse])
+''' +s[b:]
+a=s.index("      {mode==='workloads' && <button")
+b=s.index('      <div className="dbLinks">',a)
+s=s[:a]+'''      <button className="dbFind" onClick={find}><Icon name="Search"/>Find<kbd>⌘ K</kbd></button>
+      <h3>Investigations</h3>
+      <nav aria-label="Investigation tools">
+        {tools.map(item=><button key={item} aria-label={mode==='examples'?'Cluster '+item:item}
+          disabled={!canBrowse} aria-current={mode==='workloads' && panel.name===item?'location':undefined}
+          onClick={()=>choose('workloads',item)}><Icon name={item}/>{item}
+          {item==='Requests' && pending>0 && <code aria-label="Pending requests">{pending}</code>}
+        </button>)}
+      </nav>
+      <h3>Workspaces</h3>
+      <nav aria-label="Workspace">
+        {[['research','Project research','Research'],['examples','Examples','Examples']].map(([key,label,icon])=>
+          <button key={key} disabled={!canSwitch && key!==mode} aria-current={mode===key?'location':undefined}
+            onClick={()=>choose(key)}><Icon name={icon}/>{label}</button>)}
+      </nav>
+      {!canSwitch && <small className="dbLock">Finish this task to switch workspaces.</small>}
+''' +s[b:]
+s=s.replace("{mode==='examples'?'Local playground':'kind-ea-824c'}","Local host")
+s=s.replace('panel={panel} focus={focus} mast={mast}',"panel={panel} focus={(name,replace)=>choose('workloads',name,replace)} draft={draft} setDraft={setDraft} mast={mast}")
+s=s.replace('<Research session={session}', '<Research task={researchDraft} setTask={setResearchDraft} session={session}')
+s=s.replace('<span>Operations</span><Icon name="next" size={14}/><b>{view}</b>', '<span>Examples · Test data</span><Icon name="next" size={14}/><b>{view}</b>')
+s=s.replace('      <main>\n        <div className="opRow opTitle">', '''      <nav className="dbExampleViews" aria-label="Example tools">
+        {views.map(name=><button key={name} aria-current={view===name?'page':undefined}
+          onClick={()=>{toggle(false);setView(name)}}>{name}</button>)}
+      </nav>
+      <main>
+        <div className="opRow opTitle">''')
+p.write_text(s)
+p=Path('app/operations/research.jsx')
+s=p.read_text().replace('Research({session,mast,download})','Research({session,mast,download,task=presets[0][1],setTask})').replace('  const [task,setTask] = useState(presets[0][1])\n','')
+p.write_text(s)

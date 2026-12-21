@@ -1,0 +1,23 @@
+    const discover=this.cfg.dynamic && name==='discover_workloads'
+    const rule=this.route(name,args)
+    const tool=rule?.tool||(/^[-.\w]{1,128}$/.test(name)?name:'Unrecognized tool')
+    const started=performance.now()
+    const signal=AbortSignal.any([this.stop.signal,extra.signal])
+    const target=rule?.kubernetes?{target:label(rule.input),uid:rule.input.uid,resource:rule.input.kind,
+      provider:rule.provider,connection:rule.source,connectionName:rule.connection}:
+      rule?.remote?{target:rule.connection,connection:rule.source,provider:new URL(rule.provider).host}:{}
+    const note=(op,details)=>this.emit(op,{tool,call,...target,...details})
+    const blocked=(!rule&&!discover)||task||!this.live(signal)||this.inFlight>=4||rule&&!this.current(rule)
+    this.calls++
+    if(!blocked&&!discover) this.inFlight++
+    note('Requested')
+    if(blocked){
+      note('Blocked')
+      return deny()
+    }
+    if(discover){
+      const result=this.discover(args,signal,note)
+      if(result.isError) note('Blocked')
+      else note('Discovery complete',{resource:args.kind,count:result.structuredContent.workloads.length})
+      return result
+    }

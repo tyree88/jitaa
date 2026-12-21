@@ -1,0 +1,18 @@
+Work in https://github.com/tyree88/ephemeral-agents on [RUST10] Decide whether Rust should
+own the runtime. https://github.com/tyree88/ephemeral-agents/issues/125
+
+Prepare evidence for the maintainer. Do not decide or close the issue. Read AGENTS.md, ADR
+0001, BUILD_PLAN.md, ARD.md, SPEC.md, the relevant principles and PITFALLS.md. Verify the
+issue, comments and dependencies on GitHub against current main. Check prerequisites #124.
+
+Prepare the maintainer’s decision packet. Check current native coverage and installation,
+review broken-client evidence and explain both inconclusive M4 comparisons. Compare
+retaining Python with a bounded independent Rust trial. Recommend a scope with risks and
+stop conditions. Leave the decision and M5 untouched. Review the test inventory in #217 as
+evidence for the decision.
+
+Follow the issue’s acceptance and verification sections. Use isolated fixtures and compare
+independent observations. Stop on unexplained differences. Return a reviewable diff or
+evidence report with revision, commands, expected and observed outcomes, skips, risks and
+next eligible issue. Redact credentials and payloads. Do not merge, deploy, change
+defaults or approve decisions.

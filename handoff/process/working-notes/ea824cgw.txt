@@ -1,0 +1,128 @@
+  view(){
+    const p=this.pending
+    return {execution:this.execution,model:this.cfg.model,problem:this.problem,sample:this.sample,sampleAt:this.sampleAt,
+      sampleTarget:this.sampleTarget,state:this.state,deadline:p?.deadline??this.deadline,calls:this.calls,
+      request:p?.call,requestedTool:p?.rule.tool,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
+      target:p?.target??this.target,uid:p?.uid,closed:this.closed,
+      grants:this.closed?[]:[...this.grants.values()].filter(g=>g.active).map(g=>({tool:g.rule.tool,target:g.target,uid:g.uid})),
+      scope:p?[{tool:p.rule.tool,projection:p.rule.projection,input:this.cfg.lab?undefined:p.rule.input}]:[]}
+  }
+  emit(operation,detail={}){
+    this.record({at:Date.now(),kind:'Gateway',actor:this.cfg.name,target:this.target,
+      operation,execution:this.execution,model:this.cfg.model,modelId:this.cfg.modelId,...detail})
+  }
+  expire(ms){
+    clearTimeout(this.timer)
+    this.deadline=Date.now()+ms
+    this.until=performance.now()+ms
+    this.timer=setTimeout(()=>this.finish('Expired'),ms).unref()
+  }
+  async finish(state){
+    if(this.closed) return this.closing
+    this.ending=true
+    this.state=state==='Revoked'?'Revoking':'Closing'
+    clearTimeout(this.timer)
+    this.deadline=undefined
+    this.stop.abort()
+    this.pending?.gate.resolve(false)
+    clearTimeout(this.pending?.timer)
+    this.client?.close().catch(()=>{})
+    this.closing=(async()=>{
+      const outcomes=await Promise.all([...this.grants.values()].map(async g=>{
+        if(!g.auth) return true
+        const ok=await g.auth.send({phase:'close',outcome:state==='Ended'?'completed':'cancelled'})
+        g.auth.stop()
+        return ok
+      }))
+      const ok=outcomes.every(Boolean)
+      this.state=ok?state:'Unavailable'
+      this.emit(this.state)
+      return ok
+    })()
+    return this.closing
+  }
+  async decide(action,request){
+    if(this.closed) return false
+    if(action==='revoke') return this.finish('Revoked')
+    const p=this.pending
+    if(this.state!=='Needs approval'||!p||performance.now()>=p.until||
+        (this.cfg.lab && request!==p.call)) return false
+    if(action==='deny') return this.finish('Denied')
+    if(action!=='approve') return false
+    this.state='Approving'
+    p.note('Approving')
+    if(this.cfg.lab){
+      // A replacement under the same name cannot inherit a pending decision.
+      let valid=false
+      try{
+        const catalog=await listWorkloads()
+        valid=catalog.context===p.rule.provider && catalog.items.some(item=>
+          ['uid','kind','name','namespace'].every(k=>item[k]===p.rule.input[k]))
+      }catch{}
+      if(this.closed) return false
+      if(!valid){
+        this.problem='Could not verify the workload identity. Start a fresh task to rediscover it.'
+        await this.finish('Unavailable')
+        return false
+      }
+    }
+    if(this.closed || performance.now()>=p.until) return false
+    const started=performance.now()
+    p.auth=authority(this.execution,[p.rule],()=>{if(!this.closed) this.finish('Unavailable')})
+    if(!await p.auth.ready||this.closed||performance.now()>=p.until) return false
+    clearTimeout(p.timer)
+    p.active=true
+    this.pending=undefined
+    this.state='Active'
+    // Subsequent approvals never renew the first grant's deadline.
+    if(!this.started){
+      this.started=true
+      this.expire(Math.max(0,300000-(performance.now()-started)))
+    }
+    p.note('Approved')
+    p.gate.resolve(true)
+    return true
+  }
+  async access(rule,call,note,signal){
+    const uid=this.cfg.lab?rule.input.uid:undefined
+    const key=JSON.stringify([rule.tool,uid])
+    // Serialize distinct approval prompts. Concurrent calls on an identical
+    // route share one decision. Previously approved tools can keep running.
+    while(this.live(signal)){
+      const existing=this.grants.get(key)
+      if(existing) return await existing.gate.promise?existing.auth:null
+      if(this.pending){
+        if(!await this.pending.gate.promise) return null
+        continue
+      }
+      if(this.grants.size>=24) return null
+      const ms=Math.min(45000,this.until-performance.now())
+      const p={rule,call,note,uid,gate:Promise.withResolvers(),target:uid?label(rule.input):this.target,
+        deadline:Date.now()+ms,until:performance.now()+ms,
+        timer:setTimeout(()=>this.finish('Expired'),ms).unref()}
+      this.pending=p
+      this.grants.set(key,p)
+      this.state='Needs approval'
+      note('Waiting for approval')
+      return await p.gate.promise?p.auth:null
+    }
+  }
+  async discover(args,signal,note){
+    if(!validDiscovery(args)||!this.live(signal)||this.discoveries>=10||this.discovering) return deny()
+    this.discoveries++
+    this.discovering=true
+    try{
+      note('Discovering',{resource:args.kind})
+      const {context,items}=await listWorkloads()
+      if(!this.live(signal)||this.context && context!==this.context) return deny()
+      const workloads=items.filter(t=>t.kind===args.kind).map(({uid,kind,name,namespace})=>({uid,kind,name,namespace}))
+      this.context=context
+      this.target=context
+      this.catalog.set(args.kind,new Map(workloads.map(t=>[t.uid,t])))
+      note('Discovered',{target:context,resource:args.kind,count:workloads.length,fields:'kind, namespace, name, uid'})
+      return response({context,workloads})
+    }catch{
+      if(!this.closed) this.problem='Workload discovery failed. Check the local cluster connection.'
+      return deny()
+    }finally{this.discovering=false}
+  }

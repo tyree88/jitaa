@@ -1,0 +1,2070 @@
+[
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 1,
+    "at": 1797880269303,
+    "kind": "commissioned",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Starting",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0
+      },
+      "b": {
+        "execution": "Starting",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "question": "Why is my deployment unhealthy?",
+      "mode": "diagnose",
+      "focus": "both"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 2,
+    "at": 1797880269399,
+    "kind": "launching",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Starting",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9"
+      },
+      "b": {
+        "execution": "Starting",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "pod": "ea-triage-01463baec9"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 3,
+    "at": 1797880269402,
+    "kind": "launching",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Starting",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9"
+      },
+      "b": {
+        "execution": "Starting",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "pod": "ea-diagnosis-f8ce3824a0"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 4,
+    "at": 1797880269891,
+    "kind": "started",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9"
+      },
+      "b": {
+        "execution": "Starting",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "pod": "ea-triage-01463baec9",
+      "uid": "386287e7-fc0f-4ce1-933d-737d87ee3e21",
+      "image": "python:3.12-slim"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 5,
+    "at": 1797880270037,
+    "kind": "started",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9"
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "pod": "ea-diagnosis-f8ce3824a0",
+      "uid": "f7ece65a-6de1-4994-86d5-5bf29d512f48",
+      "image": "python:3.12-slim"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 6,
+    "at": 1797880270041,
+    "kind": "bound",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9"
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pending",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "pod": "ea-triage-01463baec9",
+      "uid": "386287e7-fc0f-4ce1-933d-737d87ee3e21"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 7,
+    "at": 1797880270229,
+    "kind": "bound",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9"
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "pod": "ea-diagnosis-f8ce3824a0",
+      "uid": "f7ece65a-6de1-4994-86d5-5bf29d512f48"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 8,
+    "at": 1797880270893,
+    "kind": "waiting",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9"
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "reason": "Waiting for the scope from triage.",
+    "trace": {}
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 9,
+    "at": 1797880270904,
+    "kind": "catalog",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9"
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "tool": "k8s.discover",
+      "sources": {},
+      "items": [
+        {
+          "kind": "Deployment",
+          "namespace": "default",
+          "name": "ea-probe-824c",
+          "uid": "2fbff16b-1f25-45d9-9578-772f1d4371e4"
+        },
+        {
+          "kind": "Deployment",
+          "namespace": "kube-system",
+          "name": "coredns",
+          "uid": "23339acc-3a71-411a-91e6-ac529201184f"
+        },
+        {
+          "kind": "Deployment",
+          "namespace": "local-path-storage",
+          "name": "local-path-provisioner",
+          "uid": "03b3dd19-22da-48ff-a900-4987dc3c840a"
+        },
+        {
+          "kind": "DaemonSet",
+          "namespace": "kube-system",
+          "name": "kindnet",
+          "uid": "8184f645-3bed-4906-9e05-60d6fd0dcab7"
+        },
+        {
+          "kind": "DaemonSet",
+          "namespace": "kube-system",
+          "name": "kube-proxy",
+          "uid": "15486468-c222-4801-8101-45f639065cd1"
+        },
+        {
+          "kind": "Pod",
+          "namespace": "default",
+          "name": "ea-probe-824c-77644ff-jnk9p",
+          "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+        },
+        {
+          "kind": "Pod",
+          "namespace": "kube-system",
+          "name": "coredns-559f6c778d-jqs2r",
+          "uid": "80dc9060-a0a5-429f-bf2c-981486b59984"
+        },
+        {
+          "kind": "Pod",
+          "namespace": "kube-system",
+          "name": "coredns-559f6c778d-stsqj",
+          "uid": "7a874d25-e06b-4c55-b996-babf293fd37a"
+        },
+        {
+          "kind": "Pod",
+          "namespace": "kube-system",
+          "name": "etcd-ea-824c-control-plane",
+          "uid": "93c019cd-5cbe-457e-8e39-56a6a28baf42"
+        },
+        {
+          "kind": "Pod",
+          "namespace": "kube-system",
+          "name": "kindnet-ddx85",
+          "uid": "394017b7-e334-4303-a57f-1de627c9d58e"
+        },
+        {
+          "kind": "Pod",
+          "namespace": "kube-system",
+          "name": "kube-apiserver-ea-824c-control-plane",
+          "uid": "5c5d6467-d6e5-4d7b-a3c5-39ce682401bc"
+        },
+        {
+          "kind": "Pod",
+          "namespace": "kube-system",
+          "name": "kube-controller-manager-ea-824c-control-plane",
+          "uid": "dcee9fef-1195-4341-a0f1-62821175307a"
+        },
+        {
+          "kind": "Pod",
+          "namespace": "kube-system",
+          "name": "kube-proxy-7kdjz",
+          "uid": "2e96f1d3-cabd-4a01-acdc-af364854b6e8"
+        },
+        {
+          "kind": "Pod",
+          "namespace": "kube-system",
+          "name": "kube-scheduler-ea-824c-control-plane",
+          "uid": "67bb0c6d-3886-4ed1-874f-a6e3e72e7412"
+        },
+        {
+          "kind": "Pod",
+          "namespace": "local-path-storage",
+          "name": "local-path-provisioner-75f7fc7dc5-wscxq",
+          "uid": "db684c9e-aad7-4e8e-97c1-73f04dea560a"
+        }
+      ]
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 10,
+    "at": 1797880270907,
+    "kind": "requested",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Pending",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7"
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "reason": "Find readiness or rollout gaps before inspecting individual pods.",
+    "trace": {
+      "tool": "metadata.read",
+      "items": [
+        {
+          "kind": "Deployment",
+          "namespace": "default",
+          "name": "ea-probe-824c",
+          "uid": "2fbff16b-1f25-45d9-9578-772f1d4371e4"
+        },
+        {
+          "kind": "Deployment",
+          "namespace": "kube-system",
+          "name": "coredns",
+          "uid": "23339acc-3a71-411a-91e6-ac529201184f"
+        },
+        {
+          "kind": "Deployment",
+          "namespace": "local-path-storage",
+          "name": "local-path-provisioner",
+          "uid": "03b3dd19-22da-48ff-a900-4987dc3c840a"
+        }
+      ],
+      "fields": [
+        "ready / desired replicas",
+        "updated replicas",
+        "available replicas"
+      ],
+      "check": "replicas",
+      "seconds": 120,
+      "limit": 3,
+      "expires": 1797880390907,
+      "ticket": "7ed564aca2ee03e32ce24bc7"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 11,
+    "at": 1797880271231,
+    "kind": "approving",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Approving",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7"
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose"
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 12,
+    "at": 1797880271244,
+    "kind": "granted",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "tool": "approve",
+      "ticket": "7ed564aca2ee03e32ce24bc7"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 13,
+    "at": 1797880271247,
+    "kind": "opening",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "3fd510d4f7d4bef387974e74",
+    "trace": {
+      "tool": "k8s.status",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "default",
+        "name": "ea-probe-824c",
+        "uid": "2fbff16b-1f25-45d9-9578-772f1d4371e4"
+      },
+      "check": "replicas"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 14,
+    "at": 1797880271250,
+    "kind": "lookup",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 1,
+        "releases": 0,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "3fd510d4f7d4bef387974e74",
+    "trace": {
+      "tool": "k8s.status",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "default",
+        "name": "ea-probe-824c",
+        "uid": "2fbff16b-1f25-45d9-9578-772f1d4371e4"
+      },
+      "version": "16945"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 15,
+    "at": 1797880271251,
+    "kind": "released",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 1,
+        "releases": 1,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "3fd510d4f7d4bef387974e74",
+    "trace": {
+      "tool": "k8s.status",
+      "data": {
+        "count": 0,
+        "desired": 1,
+        "updated": 1,
+        "available": 0
+      },
+      "target": {
+        "kind": "Deployment",
+        "namespace": "default",
+        "name": "ea-probe-824c",
+        "uid": "2fbff16b-1f25-45d9-9578-772f1d4371e4"
+      }
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 16,
+    "at": 1797880271253,
+    "kind": "opening",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 1,
+        "releases": 1,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "29b1830cea3def2c3607e823",
+    "trace": {
+      "tool": "k8s.status",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "kube-system",
+        "name": "coredns",
+        "uid": "23339acc-3a71-411a-91e6-ac529201184f"
+      },
+      "check": "replicas"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 17,
+    "at": 1797880271257,
+    "kind": "lookup",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 2,
+        "releases": 1,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "29b1830cea3def2c3607e823",
+    "trace": {
+      "tool": "k8s.status",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "kube-system",
+        "name": "coredns",
+        "uid": "23339acc-3a71-411a-91e6-ac529201184f"
+      },
+      "version": "533"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 18,
+    "at": 1797880271257,
+    "kind": "released",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 2,
+        "releases": 2,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "29b1830cea3def2c3607e823",
+    "trace": {
+      "tool": "k8s.status",
+      "data": {
+        "count": 2,
+        "desired": 2,
+        "updated": 2,
+        "available": 2
+      },
+      "target": {
+        "kind": "Deployment",
+        "namespace": "kube-system",
+        "name": "coredns",
+        "uid": "23339acc-3a71-411a-91e6-ac529201184f"
+      }
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 19,
+    "at": 1797880271258,
+    "kind": "opening",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 2,
+        "releases": 2,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "17468477816e3b8a5a16941e",
+    "trace": {
+      "tool": "k8s.status",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "local-path-storage",
+        "name": "local-path-provisioner",
+        "uid": "03b3dd19-22da-48ff-a900-4987dc3c840a"
+      },
+      "check": "replicas"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 20,
+    "at": 1797880271262,
+    "kind": "lookup",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 3,
+        "releases": 2,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "17468477816e3b8a5a16941e",
+    "trace": {
+      "tool": "k8s.status",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "local-path-storage",
+        "name": "local-path-provisioner",
+        "uid": "03b3dd19-22da-48ff-a900-4987dc3c840a"
+      },
+      "version": "513"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 21,
+    "at": 1797880271262,
+    "kind": "released",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "17468477816e3b8a5a16941e",
+    "trace": {
+      "tool": "k8s.status",
+      "data": {
+        "count": 1,
+        "desired": 1,
+        "updated": 1,
+        "available": 1
+      },
+      "target": {
+        "kind": "Deployment",
+        "namespace": "local-path-storage",
+        "name": "local-path-provisioner",
+        "uid": "03b3dd19-22da-48ff-a900-4987dc3c840a"
+      }
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 22,
+    "at": 1797880271264,
+    "kind": "scopeClosed",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "check": "replicas"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 23,
+    "at": 1797880271266,
+    "kind": "sample",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "tool": "report",
+      "answer": "0/1 ready · 1 updated · 0 available",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "default",
+        "name": "ea-probe-824c",
+        "uid": "2fbff16b-1f25-45d9-9578-772f1d4371e4"
+      }
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 24,
+    "at": 1797880271267,
+    "kind": "sample",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "tool": "report",
+      "answer": "2/2 ready · 2 updated · 2 available",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "kube-system",
+        "name": "coredns",
+        "uid": "23339acc-3a71-411a-91e6-ac529201184f"
+      }
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 25,
+    "at": 1797880271269,
+    "kind": "sample",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "tool": "report",
+      "answer": "1/1 ready · 1 updated · 1 available",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "local-path-storage",
+        "name": "local-path-provisioner",
+        "uid": "03b3dd19-22da-48ff-a900-4987dc3c840a"
+      }
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 26,
+    "at": 1797880271271,
+    "kind": "completed",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "answer": "1 of 3 below target. Trace their pods.",
+      "items": [
+        {
+          "kind": "Deployment",
+          "namespace": "default",
+          "name": "ea-probe-824c",
+          "uid": "2fbff16b-1f25-45d9-9578-772f1d4371e4"
+        }
+      ]
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 27,
+    "at": 1797880271297,
+    "kind": "catalog",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "tool": "k8s.owners",
+      "sources": {
+        "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47": {
+          "kind": "Deployment",
+          "namespace": "default",
+          "name": "ea-probe-824c",
+          "uid": "2fbff16b-1f25-45d9-9578-772f1d4371e4"
+        }
+      },
+      "items": [
+        {
+          "kind": "Pod",
+          "namespace": "default",
+          "name": "ea-probe-824c-77644ff-jnk9p",
+          "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+        }
+      ]
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 28,
+    "at": 1797880271299,
+    "kind": "requested",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Pending",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "14e1d176a89768a599204036"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "reason": "Check readiness, restarts and failure reasons on the matched pods.",
+    "trace": {
+      "tool": "metadata.read",
+      "items": [
+        {
+          "kind": "Pod",
+          "namespace": "default",
+          "name": "ea-probe-824c-77644ff-jnk9p",
+          "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+        }
+      ],
+      "fields": [
+        "phase",
+        "Pod Ready",
+        "ready / total containers",
+        "restart count",
+        "current and previous failure reasons",
+        "scheduling condition"
+      ],
+      "check": "containers",
+      "seconds": 120,
+      "limit": 1,
+      "expires": 1797880391299,
+      "ticket": "14e1d176a89768a599204036"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 29,
+    "at": 1797880271371,
+    "kind": "exited",
+    "alias": "a",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Pending",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "14e1d176a89768a599204036"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {}
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 30,
+    "at": 1797880271448,
+    "kind": "approving",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Approving",
+        "version": 0,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "14e1d176a89768a599204036"
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose"
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 31,
+    "at": 1797880271467,
+    "kind": "granted",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "14e1d176a89768a599204036",
+        "deadline": 1797880391466
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "tool": "approve",
+      "ticket": "14e1d176a89768a599204036"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 32,
+    "at": 1797880271470,
+    "kind": "opening",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 0,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "14e1d176a89768a599204036",
+        "deadline": 1797880391466
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "e17235dc8ef07ccbdf879878",
+    "trace": {
+      "tool": "k8s.status",
+      "target": {
+        "kind": "Pod",
+        "namespace": "default",
+        "name": "ea-probe-824c-77644ff-jnk9p",
+        "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+      },
+      "check": "containers"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 33,
+    "at": 1797880271474,
+    "kind": "lookup",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 1,
+        "releases": 0,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "14e1d176a89768a599204036",
+        "deadline": 1797880391466
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "e17235dc8ef07ccbdf879878",
+    "trace": {
+      "tool": "k8s.status",
+      "target": {
+        "kind": "Pod",
+        "namespace": "default",
+        "name": "ea-probe-824c-77644ff-jnk9p",
+        "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+      },
+      "version": "16952"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 34,
+    "at": 1797880271474,
+    "kind": "released",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 1,
+        "reads": 1,
+        "releases": 1,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "14e1d176a89768a599204036",
+        "deadline": 1797880391466
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "e17235dc8ef07ccbdf879878",
+    "trace": {
+      "tool": "k8s.status",
+      "data": {
+        "count": 0,
+        "desired": 1,
+        "restarts": 0,
+        "ready": false,
+        "phase": "Running",
+        "reasons": [],
+        "previous": []
+      },
+      "target": {
+        "kind": "Pod",
+        "namespace": "default",
+        "name": "ea-probe-824c-77644ff-jnk9p",
+        "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+      }
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 35,
+    "at": 1797880271476,
+    "kind": "scopeClosed",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 1,
+        "reads": 1,
+        "releases": 1,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "14e1d176a89768a599204036",
+        "deadline": 1797880391466
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "check": "containers"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 36,
+    "at": 1797880271478,
+    "kind": "sample",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 1,
+        "reads": 1,
+        "releases": 1,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "14e1d176a89768a599204036",
+        "deadline": 1797880391466
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "tool": "report",
+      "answer": "Running · 0/1 containers ready · 0 restarts",
+      "target": {
+        "kind": "Pod",
+        "namespace": "default",
+        "name": "ea-probe-824c-77644ff-jnk9p",
+        "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+      }
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 37,
+    "at": 1797880271480,
+    "kind": "requested",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Pending",
+        "version": 1,
+        "reads": 1,
+        "releases": 1,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391466
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "reason": "Status gives no clear cause for these pods. Check for probe, mount or scheduling warnings.",
+    "trace": {
+      "tool": "metadata.read",
+      "items": [
+        {
+          "kind": "Pod",
+          "namespace": "default",
+          "name": "ea-probe-824c-77644ff-jnk9p",
+          "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+        }
+      ],
+      "fields": [
+        "warning categories for this Pod UID (up to 50 events)"
+      ],
+      "check": "events",
+      "seconds": 120,
+      "limit": 1,
+      "expires": 1797880391480,
+      "ticket": "246d4102427aaadcb5e62d13"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 38,
+    "at": 1797880271831,
+    "kind": "approving",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Approving",
+        "version": 1,
+        "reads": 1,
+        "releases": 1,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391466
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose"
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 39,
+    "at": 1797880271861,
+    "kind": "granted",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 2,
+        "reads": 1,
+        "releases": 1,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391861
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "tool": "approve",
+      "ticket": "246d4102427aaadcb5e62d13"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 40,
+    "at": 1797880271863,
+    "kind": "opening",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 2,
+        "reads": 1,
+        "releases": 1,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391861
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "2afa382639c388a3b03fc7a6",
+    "trace": {
+      "tool": "k8s.events",
+      "target": {
+        "kind": "Pod",
+        "namespace": "default",
+        "name": "ea-probe-824c-77644ff-jnk9p",
+        "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+      },
+      "check": "events"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 41,
+    "at": 1797880271874,
+    "kind": "lookup",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 2,
+        "reads": 2,
+        "releases": 1,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391861
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "2afa382639c388a3b03fc7a6",
+    "trace": {
+      "tool": "k8s.events",
+      "target": {
+        "kind": "Pod",
+        "namespace": "default",
+        "name": "ea-probe-824c-77644ff-jnk9p",
+        "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+      },
+      "version": "16981"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 42,
+    "at": 1797880271874,
+    "kind": "released",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Active",
+        "version": 2,
+        "reads": 2,
+        "releases": 2,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391861
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "request": "2afa382639c388a3b03fc7a6",
+    "trace": {
+      "tool": "k8s.events",
+      "data": {
+        "warnings": [
+          "Readiness probe failed"
+        ]
+      },
+      "target": {
+        "kind": "Pod",
+        "namespace": "default",
+        "name": "ea-probe-824c-77644ff-jnk9p",
+        "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+      }
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 43,
+    "at": 1797880271878,
+    "kind": "scopeClosed",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 2,
+        "reads": 2,
+        "releases": 2,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391861
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "check": "events"
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 44,
+    "at": 1797880271881,
+    "kind": "sample",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "None",
+        "version": 2,
+        "reads": 2,
+        "releases": 2,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391861
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "tool": "report",
+      "answer": "Kubernetes recorded Readiness probe failed",
+      "target": {
+        "kind": "Pod",
+        "namespace": "default",
+        "name": "ea-probe-824c-77644ff-jnk9p",
+        "uid": "60834ecc-d4f4-4e5f-be1b-242b5a6a7c47"
+      }
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 45,
+    "at": 1797880271882,
+    "kind": "completed",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Running",
+        "identity": "Pod UID checked",
+        "permission": "Completed",
+        "version": 2,
+        "reads": 2,
+        "releases": 2,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391861
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {
+      "answer": "Pod checks complete. Previous failures may be unrelated to current symptoms.",
+      "items": []
+    }
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 46,
+    "at": 1797880271974,
+    "kind": "exited",
+    "alias": "b",
+    "phase": "automatic",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 2,
+        "reads": 2,
+        "releases": 2,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391861
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose",
+    "trace": {}
+  },
+  {
+    "run": "3762df78-6b78-4163-ba14-185089eaadce",
+    "example": "workloads",
+    "seq": 47,
+    "at": 1797880272040,
+    "kind": "checkpoint",
+    "phase": "finished",
+    "workers": {
+      "a": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 1,
+        "reads": 3,
+        "releases": 3,
+        "pod": "ea-triage-01463baec9",
+        "ticket": "7ed564aca2ee03e32ce24bc7",
+        "deadline": 1797880391244
+      },
+      "b": {
+        "execution": "Exited",
+        "identity": "Retired",
+        "permission": "Completed",
+        "version": 2,
+        "reads": 2,
+        "releases": 2,
+        "pod": "ea-diagnosis-f8ce3824a0",
+        "ticket": "246d4102427aaadcb5e62d13",
+        "deadline": 1797880391861
+      }
+    },
+    "provider": "Kubernetes",
+    "mode": "diagnose"
+  }
+]

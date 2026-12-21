@@ -1,0 +1,59 @@
+from publish import *
+idx,par=json.loads((D/'ids.json').read_text())
+issues[par]={'title':coverage,'number':par,'body':preflight(),'state':'OPEN'}
+groups[4].insert(2,par)
+def save(name,content):
+    dest=OUT/name
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    dest.write_text(content.strip()+'\n')
+def offline():
+    note=f"""# Ephemeral Agents · Rust migration handoff
+
+[GitHub index #{idx}]({link(idx)}) · [Repository]({BASE}) · [Platform #1]({link(1)})
+
+## Which agent should start?
+
+1. **Test engineer.** Send [the first prompt](START-HERE.txt) for [#{par}]({link(par)}). Reconcile the current reference and native test coverage. This is the only new implementation ticket and is limited to tests.
+2. **Independent reviewer.** Send the M4 prompt to assess the published performance evidence. Incorporate #{par} before finalizing the recommendation for [#125]({link(125)}). Only the maintainer records the decision.
+3. **Runtime engineer.** After explicit approval covering M5, send [#126]({link(126)}) first. Use one issue per change. A milestone prompt can coordinate an entire stage. Keep prerequisite order and avoid assigning the same issue twice.
+4. **Release owner.** Retain the Python default until [#143]({link(143)}) and explicit authorization. Include missing or untested integrations in the recommendation.
+
+## How to use this package
+
+Each folder contains a milestone spec, a coordinator prompt and a spec plus a standalone plain-text prompt per issue. Give an agent the relevant prompt and the matching spec. Use a clean checkout of the public repository. These files require no unpublished code, local changes or chat history. Verify live issue state, native dependencies and comments before acting. If GitHub is unavailable, report the missing decision evidence and hold dependent changes.
+
+**Common controls** · Isolated providers, synthetic data, one live writer, fresh facts at invocation and release, no live double dispatch, no cached allow or engine fallback. Keep commands, tested revision, redacted actual results and remaining limits with each handoff. The [platform spec]({BASE}/blob/main/SPEC.md) and [build plan]({BASE}/blob/main/BUILD_PLAN.md) define the observable contract.
+
+| Milestone | Scope | Tasks |
+| --- | --- | --- |"""
+    for m in sorted(groups):
+        title=ms[m]['title']
+        folder=f'M{m:02}'
+        prompt=milestone_prompt(m)
+        numbers=groups[m]
+        note+=f"\n| [{title}]({folder}/spec.md) | "+('Verification' if m<4 else 'Decision evidence' if m==4 else 'Conditional')+" | "+' · '.join(f"[#{n}]({folder}/issue-{n}.md)" for n in numbers)+" |"
+        spec=f"# {title}\n\n{mlink(m)} · [Master handoff]({link(idx)})\n\n{ms[m]['description']}\n\n## Exit evidence\n\n{proofs[m]}\n\n## Assignments\n\n"
+        for n in numbers:
+            i=issues[n]
+            task=parity_prompt(par) if n==par else issue_prompt(n)
+            spec+=f"- [#{n} · {heading(n)}](issue-{n}.md) · [Prompt](prompt-{n}.txt) · [GitHub]({link(n)})\n"
+            save(f'{folder}/prompt-{n}.txt',task)
+            save(f'{folder}/issue-{n}.md',f"# {i['title']}\n\n[GitHub #{n}]({link(n)}) · [Milestone spec](spec.md) · [Prompt](prompt-{n}.txt)\n\n"+i['body'].strip()+"\n\n## Agent prompt\n\n"+code(task))
+        save(f'{folder}/spec.md',spec+'\n## Milestone prompt\n\n'+code(prompt))
+        save(f'{folder}/prompt.txt',prompt)
+    save('README.md',note)
+    save('START-HERE.txt',parity_prompt(par))
+    save('MIGRATION.md',f'# {master}\n\n'+index(idx,par).replace('<details>\n<summary>Copy milestone prompt</summary>','### Milestone prompt').replace('</details>',''))
+    with zipfile.ZipFile(OUT.parent/'Rust-handoff.zip','w',zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(OUT.rglob('*')):
+            if p.is_file() and p.suffix in ['.md','.txt']:
+                z.write(p,p.relative_to(OUT.parent))
+    with zipfile.ZipFile(OUT.parent/'Rust-handoff.zip') as z:
+        assert z.testzip() is None
+        print('zip files',len(z.namelist()))
+    for p in OUT.rglob('*.md'):
+        for target in re.findall(r'\]\(([^)\n]+)\)',p.read_text()):
+            if not target.startswith(('http','#')):assert (p.parent/target).exists(),(p,target)
+    assert len(list(OUT.rglob('prompt*.txt')))==39
+    print('all local handoffs verified')
+if __name__=='__main__':offline()

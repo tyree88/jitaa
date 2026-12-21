@@ -1,0 +1,34 @@
+from pathlib import Path
+p=Path('runtime/run.mjs')
+s=p.read_text().replace('      request: details.request, reason: details.reason,','      request: details.request, reason: details.reason,\n      ...(details.wait ? { until: Date.now() + details.wait } : {}),')
+s=s.replace("      this.emit(kind, alias, { request, reason: 'approved' })", "      this.emit(kind, alias, { request, reason: 'approved', wait: kind === 'lookup' ? 4000 : 0 })")
+s=s.replace("    this.phase = 'automatic'","    this.busy = true\n    this.phase = 'automatic'")
+s=s.replace("      this.emit('scheduled')", "      this.emit('scheduled', undefined, { wait:2500 })").replace("        this.emit('review')","        this.emit('review', undefined, { wait:5000 })")
+s=s.replace("      await this.finish()\n      this.emit('checkpoint')","      await this.finish()\n      this.busy = false\n      this.emit('checkpoint')")
+p.write_text(s)
+p=Path('app/run-view.jsx')
+s=p.read_text().replace("    ready: [", "    automatic: ['Agents running automatically', 'Use Operations to revoke either assignment before publication.'],\n    ready: [")
+s=s.replace("const labels = {","""const labels = {
+  scheduled: 'Both workers initialized', checking: 'Checking assigned resource', prepared: 'Finding ready for review',
+  revoking: 'Owner requested revocation', tooLate: 'Already completed', skippedGrant: 'Access stopped before grant',
+  review: 'Publication window opened', retiring: 'Stopping workers',""")
+s=s.replace('useSetup(latest) {', "useSetup(latest, initial = 'storage') {").replace("latest?.example ?? 'storage'", "latest?.example ?? initial")
+p.write_text(s)
+p=Path('app/page.jsx')
+s=p.read_text().replace("  const upcoming = primary[0]", "  const upcoming = primary?.[0]").replace('            <div className="actions"><button','''            {phase === 'automatic' ? <a href="/operations">Manage live access →</a> :
+            <div className="actions"><button''').replace('            </div>\n            {upcoming && !live','            </div>}\n            {upcoming && !live')
+p.write_text(s)
+p=Path('app/use-run.js')
+s=p.read_text().replace("  if (!reply.ok) throw new Error('Command rejected')", "  if (!reply.ok) throw Object.assign(new Error('Command rejected'), { status:reply.status })")
+s=s.replace("  async function act(action", """  // Independent of the ordinary step guard. The host validates the session,
+  // run and observed automatic phase, and streams the authoritative result.
+  async function interrupt(alias) {
+    try {
+      await send('action', { run, seq:latest.seq, action:alias === 'a' ? 'revokeA' : 'revokeB' })
+    } catch (err) {
+      // The stream may already contain another tab's request or a terminal event.
+      if (err.status !== 409) setError('Revocation unconfirmed. Reload to check the host.')
+    }
+  }
+  async function act(action""").replace('return { run, events, latest, act, error','return { run, events, latest, act, interrupt, error')
+p.write_text(s)

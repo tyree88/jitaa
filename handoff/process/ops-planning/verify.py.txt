@@ -1,0 +1,45 @@
+import publish as p, re
+p.sync()
+assert len(p.ms)==5 and len(p.ids)==16
+by_num={x['number']:x for x in p.issues}
+ids=p.ids
+def check(x):
+    return x.strip().replace('\r\n','\n')
+assert ids[0] in {v['number'] for v in p.api('issues/1/sub_issues?per_page=100')}
+assert {v['number'] for v in p.api(f'issues/{ids[0]}/sub_issues?per_page=100')}==set(ids.values())-{ids[0]}
+print('Platform -> spec -> 15 tasks verified')
+for i,m in p.ms.items():
+    assert m['state']=='open' and m['open_issues']==3 and m['closed_issues']==0,(m['title'],m['open_issues'])
+    print(m['html_url'],m['title'],m['open_issues'])
+stories=set()
+edges={}
+for i,n in sorted(ids.items()):
+    v=by_num[n]
+    b=check(v['body'])
+    assert v['state']=='open' and {x['name'] for x in v['labels']}=={'ready-for-agent'},n
+    assert '@@' not in b and b==check(p.child(i) if i else p.parent()),n
+    if not i:
+        assert re.findall(r'^## (.+)$',b,re.M)==['Problem Statement','Solution','User Stories','Implementation Decisions','Testing Decisions','Out of Scope','Further Notes']
+        assert [int(s) for s in re.findall(r'^(\d+)\. As an? .+?, I want .+?, so that .+',b,re.M)]==list(range(1,41))
+        continue
+    t=p.tasks[i-1]
+    for group in t['stories'].split(', '):
+        ends=list(map(int,group.split('–')))
+        stories.update(range(ends[0],ends[-1]+1))
+    assert v['milestone']['number']==p.ms[t['m']]['number']
+    assert b.count('- [ ] ')>=3
+    edge={x['number'] for x in p.api(f'issues/{n}/dependencies/blocked_by')}
+    assert edge=={ids[j] for j in t['deps']},(n,edge)
+    print(n,'blocked by',sorted(edge))
+    edges[n]=edge
+assert stories==set(range(1,41)), stories
+assert sum(map(len,edges.values()))==16
+done=set()
+while edges:
+    now={k for k,v in edges.items() if v<=done}
+    if not done:assert now=={ids[1]}
+    assert now
+    print('next',sorted(now))
+    for k in now:del edges[k]
+    done.update(now)
+print('verified all bodies, 40 stories, 15 tasks, 16 dependency links and 16 hierarchy links, all labels and 5 milestones')

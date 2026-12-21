@@ -1,0 +1,118 @@
+milestones = [
+("Verify owners and workers", "Prove who is approving, which execution is acting and which calls actually pass through the protected tool. Two independently bound workers must be distinguishable even when they share an agent name."),
+("Govern discovery and approval", "A task selects only permitted identities from current connections. A precise, repeatable owner decision authorizes one bounded operation. Verify with both Kubernetes and MCP."),
+("Revoke one assignment", "Revoke one assignment mid-call. Keep its worker, a second assignment and a peer alive. Show the independent provider counts and what each worker received."),
+("Explain decisions in one investigation", "An operator can follow a task across discovery, requests, decisions and results in one workspace. Evidence distinguishes mediated calls, directory entries and reported activity."),
+("Prove recovery and release limits", "After a restart old access stays closed. Verify a separately approved lab repair and publish a reproducible local acceptance report with explicit coverage limits.")
+]
+tasks=[]
+def task(m, title, deps, stories, refs, scope, checks, verify):
+    tasks.append(dict(m=m,title=title,deps=deps,stories=stories,refs=refs,scope=scope,checks=checks,verify=verify))
+
+task(1,"Capture the two-worker reference investigation",[], "1–4, 17–20, 38", "RQ3–RQ6 · T4, T7–T9 · P06, P10, P22",
+"""Extend the existing gateway and Python client checks with two independent client processes, one local counting MCP provider and two public, read-only tools called alpha and beta. Give A access to alpha and beta. Give B separate access to alpha. Record the current behavior before changing it. This is the control for later milestones.""",[
+"Run without a cluster, hosted account, model weights or network beyond loopback. The real owner control surface and real gateway handle the requests.",
+"Show zero protected calls before approval, one successful permitted read per approved route and no private sentinel in released fields. Count directory refreshes separately.",
+"Use the existing end-execution control for A. Confirm A loses both reads and B can still read alpha. Record the missing single-assignment operation explicitly. This baseline must not require the old limitation to persist."],
+"Attach a redacted table of execution alias, requested route, decision, provider count delta and worker receipt. Save one repeatable invocation for later issues.")
+
+task(1,"Bind owner decisions to an authorized principal",[1],"2, 5–7, 14", "RQ1–RQ2 · T1, T3 · P04–P05, P37 · ADR 0001",
+"""Use the supervisor’s private control boundary and an application-configured principal verifier. The trusted application sets which owner can commission, approve and withdraw work in each workspace. Bind each operator session to that decision. Treat current loopback cookie access as a local evaluation mode with a visible trust limit.""",[
+"Two owner sessions see and act only on permitted workspaces. The wrong principal cannot approve, deny, revoke, connect a command or inspect private run details.",
+"Worker traffic and exporter credentials cannot perform owner actions. A missing verifier or an expired operator session prevents a new decision without claiming that an existing grant was revoked.",
+"An authorized replacement owner session can inspect current state and stop a permitted assignment. A late click from the previous session cannot authorize a different request."],
+"Exercise two independent owner sessions and a worker in the reference investigation. Compare decisions and provider counts before and after principal verification is interrupted.")
+
+task(1,"Verify execution identity independently of the agent label",[1],"3–8, 21", "RQ2 · T3, T25, T28 · P03–P05, P16, P47 · ADR 0001",
+"""Reuse the host’s worker-binding and agent registry contracts for a supervised local client. Resolve the verified execution at the trusted boundary and bind its channel, worker alias and lifetime. Maintain compatibility for a bring-your-own MCP client with an explicit session-only trust label. Do not present a registration key as process proof.""",[
+"Two executions of the same registered agent have different aliases and independent authority. A supplied display name, trace or claimed worker ID changes neither binding.",
+"Replacing a worker, retiring its channel or losing proof blocks its protected calls. Replacement requires a fresh binding and approval. Credential renewal alone grants no new scope or time.",
+"An owner can distinguish supervised, session-only and telemetry-only sources. A route requiring verified execution refuses a session-only client before provider access."],
+"Use two actual local clients and a replacement process. Compare the host binding, visible trust level, provider call counts and released results. Exercise a client with no SDK-side permission checks.")
+
+task(2,"Limit discovery to the worker’s permitted inventory",[2,3],"8–12, 22", "RQ2, RQ5 · T20 · P12, P14, P38 · PFL-166, PFL-172, PFL-173",
+"""Apply the platform’s capability discovery policy to the intersection of the verified worker’s commission and fresh owner-connected feeds. Keep the owner’s machine scan, the connection’s metadata sync and worker discovery distinct. Reuse the existing task planner and SDK listing operations.""",[
+"Scanning saved settings starts no MCP process and runs no Kubernetes auth plugin. An approved connection can sync metadata without granting an agent a protected read.",
+"Workers with different permissions receive different lists from the same inventory, including connection metadata, tool names, counts and hints. Hidden and unknown entries disclose the same worker-facing information.",
+"Ask about an unhealthy deployment without preselecting one. A permitted worker can propose a matching UID. The worker cannot see unrelated metadata or obtain status, logs, tool output or a handle through discovery."],
+"Compare client-visible listings for two workers against a controlled multi-source inventory. Record deltas for metadata and protected reads independently. Repeat with a stale feed and a worker with no discovery permission.")
+
+task(2,"Bind MCP and Kubernetes routes to the reviewed resource",[4],"9–13, 16, 23", "RQ1–RQ2 · T2, T16 · P04, P16, P46 · PFL-159, PFL-172",
+"""Keep connection identity and revision through discovery, approval, invocation and release. Pin the reviewed Kubernetes context binding, namespace, kind and object UID, or MCP server binding, tool definition, fixed inputs and allowed projection. Use trusted adapter policy for read eligibility. A server’s read-only hint alone is insufficient.""",[
+"Identically named tools and same-named workloads on different connections remain distinct. A named overlapping watch resolves correctly. Ambiguous requests require an explicit choice.",
+"Replacing a UID, rebinding a context or changing a tool definition, allowed fields or transport invalidates old scope. No silent reroute or widening. Recheck before dispatch and before release.",
+"Two executions using a stateful MCP server cannot receive each other’s session state. Isolate the sessions or refuse an unsupported sharing mode. Reconnecting cannot revive a grant."],
+"Run same-name and replacement cases across controlled providers and two context selectors. Change a binding while a response is held. Require zero new calls on stale routes and no release of the held result. Report if both selectors use the same physical cluster.")
+
+task(2,"Turn each approved request into one bounded assignment",[5],"6, 12–16, 20–21", "RQ1–RQ2 · T1–T3, T5, T16 · P04–P06, P20, P29, P39 · PFL-174",
+"""Carry a single immutable scope from a task proposal to the existing authority. Use distinct non-secret references for the commission, execution, request and assignment. Keep the actual handle private. Show the owner the purpose, source, operation, canonical target, input summary, allowed fields, recipient, call limit and deadline. Preserve automatic progress within the grant.""",[
+"No protected provider call occurs before approval. Wrong owner, wrong worker, stale ticket, changed scope or unsupported operation cannot mint access.",
+"Deliver the identical approval twice. Observe one assignment with the original budget and deadline. Reusing its request key with different scope conflicts.",
+"An approved worker performs repeated matching reads without another click. A new resource, tool or projection prompts independently. A refused optional request does not silently close an unrelated assignment."],
+"Drive duplicate approvals and two simultaneous requests through the owner surface and both clients. Confirm one charge per admitted call and denial at the exact deadline using the existing controlled clock.")
+
+
+task(3,"Revoke an assignment without ending the worker session",[6],"17–21, 24", "RQ3 · T4–T5 · P04, P07, P15, P22",
+"""Expose an owner action targeting the selected assignment reference. Resolve it inside the trusted supervisor and call the existing authority’s close operation. Keep end execution explicit and separate. A worker can remain active when one assignment ends. A retry on the revoked scope cannot silently open a new prompt or restore access.""",[
+"Revoke A’s alpha assignment twice. Both confirmed responses identify the same terminal outcome. A’s next alpha read makes zero calls. A’s beta read and B’s alpha read each make exactly one successful call on their original sessions.",
+"An owner can still end A’s whole execution. B continues. Expiry and completion remain terminal and do not inherit another approval’s deadline.",
+"A fresh explicitly commissioned and approved request creates a different assignment. Old references stay closed. A wrong owner, execution or previously selected assignment cannot affect a sibling."],
+"Repeat the OPS01 control with the assignment action. Record unchanged client sessions, both provider counters and the worker-visible outcomes. Run the same comparison with a plain MCP client.")
+
+task(3,"Withhold a pending result when revocation wins",[7],"18–21, 25–26", "RQ3–RQ5 · T4, T6–T8 · P06–P07, P13, P22 · PFL-154",
+"""Order invocation and release separately against the selected assignment. Cancellation must reach the trusted authority during provider I/O. Keep other in-flight calls independent. Show pending, confirmed and unconfirmed outcomes accurately. Publication, where supported, remains a separate decision.""",[
+"Before admission, cancellation yields zero provider calls. After admission but before release, the provider observes exactly one call and the worker receives no protected fields. After release, do not claim recall.",
+"Pause A’s alpha response with a provider barrier. Revoke without opening the barrier. A’s beta and B’s alpha still complete. Then release the barrier and observe a withheld result for the same call ID.",
+"Drop the control reply or lose the authority during the race. The UI shows uncertainty until reconciled. No optimistic success, automatic provider retry or late publication."],
+"Use the existing held-response MCP fixture and controlled clock. Capture an ordered decision trace, independent provider log and both client receipts. Avoid sleeps or visual timing as the oracle.")
+
+task(3,"Separate source disconnect, request denial and execution stop",[8],"16–21, 23–25", "RQ3–RQ4 · T4–T7 · P07, P15, P22, P46 · PFL-172, PFL-174",
+"""Define the effect of each operator control and show affected scope before dispatch. Denying a proposal resolves that request. Revoking a grant ends that assignment. Disconnecting a source invalidates routes through that connection across affected executions. Ending an execution closes all of its routes. Preserve an explicit deny-and-end option.""",[
+"With two sources per worker, disconnect one while requests and reads are outstanding. Block new calls and withhold unreleased results for that source. Other sources remain usable on both workers.",
+"Cancel one pending proposal. A stale approval cannot grant its replacement. A whole-execution stop closes that worker’s pending requests and assignments, leaves the peer alive and reports any unconfirmed closure.",
+"Reattach an identically named source. It starts with no old authority. Neither a delayed event nor an old tab can reopen the source or a grant."],
+"Run a matrix of four controls against two clients and two sources. Record the target reference, surviving calls and withheld reads before and after reconnection.")
+
+task(4,"Correlate decisions with provider and delivery evidence",[9],"22, 25–30", "RQ4–RQ5 · T7–T8 · P08, P10, P12–P14, P21, P28 · PFL-167, PFL-168",
+"""Normalize existing gateway and investigation observations into one operator-readable event contract. Include stable source, task, worker, request, assignment and call references where available, origin, ordering, observation time and outcome. Keep authority history separate from the dashboard’s bounded feed. Do not synthesize missing observations.""",[
+"For a denied, withheld and released call, reconstruct just the applicable phases. Distinguish dispatch, provider confirmation, release, worker receipt and publication. If receipt is unavailable it remains unknown.",
+"Replay duplicated and out-of-order observations. Counts stay accurate across sources and overlapping call labels. A gap in bounded history is visible, with the last confirmed state clearly distinguished from live state.",
+"Owner views and exports omit raw task text by default, credentials, usable handles, command arguments and unapproved payloads. Approved fields and safe measurements follow the applicable disclosure policy."],
+"Compare the graph export to independently captured provider and client observations for OPS08. Include private sentinel values and a missing receipt. Verify absence across stream, replay, error messages and export.")
+
+task(4,"Keep approval, evidence and revocation in one live investigation",[10],"1, 13–18, 22–25, 27–33", "RQ3, RQ5 · T4, T7–T8 · P12, P21–P22, P28 · PFL-165, PFL-175",
+"""Use one task selection for the investigation, activity graph, access map, requests, workers, assignments, decisions and replay. Let an operator see multiple active workers, resolve a request and revoke a specific assignment without navigating away. Preserve the selected task and filters when switching panels.""",[
+"Start from a plain-English task with no selected deployment. Identify the worker, its current operation, source, access state and reason for the next request. Approve one and revoke another from the same screen.",
+"Filter by either a worker or a resource connection and follow a call through its decisions. Concurrent updates cannot change the target of a focused action. A paused view or historical replay cannot submit historical approvals. Live stop controls remain reachable.",
+"At narrow and desktop widths, keyboard-only use reaches each action with visible focus. Names and text distinguish workers and statuses without relying on color. Reload or reconnect restores the correct task and reconciles state."],
+"Use existing browser checks for desktop, mobile, replay and reload with two workers, two concurrent proposals and a same-name replacement. Verify the selected call in both the owner UI and the independent evidence.")
+
+task(4,"Label what each connected integration can observe and control",[10],"8–12, 22–23, 27–29, 32–34", "RQ2, RQ5 · T8, T20 · P10, P16, P21, P38 · PFL-166, PFL-167",
+"""Use existing Kubernetes watches, MCP directories, A2A cards, managed runtime listings and OTLP exporters. Expose configuration, last sync, available evidence, stale state and whether the call traverses a protected tool. Keep directory-only and reported activity visible alongside mediated work.""",[
+"An A2A card or managed runtime listing adds availability only. A reported trace can show activity with provenance but cannot create a grant, prove delivery or enable an unsupported revoke button.",
+"Two exporters report the same trace and name. Keep source attribution and deduplicate retries within a source. Delayed events, disconnect and key rotation cannot rewrite a gateway decision.",
+"Show a mediated route next to a direct provider call reported only by telemetry. The control explains exactly which route can be stopped. Missing telemetry is unknown activity, never an invented zero or a fabricated event."],
+"Use the existing loopback A2A and MCP endpoints, offline managed-directory fixture and instrumented exporter. Compare with an independent call count. Record which rows used fixtures. No hosted account is required.")
+
+task(5,"Recover evidence without restoring live authority",[11,12],"21, 24–30, 35–36", "RQ4–RQ5 · T5–T8 · P08, P10, P22, P27–P28 · #106–#114",
+"""Reuse the core’s existing recovery semantics and distinguish them from cached browser data and saved connector history. Handle lost replies, authority loss and host replacement explicitly. Do not infer a durable authorization decision from a graph event or add a new persistence engine.""",[
+"After browser reconnect, show only host-confirmed current grants. After host replacement, old worker sessions, approvals and handles cannot resume. Imported commands stay paused until reviewed again.",
+"Interrupt the host before invocation, during a held reply and after an owner decision whose acknowledgement is lost. No unauthorized release, duplicate provider read or silent reapproval occurs. Surface uncertain outcomes and require reconciliation.",
+"Retained history is read-only, scoped to its owner and clearly marked when incomplete. If authoritative evidence is unavailable, show the gap and deny affected work. An authorized new execution starts only with fresh approval."],
+"Run the existing SQLite recovery and private authority failure patterns through the investigation. Compare recovered state with external counters, including after history eviction. Document the guarantees of the selected host mode.")
+
+task(5,"Verify the existing lab repair under the same owner controls",[13],"14–16, 25–26, 35–37", "RQ1, RQ4–RQ5 · T7, T33 · P06–P07, P13, P30 · PFL-164",
+"""Carry the new owner and execution references through the existing single-purpose readiness probe repair. Keep the proposed change, bounded verification read and actual observed rollout visible on the investigation. Keep the dedicated local lab as the only write target.""",[
+"Read approval alone sends zero patches. Require a separate decision showing cluster, namespace, UID, generation, evidence, exact old and new probe port, verification scope and effect limits.",
+"Reject drift, replacement, stale approval and cancellation before dispatch. One approval permits at most one patch. A lost response after dispatch reports an uncertain effect. Do not retry or claim rollback.",
+"Show patch acknowledgement and verified rollout separately. Verify the same UID and expected generation, desired and available replicas through the bounded verification assignment. A failed verification does not authorize another change."],
+"Use a disposable lab Deployment for success and controlled provider barriers for drift, cancellation and uncertain outcomes. Record patch count and independent rollout status. Clean up only the test UID and leave the operator’s exercise untouched.")
+
+task(5,"Publish the reproducible Operations acceptance report",[14],"1–4, 19–21, 29–30, 34–40", "RQ1–RQ6 · T1–T9 · P10, P17, P21 · ADR 0001",
+"""Provide a one-command offline comparison after setup, plus a separately documented opt-in kind run. Reuse the initial reference investigation, owner UI and standard client. Record a compatibility table by evidence source and tested environment. Report unknowns and explicit stop conditions.""",[
+"From a clean checkout, run the offline comparison without a cluster, weights, credentials or paid services. A deliberately stale test-only decision strategy fails the comparison. The real protected path passes.",
+"Publish a redacted mapping from RQ1–RQ6 to checks, pinned revision, command, expected and observed counts, environment, skipped cases and remaining assumptions. Include client, dashboard and provider evidence.",
+"Run the opt-in lab proof on a disposable target. Verify no leftover worker pods or grants. Distinguish two contexts on one cluster from independent clusters, and a controlled MCP provider from a hosted integration.",
+"Document any failed required check as a blocker. Do not promote this report into a production, public distribution or runtime migration approval."],
+"Have a second operator follow the documented steps without private setup notes. Record observed results or mark that independent reproduction outstanding. Close the parent only when all milestone exit checks have evidence.")
+

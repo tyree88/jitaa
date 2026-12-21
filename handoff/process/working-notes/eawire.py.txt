@@ -1,0 +1,29 @@
+from pathlib import Path
+p=Path('app/operations/page.jsx')
+s=p.read_text().replace("  'Access map':", "  Connections:'M3 7h6v6H3zM15 11h6v6h-6zM9 10h4V7h5v4M6 13v5h6v-4h3',\n  'Access map':").replace('const name = tools.find','const name = [...tools,\'Connections\'].find')
+s=s.replace('      <h3>Workspaces</h3>', '      <h3>Workspace</h3>').replace('        <button disabled={!canSwitch', '''        <button disabled={!canBrowse} aria-current={mode==='workloads' && panel.name==='Connections'?'location':undefined}
+          onClick={()=>choose('workloads','Connections')}><Icon name="Connections"/>Connections</button>
+        <button disabled={!canSwitch''')
+s=s.replace("    const input = document.querySelector('main input[type=search], main textarea')","    const input = document.querySelector('main input[type=search]') || document.querySelector('main textarea')")
+p.write_text(s)
+p=Path('app/operations/workloads.jsx')
+s=p.read_text().replace("import Landscape", """import {Connections,useCatalog} from './connections'
+import Landscape""").replace('function Catalog({session,back,panel,focus,draft,setDraft}) {\n  const [catalog,setCatalog] = useState()', '''function Catalog({session,back,panel,focus,draft,setDraft,sync}) {
+  const {catalog,loading,error,refresh}=sync''')
+a=s.index('  const [revision')
+b=s.index('  const listed',a)
+s=s[:a]+'''  const ready = !session.busy && !!catalog && !error
+''' +s[b:]
+s=s.replace('onClick={()=>refresh(n=>n+1)}','onClick={refresh}').replace('        <code className="ivTag">', '''        <button className="ivTag" aria-label="Inspect inventory sync" onClick={()=>focus('Connections')}>''').replace("+' UTC'}</code>","+' UTC ↗'}</button>")
+s=s.replace('  const history = latest && editing && empty[panel.name]',"""  const history = latest && editing && empty[panel.name]
+  const sources = panel.name==='Connections'
+  const sync = useCatalog(session,session.run!==undefined && !session.pending && !error &&
+    (sources || (compose && !history && !session.busy)))
+  const connections = sources && <Connections session={session} inventory={sync} focus={focus}/>""")
+s=s.replace('{compose && !history ? <Catalog panel={panel}', '{compose && !history ? connections || <Catalog panel={panel} sync={sync}').replace('<Run panel={panel}', '<Run connections={connections} panel={panel}')
+p.write_text(s)
+p=Path('app/operations/investigation.jsx')
+s=p.read_text().replace('function Run({panel,session,start,download,roles:roleNames})','function Run({panel,session,start,download,roles:roleNames,connections})')
+s=s.replace("    <div className=\"ivColumns\" data-panel={panel.name}>", """    {connections}
+    <div className="ivColumns" data-panel={panel.name}>""")
+p.write_text(s)

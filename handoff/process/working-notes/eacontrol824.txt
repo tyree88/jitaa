@@ -1,0 +1,69 @@
+function agentName(example, id) {
+  return { build:'Build', backup:'Backup', stock:'Inventory', pickup:'Pickup', alpha:'Region' }[example[id].resource]
+}
+
+function taskLabel(example, id, quantity) {
+  return {
+    build:'Verify the build passed', backup:'Check backup age ≤ 24h', stock:`Check stock for ${quantity ?? 3} units`,
+    pickup:'Find a pickup slot today', alpha:'Verify alpha is in the east',
+  }[example[id].resource]
+}
+
+function Countdown({ event }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 100)
+    return () => clearInterval(timer)
+  }, [])
+  const remaining = Math.max(0, event.until - now)
+  return <div className="opCountdown" aria-hidden="true">
+    <span style={{width:Math.min(100, remaining/(event.until-event.at)*100)+'%'}}/>
+  </div>
+}
+
+function LiveControls({session, example, compact}) {
+  const {events, latest, interrupt} = session
+  const phase = events.findLast(e => ['approved','scheduled','checking','lookup','released','review','retiring','failure'].includes(e.kind))
+  const name = phase.alias && agentName(example,phase.alias)
+  const closing = phase.kind === 'retiring' || phase.kind === 'failure'
+  const [title, detail] = {
+    approved:['Starting both agents', 'The host is verifying each worker’s identity.'],
+    scheduled:['Checks starting automatically', 'The host checks each permission before reading.'],
+    checking:[name+' check in progress', 'The worker is requesting its assigned resource.'],
+    lookup:[name+' data awaiting release', 'The provider finished reading. Revoke now to stop delivery to this worker.'],
+    released:[name+' data released', 'The worker received data. You can still stop publication.'],
+    review:['Publishing verified findings shortly', 'Revoking now stops publication. Already released data stays with the worker.'],
+    retiring:['Retiring workers', 'The host is closing any remaining access and checking both exits.'],
+    failure:['Run interrupted','Check the decision history for the last confirmed state.'],
+  }[phase.kind]
+  return <section className="opLive" aria-label="Live access controls">
+    <div className="opCommands">
+      <div role="status"><h2>{compact ? 'Live access' : title}</h2>{!compact && <p>{detail}</p>}</div>
+      {!closing && <div className="opCuts">{aliases.map(id => {
+        const worker = latest.workers[id]
+        const ended = worker && !['Active','None'].includes(worker.permission)
+        const revoking = events.some(e => e.kind === 'revoking' && e.alias === id)
+        const action = ended ? worker.permission : revoking ? 'Revoking…' : 'Revoke'
+        return <button key={id} data-agent={id} disabled={ended || revoking}
+          aria-label={action+' '+id.toUpperCase()+' · '+agentName(example,id)} onClick={() => interrupt(id)}>
+          <span className="opLetter">{id.toUpperCase()}</span><span>{agentName(example,id)}<b>{action}</b></span>
+        </button>
+      })}</div>}
+    </div>
+    {phase.until && <Countdown event={phase} key={phase.seq}/>}
+  </section>
+}
+
+function summary(events, example) {
+  const current = events.at(-1)
+  if (events.some(e => ['exitFailed','cleanupFailed'].includes(e.kind))) return 'Shutdown unconfirmed'
+  if (events.some(e => e.kind === 'failure')) return 'Investigation interrupted'
+  if (events.some(e => e.kind === 'declined')) return 'Approval declined'
+  if (events.some(e => e.kind === 'unavailable')) return 'Access could not be verified'
+  if (events.some(e => e.kind === 'expired')) return 'Permission expired'
+  const results = aliases.filter(id => current.workers[id]?.finding !== undefined)
+  if (results.length === 2) return 'Both agents published their findings'
+  if (results.length === 1) return 'Only the '+agentName(example,results[0]).toLowerCase()+' agent published'
+  return 'No findings published'
+}
+

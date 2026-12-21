@@ -1,0 +1,8 @@
+import unittest
+from rust_binding_suite import RustAuthorizationTests
+from test_authorization import AuthorizationTests
+class Probe(RustAuthorizationTests):
+ test_a_cancelled_provider_keeps_the_channel_in_step=AuthorizationTests.test_a_cancelled_provider_keeps_the_channel_in_step
+if __name__ == '__main__':
+ result=unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([Probe('test_a_cancelled_provider_keeps_the_channel_in_step'),Probe('test_cancellation_during_read_withholds_result')]))
+ raise SystemExit(not result.wasSuccessful())

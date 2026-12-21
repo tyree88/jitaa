@@ -1,0 +1,53 @@
+from pathlib import Path
+p=Path('app/operations/repair.jsx')
+s=p.read_text()
+s=s[:s.index('const stages')]+s[s.index('export function Route'):]
+s=s.replace('  const reached =', '''  const stages = [
+    ['Discover',['catalog']], ['Request',['requested']], ['Inspect',['opening','released']],
+  ]
+  if (snapshot[0].mode==='watch') stages.push(['Monitor',['watching']])
+  if (change) stages.push(['Review',['repair']], ['Apply',['applying','applied']], ['Verify',['checking','verified']])
+  const reached =''')
+s=s.replace("""  const stop = snapshot.some(e=>['declined','revoked','expired','failure','repairStopped'].includes(e.kind))""","""  const stop = complete && snapshot.some(e=>['declined','revoked','expired','failure','repairStopped'].includes(e.kind))
+  const workers = Object.values(snapshot.at(-1).workers)
+  const count = permission=>workers.filter(worker=>worker.permission===permission).length
+  const totals = ['Active','Pending','Revoked','Denied','Expired'].filter(count)
+    .map(key=>count(key)+' '+key.toLowerCase())
+  const summary = verified?'Rollout verified':complete?'Task closed':totals.join(' · ') || 'No current grants'
+  const released = snapshot.filter(e=>e.kind==='released').length""")
+a=s.index('    <code>{verified?')
+b=s.index('    {!active',a)
+s=s[:a]+'''    <code>{summary} · {released} released</code>
+''' +s[b:]
+p.write_text(s)
+p=Path('app/operations/dashboard.css')
+s=p.read_text().replace('.dbRoute>code { display:none }', '.dbRoute>code { text-align:center; flex-basis:100% }').replace('  .dbRoute li { flex-direction:column;', '  .dbRoute ol { flex-wrap:wrap; justify-content:center }\n  .dbRoute li { flex-direction:column;')
+s += '''
+.dbRoute ol { flex-wrap:wrap }
+.dbRoute li { min-width:max-content }
+.dbRoute>code { font-size:12px }
+@media(max-width:520px){
+  .dbRoute li { font-size:11px }
+  .dbRoute li,.dbRoute li:not(:last-child) { flex:1 1 30% }
+  .dbRoute ol { row-gap:10px }
+}
+'''
+p.write_text(s)
+p=Path('app/operations/investigation.jsx')
+s=p.read_text().replace("state==='Planning' ? 'Qwen3 4B · Local inference'", "state==='Planning' ? model.activity.findLast(row=>row.event.alias===id && row.event.kind==='planning').event.trace.model").replace("{goals[steps[0]?.trace.goal] || 'Local'} · Qwen3 4B","{goals[steps[0]?.trace.goal] || 'Local'} · {steps[0]?.trace.model || 'Planning'}")
+p.write_text(s)
+p=Path('app/operations/workloads.jsx')
+s=p.read_text().replace('const ids =',"""const healthQuestion = item=>'Why is the '+item.name+' '+item.kind+' unhealthy in '+item.namespace+'?'
+const ids =""")
+s=s.replace("questions.includes(question) || !question.trim() ?\n            'Why is the '+selected.name+' '+selected.kind+' unhealthy in '+selected.namespace+'?' : question", "questions.includes(question) || !question.trim() || (pin && healthQuestion(pin)===question) ?\n            healthQuestion(selected) : question")
+s=s.replace('async function sync(){\n      if (!document.hidden || !catalog)', 'async function sync(first=false){\n      if (first || !document.hidden)').replace('    sync()\n    return () => { current', '    sync(true)\n    return () => { current')
+p.write_text(s)
+p=Path('test/workloads.spec.mjs')
+s=p.read_text().replace("    await expect(graph.locator('.dbPath[data-state=Active]')).toHaveCount(1)","""    await expect(graph.locator('.dbPath[data-state=Active]')).toHaveCount(1)
+    const progress=page.getByRole('region',{name:'Investigation progress'})
+    await expect(progress).toContainText('1 active · 1 revoked')
+    await expect(progress).not.toContainText('Apply')
+    await graph.getByRole('button',{name:/Readiness · Readiness · Active/}).click()
+    await expect(graph.locator('.dbInspect')).toContainText(getUID())
+    await expect(graph.locator('.dbInspect')).toContainText('"desired":1')""")
+p.write_text(s)

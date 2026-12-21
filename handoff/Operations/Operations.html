@@ -1,0 +1,535 @@
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ephemeral Agents · Operations</title>
+<style>*{box-sizing:border-box}
+:root{font:14px/1.45 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;--mono:"SFMono-Regular",Menlo,Consolas,monospace}
+body{--bg:#101113;--side:#16171a;--card:#16181b;--float:#1d1e22;--hover:#24262c;--line:#2c2e34;--sub:#a3a5b0;--soft:#8b8e9a;--ink:#f0f0f3;--mint:#5bdeb6;--red:#ff8586;--gold:#f1bd66;--lav:#aba6ff;--start:#a499ff;--rail:226px;--pad:clamp(24px,3.1vw,55px);background:var(--bg);color:var(--ink);margin:0;font-variant-numeric:tabular-nums;color-scheme:dark}
+body.light{--bg:#fff;--side:#f7f8fa;--card:#fcfcff;--float:#f8f8fb;--hover:#efeff5;--line:#e2e3e9;--sub:#515565;--soft:#636777;--ink:#191c27;--mint:#067c63;--red:#c83346;--gold:#a2610a;--lav:#5448ce;--start:#7963eb;color-scheme:light}
+h1,h2,h3,p,ol{margin:0}
+button,select,input,a{font:inherit;color:inherit}
+button,a,select{cursor:pointer}
+button,a{background:none;border:none;padding:0;text-decoration:none;display:inline-flex;align-items:center;gap:9px;transition:background .14s,color .14s}
+button:hover,a:hover{color:var(--ink)}
+button:disabled{opacity:.3;cursor:default}
+:focus-visible{outline:2px solid var(--lav);outline-offset:2px}
+svg{display:block;flex:none}
+code,time,kbd{font:12px var(--mono);letter-spacing:-.02em}
+.spacer{flex:1}
+aside{background:var(--side);position:fixed;inset:0 auto 0 0;width:var(--rail);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:0 13px;z-index:6;overflow:auto}
+.brand,.profile,header,.title,.actions,.source,.charttop,.port,.listhead,.foot,.worker,.switch,.select,.legend,.split,.dialoghead,.properties div,.steps{display:flex;align-items:center}
+.brand{height:66px;flex:none;gap:10px;font-size:17px;font-weight:650;letter-spacing:-.045em;padding-left:8px}
+.brand svg{color:var(--lav);width:28px}
+.find{font-size:13px;width:100%;height:35px;min-height:35px;border:1px solid var(--line);border-radius:8px;color:var(--sub);padding:0 10px;background:var(--bg);margin-top:10px}
+kbd{font-size:10px;margin-left:auto}
+aside small{font-size:12px;font-weight:510;margin:28px 0 9px 11px;color:var(--soft)}
+nav{display:grid;gap:3px}
+nav a,.resource,.about{width:100%;height:36px;min-height:36px;padding:0 11px;border-radius:7px;gap:11px;color:var(--sub);font-weight:490;font-size:13.5px}
+nav [aria-current],.here,.resource:hover,.about:hover,nav a:hover,.square:not(:disabled):hover,.find:hover{background:var(--hover);color:var(--ink)}
+nav [aria-current] svg{color:var(--lav)}
+em{font:12px var(--mono);color:var(--sub);border-radius:5px;background:var(--hover);padding:2px 5px;margin-left:auto}
+aside footer{margin-top:auto;padding-top:44px}
+.profile{margin-top:10px;gap:10px;padding:18px 8px;border-top:1px solid var(--line);font-size:13px}
+.profile b{width:31px;height:31px;display:grid;place-items:center;border-radius:50%;background:#d2cefd;color:#372f66;font-size:12px}
+.profile span{display:block;color:var(--soft);font-size:12px}
+main{margin-left:var(--rail)}
+header{height:57px;font-size:13px;font-weight:510;gap:12px;padding-inline:var(--pad);border-bottom:1px solid var(--line)}
+.crumb,.source{display:inline-flex;align-items:center;gap:10px;color:var(--sub);font-weight:420}
+.source{font-size:12px;padding-right:14px;border-right:1px solid var(--line);gap:8px}
+.source i{width:7px;height:7px;border-radius:50%;background:var(--lav);box-shadow:0 0 0 4px color-mix(in srgb,var(--lav) 9%,transparent)}
+.square{height:31px;width:31px;justify-content:center;border-radius:6px;color:var(--sub)}
+[data-act=menu]{display:none}
+#work{max-width:1460px;margin:auto;padding:30px var(--pad) 52px}
+h1{font-size:29px;font-weight:600;letter-spacing:-.045em;line-height:1.2}
+h2{font-size:17px;letter-spacing:-.025em;font-weight:580}
+h3{font-size:14px;letter-spacing:-.01em}
+p{font-size:14px;line-height:1.6;color:var(--sub);margin:10px 0 25px}
+.title,.charttop,.listhead,.split,.dialoghead,.properties div{justify-content:space-between;gap:12px}
+.actions{gap:9px}
+.btn,.select,.listhead .square{height:34px;border:1px solid var(--line);background:var(--card);border-radius:7px;font-size:13px;color:var(--ink)}
+.btn{padding:0 13px}
+.btn:hover,.select:hover,.listhead .square:hover{background:var(--hover)}
+.select{padding:0 10px;position:relative;gap:0}
+.select svg{pointer-events:none;color:var(--sub)}
+select{appearance:none;background:none;border:0;font-size:13px;margin:0 -23px 0 -25px;padding:0 29px 0 32px;height:100%}
+select option{background:var(--card)}
+.btn.primary{background:#c4bfff;color:#201d42;font-weight:550}
+.btn.primary:hover{background:#d8d4ff}
+.flowcard,.table{background:var(--card);border:1px solid var(--line);border-radius:13px;overflow:hidden}
+.flowcard{margin-top:23px}
+.charttop{padding:20px 24px 0}
+.charttop span,.muted{font-size:13px;color:var(--sub)}
+.charttop h2{margin-bottom:4px}
+.charttop b{margin:0 5px}
+.switch,.steps{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:3px;gap:3px}
+.switch button,.steps button{color:var(--sub);font-size:12px;font-weight:530;gap:6px;padding:6px 11px;border-radius:6px;justify-content:center}
+.switch .active,.steps .chosen,.steps button:hover{color:var(--ink);background:var(--hover);box-shadow:0 1px 3px #05050518}
+.flow{grid-template-rows:minmax(0,1fr);margin:14px 24px 20px;display:grid;grid-template-columns:190px minmax(0,1fr) 143px;align-items:stretch;height:clamp(234px,29vh,340px)}
+.ports{display:grid;grid-auto-rows:1fr;align-items:center}
+.port{height:43px;font-size:13px;gap:9px;border-radius:8px;padding:0 11px;border:1px solid var(--line);background:var(--float);white-space:nowrap;position:relative}
+.port b{font:12px var(--mono);color:var(--sub);margin-left:auto}
+.port:hover,.port.chosen{border-color:var(--lav)}
+.port:after{content:'';position:absolute;right:-2px;width:3px;height:65%;background:var(--lav);border-radius:3px}
+.ports:last-child .port:after{left:-2px;right:auto;background:currentColor}
+.ports:last-child .port:hover,.ports:last-child .chosen{border-color:currentColor}
+
+.strands{width:100%;height:100%;overflow:visible;background-image:radial-gradient(color-mix(in srgb,var(--soft) 19%,transparent) .7px,transparent .9px);background-size:13px 13px}
+.strands path{fill:none;stroke-width:1.35;opacity:.63;transition:opacity .16s}
+.strands path.dim{opacity:.07}
+.strands path.lit{opacity:1;stroke-width:2.2}
+.strands path.lit:only-child{stroke-width:3}
+.mark{color:var(--lav);display:inline-grid;place-items:center}
+.mark svg{width:20px;height:20px}
+.m1{color:#65bde6}.m2{color:#e6a9ec}.m3{color:#86caaf}
+.light .m1{color:#287ca4}.light .m2{color:#a450a9}.light .m3{color:#287758}
+.Released{color:var(--mint)!important}.Denied{color:var(--red)!important}.Withheld{color:var(--gold)!important}
+.listhead{margin:28px 0 15px;scroll-margin-top:10px}
+.listhead h2{display:flex;align-items:center;gap:9px}
+.quiet{color:var(--lav);font-size:13px}
+#chips button{margin:0 10px 12px 0;border-radius:6px;padding:4px 9px;background:var(--hover);font:12px var(--mono);overflow-wrap:anywhere;max-width:100%}
+.tr,.directory{display:grid;grid-template-columns:1.05fr 1.45fr 1.16fr 1fr .55fr .93fr 16px;align-items:center;text-align:left;gap:9px;padding:0 20px;width:100%;white-space:nowrap}
+.head{font-size:12px;color:var(--sub);height:39px;background:var(--float);font-weight:520}
+.data{height:51px;border-top:1px solid var(--line);font-size:13px}
+.data:hover,#matches button:hover{background:var(--hover)}
+.data time,.data code,.data>svg{color:var(--sub)}
+.worker{gap:10px;font-weight:510}
+.badge{display:inline-flex;gap:5px;align-items:center;justify-self:start;white-space:nowrap;font-size:12px;font-weight:520;padding:4px 8px;border-radius:6px;background:color-mix(in srgb,currentColor 9%,transparent)}
+.foot{font-size:12px;color:var(--sub);border-top:1px solid var(--line);gap:8px;padding:10px 18px}
+.empty{text-align:center;padding:42px}
+.directory{grid-template-columns:1.45fr 1fr 1fr 1fr .8fr 16px}
+.volume{height:214px;display:flex;align-items:end;border-bottom:1px solid var(--line);margin:10px 35px 32px 25px;gap:4px;background:repeating-linear-gradient(0deg,var(--line) 0 1px,transparent 1px 25%)}
+.volume div{display:flex;flex-direction:column-reverse;height:100%;flex:1;position:relative}
+.volume i{background:currentColor;opacity:.86}
+.volume time{position:absolute;top:105%;font-size:11px;color:var(--sub)}
+.legend{gap:12px;justify-content:center;padding:8px 0 20px}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;width:min(94%,500px);padding:23px}
+dialog::backdrop{background:#03050a88}
+dialog.drawer{margin:0 0 0 auto;height:100dvh;max-height:none;max-width:100%;width:min(470px,100%);border-radius:0;box-shadow:-10px 0 44px #0002;padding:22px 26px}
+.dialoghead{margin-bottom:23px}
+dialog p{font-size:13.5px}
+.properties{display:grid;gap:13px;border-block:1px solid var(--line);padding:20px 0;margin:20px 0 24px}
+.properties div{font-size:13px;color:var(--sub)}
+.properties code{color:var(--ink)}
+ol{list-style:none;padding:0;margin:12px 0 18px}
+li{display:grid;grid-template-columns:94px 12px auto max-content;gap:10px;font-size:13px;align-items:center;min-height:40px}
+li i{width:8px;height:8px;border-radius:50%;background:currentColor;position:relative}
+li:not(:last-child) i:after{content:'';position:absolute;width:1px;height:25px;top:12px;left:3px;background:var(--line)}
+li small,li time{color:var(--sub);font-size:11.5px}
+details{font-size:13px;margin:0 0 18px;border-top:1px solid var(--line);padding:16px 0}
+summary{cursor:pointer}
+pre{font:12px/1.6 var(--mono);padding:10px;overflow:auto;background:var(--bg);color:var(--sub)}
+#term{background:var(--bg);font-size:15px;padding:12px;border-radius:7px;border:1px solid var(--line);width:100%}
+#matches button{width:100%;padding:10px 4px;font-size:13px}
+#matches time{margin-left:auto}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-bottom:18px}
+.compare{padding:24px}
+.pair h2{font-size:24px;margin-top:20px}
+.pair p{min-height:62px}
+.pair ol{border-top:1px solid var(--line);padding-top:13px;margin-bottom:0}
+.steps{max-width:640px;margin:auto}
+.steps button{flex:1;padding:10px}
+.axis{position:relative;height:124px;margin:12px auto;width:min(100%,840px);background:repeating-linear-gradient(to right,var(--line) 0 1px,transparent 1px 2%) center/100% 10px no-repeat}
+.line{position:absolute;top:50%;height:2px;background:var(--mint);width:100%}
+.axis b,.needle{position:absolute;top:62%;translate:-50% 0;font-weight:500;font-size:13px}
+.axis b:nth-of-type(1){left:25%}
+.axis b:nth-of-type(2){left:45%}
+.axis b:nth-of-type(3){left:75%}
+.needle{top:9%;color:var(--red);padding:4px 9px;border-radius:6px;background:color-mix(in srgb,var(--red) 12%,transparent)}
+.needle:after{content:'';position:absolute;height:27px;width:2px;background:currentColor;top:100%;left:50%}
+.needle.before{left:10%}.needle.during{left:55%}.needle.after{left:90%}
+.axis input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize}
+.axis:has(:focus-visible){outline:1px solid var(--lav)}
+@media(max-width:1150px){
+ body{--rail:195px;--pad:22px}
+ .brand{font-size:15px;gap:6px;padding:0}
+ .flow{grid-template-columns:174px minmax(0,1fr) 134px;margin-inline:18px}
+ .port{gap:6px;font-size:12px;padding-inline:9px}
+ .tr,.directory{padding-inline:13px}
+ .pair{gap:10px}
+ .compare{padding:16px}
+ li{gap:6px;font-size:12px;grid-template-columns:85px 9px auto max-content}
+}
+@media(max-width:1000px){
+ body{--rail:0px}
+ aside{display:none}
+ [data-act=menu]{display:inline-flex}
+ .expanded aside{display:flex;top:57px;width:225px;box-shadow:12px 14px 24px #0002}
+ .expanded .brand{display:none}
+ .expanded .find{margin-top:18px}
+}
+@media(max-width:790px){
+ .tr{grid-template-columns:1.1fr 1.6fr 1fr .65fr 1fr 16px}
+ .tr>:nth-child(4){display:none}
+ .directory{grid-template-columns:1.3fr 1fr 1fr 1fr 16px}
+ .directory>:nth-child(4){display:none}
+ .pair{display:block}
+ .pair p{min-height:0}
+ .pair li{font-size:13px;gap:12px}
+}
+@media(max-width:670px){
+ body{--pad:15px}
+ .crumb{display:none}
+ header{gap:8px;height:52px}
+ #work{padding-block:22px}
+ .title,.listhead{align-items:start;flex-direction:column}
+ .actions{gap:7px;flex-wrap:wrap}
+ .charttop{padding:15px 13px 0}
+ .charttop span{font-size:11px}
+ .charttop h2{font-size:16px}
+ .switch button{font-size:11px;padding:5px 8px}
+ .switch button svg{display:none}
+ .flow{grid-template-columns:111px minmax(35px,1fr) 96px;margin:10px;height:210px}
+ .port{font-size:11px;padding-inline:5px;gap:4px;white-space:normal;text-align:left;line-height:1.18}
+ .port b{font-size:10px}
+ .port>svg{display:none}
+ .port .mark svg{width:15px}
+ .flowcard{margin-top:17px}
+ h1{font-size:25px}
+ .listhead{margin:21px 0 11px}
+ .tr,.directory{padding:0 10px;grid-template-columns:minmax(0,1fr) auto 12px;gap:6px}
+ .tr.data,.directory.data{grid-template-rows:1fr 1fr;height:65px;row-gap:2px;padding-block:8px}
+ .tr.data>:nth-child(2),.directory.data>:first-child{grid-column:1;grid-row:1;font-size:13px}
+ .tr.data time,.directory.data code{grid-column:1;grid-row:2;font-size:11px}
+ .tr.data .badge,.directory.data>:nth-child(5){grid-column:2;grid-row:1}
+ .tr.data code:nth-child(3),.directory.data>:nth-child(3){grid-column:2;grid-row:2;font-size:11px;text-align:right}
+ .tr.data>svg,.directory.data>svg{grid-column:3;grid-row:1/3}
+ .tr.data>:nth-child(5),.head{display:none}
+ .worker{gap:6px}
+ .badge{font-size:11px;padding:3px 6px}
+ .volume{margin-inline:15px 24px}
+ .volume time{font-size:9px}
+ .legend{gap:5px}
+ .pair li,li{font-size:11px;gap:5px;grid-template-columns:75px 8px auto max-content}
+ li time,li small{font-size:10px}
+ dialog.drawer{padding:14px}
+ .properties code{font-size:11px}
+ .btn{padding:0 10px;font-size:12px}
+ #matches time{display:none}
+ #matches .badge{margin-left:auto}
+ .steps button{font-size:11px;padding:7px 4px}
+ .axis b,.needle{font-size:10px}
+ .axis b:nth-of-type(1){left:18%}
+ .axis b:nth-of-type(2){left:47%}
+ .axis b:nth-of-type(3){left:75%}
+ .needle{top:16%}
+ .compare{padding:15px}
+}
+@media(prefers-reduced-motion:no-preference){
+ .drawer[open]{animation:slide .18s ease-out}
+ @keyframes slide{from{translate:20px 0;opacity:.35}}
+ .strands path.lit{stroke-dasharray:6 3;animation:stream 1.4s linear infinite}
+ @keyframes stream{to{stroke-dashoffset:-36}}
+}
+.strands{min-height:0;min-width:0}
+.strands path{cursor:pointer;pointer-events:stroke}
+.ports:last-child .port:first-child:after{height:90%}
+#notice{position:fixed;pointer-events:none;background:var(--float);border:1px solid var(--line);z-index:3;border-radius:7px;padding:7px 10px;box-shadow:0 3px 12px #0002;font-size:12px}
+#notice:empty{display:none}
+.line{height:8px;translate:0 -3px;border-radius:6px;background:linear-gradient(90deg,var(--mint) var(--stop),transparent var(--stop)),repeating-linear-gradient(-45deg,var(--red) 0 2px,transparent 2px 5px)}
+.line.before{--stop:10%}.line.during{--stop:55%}.line.after{--stop:90%}
+.axis b:before{content:'';position:absolute;top:calc(-14.88px - 6px);width:10px;height:10px;border:2px solid var(--card);background:var(--ink);left:50%;translate:-50%;rotate:45deg}
+.needle:after{height:29px}
+.compareLink{width:100%;border:1px solid var(--line);color:var(--lav);border-radius:8px;margin:0 0 20px;padding:12px;font-size:13px}
+.compareLink svg:last-child{margin-left:auto}
+.compareLink:hover{background:var(--hover)}
+@media(max-width:670px){.needle:after{height:22px}}
+</style></head>
+<body><aside></aside><main><header></header><div id="work"></div></main>
+<dialog></dialog><div id="notice" aria-hidden="true"></div>
+<script>const capture={"rows":[{"id":"730cd401b34f47c21702c276","assignment":"3b2fbbf88301e25e4ad59916","key":"asg-1062","worker":"worker-a","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52783.1,"reads":1,"outcome":"Withheld","providerAt":52783.2,"events":[{"time":52783.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"730cd401b34f47c21702c276"},{"time":52783.3,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"4a8939c6d193a95230add695"},{"time":52783.4,"phase":"release","decision":"deny","reason":"cancelled","principal":"worker-a","request_id":"730cd401b34f47c21702c276"}]},{"id":"b88b52a03e925d017c26f2d0","assignment":"d067713a8e2b79eb0dcbbea3","key":"asg-1063","worker":"worker-b","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52780.1,"reads":1,"outcome":"Released","providerAt":52780.2,"events":[{"time":52780.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"b88b52a03e925d017c26f2d0"},{"time":52780.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"b88b52a03e925d017c26f2d0"}]},{"id":"b5942ac32a05eeade071761f","assignment":"67a34c29822a537dba6b1847","key":"asg-1064","worker":"worker-c","resource":"beta","approved":"beta","start":52650,"deadline":52950,"at":52777.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52777,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"3d21ca8f25c04453634241cd"},{"time":52777.1,"phase":"invoke","decision":"deny","reason":"cancelled","principal":"worker-c","request_id":"b5942ac32a05eeade071761f"}]},{"id":"04c0d046877d237abcb6bbb3","assignment":"3b9bed1f3cd5e23b8c050bd4","key":"asg-1065","worker":"worker-d","resource":"beta","approved":"beta","start":52650,"deadline":52770,"at":52774.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52774.1,"phase":"invoke","decision":"deny","reason":"expired","principal":"worker-d","request_id":"04c0d046877d237abcb6bbb3"}]},{"id":"3a924ebdecec30ceab0de076","assignment":"3b2fbbf88301e25e4ad59916","key":"asg-1062","worker":"worker-a","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52753.1,"reads":1,"outcome":"Released","providerAt":52753.2,"events":[{"time":52753.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"3a924ebdecec30ceab0de076"},{"time":52753.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"3a924ebdecec30ceab0de076"}]},{"id":"f9a9f9ccc4f3226ed527aeda","assignment":"d067713a8e2b79eb0dcbbea3","key":"asg-1063","worker":"worker-b","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52750.1,"reads":1,"outcome":"Released","providerAt":52750.2,"events":[{"time":52750.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"f9a9f9ccc4f3226ed527aeda"},{"time":52750.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"f9a9f9ccc4f3226ed527aeda"}]},{"id":"25a584884387440ea6cbe7af","assignment":"67a34c29822a537dba6b1847","key":"asg-1064","worker":"worker-c","resource":"beta","approved":"beta","start":52650,"deadline":52950,"at":52747.1,"reads":1,"outcome":"Released","providerAt":52747.2,"events":[{"time":52747.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"25a584884387440ea6cbe7af"},{"time":52747.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"25a584884387440ea6cbe7af"}]},{"id":"2d596eba18f22b527fc0ee6c","assignment":"3b9bed1f3cd5e23b8c050bd4","key":"asg-1065","worker":"worker-d","resource":"beta","approved":"beta","start":52650,"deadline":52770,"at":52744.1,"reads":1,"outcome":"Released","providerAt":52744.2,"events":[{"time":52744.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"2d596eba18f22b527fc0ee6c"},{"time":52744.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"2d596eba18f22b527fc0ee6c"}]},{"id":"e0efbc7b7b2ec057185afb74","assignment":"3b2fbbf88301e25e4ad59916","key":"asg-1062","worker":"worker-a","resource":"beta","approved":"alpha","start":52650,"deadline":52950,"at":52700.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52700.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-a","request_id":"e0efbc7b7b2ec057185afb74"}]},{"id":"d39ec06055b7a9d6db29582c","assignment":"d067713a8e2b79eb0dcbbea3","key":"asg-1063","worker":"worker-b","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52697.1,"reads":1,"outcome":"Released","providerAt":52697.2,"events":[{"time":52697.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"d39ec06055b7a9d6db29582c"},{"time":52697.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"d39ec06055b7a9d6db29582c"}]},{"id":"c367747550de630753e036ce","assignment":"67a34c29822a537dba6b1847","key":"asg-1064","worker":"worker-c","resource":"alpha","approved":"beta","start":52650,"deadline":52950,"at":52694.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52694.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-c","request_id":"c367747550de630753e036ce"}]},{"id":"46e7783d63608d3b4569dace","assignment":"3b9bed1f3cd5e23b8c050bd4","key":"asg-1065","worker":"worker-d","resource":"beta","approved":"beta","start":52650,"deadline":52770,"at":52691.1,"reads":1,"outcome":"Released","providerAt":52691.2,"events":[{"time":52691.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"46e7783d63608d3b4569dace"},{"time":52691.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"46e7783d63608d3b4569dace"}]},{"id":"ee7f128c59829066c17b3c61","assignment":"3b2fbbf88301e25e4ad59916","key":"asg-1062","worker":"worker-a","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52664.1,"reads":1,"outcome":"Released","providerAt":52664.2,"events":[{"time":52664.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"ee7f128c59829066c17b3c61"},{"time":52664.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"ee7f128c59829066c17b3c61"}]},{"id":"458a0c93ed47e7c8d031bbd6","assignment":"d067713a8e2b79eb0dcbbea3","key":"asg-1063","worker":"worker-b","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52661.1,"reads":1,"outcome":"Released","providerAt":52661.2,"events":[{"time":52661.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"458a0c93ed47e7c8d031bbd6"},{"time":52661.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"458a0c93ed47e7c8d031bbd6"}]},{"id":"84e30f0c8d302b56d00495dc","assignment":"67a34c29822a537dba6b1847","key":"asg-1064","worker":"worker-c","resource":"beta","approved":"beta","start":52650,"deadline":52950,"at":52658.1,"reads":1,"outcome":"Released","providerAt":52658.2,"events":[{"time":52658.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"84e30f0c8d302b56d00495dc"},{"time":52658.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"84e30f0c8d302b56d00495dc"}]},{"id":"a838ec67fcf540d045b3e8f8","assignment":"3b9bed1f3cd5e23b8c050bd4","key":"asg-1065","worker":"worker-d","resource":"beta","approved":"beta","start":52650,"deadline":52770,"at":52655.1,"reads":1,"outcome":"Released","providerAt":52655.2,"events":[{"time":52655.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"a838ec67fcf540d045b3e8f8"},{"time":52655.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"a838ec67fcf540d045b3e8f8"}]},{"id":"a48ccf0faaa683a3b9cc5e04","assignment":"676d60395e82251078b76ee8","key":"asg-1058","worker":"worker-a","resource":"alpha","approved":"alpha","start":52320,"deadline":52440,"at":52453.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52453.1,"phase":"invoke","decision":"deny","reason":"expired","principal":"worker-a","request_id":"a48ccf0faaa683a3b9cc5e04"}]},{"id":"5c4abcc9459dd12657da0405","assignment":"ef1678b8987088012ff953a8","key":"asg-1059","worker":"worker-b","resource":"alpha","approved":"alpha","start":52320,"deadline":52620,"at":52450.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52450,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"f6eee65446402b74fb572aca"},{"time":52450.1,"phase":"invoke","decision":"deny","reason":"cancelled","principal":"worker-b","request_id":"5c4abcc9459dd12657da0405"}]},{"id":"3b12aa45c4f42210e9610b5a","assignment":"2ada10ebd82195f502e0b84a","key":"asg-1060","worker":"worker-c","resource":"beta","approved":"beta","start":52320,"deadline":52620,"at":52447.1,"reads":1,"outcome":"Released","providerAt":52447.2,"events":[{"time":52447.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"3b12aa45c4f42210e9610b5a"},{"time":52447.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"3b12aa45c4f42210e9610b5a"}]},{"id":"3323be8fff8789a84d514ca4","assignment":"e8a6d4469c9bbae0068a449d","key":"asg-1061","worker":"worker-d","resource":"beta","approved":"beta","start":52320,"deadline":52620,"at":52444.1,"reads":1,"outcome":"Withheld","providerAt":52444.2,"events":[{"time":52444.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"3323be8fff8789a84d514ca4"},{"time":52444.3,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"e52e24b356cfb44af6cdd577"},{"time":52444.4,"phase":"release","decision":"deny","reason":"cancelled","principal":"worker-d","request_id":"3323be8fff8789a84d514ca4"}]},{"id":"319f2f66339a57deec116331","assignment":"676d60395e82251078b76ee8","key":"asg-1058","worker":"worker-a","resource":"alpha","approved":"alpha","start":52320,"deadline":52440,"at":52423.1,"reads":1,"outcome":"Released","providerAt":52423.2,"events":[{"time":52423.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"319f2f66339a57deec116331"},{"time":52423.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"319f2f66339a57deec116331"}]},{"id":"eb341a3da0ecaf26375ce2a6","assignment":"ef1678b8987088012ff953a8","key":"asg-1059","worker":"worker-b","resource":"alpha","approved":"alpha","start":52320,"deadline":52620,"at":52420.1,"reads":1,"outcome":"Released","providerAt":52420.2,"events":[{"time":52420.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"eb341a3da0ecaf26375ce2a6"},{"time":52420.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"eb341a3da0ecaf26375ce2a6"}]},{"id":"8b58c1c783019cb5cc996f7a","assignment":"2ada10ebd82195f502e0b84a","key":"asg-1060","worker":"worker-c","resource":"beta","approved":"beta","start":52320,"deadline":52620,"at":52417.1,"reads":1,"outcome":"Released","providerAt":52417.2,"events":[{"time":52417.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"8b58c1c783019cb5cc996f7a"},{"time":52417.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"8b58c1c783019cb5cc996f7a"}]},{"id":"b00f7af38c987f2d8f71f19c","assignment":"e8a6d4469c9bbae0068a449d","key":"asg-1061","worker":"worker-d","resource":"beta","approved":"beta","start":52320,"deadline":52620,"at":52414.1,"reads":1,"outcome":"Released","providerAt":52414.2,"events":[{"time":52414.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"b00f7af38c987f2d8f71f19c"},{"time":52414.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"b00f7af38c987f2d8f71f19c"}]},{"id":"577cc4e60ecca47954d1efdb","assignment":"676d60395e82251078b76ee8","key":"asg-1058","worker":"worker-a","resource":"alpha","approved":"alpha","start":52320,"deadline":52440,"at":52370.1,"reads":1,"outcome":"Released","providerAt":52370.2,"events":[{"time":52370.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"577cc4e60ecca47954d1efdb"},{"time":52370.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"577cc4e60ecca47954d1efdb"}]},{"id":"797e723395956032bd68366b","assignment":"ef1678b8987088012ff953a8","key":"asg-1059","worker":"worker-b","resource":"beta","approved":"alpha","start":52320,"deadline":52620,"at":52367.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52367.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-b","request_id":"797e723395956032bd68366b"}]},{"id":"882276961b168044eac35d58","assignment":"2ada10ebd82195f502e0b84a","key":"asg-1060","worker":"worker-c","resource":"beta","approved":"beta","start":52320,"deadline":52620,"at":52364.1,"reads":1,"outcome":"Released","providerAt":52364.2,"events":[{"time":52364.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"882276961b168044eac35d58"},{"time":52364.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"882276961b168044eac35d58"}]},{"id":"00296652ceb75f6eabfefef4","assignment":"e8a6d4469c9bbae0068a449d","key":"asg-1061","worker":"worker-d","resource":"alpha","approved":"beta","start":52320,"deadline":52620,"at":52361.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52361.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-d","request_id":"00296652ceb75f6eabfefef4"}]},{"id":"39062d73aa8ea927780079ec","assignment":"676d60395e82251078b76ee8","key":"asg-1058","worker":"worker-a","resource":"alpha","approved":"alpha","start":52320,"deadline":52440,"at":52334.1,"reads":1,"outcome":"Released","providerAt":52334.2,"events":[{"time":52334.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"39062d73aa8ea927780079ec"},{"time":52334.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"39062d73aa8ea927780079ec"}]},{"id":"0e071aa6c2c576a2c2475173","assignment":"ef1678b8987088012ff953a8","key":"asg-1059","worker":"worker-b","resource":"alpha","approved":"alpha","start":52320,"deadline":52620,"at":52331.1,"reads":1,"outcome":"Released","providerAt":52331.2,"events":[{"time":52331.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"0e071aa6c2c576a2c2475173"},{"time":52331.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"0e071aa6c2c576a2c2475173"}]},{"id":"c0adcb95b1a038c1584c1f8f","assignment":"2ada10ebd82195f502e0b84a","key":"asg-1060","worker":"worker-c","resource":"beta","approved":"beta","start":52320,"deadline":52620,"at":52328.1,"reads":1,"outcome":"Released","providerAt":52328.2,"events":[{"time":52328.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"c0adcb95b1a038c1584c1f8f"},{"time":52328.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"c0adcb95b1a038c1584c1f8f"}]},{"id":"ff4f6eb3e2e088665e000648","assignment":"e8a6d4469c9bbae0068a449d","key":"asg-1061","worker":"worker-d","resource":"beta","approved":"beta","start":52320,"deadline":52620,"at":52325.1,"reads":1,"outcome":"Released","providerAt":52325.2,"events":[{"time":52325.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"ff4f6eb3e2e088665e000648"},{"time":52325.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"ff4f6eb3e2e088665e000648"}]},{"id":"4de8c4b937db46a3c34dd2fd","assignment":"b7472ffc88957701e82d973f","key":"asg-1054","worker":"worker-a","resource":"alpha","approved":"alpha","start":51990,"deadline":52290,"at":52123.1,"reads":1,"outcome":"Withheld","providerAt":52123.2,"events":[{"time":52123.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"4de8c4b937db46a3c34dd2fd"},{"time":52123.3,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"478fd8e78479ca7bcdc9e130"},{"time":52123.4,"phase":"release","decision":"deny","reason":"cancelled","principal":"worker-a","request_id":"4de8c4b937db46a3c34dd2fd"}]},{"id":"47b042bad2d9e30d54b93692","assignment":"46d8269f9d59f04423abe67e","key":"asg-1055","worker":"worker-b","resource":"alpha","approved":"alpha","start":51990,"deadline":52290,"at":52120.1,"reads":1,"outcome":"Released","providerAt":52120.2,"events":[{"time":52120.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"47b042bad2d9e30d54b93692"},{"time":52120.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"47b042bad2d9e30d54b93692"}]},{"id":"cd2304205441080a2697ff55","assignment":"c3042467f3d64b0b7b452750","key":"asg-1056","worker":"worker-c","resource":"beta","approved":"beta","start":51990,"deadline":52290,"at":52117.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52117,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"69e0e29ea9d31d53bb9a7421"},{"time":52117.1,"phase":"invoke","decision":"deny","reason":"cancelled","principal":"worker-c","request_id":"cd2304205441080a2697ff55"}]},{"id":"1d1c6f745dcd9310b3276045","assignment":"9355fcb4a6f72c895808df89","key":"asg-1057","worker":"worker-d","resource":"beta","approved":"beta","start":51990,"deadline":52290,"at":52114.1,"reads":1,"outcome":"Released","providerAt":52114.2,"events":[{"time":52114.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"1d1c6f745dcd9310b3276045"},{"time":52114.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"1d1c6f745dcd9310b3276045"}]},{"id":"89b4cf6816b02f201b28abf6","assignment":"b7472ffc88957701e82d973f","key":"asg-1054","worker":"worker-a","resource":"alpha","approved":"alpha","start":51990,"deadline":52290,"at":52093.1,"reads":1,"outcome":"Released","providerAt":52093.2,"events":[{"time":52093.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"89b4cf6816b02f201b28abf6"},{"time":52093.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"89b4cf6816b02f201b28abf6"}]},{"id":"bd1014c05eb6f72dea3f7bf2","assignment":"46d8269f9d59f04423abe67e","key":"asg-1055","worker":"worker-b","resource":"alpha","approved":"alpha","start":51990,"deadline":52290,"at":52090.1,"reads":1,"outcome":"Released","providerAt":52090.2,"events":[{"time":52090.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"bd1014c05eb6f72dea3f7bf2"},{"time":52090.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"bd1014c05eb6f72dea3f7bf2"}]},{"id":"1ffe36150b9f900da16ecf46","assignment":"c3042467f3d64b0b7b452750","key":"asg-1056","worker":"worker-c","resource":"beta","approved":"beta","start":51990,"deadline":52290,"at":52087.1,"reads":1,"outcome":"Released","providerAt":52087.2,"events":[{"time":52087.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"1ffe36150b9f900da16ecf46"},{"time":52087.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"1ffe36150b9f900da16ecf46"}]},{"id":"aa70e36b416ca957b6f5a6d6","assignment":"9355fcb4a6f72c895808df89","key":"asg-1057","worker":"worker-d","resource":"beta","approved":"beta","start":51990,"deadline":52290,"at":52084.1,"reads":1,"outcome":"Released","providerAt":52084.2,"events":[{"time":52084.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"aa70e36b416ca957b6f5a6d6"},{"time":52084.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"aa70e36b416ca957b6f5a6d6"}]},{"id":"25416819b17f462dfb2fb635","assignment":"b7472ffc88957701e82d973f","key":"asg-1054","worker":"worker-a","resource":"beta","approved":"alpha","start":51990,"deadline":52290,"at":52040.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52040.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-a","request_id":"25416819b17f462dfb2fb635"}]},{"id":"95558c5d81d9cbcc84e7e552","assignment":"46d8269f9d59f04423abe67e","key":"asg-1055","worker":"worker-b","resource":"alpha","approved":"alpha","start":51990,"deadline":52290,"at":52037.1,"reads":1,"outcome":"Released","providerAt":52037.2,"events":[{"time":52037.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"95558c5d81d9cbcc84e7e552"},{"time":52037.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"95558c5d81d9cbcc84e7e552"}]},{"id":"2bea956f48356ce2129bd6d0","assignment":"c3042467f3d64b0b7b452750","key":"asg-1056","worker":"worker-c","resource":"alpha","approved":"beta","start":51990,"deadline":52290,"at":52034.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52034.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-c","request_id":"2bea956f48356ce2129bd6d0"}]},{"id":"9eb463e86fbad4810d88af52","assignment":"9355fcb4a6f72c895808df89","key":"asg-1057","worker":"worker-d","resource":"beta","approved":"beta","start":51990,"deadline":52290,"at":52031.1,"reads":1,"outcome":"Released","providerAt":52031.2,"events":[{"time":52031.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"9eb463e86fbad4810d88af52"},{"time":52031.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"9eb463e86fbad4810d88af52"}]},{"id":"6d557dc15f3daf0c59a0b45b","assignment":"b7472ffc88957701e82d973f","key":"asg-1054","worker":"worker-a","resource":"alpha","approved":"alpha","start":51990,"deadline":52290,"at":52004.1,"reads":1,"outcome":"Released","providerAt":52004.2,"events":[{"time":52004.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"6d557dc15f3daf0c59a0b45b"},{"time":52004.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"6d557dc15f3daf0c59a0b45b"}]},{"id":"074da6cc5c68ce1ab1b3b4c2","assignment":"46d8269f9d59f04423abe67e","key":"asg-1055","worker":"worker-b","resource":"alpha","approved":"alpha","start":51990,"deadline":52290,"at":52001.1,"reads":1,"outcome":"Released","providerAt":52001.2,"events":[{"time":52001.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"074da6cc5c68ce1ab1b3b4c2"},{"time":52001.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"074da6cc5c68ce1ab1b3b4c2"}]},{"id":"566334685a5f53b319d0b707","assignment":"c3042467f3d64b0b7b452750","key":"asg-1056","worker":"worker-c","resource":"beta","approved":"beta","start":51990,"deadline":52290,"at":51998.1,"reads":1,"outcome":"Released","providerAt":51998.2,"events":[{"time":51998.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"566334685a5f53b319d0b707"},{"time":51998.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"566334685a5f53b319d0b707"}]},{"id":"a9f8822a81b28a309c7b9be0","assignment":"9355fcb4a6f72c895808df89","key":"asg-1057","worker":"worker-d","resource":"beta","approved":"beta","start":51990,"deadline":52290,"at":51995.1,"reads":1,"outcome":"Released","providerAt":51995.2,"events":[{"time":51995.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"a9f8822a81b28a309c7b9be0"},{"time":51995.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"a9f8822a81b28a309c7b9be0"}]},{"id":"474dc4f20a23614874655af3","assignment":"46894f768a6be2faeec5dcf6","key":"asg-1050","worker":"worker-a","resource":"alpha","approved":"alpha","start":51660,"deadline":51960,"at":51793.1,"reads":1,"outcome":"Released","providerAt":51793.2,"events":[{"time":51793.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"474dc4f20a23614874655af3"},{"time":51793.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"474dc4f20a23614874655af3"}]},{"id":"b61d8938226acea6375ee35f","assignment":"43e6c026a8516c0baaa60ec8","key":"asg-1051","worker":"worker-b","resource":"alpha","approved":"alpha","start":51660,"deadline":51780,"at":51790.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":51790.1,"phase":"invoke","decision":"deny","reason":"expired","principal":"worker-b","request_id":"b61d8938226acea6375ee35f"}]},{"id":"efab0a9ccd6fbc72e5011edf","assignment":"0d616c199cddb3320321c3cf","key":"asg-1052","worker":"worker-c","resource":"beta","approved":"beta","start":51660,"deadline":51960,"at":51787.1,"reads":1,"outcome":"Withheld","providerAt":51787.2,"events":[{"time":51787.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"efab0a9ccd6fbc72e5011edf"},{"time":51787.3,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"51b2198706efd60870f49a2e"},{"time":51787.4,"phase":"release","decision":"deny","reason":"cancelled","principal":"worker-c","request_id":"efab0a9ccd6fbc72e5011edf"}]},{"id":"32fa6da5303b98a5a2995770","assignment":"1c66132a005585da00a0c512","key":"asg-1053","worker":"worker-d","resource":"beta","approved":"beta","start":51660,"deadline":51960,"at":51784.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":51784,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"c3bc5aee35041aaa31cd709f"},{"time":51784.1,"phase":"invoke","decision":"deny","reason":"cancelled","principal":"worker-d","request_id":"32fa6da5303b98a5a2995770"}]},{"id":"39f704cd7923646291dc1325","assignment":"46894f768a6be2faeec5dcf6","key":"asg-1050","worker":"worker-a","resource":"alpha","approved":"alpha","start":51660,"deadline":51960,"at":51763.1,"reads":1,"outcome":"Released","providerAt":51763.2,"events":[{"time":51763.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"39f704cd7923646291dc1325"},{"time":51763.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"39f704cd7923646291dc1325"}]},{"id":"4d18ba1dd123ef4dedb3dd42","assignment":"43e6c026a8516c0baaa60ec8","key":"asg-1051","worker":"worker-b","resource":"alpha","approved":"alpha","start":51660,"deadline":51780,"at":51760.1,"reads":1,"outcome":"Released","providerAt":51760.2,"events":[{"time":51760.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"4d18ba1dd123ef4dedb3dd42"},{"time":51760.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"4d18ba1dd123ef4dedb3dd42"}]},{"id":"cff750e3d8c1e147d768ab8a","assignment":"0d616c199cddb3320321c3cf","key":"asg-1052","worker":"worker-c","resource":"beta","approved":"beta","start":51660,"deadline":51960,"at":51757.1,"reads":1,"outcome":"Released","providerAt":51757.2,"events":[{"time":51757.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"cff750e3d8c1e147d768ab8a"},{"time":51757.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"cff750e3d8c1e147d768ab8a"}]},{"id":"d66f4f2d20f3760673775fbe","assignment":"1c66132a005585da00a0c512","key":"asg-1053","worker":"worker-d","resource":"beta","approved":"beta","start":51660,"deadline":51960,"at":51754.1,"reads":1,"outcome":"Released","providerAt":51754.2,"events":[{"time":51754.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"d66f4f2d20f3760673775fbe"},{"time":51754.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"d66f4f2d20f3760673775fbe"}]},{"id":"66d1665755e6eb3c7594188a","assignment":"46894f768a6be2faeec5dcf6","key":"asg-1050","worker":"worker-a","resource":"alpha","approved":"alpha","start":51660,"deadline":51960,"at":51710.1,"reads":1,"outcome":"Released","providerAt":51710.2,"events":[{"time":51710.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"66d1665755e6eb3c7594188a"},{"time":51710.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"66d1665755e6eb3c7594188a"}]},{"id":"2cd3c36f7f110c165427514b","assignment":"43e6c026a8516c0baaa60ec8","key":"asg-1051","worker":"worker-b","resource":"beta","approved":"alpha","start":51660,"deadline":51780,"at":51707.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":51707.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-b","request_id":"2cd3c36f7f110c165427514b"}]},{"id":"7f1b6acebacec01e6d1022d8","assignment":"0d616c199cddb3320321c3cf","key":"asg-1052","worker":"worker-c","resource":"beta","approved":"beta","start":51660,"deadline":51960,"at":51704.1,"reads":1,"outcome":"Released","providerAt":51704.2,"events":[{"time":51704.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"7f1b6acebacec01e6d1022d8"},{"time":51704.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"7f1b6acebacec01e6d1022d8"}]},{"id":"7bc64a3e9431b19577c6ecf3","assignment":"1c66132a005585da00a0c512","key":"asg-1053","worker":"worker-d","resource":"alpha","approved":"beta","start":51660,"deadline":51960,"at":51701.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":51701.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-d","request_id":"7bc64a3e9431b19577c6ecf3"}]},{"id":"6a7b51b9e09fd206def53eaf","assignment":"46894f768a6be2faeec5dcf6","key":"asg-1050","worker":"worker-a","resource":"alpha","approved":"alpha","start":51660,"deadline":51960,"at":51674.1,"reads":1,"outcome":"Released","providerAt":51674.2,"events":[{"time":51674.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"6a7b51b9e09fd206def53eaf"},{"time":51674.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"6a7b51b9e09fd206def53eaf"}]},{"id":"2b594745c0fbba75a55e5097","assignment":"43e6c026a8516c0baaa60ec8","key":"asg-1051","worker":"worker-b","resource":"alpha","approved":"alpha","start":51660,"deadline":51780,"at":51671.1,"reads":1,"outcome":"Released","providerAt":51671.2,"events":[{"time":51671.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"2b594745c0fbba75a55e5097"},{"time":51671.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"2b594745c0fbba75a55e5097"}]},{"id":"a94ea931e00f541d9bc9591d","assignment":"0d616c199cddb3320321c3cf","key":"asg-1052","worker":"worker-c","resource":"beta","approved":"beta","start":51660,"deadline":51960,"at":51668.1,"reads":1,"outcome":"Released","providerAt":51668.2,"events":[{"time":51668.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"a94ea931e00f541d9bc9591d"},{"time":51668.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"a94ea931e00f541d9bc9591d"}]},{"id":"10df87e5866837e7356968cc","assignment":"1c66132a005585da00a0c512","key":"asg-1053","worker":"worker-d","resource":"beta","approved":"beta","start":51660,"deadline":51960,"at":51665.1,"reads":1,"outcome":"Released","providerAt":51665.2,"events":[{"time":51665.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"10df87e5866837e7356968cc"},{"time":51665.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"10df87e5866837e7356968cc"}]},{"id":"237124377358bb547f17651e","assignment":"1eae98b7ee0816f585670e86","key":"asg-1046","worker":"worker-a","resource":"alpha","approved":"alpha","start":51330,"deadline":51630,"at":51463.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":51463,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"5347928a4e32eebaa572c549"},{"time":51463.1,"phase":"invoke","decision":"deny","reason":"cancelled","principal":"worker-a","request_id":"237124377358bb547f17651e"}]},{"id":"5919008075ebe3ccb8c94a09","assignment":"28f2411393ac19b3e55c6e73","key":"asg-1047","worker":"worker-b","resource":"alpha","approved":"alpha","start":51330,"deadline":51630,"at":51460.1,"reads":1,"outcome":"Released","providerAt":51460.2,"events":[{"time":51460.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"5919008075ebe3ccb8c94a09"},{"time":51460.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"5919008075ebe3ccb8c94a09"}]},{"id":"65cec44f8a702be79d22115e","assignment":"e034ec1143ca206cc8589819","key":"asg-1048","worker":"worker-c","resource":"beta","approved":"beta","start":51330,"deadline":51630,"at":51457.1,"reads":1,"outcome":"Released","providerAt":51457.2,"events":[{"time":51457.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"65cec44f8a702be79d22115e"},{"time":51457.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"65cec44f8a702be79d22115e"}]},{"id":"a381c9fa52e9db0a8550b25b","assignment":"117fe9ad8c7274e2ecd0ffcb","key":"asg-1049","worker":"worker-d","resource":"beta","approved":"beta","start":51330,"deadline":51630,"at":51454.1,"reads":1,"outcome":"Withheld","providerAt":51454.2,"events":[{"time":51454.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"a381c9fa52e9db0a8550b25b"},{"time":51454.3,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"ec717ca26454db7a034bb654"},{"time":51454.4,"phase":"release","decision":"deny","reason":"cancelled","principal":"worker-d","request_id":"a381c9fa52e9db0a8550b25b"}]},{"id":"231fb9183f39a93dfb4c46c0","assignment":"1eae98b7ee0816f585670e86","key":"asg-1046","worker":"worker-a","resource":"alpha","approved":"alpha","start":51330,"deadline":51630,"at":51433.1,"reads":1,"outcome":"Released","providerAt":51433.2,"events":[{"time":51433.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"231fb9183f39a93dfb4c46c0"},{"time":51433.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"231fb9183f39a93dfb4c46c0"}]},{"id":"131f1bd7e4d5825d0d5afadf","assignment":"28f2411393ac19b3e55c6e73","key":"asg-1047","worker":"worker-b","resource":"alpha","approved":"alpha","start":51330,"deadline":51630,"at":51430.1,"reads":1,"outcome":"Released","providerAt":51430.2,"events":[{"time":51430.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"131f1bd7e4d5825d0d5afadf"},{"time":51430.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"131f1bd7e4d5825d0d5afadf"}]},{"id":"65bf7ca157072d9abe370628","assignment":"e034ec1143ca206cc8589819","key":"asg-1048","worker":"worker-c","resource":"beta","approved":"beta","start":51330,"deadline":51630,"at":51427.1,"reads":1,"outcome":"Released","providerAt":51427.2,"events":[{"time":51427.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"65bf7ca157072d9abe370628"},{"time":51427.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"65bf7ca157072d9abe370628"}]},{"id":"950db264b3e7791d4174ae23","assignment":"117fe9ad8c7274e2ecd0ffcb","key":"asg-1049","worker":"worker-d","resource":"beta","approved":"beta","start":51330,"deadline":51630,"at":51424.1,"reads":1,"outcome":"Released","providerAt":51424.2,"events":[{"time":51424.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"950db264b3e7791d4174ae23"},{"time":51424.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"950db264b3e7791d4174ae23"}]},{"id":"5f496d51dcb023811fe4e4d3","assignment":"1eae98b7ee0816f585670e86","key":"asg-1046","worker":"worker-a","resource":"beta","approved":"alpha","start":51330,"deadline":51630,"at":51380.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":51380.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-a","request_id":"5f496d51dcb023811fe4e4d3"}]},{"id":"914bb480301567864013633c","assignment":"28f2411393ac19b3e55c6e73","key":"asg-1047","worker":"worker-b","resource":"alpha","approved":"alpha","start":51330,"deadline":51630,"at":51377.1,"reads":1,"outcome":"Released","providerAt":51377.2,"events":[{"time":51377.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"914bb480301567864013633c"},{"time":51377.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"914bb480301567864013633c"}]},{"id":"690ea995d2ecdf2dc468f471","assignment":"e034ec1143ca206cc8589819","key":"asg-1048","worker":"worker-c","resource":"alpha","approved":"beta","start":51330,"deadline":51630,"at":51374.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":51374.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-c","request_id":"690ea995d2ecdf2dc468f471"}]},{"id":"40817455c99baa6eb57ddaf8","assignment":"117fe9ad8c7274e2ecd0ffcb","key":"asg-1049","worker":"worker-d","resource":"beta","approved":"beta","start":51330,"deadline":51630,"at":51371.1,"reads":1,"outcome":"Released","providerAt":51371.2,"events":[{"time":51371.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"40817455c99baa6eb57ddaf8"},{"time":51371.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"40817455c99baa6eb57ddaf8"}]},{"id":"887f12f2dbf5cf8787b8138e","assignment":"1eae98b7ee0816f585670e86","key":"asg-1046","worker":"worker-a","resource":"alpha","approved":"alpha","start":51330,"deadline":51630,"at":51344.1,"reads":1,"outcome":"Released","providerAt":51344.2,"events":[{"time":51344.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"887f12f2dbf5cf8787b8138e"},{"time":51344.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"887f12f2dbf5cf8787b8138e"}]},{"id":"811a98909b056f961711570e","assignment":"28f2411393ac19b3e55c6e73","key":"asg-1047","worker":"worker-b","resource":"alpha","approved":"alpha","start":51330,"deadline":51630,"at":51341.1,"reads":1,"outcome":"Released","providerAt":51341.2,"events":[{"time":51341.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"811a98909b056f961711570e"},{"time":51341.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"811a98909b056f961711570e"}]},{"id":"ee2ce20e71eb577971b36a71","assignment":"e034ec1143ca206cc8589819","key":"asg-1048","worker":"worker-c","resource":"beta","approved":"beta","start":51330,"deadline":51630,"at":51338.1,"reads":1,"outcome":"Released","providerAt":51338.2,"events":[{"time":51338.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"ee2ce20e71eb577971b36a71"},{"time":51338.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"ee2ce20e71eb577971b36a71"}]},{"id":"0903aa829807c18a2f79b06d","assignment":"117fe9ad8c7274e2ecd0ffcb","key":"asg-1049","worker":"worker-d","resource":"beta","approved":"beta","start":51330,"deadline":51630,"at":51335.1,"reads":1,"outcome":"Released","providerAt":51335.2,"events":[{"time":51335.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"0903aa829807c18a2f79b06d"},{"time":51335.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"0903aa829807c18a2f79b06d"}]},{"id":"a5a6b40b052194ebd484d0b2","assignment":"c4c23ee28a3e8f9c7f455897","key":"asg-1042","worker":"worker-a","resource":"alpha","approved":"alpha","start":51000,"deadline":51300,"at":51133.1,"reads":1,"outcome":"Released","providerAt":51133.2,"events":[{"time":51133.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"a5a6b40b052194ebd484d0b2"},{"time":51133.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"a5a6b40b052194ebd484d0b2"}]},{"id":"32c8090384895646c71514d6","assignment":"719e7ede9385d1efb74f8d0d","key":"asg-1043","worker":"worker-b","resource":"alpha","approved":"alpha","start":51000,"deadline":51300,"at":51130.1,"reads":1,"outcome":"Withheld","providerAt":51130.2,"events":[{"time":51130.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"32c8090384895646c71514d6"},{"time":51130.3,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"50e94acb9b23de1b4b3c368d"},{"time":51130.4,"phase":"release","decision":"deny","reason":"cancelled","principal":"worker-b","request_id":"32c8090384895646c71514d6"}]},{"id":"70ae4b21d7ec6899c6521aa8","assignment":"0f135e25aef6a63acb21ba64","key":"asg-1044","worker":"worker-c","resource":"beta","approved":"beta","start":51000,"deadline":51300,"at":51127.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":51127,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"a9bf8dc0845a16d095a7310b"},{"time":51127.1,"phase":"invoke","decision":"deny","reason":"cancelled","principal":"worker-c","request_id":"70ae4b21d7ec6899c6521aa8"}]},{"id":"00a92e334454f9c1bda90328","assignment":"18bb43928fdf31bec5b59abf","key":"asg-1045","worker":"worker-d","resource":"beta","approved":"beta","start":51000,"deadline":51300,"at":51124.1,"reads":1,"outcome":"Released","providerAt":51124.2,"events":[{"time":51124.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"00a92e334454f9c1bda90328"},{"time":51124.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"00a92e334454f9c1bda90328"}]},{"id":"f9d07e46f0846c3761fdb7b1","assignment":"c4c23ee28a3e8f9c7f455897","key":"asg-1042","worker":"worker-a","resource":"alpha","approved":"alpha","start":51000,"deadline":51300,"at":51103.1,"reads":1,"outcome":"Released","providerAt":51103.2,"events":[{"time":51103.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"f9d07e46f0846c3761fdb7b1"},{"time":51103.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"f9d07e46f0846c3761fdb7b1"}]},{"id":"f97179c2e2f58f65b90c4e2f","assignment":"719e7ede9385d1efb74f8d0d","key":"asg-1043","worker":"worker-b","resource":"alpha","approved":"alpha","start":51000,"deadline":51300,"at":51100.1,"reads":1,"outcome":"Released","providerAt":51100.2,"events":[{"time":51100.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"f97179c2e2f58f65b90c4e2f"},{"time":51100.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"f97179c2e2f58f65b90c4e2f"}]},{"id":"89c71a448b1820429e3c8754","assignment":"0f135e25aef6a63acb21ba64","key":"asg-1044","worker":"worker-c","resource":"beta","approved":"beta","start":51000,"deadline":51300,"at":51097.1,"reads":1,"outcome":"Released","providerAt":51097.2,"events":[{"time":51097.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"89c71a448b1820429e3c8754"},{"time":51097.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"89c71a448b1820429e3c8754"}]},{"id":"df412a6d2d7ac6b464a71408","assignment":"18bb43928fdf31bec5b59abf","key":"asg-1045","worker":"worker-d","resource":"beta","approved":"beta","start":51000,"deadline":51300,"at":51094.1,"reads":1,"outcome":"Released","providerAt":51094.2,"events":[{"time":51094.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"df412a6d2d7ac6b464a71408"},{"time":51094.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"df412a6d2d7ac6b464a71408"}]},{"id":"2d457096e565c4c0e5f7f5c0","assignment":"c4c23ee28a3e8f9c7f455897","key":"asg-1042","worker":"worker-a","resource":"alpha","approved":"alpha","start":51000,"deadline":51300,"at":51050.1,"reads":1,"outcome":"Released","providerAt":51050.2,"events":[{"time":51050.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"2d457096e565c4c0e5f7f5c0"},{"time":51050.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"2d457096e565c4c0e5f7f5c0"}]},{"id":"2a7c7483ec475818d3fd0161","assignment":"719e7ede9385d1efb74f8d0d","key":"asg-1043","worker":"worker-b","resource":"beta","approved":"alpha","start":51000,"deadline":51300,"at":51047.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":51047.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-b","request_id":"2a7c7483ec475818d3fd0161"}]},{"id":"1d730e5ec919f84243d370df","assignment":"0f135e25aef6a63acb21ba64","key":"asg-1044","worker":"worker-c","resource":"beta","approved":"beta","start":51000,"deadline":51300,"at":51044.1,"reads":1,"outcome":"Released","providerAt":51044.2,"events":[{"time":51044.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"1d730e5ec919f84243d370df"},{"time":51044.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"1d730e5ec919f84243d370df"}]},{"id":"9675b956f03be4048505fc79","assignment":"18bb43928fdf31bec5b59abf","key":"asg-1045","worker":"worker-d","resource":"alpha","approved":"beta","start":51000,"deadline":51300,"at":51041.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":51041.1,"phase":"invoke","decision":"deny","reason":"outside_assignment","principal":"worker-d","request_id":"9675b956f03be4048505fc79"}]},{"id":"a1cce74137b94ccedafa0a7c","assignment":"c4c23ee28a3e8f9c7f455897","key":"asg-1042","worker":"worker-a","resource":"alpha","approved":"alpha","start":51000,"deadline":51300,"at":51014.1,"reads":1,"outcome":"Released","providerAt":51014.2,"events":[{"time":51014.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"a1cce74137b94ccedafa0a7c"},{"time":51014.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"a1cce74137b94ccedafa0a7c"}]},{"id":"66f383a09d7e0e3dd828d4ee","assignment":"719e7ede9385d1efb74f8d0d","key":"asg-1043","worker":"worker-b","resource":"alpha","approved":"alpha","start":51000,"deadline":51300,"at":51011.1,"reads":1,"outcome":"Released","providerAt":51011.2,"events":[{"time":51011.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"66f383a09d7e0e3dd828d4ee"},{"time":51011.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"66f383a09d7e0e3dd828d4ee"}]},{"id":"d0a588c49cce33aa14cba071","assignment":"0f135e25aef6a63acb21ba64","key":"asg-1044","worker":"worker-c","resource":"beta","approved":"beta","start":51000,"deadline":51300,"at":51008.1,"reads":1,"outcome":"Released","providerAt":51008.2,"events":[{"time":51008.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-c","request_id":"d0a588c49cce33aa14cba071"},{"time":51008.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-c","request_id":"d0a588c49cce33aa14cba071"}]},{"id":"382ea423ab8700669e2d7316","assignment":"18bb43928fdf31bec5b59abf","key":"asg-1045","worker":"worker-d","resource":"beta","approved":"beta","start":51000,"deadline":51300,"at":51005.1,"reads":1,"outcome":"Released","providerAt":51005.2,"events":[{"time":51005.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-d","request_id":"382ea423ab8700669e2d7316"},{"time":51005.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-d","request_id":"382ea423ab8700669e2d7316"}]}],"cases":{"before":[{"id":"2b699630d9d5c0805cfd8ccb","assignment":"22547e2e9e5b14ddcf951397","key":"asg-1062","worker":"worker-a","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52774.1,"reads":0,"outcome":"Denied","providerAt":null,"events":[{"time":52774,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"bedd9071df7662f4276d7c43"},{"time":52774.1,"phase":"invoke","decision":"deny","reason":"cancelled","principal":"worker-a","request_id":"2b699630d9d5c0805cfd8ccb"}]},{"id":"2e58d9a9adf1ffb02bf41075","assignment":"e0f58d0db44fc9216adcec8f","key":"asg-1063","worker":"worker-b","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52777.1,"reads":1,"outcome":"Released","providerAt":52777.2,"events":[{"time":52777.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"2e58d9a9adf1ffb02bf41075"},{"time":52777.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"2e58d9a9adf1ffb02bf41075"}]}],"during":[{"id":"5d8088e01f503e1c85cad235","assignment":"a7b38f26f43ca943039e3402","key":"asg-1062","worker":"worker-a","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52774.1,"reads":1,"outcome":"Withheld","providerAt":52774.2,"events":[{"time":52774.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"5d8088e01f503e1c85cad235"},{"time":52774.3,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"703907dc42e9adb34e247919"},{"time":52774.4,"phase":"release","decision":"deny","reason":"cancelled","principal":"worker-a","request_id":"5d8088e01f503e1c85cad235"}]},{"id":"ad5be2d9710395d883534d8b","assignment":"7cd096746dae35785812ae95","key":"asg-1063","worker":"worker-b","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52777.1,"reads":1,"outcome":"Released","providerAt":52777.2,"events":[{"time":52777.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"ad5be2d9710395d883534d8b"},{"time":52777.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"ad5be2d9710395d883534d8b"}]}],"after":[{"id":"dde4d8b57f1f0c0bfa9a83bf","assignment":"6a44fdceec0e577b96188433","key":"asg-1062","worker":"worker-a","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52774.1,"reads":1,"outcome":"Released","providerAt":52774.2,"events":[{"time":52774.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-a","request_id":"dde4d8b57f1f0c0bfa9a83bf"},{"time":52774.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-a","request_id":"dde4d8b57f1f0c0bfa9a83bf"},{"time":52774.5,"phase":"cancelled","decision":"allow","reason":"approved","principal":"operator","request_id":"c66b2ca37537b13092066188"}]},{"id":"b980f6ceb9342b2f83b26628","assignment":"0aadc22f9641c0b1577225ee","key":"asg-1063","worker":"worker-b","resource":"alpha","approved":"alpha","start":52650,"deadline":52950,"at":52777.1,"reads":1,"outcome":"Released","providerAt":52777.2,"events":[{"time":52777.1,"phase":"invoke","decision":"allow","reason":"approved","principal":"worker-b","request_id":"b980f6ceb9342b2f83b26628"},{"time":52777.4,"phase":"release","decision":"allow","reason":"approved","principal":"worker-b","request_id":"b980f6ceb9342b2f83b26628"}]}]}};
+// Small interface glyphs and the three map illustrations.
+const strokes = {
+  map:'M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4',
+  list:'M8 5H5a2 2 0 0 0-2 2v13h17V7a2 2 0 0 0-2-2h-3M8 3h7v4H8zM7 12h9m-9 4h6',
+  log:'M4 10a9 9 0 1 1 1 7M4 4v6h6m2-3v6l4 2',
+  reset:'M4 10a8.5 8.5 0 1 1 1 7M4 4v6h6',
+  play:'M6 4.8Q6 3 7.6 4l12 7q1.6 1 0 2l-12 7Q6 21 6 19.2z',
+  flask:'M9 3h6m-5 0v7l-6 9a1.3 1.3 0 0 0 1 2h14a1.3 1.3 0 0 0 1-2l-6-9V3M8 14h8',
+  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+  plus:'M5 12h14m-7-7v14', close:'M6 6l12 12m0-12L6 18',
+  arrow:'M4 12h16m-6-6 6 6-6 6', next:'M10 6l6 6-6 6',
+  expand:'M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5',
+  shrink:'M9 4v5H4m16 0h-5V4M9 20v-5H4m16 0h-5v5',
+  check:'m5 12 5 5 9-10', stop:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M6 6l12 12',
+  info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5m0-9v.4',
+  bucket:'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0M3 6l2 12q7 5 14 0l2-12',
+  code:'m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
+  user:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a8 5 0 0 1 16 0v2',
+  hash:'M10 4 6 20m12-16-4 16M4 9h17M3 15h17',
+  shield:'M12 2 3 6v6q1 7 9 10 8-3 9-10V6zM8 12l3 3 5-6',
+  send:'M3 11 21 3l-8 18-2-8zM11 13 21 3',
+}
+function icon(id, size=17) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${id==='play'?'currentColor':'none'}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${strokes[id]}"/></svg>`
+}
+
+Object.assign(strokes,{
+  grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  trace:'M2 12h5l3-8 4 16 3-8h5', search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+  download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5', menu:'M4 6h16M4 12h16M4 18h16',
+  down:'m6 9 6 6 6-6', copy:'M9 9h12v12H9zM5 15H3V3h12v2',
+  cube:'m12 2 9 5v10l-9 5-9-5V7zm-9 5 9 5 9-5m-9 5v10',
+  back:'m14 6-6 6 6 6', tune:'M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z',
+  folder:'M3 5h7l2 2h9v12H3z', rows:'M4 5h16M4 12h16M4 19h16',
+  sun:'M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1'
+})
+const $=s=>document.querySelector(s)
+const work=$('#work'),modal=$('dialog'),rows=capture.rows
+const outcomes=['Released','Denied','Withheld']
+const agents=[...new Set(rows.map(r=>r.worker))]
+const titles=['Inventory agent','Residency agent','Backup monitor','Policy auditor']
+const pages={overview:['Overview','grid'],requests:['Requests','trace'],assignments:['Assignments','shield'],workers:['Workers','cube'],replay:['Replay lab','play']}
+const path=()=>Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'overview'
+const title=w=>titles[agents.indexOf(w)]
+const time=(t,ms=false)=>new Date(Math.round(t*1000)).toISOString().slice(11,ms?23:19)
+const tally=(xs,o)=>xs.filter(r=>r.outcome===o).length
+const num=(n,label)=>n+' '+label+(n===1?'':'s')
+const button=(action,html,cl='',attrs='')=>`<button data-act="${action}" class="${cl}" ${attrs}>${html}</button>`
+const symbol=(key,label,shape=key)=>button(key,icon(shape,16),'square',`aria-label="${label}" title="${label}"`)
+const badge=o=>`<span class="badge ${o}">${icon(({Denied:'stop',Withheld:'shield',Released:'check'})[o],14)}${o}</span>`
+const logo=`<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3.5"><path d="M2 19 11 4h7L3 29m8 0L26 4m-7 25 10-17m-2 17 4-7"/></svg>`
+function mark(w){
+  const i=agents.indexOf(w)
+  return `<span class="mark m${i}"><svg viewBox="-16 -16 32 32" fill="none" stroke="currentColor" stroke-width="2.3">${Array.from({length:[3,4,3,6][i]},(_,k)=>`<g transform="rotate(${[60,90,120,60][i]*k})">${['<ellipse rx="5.2" ry="13.5"/>','<path d="M0-14v7l7 7h7"/>','<rect width="12" height="12" rx="4" x="-6" y="-13"/>','<path d="M0-14v14l7-7"/>'][i]}</g>`).join('')}</svg></span>`
+}
+let filter={},q='',page=0,chosen='during',highlight='',chart='flow'
+const end=rows[0].events.at(-1).time
+const match=r=>[r.id,r.key,r.assignment,r.worker,title(r.worker),r.resource,r.outcome,r.events.at(-1).reason,'metadata.read'].join(' ').toLowerCase().includes(q.toLowerCase())
+function visible(){
+  return rows.filter(r=>match(r)&&Object.entries(filter).every(([k,v])=>!v||(k==='period'?end-r.at<+v*60:r[k]===v)))
+}
+function clear(){filter={};page=0;q='';highlight=''}
+function layout(){
+  $('#notice').textContent=''
+  const p=path()
+  document.title=pages[p][0]+' · Ephemeral Agents'
+  $('aside').innerHTML=`<div class="brand">${logo}Ephemeral Agents</div>
+    ${button('search',icon('search')+'Find request <kbd>⌘ K</kbd>','find')}
+    <small>Workspace</small>
+    <nav>${Object.entries(pages).map(([k,[text,sym]])=>`<a href="#${k}" ${k===p?'aria-current="page"':''}>${icon(sym)}${text}${k==='requests'?'<em>'+rows.length+'</em>':''}</a>`).join('')}</nav>
+    <small>Resources</small>
+    ${['alpha','beta'].map(r=>button('bucket:'+r,icon('bucket')+'bucket/'+r,'resource '+(r===filter.resource?'here':''))).join('')}
+    <footer>${button('about',icon('info')+'About this capture','about')}<div class="profile"><b>OP</b><div>Operator<span>Local workspace</span></div></div></footer>`
+  $('header').innerHTML=`${symbol('menu','Navigation')}<span class="crumb">${icon('folder',16)} Storage review ${icon('next',14)}</span>${pages[p][0]}<div class="spacer"></div>${button('about','<i></i> Local capture','source')}${symbol('theme','Switch theme','sun')}`
+  if(p==='overview'||p==='requests')activity()
+  else if(p==='replay')lab()
+  else directory(p)
+}
+function select(key,label,values){
+  return `<label class="select">${icon(key==='period'?'clock':'tune',15)}<select aria-label="${label}" data-field="${key}"><option value="">${label}</option>${values.map(v=>`<option value="${v}" ${v===filter[key]?'selected':''}>${key==='worker'?title(v):key==='period'?'Last '+v+' min':v}</option>`).join('')}</select>${icon('down',13)}</label>`
+}
+const exportBtn=()=>button('export',icon('download',15)+'Export','btn')
+function activity(){
+  $('#notice').textContent=''
+  const all=visible(), overview=path()==='overview',dirty=Object.values(filter).some(Boolean)||q
+  const summary=overview?'Access overview':'Request log'
+  work.innerHTML=`<div class="title"><h1>${summary}</h1><div class="actions">${select('period','Full capture',['5','15'])}${exportBtn()}</div></div>
+  ${overview?`<section class="flowcard">
+    <div class="charttop"><div><h2>Request flow</h2><span>${num(all.length,'request')} <b>·</b> ${num(all.reduce((n,r)=>n+r.reads,0),'provider read')}</span></div>
+      <div class="switch">${button('flow',icon('map',15)+'Paths',chart==='flow'?'active':'')}${button('bars',icon('trace',15)+'Volume',chart==='bars'?'active':'')}</div>
+    </div>
+    ${chart==='flow'?flow(all):bars(all)}
+  </section>`:''}
+  <div class="listhead"><h2>${overview?'Recent requests':'All requests'} <em>${all.length}</em></h2>
+  <div class="actions">${dirty?button('clear','Clear filters','quiet'):''}${symbol('search','Search requests')}${select('worker','All workers',agents)}${select('outcome','All outcomes',outcomes)}</div></div>
+  <div id="chips"></div><div class="table"><div class="tr head"><span>Time (UTC)</span><span>Worker</span><span>Resource</span><span>Assignment</span><span>Reads</span><span>Outcome</span></div>
+    ${all.slice(page*8,page*8+8).map(r=>button('trace:'+r.id,`<time>${time(r.at,true)}</time><span class="worker">${mark(r.worker)}${title(r.worker)}</span><code>bucket/${r.resource}</code><code>${r.key}</code><span>${r.reads}</span>${badge(r.outcome)}${icon('next',15)}`,'tr data','data-row="'+r.id+'"')).join('')||`<div class="empty">No requests match. ${button('clear','Clear filters','quiet')}</div>`}
+    ${all.length?`<div class="foot">${page*8+1}–${Math.min(all.length,page*8+8)} of ${all.length}<div class="spacer"></div>${button('prev',icon('back'),'square','aria-label="Previous page" '+(!page?'disabled':''))}${button('next',icon('next'),'square','aria-label="Next page" '+((page+1)*8>=all.length?'disabled':''))}</div>`:''}</div>`
+  for(const [field,word] of [['query',q],['resource',filter.resource],['key',filter.key]]){
+    if(!word)continue
+    const chip=document.createElement('button')
+    chip.textContent=word+'  ×';chip.dataset.act=field==='query'?'query':'remove:'+field
+    $('#chips').append(chip)
+  }
+}
+// Each strand is a captured request. Shared coordinates keep worker and outcome positions stable.
+function flow(xs){
+  const flowButton=(key,v,start,n,end)=>button('filter:'+key+':'+v,start+'<span>'+end+'</span><b>'+n+'</b>',
+    'port '+v+(filter[key]===v?' chosen':''),`aria-pressed="${filter[key]===v}" data-port="${v}"`)
+  const threads=xs.map(r=>{
+    const a=agents.indexOf(r.worker),b=outcomes.indexOf(r.outcome)
+    const source=xs.filter(x=>x.worker===r.worker).sort((x,y)=>outcomes.indexOf(x.outcome)-outcomes.indexOf(y.outcome))
+    const dest=xs.filter(x=>x.outcome===r.outcome).sort((x,y)=>agents.indexOf(x.worker)-agents.indexOf(y.worker))
+    const sy=30+60*a+(source.indexOf(r)-(source.length-1)/2)*1.36
+    const ey=40+80*b+(dest.indexOf(r)-(dest.length-1)/2)*Math.min(1.6,34/dest.length)
+    const f=(parseInt(r.id.slice(-4),16)%100)/100
+    const x=238+f*54
+    return `<path data-worker="${r.worker}" data-out="${r.outcome}" data-act="trace:${r.id}" data-id="${r.id}" d="M0 ${sy} C${x} ${sy} ${600-x} ${ey} 600 ${ey}" stroke="url(#g${b})"/>`
+  }).join('')
+  return `<div class="flow"><div class="ports">${agents.map(w=>flowButton('worker',w,mark(w),xs.filter(r=>r.worker===w).length,title(w))).join('')}</div>
+    <svg viewBox="0 0 600 240" preserveAspectRatio="none" class="strands" aria-hidden="true"><defs>
+    ${outcomes.map((o,i)=>`<linearGradient id="g${i}" class="${o}"><stop stop-color="var(--start)"/><stop offset=".72" stop-color="currentColor"/><stop offset="1" stop-color="currentColor"/></linearGradient>`).join('')}</defs>${threads}</svg>
+    <div class="ports">${outcomes.map(o=>flowButton('outcome',o,icon(o==='Denied'?'stop':o==='Released'?'check':'shield',17),tally(xs,o),o)).join('')}</div></div>`
+}
+function bars(xs){
+  const start=rows.at(-1).start
+  const groups=Array.from({length:30},(_,i)=>xs.filter(r=>Math.floor((r.at-start)/60)===i))
+  const peak=Math.max(1,...groups.map(g=>g.length))
+  return `<div class="volume">${groups.map((g,i)=>`<div title="${time(start+60*i)} · ${num(g.length,'request')}">${outcomes.map(o=>`<i class="${o}" style="height:${tally(g,o)*90/peak}%"></i>`).join('')}${i%5===0?'<time>'+time(start+60*i).slice(0,5)+'</time>':''}</div>`).join('')}</div><div class="legend">${outcomes.map(o=>badge(o)).join('')}</div>`
+}
+function directory(p){
+  const people=p==='workers'
+  const ids=people?agents:[...new Set(rows.map(r=>r.key))]
+  const body=ids.map(id=>{
+    const group=rows.filter(r=>people?r.worker===id:r.key===id),r=group[0]
+    const status=group.some(x=>x.events.some(e=>e.phase==='cancelled'))?'Revoked':r.deadline<=end?'Expired':'Active'
+    return button('scope:'+(people?'worker:':'key:')+id,`<span class="worker">${mark(r.worker)}${title(r.worker)}</span><code>${id}</code><span>${people?num(new Set(group.map(x=>x.key)).size,'assignment'):'bucket/'+r.approved}</span>
+      <span>${people?num(group.length,'request'):time(r.deadline)}</span><span>${people?num(tally(group,'Released'),'release'):status}</span>${icon('next')}`,'directory data')
+  }).join('')
+  work.innerHTML=`<h1>${pages[p][0]}</h1><p>${people?'Each worker ran in its own local process. Choose one to review its requests.':'Assignment state at '+time(end,true)+' UTC. Select a row to review its requests.'}</p>
+    <section class="table"><div class="directory head"><span>Worker</span>${(people?['Alias','Scope','Volume','Results']:['Assignment','Resource','Deadline (UTC)','Status']).map(t=>'<span>'+t+'</span>').join('')}</div>${body}</section>`
+}
+function reason(r){
+  if(r.outcome==='Withheld')return 'The owner revoked access after storage was read. The tool withheld the region at the release check.'
+  if(r.outcome==='Released')return 'Both checks passed. The worker received the region field.'+(r.events.at(-1).phase==='cancelled'?' Later revocation did not recall it.':'')
+  if(r.approved!==r.resource)return 'The assignment covered bucket/'+r.approved+'. The request targeted bucket/'+r.resource+', so the tool denied it before storage.'
+  return 'The assignment '+(r.events.at(-1).reason==='expired'?'expired':'was revoked')+' before invocation. No provider call was made.'
+}
+function sequence(r){
+  const list=[...r.events]
+  if(r.reads)list.push({phase:'provider',time:r.providerAt,reason:'1 read'})
+  list.sort((a,b)=>a.time-b.time)
+  return `<ol>${list.map(e=>`<li><time>${time(e.time,true)}</time><i class="${e.decision==='deny'?'Denied':e.phase==='cancelled'?'Withheld':'Released'}"></i><span>${({invoke:'Invocation',provider:'Provider call',release:'Release check',cancelled:'Owner revoked access'})[e.phase]}</span><small>${e.phase==='cancelled'?'Confirmed':e.phase==='provider'?'1 read':e.decision==='allow'?'Allowed':'Denied'}</small></li>`).join('')}</ol>`
+}
+function lab(target=work){
+  const [a,b]=capture.cases[chosen]
+  target.innerHTML=`<div class="title"><h1>Replay lab</h1>${button('savePair',icon('download')+'Export pair','btn')}</div>
+    <p>Compare separate runs of the same alpha read. Only the inventory assignment is revoked.</p>
+    <section class="flowcard compare"><h2>When does the owner revoke access?</h2>
+    <div class="axis"><div class="line ${chosen}"></div><b>Invocation</b><b>Provider</b><b>Release</b><div class="needle ${chosen}">Revoked</div>
+    <input type="range" min="0" max="2" value="${['before','during','after'].indexOf(chosen)}" aria-label="Revocation timing" aria-valuetext="${chosen}"></div>
+    <div class="steps">${['before','during','after'].map((key,i)=>button('when:'+key,['Before invocation','During lookup','After release'][i],chosen===key?'chosen':'')).join('')}</div></section>
+    <div class="pair">${[a,b].map(r=>`<section class="compare flowcard"><div class="split"><span class="worker">${mark(r.worker)}${title(r.worker)}</span>${badge(r.outcome)}</div><h2>${num(r.reads,'read')} · ${num(+(r.outcome==='Released'),'release')}</h2><p>${reason(r)}</p>${sequence(r)}</section>`).join('')}</div>
+    <p class="muted">These are recorded local runs with synthetic timestamps. Each run uses fresh approvals. The original capture stays unchanged.</p>`
+}
+function show(title,html,cls=''){
+  modal.className=cls
+  modal.innerHTML=`<div class="dialoghead"><h2 id="caption">${title}</h2>${symbol('close','Close')}</div>${html}`
+  modal.setAttribute('aria-labelledby','caption')
+  if(!modal.open)modal.showModal()
+}
+function trace(id){
+  $('#notice').textContent=''
+  const r=rows.find(r=>r.id===id)
+  highlight=id
+  show('Request details',`<div class="split"><span class="worker">${mark(r.worker)}${title(r.worker)}</span>${badge(r.outcome)}</div>
+  <p>${reason(r)}</p>
+  <section class="properties">${[['Request',r.id],['Assignment',r.key],['Owner','operator'],['Worker / recipient',r.worker],['Operation','metadata.read'],['Requested','bucket/'+r.resource],['Approved','bucket/'+r.approved],['Deadline',time(r.deadline)+' UTC']].map(([k,v])=>`<div>${k}<code>${v}</code></div>`).join('')}</section>
+  <h3>Decision sequence</h3>${sequence(r)}
+  ${r.worker==='worker-a'&&r.outcome==='Withheld'?button('compare',icon('play',15)+'Compare revocation timing '+icon('arrow',15),'compareLink'):''}
+  <details><summary>Capture record</summary><pre></pre></details>
+  <div class="actions">${button('exportOne',icon('download')+'Save JSON','btn')}${button('scope:key:'+r.key,'Related requests '+icon('arrow'),'btn primary')}</div>`,'drawer')
+  $('pre').textContent=JSON.stringify(r,null,2)
+  accent('id',r.id)
+}
+function accent(attr,value){
+  document.querySelectorAll('.strands path').forEach(el=>{
+    el.classList.toggle('dim',!!value&&el.dataset[attr]!==value)
+    el.classList.toggle('lit',!!value&&el.dataset[attr]===value)
+  })
+}
+function save(records,kind){
+  const payload={source:'Local Python host',fixture:'Synthetic resources and clock',kind,records}
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}))
+  a.download='ephemeral-'+kind+'.json';a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+}
+function search(){
+  show('Find a request','<input id="term" type="search" placeholder="Worker, resource, ID or outcome" aria-label="Search capture"><p>Press Enter to apply your search across the full capture.</p><div id="matches"></div>')
+  $('#term').value=q
+  $('#term').focus()
+  suggestions()
+}
+function suggestions(){
+  const prior=q
+  q=$('#term').value.trim()
+  $('#matches').innerHTML=rows.filter(match).slice(0,6).map(r=>button('trace:'+r.id,mark(r.worker)+title(r.worker)+'<time>'+time(r.at)+'</time>'+badge(r.outcome))).join('')||'No matching requests.'
+  q=prior
+}
+function scope(k,v){
+  clear();filter[k]=v
+  if(path()==='requests'){layout();scrollTo(0,0)}
+  else location.hash='requests'
+}
+document.addEventListener('click',e=>{
+  const el=e.target.closest('[data-act]')
+  if(!el){
+    if(e.target.closest('nav a')){
+      document.body.classList.remove('expanded')
+      clear()
+      if(e.target.closest('nav a').hash==='#'+path())layout()
+    }
+    return
+  }
+  const [action,k,v]=el.dataset.act.split(':')
+  switch(action){
+    case 'menu':document.body.classList.toggle('expanded');break
+    case 'theme':document.body.classList.toggle('light');break
+    case 'about':show('About this capture','<p>Four local worker processes made 96 metadata requests through the Python authorization tool. This snapshot uses synthetic storage and a scripted clock from 14:10 to 14:39 UTC. Worker names are display labels.</p><p>Each path connects one worker to the outcome of one request. Select a worker or outcome to filter the log. Replay lab compares separate recordings. The browser cannot change permissions.</p>');break
+    case 'compare':modal.close();chosen='during';location.hash='replay';break
+    case 'close':modal.close();break
+    case 'search':search();break
+    case 'trace':trace(k);break
+    case 'scope':modal.close();scope(k,v);break
+    case 'bucket':scope('resource',k);break
+    case 'export':save(visible(),'requests');break
+    case 'exportOne':save([rows.find(r=>r.id===highlight)],'decision');break
+    case 'savePair':save(capture.cases[chosen],'replay-'+chosen);break
+    case 'when':chosen=k;lab();$('[data-act="when:'+k+'"]').focus({preventScroll:true});break
+    case 'bars':case 'flow':chart=action;activity();break
+    case 'next':case 'prev':page+=action==='next'?1:-1;activity();$('.listhead').scrollIntoView({block:'start'});break
+    case 'clear':clear();layout();break
+    case 'query':q='';page=0;activity();break
+    case 'remove':delete filter[k];page=0;layout();break
+    case 'filter':filter[k]=filter[k]===v?'':v;page=0;activity();break
+  }
+  if(action!=='menu')document.body.classList.remove('expanded')
+})
+document.addEventListener('change',e=>{
+  const field=e.target.dataset.field
+  if(field){filter[field]=e.target.value;page=0;activity();$('[data-field="'+field+'"]').focus({preventScroll:true})}
+})
+document.addEventListener('input',e=>{
+  if(e.target.id==='term')suggestions()
+  if(e.target.type==='range'){
+    chosen=['before','during','after'][+e.target.value]
+    const input=e.target
+    const temp=document.createElement('div')
+    lab(temp)
+    input.setAttribute('aria-valuetext',chosen)
+    for(const part of ['.pair','.needle','.line','.steps']) $(part).replaceWith(temp.querySelector(part))
+  }
+})
+document.addEventListener('keydown',e=>{
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();if(!modal.open)search()}
+  if(e.key==='Enter'&&e.target.id==='term'){
+    clear();q=e.target.value.trim();modal.close()
+    if(path()==='requests'){layout();scrollTo(0,0)}else location.hash='requests'
+  }
+  if(e.key==='Escape')document.body.classList.remove('expanded')
+})
+work.addEventListener('pointerover',e=>{
+  const el=e.target.closest('[data-port],[data-row],[data-id]')
+  if(!el||modal.open)return
+  if(el.dataset.id){
+    const r=rows.find(x=>x.id===el.dataset.id)
+    const hint=$('#notice')
+    hint.textContent=title(r.worker)+' · '+time(r.at,true)+' · '+r.outcome
+    hint.style.left=Math.max(8,Math.min(innerWidth-320,e.clientX+15))+'px'
+    hint.style.top=e.clientY+17+'px'
+  }
+  const port=el.dataset.port
+  accent(port?(port.startsWith('worker')?'worker':'out'):'id',port||el.dataset.row||el.dataset.id)
+})
+work.addEventListener('pointerout',e=>{
+  const el=e.target.closest('[data-port],[data-row],[data-id]')
+  if(el&&!el.contains(e.relatedTarget)){
+    $('#notice').textContent=''
+    if(!modal.open)accent()
+  }
+})
+modal.addEventListener('close',()=>accent())
+modal.addEventListener('click',e=>{if(e.target===modal&&e.clientX<modal.getBoundingClientRect().left)modal.close()})
+window.addEventListener('hashchange',()=>{modal.close();document.body.classList.remove('expanded');page=0;layout();scrollTo(0,0)})
+layout()
+</script></body></html>

@@ -1,0 +1,95 @@
+from pathlib import Path
+p=Path('app/operations/access-map.jsx')
+s=p.read_text().replace('selected,preview=false','selected').replace("""  const agents = model?.agents || [{id:'a',state:'Idle'},{id:'b',state:'Idle'}]
+  const scopes = model?.scopes || []""","  const {agents,scopes} = model").replace(".includes(row.event.kind)).map(row=>row.event)",".includes(row.event.kind))").replace("preview?'Available routes':","").replace("        const kind = id==='a'?'Workload status':'Pod evidence'\n","").replace(' && !focused','').replace('disabled={preview} ','')
+a=s.index('            {!edges.length')
+b=s.index('            {edges.map',a)
+s=s[:a]+'''            {!edges.length && <p className="dbUnassigned">{catalog ?
+              catalog.trace.items.length+' identities discovered · No access requested' : 'No access requested'}</p>}
+''' +s[b:]
+s=s.replace("setFilter(pressed?{agent:''}:{agent:id,scope:s.event.seq})","setFilter({scope:pressed?null:s.event.seq})").replace("setFilter({agent:''})","setFilter({scope:null})").replace('Clear filter ×','Clear permission ×')
+s=s.replace('const result = results.findLast(e=>e.trace.target?.uid===t.uid)','const result = results.findLast(row=>row.target?.uid===t.uid)?.event').replace('          <code>{result ?', '          <code>UID {t.uid}</code>\n          <code>{result ?')
+s=s.replace("""<p>{preview?'Routes become interactive when an investigation starts.':
+      'Select an agent, permission or resource to trace its activity.'}</p>""","<p>Select a worker, permission or resource to filter activity.</p>")
+p.write_text(s)
+p=Path('app/operations/investigation.jsx')
+s=p.read_text().replace("!node || affected.some","!selected || affected.some")
+s=s.replace('    {node && <button className="ivFocus"', '''    {filter.scope && <button className="ivFocus" aria-label="Clear permission filter" onClick={()=>setFilter({scope:null})}>
+      Request #{filter.scope} · {checks[model.scopes.find(s=>s.event.seq===filter.scope)?.check] || 'Outside replay'} <b>×</b></button>}
+    {selected && <button className="ivFocus"''').replace('<Cube kind={node.item.kind}/>{node.item.namespace} / {node.item.name}',"<Cube kind={node?.item.kind}/>{node ? node.item.namespace+' / '+node.item.name : 'Outside replay'}")
+s=s.replace("  const replay = latest.phase==='finished' && cursor && cursor<journal.length", """  const view = panel.name
+  const overview = view==='Overview'
+  const playing = view==='Replay'
+  const replay = playing && latest.phase==='finished' && cursor && cursor<journal.length""")
+s=s.replace("""    setSelected('')
+    applyFilter(next)
+    search('')""","    applyFilter(previous=>({...previous,...next}))").replace("""    applyFilter({agent:''})
+    search('')
+""","")
+a=s.index('  const expanded =')
+b=s.index('  const repair =',a)
+s=s[:a]+'''  useEffect(()=>{
+    if (playing) document.querySelector('.dbScrub input')?.focus()
+  },[playing])
+  const graph = <AccessMap {...{model,roles,events,filter,setFilter,select,selected}}/>
+  const grants = model.scopes.filter(scope=>scope.grant)
+  const decisions = model.activity.filter(({event})=>[
+    'granted','declined','revoked','expired','skippedGrant','blockedRelease','denied','applied','repairStopped','verified'
+  ].includes(event.kind))
+''' +s[b:]
+s=s.replace("{session.error?'Disconnected':active?'Live':'Closed'}", "{view} · {session.error?'Disconnected':active?'Live':replay?'Read only':'Closed'}").replace("task.mode==='watch'?'Monitor changes':'Check once'", "task.mode==='diagnose'?'Pinned UID · '+task.target.uid:task.mode==='watch'?'Monitor changes':'Check once'")
+a=s.index('    <Route events=')
+b=s.index('    <Agents model=',a)
+s=s[:a]+'''    {(overview || playing) && <Route events={journal} active={active} position={events.length} seek={playing?seek:undefined}/>}
+''' +s[b:]
+s=s.replace('    {expanded && <AccessMap {...{model,roles,events,filter,setFilter,select,selected}}/>}',"    {playing && <p className=\"dbMoment\"><code>{clock(events.at(-1).at)} UTC</code> {roles[events.at(-1).alias] || 'Host'} · {describe(model.activity.at(-1))}</p>}")
+s=s.replace("         {repair && <Repair", "        {view==='Access map' && graph}\n        {repair && (!repair.end || overview || playing || view==='Requests') && <Repair")
+s=s.replace("{task.mode==='diagnose' && !replay && <Findings","{overview && task.mode==='diagnose' && <Findings")
+a=s.index("        {panel.name==='Workers'")
+b=s.index('        <Activity ',a)
+s=s[:a]+'''        {view==='Workers' && <section className="ivBox dbRoster"><h2>Workers <code>{model.agents.length}</code></h2>
+          {model.agents.map(({id,worker})=>{
+            const started = events.find(e=>e.alias===id && e.kind==='started')
+            const last = events.findLast(e=>e.alias===id)
+            return <div key={id} data-agent={id}>
+              <b>{roles[id]} · {worker.execution}</b>
+              <code>{worker.pod || 'No pod recorded'}</code>
+              {started && <><code>UID {started.trace.uid}</code><code>{started.trace.image} · Started {clock(started.at)} UTC</code></>}
+              <p>{worker.identity} · {worker.permission}</p>
+              <p>{worker.reads} provider reads · {worker.releases} releases · {worker.patches || 0} patches</p>
+              {last && <code>{clock(last.at)} UTC · {last.trace?.tool || labelsForWorker(last)}</code>}
+              <button className="ivUse" onClick={()=>setFilter({agent:filter.agent===id?'':id})}>
+                {filter.agent===id?'Clear worker filter':'Trace '+roles[id]} ↗</button>
+            </div>
+          })}</section>}
+        {view==='Assignments' && <section className="ivBox dbRoster"><h2>Assignments <code>{grants.length} approved requests</code></h2>
+          {!grants.length && <p>No grants issued.</p>}
+          {grants.toReversed().map(s=><div key={s.event.seq} data-agent={s.id}>
+            <b>{roles[s.id]} · {checks[s.check]} · {s.state}</b>
+            <code>{s.check==='repair'?'1 write + up to '+s.event.trace.change.samples+' status checks':s.releases+' released · '+s.event.trace.limit+' allowed reads'}</code>
+            <code>Granted {clock(s.grant.at)} UTC · {s.end?'Ended '+clock(s.end.at):'Deadline '+clock(s.grant.workers[s.id].deadline)} UTC</code>
+            <p>{s.event.trace.fields.join(' · ')}</p>
+            {s.items.map(t=><button key={t.uid} className="ivUse" onClick={()=>select(t.uid)}>{t.namespace} / {t.name} ↗<code>{t.uid}</code></button>)}
+            <button className="ivUse" onClick={()=>setFilter({scope:s.event.seq})}>Trace request #{s.event.seq} ↗</button>
+          </div>)}</section>}
+        {view==='Requests' && !model.scopes.length && <p>{active?'Waiting for the first access request.':'No access was requested.'}</p>}
+        {view==='Decisions' && <section className="ivBox dbRoster"><h2>Access decisions <code>{decisions.length}</code></h2>
+          {!decisions.length && <p>No access decisions recorded.</p>}
+          {decisions.toReversed().map(row=><div key={row.event.seq} data-agent={row.event.alias}>
+            <b>{roles[row.event.alias]} · {describe(row)}</b><code>{clock(row.event.at)} UTC</code>
+            {row.event.reason && <p>{row.event.reason}</p>}
+            {row.scope && <button className="ivUse" onClick={()=>setFilter({scope:row.scope.event.seq})}>
+              Trace request #{row.scope.event.seq} ↗</button>}
+          </div>)}</section>}
+        {(overview || view==='Decisions') && <Plan model={model} roles={roles} select={select}/>}
+        {(overview || view==='Resources' || playing) && <Trail model={model} roles={roles} selected={selected} select={select}/>}
+        {(overview || view==='Requests') && <History scopes={model.scopes} roles={roles} select={select}/>}
+      </div>
+      <div className="dbObserve">
+        {(overview || playing) && graph}
+''' +s[b:]
+s=s.replace('roles:labels})','roles:roleNames})').replace('{a:labels[0],b:labels[1]}','{a:roleNames[0],b:roleNames[1]}').replace('labelsForWorker(last)','labels[last.kind] || last.kind')
+p.write_text(s)
+p=Path('app/operations/repair.jsx')
+s=p.read_text().replace('    {!active && <div className="dbScrub">','    {!active && seek && <div className="dbScrub">')
+p.write_text(s)

@@ -1,0 +1,31 @@
+import {BasicTracerProvider, SimpleSpanProcessor} from '@opentelemetry/sdk-trace-base'
+import {OTLPTraceExporter} from '@opentelemetry/exporter-trace-otlp-proto'
+import {createServer} from 'node:http'
+import {once} from 'node:events'
+import assert from 'node:assert/strict'
+const {feeds}=await import(process.cwd()+'/runtime/feeds.mjs')
+const {readSource}=await import(process.cwd()+'/runtime/sources.mjs')
+const hub=feeds()
+const server=createServer((req,res)=>hub.ingest(req,res,(status)=>{res.writeHead(status);res.end()}))
+server.listen(0,'127.0.0.1')
+await once(server,'listening')
+try {
+ const {token}=await hub.command('owner',{action:'add',config:{type:'agent',name:'Directory reader'}},(_,body)=>body)
+ process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT='http://127.0.0.1:'+server.address().port+'/ops/v1/traces'
+ process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS='Authorization=Bearer%20'+token
+ const exporter=new OTLPTraceExporter()
+ const provider=new BasicTracerProvider({spanProcessors:[new SimpleSpanProcessor(exporter)]})
+ const span=provider.getTracer('agent-card-smoke').startSpan('get agent card',{attributes:{
+    'gen_ai.agent.name':'Directory reader','http.request.method':'GET','server.address':'127.0.0.1',
+ }})
+ const card=await readSource('a2a',{EA_A2A_CARD_URL:'http://127.0.0.1:3100/.well-known/agent-card.json'})
+ span.setStatus({code:1})
+ span.end()
+ await provider.forceFlush()
+ await provider.shutdown()
+ const event=hub.snapshot('owner').events[0]
+ console.log(card.name, event?.operation,event?.actor,event?.target,event?.duration,event?.result)
+ assert.equal(event?.spanId,span.spanContext().spanId)
+ assert.equal(event?.operation,'GET')
+ assert.equal(event?.result,'OK')
+}finally{hub.close();server.closeAllConnections();server.close()}

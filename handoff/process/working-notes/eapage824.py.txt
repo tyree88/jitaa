@@ -1,0 +1,43 @@
+from pathlib import Path
+p=Path('app/operations/page.jsx')
+s=p.read_text().replace('function Controls(',Path('/tmp/eacontrol824').read_text()+'\nfunction Controls(')
+s=s.replace("  const interrupted = events.some(e => e.kind === 'blockedRelease' && e.reason === 'cancelled')","  const interrupted = events.find(e => e.kind === 'blockedRelease' && e.reason === 'cancelled')")
+s=s.replace('  const help = {',"""  const help = {
+    proposal: 'Both agents run once, publish verified findings and exit automatically. You can revoke either grant during the run. The demo waits 4s before each release and 5s before publication.',""")
+s=s.replace("    finished: problem ? 'Check the event log. The host could not confirm a clean shutdown.' : 'Export this run before starting another. A new run replaces the current event history.',","    finished: problem ? 'Check the event log. The host could not confirm a clean shutdown.' : outcome(latest) || 'Review the decisions below or export this run before starting another.',")
+s=s.replace("problem ? 'Shutdown unconfirmed' : title", "phase === 'finished' ? summary(events,example) : title")
+s=s.replace("A received no data.</p>", "{role(example,interrupted.alias)} received no data.</p>")
+s=s.replace("        {outcome(latest) &&", "        {phase !== 'finished' && outcome(latest) &&")
+s=s.replace("{command(primary, true)}","{command(phase === 'proposal' ? ['approveRun','Approve & run'] : primary, true)}")
+s=s.replace("    <div className=\"opCommands\">\n      <div role=\"status\">\n        <h2>", "    <div className=\"opCommands\">\n      <div role=\"status\">\n        <h2>")
+s=s.replace("  const setup = useSetup(latest)", "  const setup = useSetup(latest, 'release')")
+s=s.replace("  const finished = latest?.phase === 'finished'", "  const finished = latest?.phase === 'finished'\n  const automatic = latest?.phase === 'automatic'")
+s=s.replace("        {view !== 'Replay' && <Controls", """        {automatic && <LiveControls session={session} example={example} compact={view === 'Replay'}/>}
+        {!automatic && view !== 'Replay' && <Controls""")
+s=s.replace('function Details({ id, event, snapshot, events, example, close })', 'function Details({ id, event, snapshot, events, example, close, live })')
+s=s.replace('    {w && <dl>', '    {live}\n    {w && <dl>')
+s=s.replace('<Details {...details} events=', '<Details {...details} live={automatic && <LiveControls session={session} example={example} compact/>} events=')
+s=s.replace("        const status = decision ? eventLabel(decision) : w?.permission === 'Active' ? 'Awaiting read' : 'No request'", """        const label = activity.at(-1)?.kind
+        const inFlight = current?.phase === 'automatic' && !stopped
+        const stage = inFlight && ({
+          checking:'Requesting access', allowed:'Reading provider', lookup:'Awaiting release',
+          released:'Assessing data', prepared:'Ready to publish', revoking:'Revocation pending',
+          granted:'Queued', bound:'Identity verified', started:'Starting worker',
+        })[label]
+        const status = stage || (decision ? eventLabel(decision) : stopped ? w.permission :
+          w?.permission === 'Active' ? 'Awaiting read' : 'No request')""")
+s=s.replace("const stopped = ['Revoked','Expired','Unconfirmed']", "const stopped = ['Revoked','Expired','Unconfirmed','Not granted']")
+s=s.replace('className="opLane" key={id} data-agent={id}', 'className="opLane" key={id} data-agent={id} data-stopped={stopped} data-moving={Boolean(inFlight && !replay && [\'checking\',\'allowed\',\'lookup\',\'released\'].includes(label))}')
+s=s.replace('<span className="agent">{id.toUpperCase()}</span>\n            <span><strong>{role(example,id)}</strong><small>{w?.execution || \'Not started\'} · {example[id].resource}</small></span>', '''<span className="agent">{id.toUpperCase()}</span>
+            <span><strong>{agentName(example,id)} agent</strong>
+              <span className="opTask">{taskLabel(example,id,current?.quantity ?? (example.task.includes('2 units') ? 2 : 3))}</span>
+              <small>{w?.execution || 'Not started'} · {w?.permission || 'No grant'}</small>
+            </span>''')
+s=s.replace('data-blocked={stopped}>{w?.permission || \'No grant\'}','data-blocked={stopped}>')
+s=s.replace('pending={pending} active=',"pending={pending || (inFlight && !replay && ['checking','allowed','lookup','released'].includes(label))} active=")
+s=s.replace('className="opEntry" key={e.seq}', 'className="opEntry" data-agent={e.alias} data-event={e.kind} key={e.seq}')
+s=s.replace('className="opRecord" onClick=', 'data-agent={alias} className="opRecord" onClick=')
+s=s.replace("current?.quantity ?? (example.task.includes('2 units') ? 2 : 3)", "current?.quantity ?? example.quantity")
+s=s.replace("  const example = taskFor(latest?.example || setup.choice, latest?.quantity ?? (setup.preset === 'standard' ? 3 : 2))","  const quantity = latest?.quantity ?? (setup.preset === 'standard' ? 3 : 2)\n  const example = { ...taskFor(latest?.example || setup.choice, quantity), quantity }")
+s=s.replace("    {interrupted && phase !== 'raced' && <p>Access was revoked after the lookup. {role(example,interrupted.alias)} received no data.</p>}", "    {interrupted && phase !== 'raced' && <p>Access was revoked after the lookup. {role(example,interrupted.alias)} received no data.</p>}")
+p.write_text(s)

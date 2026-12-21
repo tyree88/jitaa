@@ -1,0 +1,16 @@
+from gateway_agent import plan,LocalModel,ExitStack,match
+from local_models import catalog
+from cluster import inventory,local_api
+with local_api() as api: items=inventory(api)
+for digest,(name,path) in catalog().items():
+ with ExitStack() as stack:
+  infer=LocalModel(stack)
+  infer.load(path,digest)
+  for question in ['Why is my deployment unhealthy?', 'Monitor the readiness of deployment coredns in kube-system','Monitor the readiness of deployment ea-checkout in default','Check pod restart counts in default','How many times have pods in default restarted?','Why is deployment ea-checkout unhealthy?', 'Check deployment missing-service']:
+   selection=plan(question,infer)
+   if not selection:
+    print(name,question,None)
+    continue
+   action,filters=selection
+   kind='Pod' if action in ('pod','restarts') else 'Deployment'
+   print(name,question,selection,[t['name'] for t in match([t for t in items if t['kind']==kind],question,filters)])

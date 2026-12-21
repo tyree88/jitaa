@@ -1,0 +1,124 @@
+from pathlib import Path
+p=Path('runtime/run.mjs')
+s=p.read_text().replace("import { examples", "import { setTimeout as delay } from 'node:timers/promises'\nimport { examples")
+s=s.replace('    this.ending = true\n    await this.pending', '''    this.ending = true
+    if (this.phase === 'automatic' && !this.closing) {
+      for (const alias of ['a','b']) this.interrupt(alias, this.events.length)
+    }
+    await this.pending''')
+s=s.replace("    await this.grant(alias)\n  }","""    if (this.revocations?.has(alias)) {
+      this.workers[alias].permission = 'Not granted'
+      this.emit('skippedGrant', alias)
+      return
+    }
+    await this.grant(alias)
+    if (this.revocations?.has(alias)) await this.cancelActive(alias)
+  }""")
+s=s.replace('    const result = await this.host.read(alias, this.key(alias), this.tasks[alias].resource, checkpoint)', '''    const streamed = new Set()
+    const progress = (kind, request) => {
+      if (streamed.has(kind)) return
+      if (this.mode === 'Qwen' && request && !streamed.has('selected')) {
+        streamed.add('selected')
+        this.emit('selected', alias, { request })
+      }
+      if (kind === 'lookup') worker.reads++
+      if (kind === 'released') worker.releases++
+      streamed.add(kind)
+      this.emit(kind, alias, { request, reason: 'approved' })
+    }
+    const result = await this.host.read(alias, this.key(alias), this.tasks[alias].resource, checkpoint, progress)''')
+s=s.replace("    if (this.mode === 'Qwen') {\n      if (result.request)", "    if (this.mode === 'Qwen' && !streamed.has('selected')) {\n      if (result.request)")
+s=s.replace("    this.emit(result.reads ? 'allowed' : 'denied', alias, admission)\n    if (result.reads) {", """    if (!streamed.has('allowed')) this.emit(result.reads ? 'allowed' : 'denied', alias, admission)
+    if (result.reads && !streamed.has('lookup')) {""")
+s=s.replace("      if (result.released) {\n        worker.releases++", "      if (result.released && !streamed.has('released')) {\n        worker.releases++")
+s=s.replace("""      worker.releases++
+      this.emit('released', alias, result)
+      const claim""", """      if (!streamed.has('released')) {
+        worker.releases++
+        this.emit('released', alias, result)
+      }
+      const claim""")
+i=s.index('  act(action, seq) {')
+s=s[:i]+'''  // One immutable grant per alias in an automatic run. A click can cross newer
+  // progress events, but never another approval, version or browser session.
+  interrupt(alias, seq) {
+    if (this.phase !== 'automatic' || this.closing || !Number.isSafeInteger(seq) ||
+        this.events[seq-1]?.phase !== 'automatic' || this.revocations.has(alias) ||
+        !['a','b'].includes(alias)) return false
+    const worker = this.workers[alias]
+    if (worker && !['Active','None'].includes(worker.permission)) return false
+    this.revocations.set(alias, null)
+    this.emit('revoking', alias)
+    if (worker?.permission === 'Active') this.cancelActive(alias)
+    return true
+  }
+
+  cancelActive(alias) {
+    const pending = this.host.interrupt(alias, this.key(alias)).then(result => {
+      if (result.state === 'completed') this.emit('tooLate', alias)
+      this.terminal(alias, result.state)
+    }).catch(() => {
+      if (this.workers[alias].permission === 'Expired') return
+      this.workers[alias].permission = 'Unconfirmed'
+      this.emit('unavailable', alias)
+      this.phase = 'unavailable'
+    })
+    this.revocations.set(alias, pending)
+    return pending
+  }
+
+  async automatic() {
+    this.phase = 'automatic'
+    this.revocations = new Map()
+    this.claims = new Map()
+    const aliases = ['a','b']
+    this.emit('approved')
+    try {
+      this.host ??= await openHost({ example: this.example, preset: this.preset,
+        quantity: this.quantity, postgres: this.provider === 'PostgreSQL' })
+      for (const alias of aliases) {
+        if (this.ending || this.phase !== 'automatic') return
+        await this.launch(alias)
+      }
+      // Local demonstration windows are deliberate, not measured provider latency.
+      this.emit('scheduled')
+      await delay(2500)
+      for (const alias of aliases) {
+        if (this.ending || this.phase !== 'automatic') return
+        await this.revocations.get(alias)
+        if (this.workers[alias].permission === 'Not granted') continue
+        this.emit('checking', alias)
+        await this.read(alias, 'automatic')
+        if (this.claims.has(alias)) this.emit('prepared', alias)
+      }
+      if (this.claims.size && !this.ending && this.phase === 'automatic') {
+        this.emit('review')
+        await delay(5000)
+        for (const alias of aliases) {
+          await this.revocations.get(alias)
+          if (this.ending || this.phase !== 'automatic') return
+          await this.publish(alias)
+        }
+      }
+    } catch {
+      if (this.phase === 'automatic') this.emit('failure')
+    } finally {
+      this.closing = true
+      await Promise.all(this.revocations.values())
+      this.emit('retiring')
+      await this.finish()
+      this.emit('checkpoint')
+    }
+  }
+
+  act(action, seq) {
+    if (action === 'revokeA' || action === 'revokeB') {
+      return this.interrupt(action === 'revokeA' ? 'a' : 'b', seq)
+    }
+    if (action === 'approveRun' && this.phase === 'proposal' && !this.busy &&
+        !this.ending && seq === this.events.length) {
+      this.pending = this.automatic()
+      return true
+    }
+''' + s[i+len('  act(action, seq) {\n'):]
+p.write_text(s)

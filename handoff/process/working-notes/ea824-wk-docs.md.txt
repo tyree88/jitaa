@@ -1,0 +1,20 @@
+## Discover local workloads
+
+Open [Workloads](http://127.0.0.1:3100/operations?workloads) after the [local cluster setup](#local-kubernetes-setup). Try a Deployment such as `coredns`. Leave **Monitor changes** selected, choose the checks you want and press **Start task**. Each selected role runs in a separate disposable pod and requests its own access.
+
+1. Open **Workloads discovered** in the access log. The console lists identities from Kubernetes partial metadata. Each worker sees the kind, namespace, name and UID of workloads of the selected kind in the selected namespace. Only the chosen UID has a requestable capability for that worker. Discovery never calls the status endpoint.
+2. Approve **Readiness** and leave **Rollout** waiting. The first agent receives ready and desired counts. The other receives no status. **Deny** closes a pending request. Requests expire after two minutes.
+3. Approve **Rollout** to see updated and desired counts alongside readiness. Each monitor reads once and then responds to Kubernetes metadata change notifications. An idle watch does not spend the read budget. Grants end after two minutes, 60 status reads or earlier revocation. **Check once** ends after a single observation.
+4. Select **Revoke** for one agent. The host confirms revocation independently of a pending read. It can finish an admitted lookup, but withholds the result if revocation wins before release. An idle metadata watch can take a few seconds to unwind. **Stop task** withdraws the remaining requests and grants. Closing a tab leaves the task running. Refreshing the page restores the same session.
+5. **New task** refreshes discovery. **Refresh** reloads the catalog on demand. A replacement with the same name needs a new request and approval.
+
+| Workload | Agent A | Agent B |
+| --- | --- | --- |
+| Deployment, StatefulSet, DaemonSet | Ready and desired counts | Updated and desired counts |
+| Pod | Ready and total regular containers | Sum of regular container restarts |
+| Job | Successful pods and completion target if set | Failed pods |
+
+These are deterministic checks. They need no model. The [cluster adapter](runtime/cluster.py) lists at most 500 objects outside `ea-research` and rejects truncated catalogs. The trusted host requests partial metadata for discovery and watches, and strips labels, annotations and other metadata from the list before sharing it. A status response can include the full resource on the host. Only the listed numeric aggregates reach the pod. No worker gets a kubeconfig, a service account token, a log reader or permission to change the target. The [supervisor](runtime/workloads.py) checks the target UID again before issuance and on each result. It binds the projection and target to a versioned capability and adapter configuration. Access is enforced in the host using the project core. The cluster trusts the host's local credentials. This lab does not issue Kubernetes RBAC grants or isolate untrusted workloads.
+
+Run `npm test` to exercise the [authorization and projection checks](test/workloads_test.py) without a cluster. Run `PLAY_K8S=1 PLAY_WORKLOADS=1 npm run browser:chrome -- workloads.spec.mjs` after building to test against kind. The [browser test](test/workloads.spec.mjs) creates, scales, replaces and deletes its own randomly named Deployment in `default`. It checks that revoking one agent stops its updates while the other sees scaling, and that replacement invalidates a pending request.
+

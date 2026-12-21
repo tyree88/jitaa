@@ -1,0 +1,125 @@
+from pathlib import Path
+p=Path('runtime/host.py')
+s=p.read_text().replace('import time\n','import time\nfrom concurrent.futures import ThreadPoolExecutor\nfrom threading import Event, Lock\n')
+s=s.replace('        self.interrupt = None\n        self.permissions', '''        self.interrupt = None
+        self.progress = None
+        self.cancelled = {}
+        self.permissions''')
+s=s.replace('        alias = self.authority.events[-1]["principal"]','''        # An owner cancellation can append its own event between invocation and lookup.
+        alias = next(e["principal"] for e in reversed(self.authority.events)
+                     if e["request_id"] == request_id and e["phase"] == "invoke")
+        if self.progress:
+            self.progress("allowed", request_id)''')
+s=s.replace('        # This local scenario commits', '''        if self.progress:
+            self.progress("lookup", request_id)
+            # Deliberately pace the demo between real I/O and the tool's release check.
+            # The owner can interrupt this wait without holding the authority lock.
+            self.cancelled[alias].wait(4)
+        # This local scenario commits''')
+s=s.replace('        if len(self.authority.events) == prior_events:', '''        # Only one tool turn runs at once. Concurrent owner events are not tool decisions.
+        event = next((e for e in reversed(self.authority.events[prior_events:])
+                      if e["phase"] in ("invoke", "release")), None)
+        if event is None:''').replace('        event = self.authority.events[-1]\n        admitted','        admitted')
+s=s.replace('                effects["released"] = True','''                effects["released"] = True
+                if self.progress:
+                    self.progress("released", event["request_id"])''')
+i=s.index('        for line in sys.stdin:')
+j=s.index('\n\nif __name__',i)
+s=s[:i]+'''        # Only automatic reads leave the control loop. The worker socket, model and
+        # provider stay single-owner. Only owner cancellation can overlap a turn.
+        output = Lock()
+
+        def send(serial, **data):
+            with output:
+                print(json.dumps(dict(serial=serial, **data)), flush=True)
+
+        def execute(serial, params, paced):
+            try:
+                if paced:
+                    host.progress = lambda kind, request: send(serial, progress=kind, request=request)
+                result = host.command(**params)
+            except (KeyError, ValueError, TypeError, PermissionError):
+                result = {"rejected": True}
+            except Exception:
+                if not paced:
+                    raise
+                result = {"failed": True}
+            finally:
+                host.progress = None
+            send(serial, result=result)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = None
+            for line in sys.stdin:
+                params = json.loads(line)
+                serial = params.pop("serial")
+                if params["op"] == "interrupt":
+                    alias = params["alias"]
+                    # Acknowledgement precedes any denial triggered by this close.
+                    with output:
+                        try:
+                            result = host.command("cancel", key=params["key"])
+                        except (KeyError, ValueError, PermissionError):
+                            result = {"rejected": True}
+                        print(json.dumps(dict(serial=serial, result=result)), flush=True)
+                        if result.get("state") == "cancelled" and alias in host.cancelled:
+                            host.cancelled[alias].set()
+                    continue
+                if pending:
+                    pending.result()
+                    pending = None
+                if params["op"] == "read" and params.get("checkpoint") == "automatic":
+                    host.cancelled[params["alias"]] = Event()
+                    pending = executor.submit(execute, serial, params, True)
+                else:
+                    execute(serial, params, False)
+''' + s[j:]
+p.write_text(s)
+p=Path('runtime/bridge.mjs')
+s=p.read_text()
+i=s.index('  // The trusted supervisor')
+j=s.index('  async function close()',i)
+s=s[:i]+'''  // Keep ordinary commands in order. A cancellation has its own reply and
+  // can pass an outstanding automatic read on the same private control pipe.
+  let queue = Promise.resolve()
+  let serial = 0
+  const waiting = new Map()
+  let failed
+  function fail(error) {
+    failed = error
+    for (const item of waiting.values()) item.reject(error)
+    waiting.clear()
+  }
+  host.stdin.on('error', fail)
+  async function listen() {
+    for (;;) {
+      const message = await response()
+      const item = waiting.get(message.serial)
+      if (!item) throw new Error('Unexpected host reply')
+      if (message.progress) {
+        item.progress(message.progress, message.request)
+      } else {
+        waiting.delete(message.serial)
+        item.resolve(message.result)
+      }
+    }
+  }
+  function send(op, params, progress) {
+    return new Promise((resolve,reject) => {
+      if (failed) return reject(failed)
+      const id = ++serial
+      waiting.set(id, { resolve, reject, progress })
+      host.stdin.write(JSON.stringify({ op, ...params, serial:id }) + '\\n')
+    })
+  }
+  function command(op, params, progress) {
+    queue = queue.then(() => send(op, params, progress))
+    return queue
+  }
+''' + s[j:]
+s=s.replace('  return {\n    command, close,','''  listen().catch(fail)
+  return {
+    command, close,
+    interrupt(alias, key) { return send('interrupt', { alias, key }) },''')
+s=s.replace('async read(alias, key, resource, checkpoint)', 'async read(alias, key, resource, checkpoint, progress)').replace("command('read', { alias, key, checkpoint })","command('read', { alias, key, checkpoint }, progress)").replace('if (effects.rejected)', 'if (effects.rejected || effects.failed)')
+p.write_text(s)

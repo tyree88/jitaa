@@ -1,0 +1,70 @@
+  live(signal){
+    return !this.closed && !['Waiting for agent','Loading model'].includes(this.state)
+      && !signal.aborted && performance.now()<this.until
+  }
+  async call({name,arguments:args={},task},extra){
+    const call=randomUUID()
+    const tool=/^[\w.-]{1,128}$/.test(name)?name:'Unrecognized tool'
+    const started=performance.now()
+    const signal=AbortSignal.any([this.stop.signal,extra.signal])
+    const discover=this.cfg.lab && tool==='discover_workloads'
+    const spec=this.cfg.lab && Object.hasOwn(checks,tool)?checks[tool]:null
+    const input=spec && Object.keys(args).length===1 && this.catalog.get(spec.kind)?.get(args.uid)
+    const rule=input?{tool,projection:spec.projection,provider:this.context,input}:
+      !this.cfg.lab && tool===this.cfg.tool && !Object.keys(args).length?
+        {tool,projection:this.cfg.fields,provider:this.cfg.url,input:this.cfg.input}:null
+    const target=input?{target:label(input),uid:input.uid,resource:input.kind,provider:this.context}:{}
+    const note=(op,details)=>this.emit(op,{tool,call,...target,...details})
+    const blocked=(!rule&&!discover)||task||!this.live(signal)||this.inFlight>=4
+    this.calls++
+    if(!blocked) this.inFlight++
+    note('Requested')
+    if(blocked){
+      note('Blocked')
+      return deny()
+    }
+    if(discover){
+      const result=await this.discover(args,signal,note)
+      this.inFlight--
+      if(result.isError) note('Blocked')
+      else note('Discovery complete',{count:result.structuredContent.workloads.length,resource:args.kind})
+      return result
+    }
+    let auth,admitted=false,settled=false,outcome='Blocked',result,sample
+    try{
+      auth=await this.access(rule,call,note,signal)
+      if(!auth||!this.live(signal)) return deny()
+      this.connection??=this.connect()
+      await this.connection
+      if(!this.live(signal)) return deny()
+      admitted=await auth.send({phase:'invoke',tool,call})
+      if(!admitted||!this.live(signal)) return deny()
+      this.invoked++
+      note('Invoked',{fields:rule.projection.join(', '),provider:this.cfg.lab?rule.provider:this.target,
+        argumentNames:Object.keys(rule.input).join(', ')||'None'})
+      const reply=await this.client.callTool({name:tool,arguments:rule.input},undefined,{signal,timeout:20000})
+      result=project(rule,reply)
+      if(this.cfg.lab) sample=measurement(tool,result)
+      if(!this.live(signal)) return deny()
+      const released=await auth.send({phase:'release',tool,call})
+      settled=true
+      if(!released||!this.live(signal)) return deny()
+      this.released++
+      if(sample){
+        this.sample=sample
+        this.sampleTarget=target.target
+        this.sampleAt=Date.now()
+      }
+      outcome='Released'
+      return response(result)
+    }catch{
+      outcome=this.closed?'Blocked':'Failed'
+      return deny()
+    }finally{
+      this.inFlight--
+      if(admitted&&!settled&&!this.closed) auth.send({phase:'fail',tool,call})
+      if(outcome==='Blocked'&&admitted) outcome='Withheld'
+      note(outcome,{duration:Math.round(performance.now()-started),
+        ...(outcome==='Released'?{fields:rule.projection.join(', '),measurement:sample}:{})})
+    }
+  }

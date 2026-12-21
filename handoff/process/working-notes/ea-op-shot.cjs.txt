@@ -1,0 +1,17 @@
+const {chromium}=require('./examples/example-app/node_modules/playwright')
+;(async()=>{
+ const b=await chromium.launch({channel:'chrome'})
+ const p=await b.newPage()
+ p.on('pageerror',console.error)
+ for(const size of [1440,390,320,768]){
+ await p.setViewportSize({width:size,height:size===1440?940:825})
+ await p.goto('file://./handoff/Operations/Operations.html')
+ for(const view of ['overview','replay']){
+ await p.goto('file://./handoff/Operations/Operations.html#'+view)
+ await p.locator(view==='overview'?'.flow':'.pair').waitFor()
+ console.log(size,view,await p.evaluate(()=>[document.body.scrollWidth,document.querySelector('.flow')?.clientHeight,document.querySelector('.strands')?.clientHeight]))
+ await p.screenshot({path:'/tmp/op'+size+view+'.png',fullPage:size!==1440})
+ }
+ }
+ await b.close()
+})()

@@ -1,0 +1,48 @@
+## Watch a run in Operations
+
+Open [Operations](http://127.0.0.1:3100/operations) in a fresh session. Ask a question such as “Which capabilities can a worker discover, and does discovery authorize a read?” Inspect each agent's file list, then choose **Approve & run**. **Code** and **Docs** start in parallel in two disposable local Kubernetes pods. Each has a separate in-memory authority and grant. There are no timed pauses. The task continues through a reload or a closed tab while the host and session remain alive.
+
+The [host](runtime/research.py) checks the pod UID around startup and uses a dedicated exec stream for each [worker](runtime/research-worker.py). Discovery returns the capability allowed for that worker. The host separately issues a five-minute grant for one search per listed file and up to three context reads. The [scope](runtime/research-scope.json) covers selected working tree files, including uncommitted edits. It does not enumerate the cluster. A question cannot supply paths, commands, credentials or a new scope.
+
+- **Access log** shows host observations. Open a file event to compare search arguments, bytes read, file digest and the lines actually sent. The host reads each file in full. A search returns up to two matching lines. Context reopens an unchanged match and returns up to seven lines. Lines are clipped at 240 characters. An empty delivery counts as a response.
+- **Model request** shows the local instruction and input. Each pod uses the host's Qwen service to expand search terms. It chooses matches by score and requests context, review and an answer. The model can miss evidence or misinterpret it. Check the source links. The host checks permission to publish, with no independent check of answer quality.
+- **Revoke** ends one agent's future access when the authority confirms cancellation. A pending lookup or model call may still finish. The host discards a pending result if cancellation wins. Earlier deliveries remain visible. The timeline measures the overlap between grant intervals observed by the host. It does not measure CPU time.
+- **Export JSON** includes the question, excerpts and model inputs from this private owner session. Treat the download as project data. This view is separate from the authorization core's audit records. Use a trusted local checkout and local machine only.
+
+### Local Kubernetes setup
+
+Use Docker, kind, kubectl, Python 3.12 and the [local Qwen setup](#live-qwen). From the repository root, create a dedicated cluster once. The host uses only this kubeconfig and context. Keep the file private.
+
+```sh
+export LAB="$PWD/.scratch/operations"
+mkdir -p "$LAB"
+chmod 700 "$LAB"
+export KUBECONFIG="$LAB/kubeconfig"
+kind create cluster --name ea-824c --wait 120s --kubeconfig "$KUBECONFIG"
+kubectl --context kind-ea-824c create namespace ea-research
+kubectl --context kind-ea-824c label namespace ea-research pod-security.kubernetes.io/enforce=restricted
+docker pull python:3.12-slim
+kind load docker-image python:3.12-slim --name ea-824c
+```
+
+If Docker Desktop cannot load a multi-platform image into kind on Apple silicon, load the local platform directly.
+
+```sh
+docker image save --platform linux/arm64 python:3.12-slim | docker exec -i ea-824c-control-plane ctr -n k8s.io images import --platform linux/arm64 -
+```
+
+From `examples/example-app` run `npm ci`, `npm run build` and `npm start`. Use `EA_MODEL` to point to the pinned GGUF file if it lives outside this checkout. The host needs kubectl on PATH. Only the trusted local host gets Kubernetes credentials. The pods use a read-only root filesystem, no repository mount and no service account token. This setup does not isolate network egress or attest a workload. Normal completion deletes the pods. A crash can leave stopped pods behind. To remove this dedicated lab after use, run `kind delete cluster --name ea-824c --kubeconfig "$LAB/kubeconfig"` from the setup shell.
+
+### Example investigations
+
+Choose [Examples](http://127.0.0.1:3100/operations?examples) to use the original synthetic inventory, order or release scenarios. Choose **Start investigation** then **Approve & run**. These workers share one host and take turns without pauses. To test the precise boundary between a lookup and delivery, approve from the [Playground](http://127.0.0.1:3100/) and select **Try revoking A during the lookup**.
+
+| When the host commits cancellation | What you can observe |
+| --- | --- |
+| Before grant or invocation | No provider read for that worker. |
+| After lookup and before release | One provider read and zero releases for that request. |
+| After release and before publication | A release remains visible. The host withholds the finding. |
+| After publication | Completion already won. Published findings stay visible. |
+
+Run `npm test` for the local tests, including [revocation during a file read](test/research_test.py). After a build, run `PLAY_K8S=1 npm run browser:chrome -- operations.spec.mjs` to include both real pod tests. Add `PLAY_LIVE=1` and `PLAY_DB=1` to exercise the additional Qwen and PostgreSQL examples.
+

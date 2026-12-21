@@ -1,0 +1,22 @@
+from pathlib import Path
+p=Path('app/operations/page.jsx')
+s=p.read_text().replace("import './operations.css'", "import './operations.css'\nimport Research from './research'")
+i=s.index('      <div className="opBrand">')
+j=s.index('      <h3>Workspace',i)
+brand=s[i:j].strip()
+s=s[:i]+'''      {brand}
+'''+s[j:]
+s=s.replace('  const session = useRun()','''  const live = useRun()
+  const [choice, choose] = useState(null)
+  useEffect(() => {
+    if (new URLSearchParams(location.search).has('examples')) choose('examples')
+  }, [])
+  const isResearch = live.latest?.example === 'research'
+  const canSwitch = !live.latest || live.latest.phase === 'finished'
+  const research = canSwitch && choice ? choice === 'research' : !live.latest || isResearch
+  const session = live.latest && research !== isResearch ? {...live, latest:undefined, events:[]} : live
+  const brand = '''+brand)
+s=s.replace('  const status = error ?',"""  if (research) return <Research session={session} brand={brand} download={download} showExamples={()=>choose('examples')}/>
+  const status = error ?""")
+s=s.replace('      <nav>{views.map', '''      <nav><button disabled={!canSwitch} onClick={()=>choose('research')}><Icon name="Workers"/>Research</button>{views.map''')
+p.write_text(s)

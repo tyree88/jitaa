@@ -1,0 +1,70 @@
+from build import *
+def preflight():
+    text=f"""Part of #1 · {mlink(4)} · Evidence for #125 · Follow-up to #120
+
+## Scope
+
+Establish whether the current Python local authorization and broken-client cases are actually collected and exercised with the compiled native evaluator. Keep the Python default and current trust boundary. This test-only task can start before the M5 decision.
+
+At cb875da the local Python authorization class collected 158 cases. One case in that class was absent from the native class, `test_a_cancelled_provider_keeps_the_channel_in_step`. An isolated run of that case with a native binding succeeded. Reproduce independently. A missing test is a coverage gap, not evidence of a wrong production decision.
+
+## Acceptance
+
+- [ ] Compare collected case names between the matching Python and Rust local authorization classes and both broken-client classes. Explain exclusions and binding-only tests. Aggregate test counts alone are insufficient.
+- [ ] Preserve the original Python test. Verify the same client can read on its next request after the provider cancels the prior call. Separately verify an owner cancellation during a held read withholds the result. Check native execution at both decision phases.
+- [ ] Add a regression that detects an omitted reference case. Show the failure on the prior selection and the passing result on the candidate. Keep SQLite and Docker scope distinct.
+- [ ] Record the exact revision, environment, redacted outcomes and remaining differences for #125. No change to runtime ownership, benchmark limits or the default.
+
+## Verification
+
+Follow the [binding setup]({BASE}/blob/main/rust/README.md) from a clean checkout and rebuild from the tested revision. Run the Python reference and compiled binding separately. Check P06, P30, PFL-012, PFL-014, PFL-057 and PFL-062.
+
+```sh
+python3 -B -m unittest discover -s tests -v
+cargo test --manifest-path rust/Cargo.toml --locked --offline --release
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -v
+```"""
+    return text
+def parity_prompt(n):
+    return fmt(f"Work in {BASE} on [RUST-PARITY] {link(n)}. This is a test-only assignment. "+context,
+    "Rebuild the native extension from this checkout. Compare collected local Python and native authorization and broken-client case names. Reproduce the missing provider-cancellation channel test at cb875da. Verify current main independently. Run it against both engines and add a durable check for missing reference cases. Confirm actual native invocation and release and distinguish provider cancellation from owner revocation.",
+    "Follow the issue acceptance and verification steps. Deliver a minimal test change with a before/after case matrix for #125. Leave runtime behavior and the M5 decision unchanged. "+finish)
+def update(n,old,new):
+    observed=ghbody(n)
+    if observed==new.strip():return
+    if observed!=old.strip().replace('\r\n','\n'):
+        raise ValueError('issue changed '+str(n))
+    file(f'issue-{n}.md',new)
+    api(f'issues/{n}',{'body':new})
+    print('updated',n,flush=True)
+if __name__=='__main__':
+    # Publish complete content even before the cross-links have numbers.
+    initial=preflight()
+    par=create(coverage,file('parity.md',initial),4)
+    print('coverage',par,flush=True)
+    issues[par]={'title':coverage,'number':par}
+    groups[4].insert(2,par)
+    body=index(None,par)
+    assert len(body)<62000 and body.count('Copy milestone prompt')==10
+    idx=create(master,file('index.md',body))
+    print('index',idx,flush=True)
+    file('ids.json',json.dumps([idx,par]))
+    assert ghbody(idx)==body.strip()
+    tail=f"\n\n## Agent prompt\n\n[Migration handoff #{idx}]({link(idx)})\n\n"+code(parity_prompt(par))
+    update(par,initial,initial+tail)
+    for n in [par,idx]:
+        if not any(v['number']==n for v in api('issues/1/sub_issues?per_page=100')):
+            api('issues/1/sub_issues',{'sub_issue_id':api(f'issues/{n}')['id']},'POST')
+            print('linked to #1',n,flush=True)
+    for n in [125,*range(126,144),*range(116,125)]:
+        update(n,issues[n]['body'],add_prompt(n,idx))
+    for k in sorted(ms):
+        entry=ms[k]
+        path=f"milestones/{entry['number']}"
+        expected=entry['description']+f"\n\n[Milestone spec and copy-ready agent prompts · #{idx}]({link(idx)})"
+        actual=api(path)
+        if actual['description']==expected:continue
+        if actual['description']!=entry['description']:raise ValueError(k)
+        api(path,{'description':expected})
+        print('linked milestone',k,flush=True)
+

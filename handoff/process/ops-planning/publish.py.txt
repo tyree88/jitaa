@@ -1,0 +1,89 @@
+from plan import milestones,tasks
+import json, subprocess, time, re
+from pathlib import Path
+directory=Path(__file__).parent
+base='repos/tyree88/ephemeral-agents/'
+def gh(*args,body=None):
+    p=subprocess.run(['gh',*args],text=True,input=body,capture_output=True)
+    if p.returncode:
+        raise RuntimeError((args,p.stderr[:500],p.stdout[:250]))
+    return p.stdout.strip()
+def api(path,body=None,method='POST'):
+    if body is None:
+        return json.loads(gh('api',base+path))
+    time.sleep(1)
+    return json.loads(gh('api',base+path,'--method',method,'--input','-',body=json.dumps(body)) or 'null')
+def save(name,txt):
+    f=directory/name
+    f.write_text(txt)
+    return str(f)
+def milestone_title(i):
+    return f"Operations M{i} · {milestones[i-1][0]}"
+def title(i):
+    if i==0:return '[OPS] Govern agent investigations and revoke one assignment at a time'
+    return f"[OPS{i:02}] {tasks[i-1]['title']}"
+def link(i):
+    return f"[{milestone_title(i)}]({ms[i]['html_url']})"
+def parent():
+    rows=['| Milestone | Issues in order | Exit check |','| --- | --- | --- |']
+    for m,(_,goal) in enumerate(milestones,1):
+        codes=' · '.join('#'+str(ids[i]) if i in ids else f'OPS{i:02}' for i,t in enumerate(tasks,1) if t['m']==m)
+        rows.append(f'| {link(m)} | {codes} | {goal} |')
+    if len(ids)==16:
+        rows.append(f"\n**Start with #{ids[1]}.** Then #{ids[2]} and #{ids[3]} can run in parallel. Repeat the held-response test in #{ids[8]} and record final evidence in #{ids[15]}.")
+    seam='Use one end-to-end acceptance scenario. An operator commissions work in the existing dashboard, a worker requests a protected read through the SDK and loopback MCP gateway, and an independently counted provider holds the response. Exercise the owner decision in the UI, then compare the gateway’s decision with the provider log and the worker’s actual receipt. Repeat the contract with a standard MCP client.'
+    return (directory/'spec.md').read_text().replace('@@TRACKER@@','\n'.join(rows)).replace('@@SEAM@@',seam).strip()
+def child(i):
+    t=tasks[i-1]
+    deps='Blocked by: '+', '.join('#'+str(ids[j]) for j in t['deps']) if t['deps'] else '**Start here.** This baseline has no dependencies.'
+    checks='\n'.join('- [ ] '+c for c in t['checks'])
+    return f"""Part of #{ids[0]} · {link(t['m'])} · OPS{i:02}
+
+{deps}
+
+## Scope
+
+{t['scope']}
+
+## Acceptance
+
+{checks}
+
+## Verification
+
+{t['verify']}
+
+Record the tested revision, repeatable steps, expected and observed outcomes and remaining limits. Use synthetic names and redact private values from all public evidence.
+
+## Platform references
+
+Stories {t['stories']} in #{ids[0]} · {t['refs']}"""
+def sync():
+    global ms,ids,issues
+    listing=api('milestones?state=all&per_page=100')
+    ms={i:v for i in range(1,6) for v in listing if v['title']==milestone_title(i)}
+    issues=api('issues?state=all&per_page=100')
+    ids={i:v['number'] for i in range(16) for v in issues if v['title']==title(i)}
+    assert sum(v['title'].startswith('[OPS') for v in issues)==len(ids)
+def emit():
+    save('state.json',json.dumps(dict(ids=ids,milestones={m:ms[m]['number'] for m in ms})))
+def publish():
+    sync()
+    print(ids)
+    assert ids == {i:201+i for i in range(16)}
+    db={x['number']:x['id'] for x in issues}
+    for p,children in [(1,[ids[0]]),(ids[0],[ids[i] for i in range(1,16)])]:
+        endpoint=f'issues/{p}/sub_issues'
+        current={v['number'] for v in api(endpoint+'?per_page=100')}
+        for c in children:
+            if c not in current:
+                api(endpoint,{'sub_issue_id':db[c]})
+                print('parent',p,'child',c)
+    for i,t in enumerate(tasks,1):
+        endpoint=f'issues/{ids[i]}/dependencies/blocked_by'
+        current={v['number'] for v in api(endpoint)}
+        for j in t['deps']:
+            if ids[j] not in current:
+                api(endpoint,{'issue_id':db[ids[j]]})
+                print(ids[i],'blocked by',ids[j])
+if __name__=='__main__':publish()

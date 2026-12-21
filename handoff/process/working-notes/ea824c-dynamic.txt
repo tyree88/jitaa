@@ -1,0 +1,85 @@
+  uses(source){
+    return [...this.grants.values()].some(g=>g.rule.source===source)
+  }
+  current(rule){
+    if(!rule.source) return true
+    const feed=this.inventory().find(s=>s.id===rule.source)
+    if(!feed) return false
+    if(rule.remote) return feed.type==='mcp' && feed.url===rule.provider &&
+      feed.items.some(t=>t.name===rule.tool && t.detail==='Read-only hint' && t.digest===rule.digest)
+    return feed.type==='k8s' && feed.context===rule.input.context && feed.cluster===rule.provider &&
+      feed.items.some(t=>['uid','name','namespace','kind'].every(k=>t[k]===rule.input[k]))
+  }
+  discover(args,signal,note){
+    if(!validDiscovery(args)||!this.live(signal)||this.discoveries>=10) return deny()
+    this.discoveries++
+    const seen=new Set(), matches=[]
+    for(const feed of this.inventory()){
+      if(feed.type!=='k8s') continue
+      const count=matches.length
+      for(const item of feed.items){
+        const key=JSON.stringify([feed.context,item.uid])
+        if(item.kind!==args.kind||seen.has(key)) continue
+        seen.add(key)
+        matches.push({...item,source:feed.id,connection:feed.name,cluster:feed.cluster,context:feed.context})
+      }
+      note('Discovered',{connection:feed.id,target:feed.name,provider:feed.cluster,resource:args.kind,
+        count:matches.length-count,fields:'source, cluster, kind, namespace, name, uid'})
+    }
+    this.catalog.set(args.kind,matches)
+    return response({workloads:matches.map(({context,...item})=>item)})
+  }
+  tools(){
+    if(this.closed) return []
+    if(!this.cfg.dynamic) return [{name:this.cfg.tool,
+      description:'Read '+this.cfg.fields.join(', ')+' for the owner-selected '+this.target+'. No arguments.',
+      inputSchema:empty}]
+    const available=this.inventory()
+    const kinds=new Set(available.filter(s=>s.type==='k8s').flatMap(s=>s.items.map(t=>t.kind)))
+    const tools=descriptors.filter(t=>t.name==='discover_workloads'||kinds.has(checks[t.name].kind))
+    this.remote.clear()
+    for(const s of available){
+      if(s.type!=='mcp') continue
+      let count=0
+      for(const t of s.items){
+        if(t.detail!=='Read-only hint'||!/^[-.\w]{1,128}$/.test(t.name)) continue
+        // Stable connection-qualified names keep same-named upstream tools separate.
+        const name='mcp_'+hash(JSON.stringify([s.id,t.name,t.digest])).slice(0,20)
+        const rule={tool:t.name,provider:s.url,source:s.id,connection:s.name,digest:t.digest,
+          remote:true,input:{},projection:[],inputs:t.inputs,outputs:t.outputs}
+        this.remote.set(name,rule)
+        tools.push({name,title:t.name,description:s.name+' · '+t.name+' · Owner supplies fixed inputs and allowed output fields at approval.',
+          inputSchema:empty,annotations:{title:s.name,readOnlyHint:true,destructiveHint:false}})
+        count++
+      }
+      this.emit('Discovered',{connection:s.id,target:s.name,resource:'MCP read tools',count})
+    }
+    return tools
+  }
+  route(name,args){
+    if(!this.cfg.dynamic) return name===this.cfg.tool&&!Object.keys(args).length?
+      {tool:name,provider:this.cfg.url,projection:this.cfg.fields,input:this.cfg.input}:null
+    if(this.remote.has(name)&&!Object.keys(args).length) return {...this.remote.get(name)}
+    if(!Object.hasOwn(checks,name)||Object.keys(args).some(k=>k!=='uid'&&k!=='source')) return
+    const spec=checks[name]
+    const matches=this.catalog.get(spec.kind)?.filter(t=>t.uid===args.uid &&
+      (args.source===undefined||t.source===args.source))
+    if(matches?.length!==1) return
+    const {source,connection,cluster,...input}=matches[0]
+    return {source,connection,provider:cluster,tool:name,projection:spec.projection,input,kubernetes:true}
+  }
+  async connect(rule){
+    const signal=this.stop.signal
+    const key=rule.kubernetes?'k8s':rule.provider
+    if(!this.clients.has(key)){
+      const transport=rule.kubernetes?
+        new StdioClientTransport({command:process.execPath,args:[script('gateway-mcp.mjs')],stderr:'ignore'}):
+        upstream(rule.provider,signal)
+      const client=new Client({name:'Ephemeral Agents gateway',version:'0.1.0'})
+      const ready=client.connect(transport,{signal,timeout:10000})
+      this.clients.set(key,{client,ready})
+    }
+    const {client,ready}=this.clients.get(key)
+    await ready
+    return client
+  }

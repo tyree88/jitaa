@@ -1,0 +1,148 @@
+from pathlib import Path
+p=Path('runtime/workloads.py')
+p.write_text(p.read_text().replace('print(json.dumps(inventory(client)))','print(json.dumps(dict(context=CONTEXT, items=inventory(client), observedAt=int(time.time()*1000))))'))
+p=Path('runtime/api.mjs')
+p.write_text(p.read_text().replace('const items = await listWorkloads()', 'const catalog = await listWorkloads()').replace('catalogs.set(sid, items)\n          return reply(200, { items })','catalogs.set(sid, catalog.items)\n          return reply(200, catalog)'))
+p=Path('app/operations/landscape.jsx')
+s=p.read_text().replace('{items,namespace,choose,loading,error}', '{context,items,namespace,choose,loading,error}').replace('kind-ea-824c',"{context || (error?'Unavailable':'Connecting…')}").replace("kind={i%2?'DaemonSet':'Deployment'}","kind=\"Namespace\"")
+p.write_text(s)
+p=Path('app/operations/diagnosis.jsx')
+s=p.read_text().replace('Is the CoreDNS rollout stuck?', 'Are any deployment rollouts stuck?').replace('CoreDNS rollout','Rollout status').replace('question, setQuestion}', 'question, setQuestion, pin, unpin}').replace("session.act('workloads',{question})", "session.act('workloads',{question,...(pin && {uid:pin.uid})})").replace('    <textarea', '''    {pin && <button type="button" className="ivFocus" aria-label="Remove target" title={pin.uid}
+      onClick={unpin}>{pin.namespace} / {pin.kind} / {pin.name} ×</button>}
+    <textarea''').replace('<div className="rsPresets">', '<div className="rsPresets">{!pin && <>').replace('}</button>)}</div>','}</button>)}</>}</div>')
+s=s.replace('Qwen3 4B runs locally. Review each access request and approve any repair separately.',"{pin?'Restricted to this UID and its related pods.':'Local Qwen · Scope determined from your question.'} Each read request and repair needs approval.")
+p.write_text(s)
+p=Path('app/operations/workloads.jsx')
+s=p.read_text().replace("import { send } from '../use-run'\n","").replace("Run, AgentMark, Cube","Run, Cube").replace("import { AccessMap } from './access-map'\n","")
+s=s[:s.index('function Catalog')] + '''const empty = {
+  'Access map':['No access paths','Connections appear when a worker requests a permission on a specific resource.'],
+  Requests:['No requests to review','An investigation must request access before a worker can read status or apply a change.'],
+  Assignments:['No grants issued','Approved requests appear here with their exact targets, allowed fields and time limits.'],
+  Workers:['No workers started','The host creates disposable worker pods when you start a task.'],
+  Decisions:['No decisions recorded','Model choices, owner decisions and release outcomes appear here during a run.'],
+  Replay:['No investigation to replay','A closed task can be replayed one event at a time.'],
+}
+
+function Catalog({session,back,panel,focus,draft,setDraft}) {
+  const [catalog,setCatalog] = useState()
+  const {items=[],context,observedAt} = catalog || {}
+  const {selection,query='',namespace='',kind='',options={},pin,question=questions[0]} = draft
+  const update = fields=>setDraft(prev=>({...prev,...fields}))
+  const [revision,refresh] = useState(0)
+  const [loading,setLoading] = useState(true)
+  const [error,setError] = useState(false)
+  const available = !session.busy && session.run !== undefined
+  useEffect(() => {
+    if (!available) return
+    let current = true
+    let timer
+    async function sync(){
+      if (!document.hidden || !catalog) {
+        setLoading(true)
+        try {
+          const result = await session.send('workloads',{run:session.run})
+          if (current) {setCatalog(result);setError(false)}
+        } catch { if(current) setError(true) }
+        finally { if(current) setLoading(false) }
+      }
+      if (current) timer=setTimeout(sync,15000)
+    }
+    sync()
+    return () => { current=false; clearTimeout(timer) }
+  },[revision,session.run,available])
+  const ready = available && !!catalog && !error
+  const listed = items.filter(item => (!namespace || namespace === item.namespace) && (!kind || kind===item.kind) &&
+    [item.name,item.namespace,item.kind,item.uid].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const selected = items.find(item=>item.uid===selection?.uid)
+  const missing = pin && catalog && !items.some(item=>item.uid===pin.uid)
+  const {checks=ids,mode='watch'} = options[selected?.uid] || {}
+  function configure(fields) {
+    update({options:{...options,[selected.uid]:{checks,mode,...fields}}})
+  }
+  const inventory = panel.name==='Resources'
+  const idle = empty[panel.name]
+  return <>
+    <div className="opRow opTitle">
+      <h1>{panel.name==='Overview'?'Investigations':panel.name}</h1>
+      <div className="opButtons">
+        <code className="ivTag"><i data-live={ready}/>{error?'Discovery failed':!catalog?'Connecting…':
+          context+' · '+new Date(observedAt).toISOString().slice(11,19)+' UTC'}</code>
+        {back && <button onClick={back}>Last task</button>}
+      </div>
+    </div>
+    {idle ? <section className="ivBox dbEmpty">
+      <h2>{idle[0]}</h2><p>{idle[1]}</p>
+      <div className="opButtons"><button className="opPrimary" onClick={()=>focus('Overview')}>Open investigation</button>
+        <button onClick={()=>focus('Resources')}>Browse resources</button></div>
+    </section> : <>
+    {!inventory && <div className="dbIntro">
+      <Question session={session} ready={ready && !missing} question={question} setQuestion={question=>update({question})}
+        pin={pin} unpin={()=>update({pin:null})}/>
+      <Landscape items={items} context={context} loading={!catalog && loading} error={error} namespace={namespace}
+        choose={namespace=>update({namespace})}/>
+    </div>}
+    {missing && <p role="alert">The pinned UID is gone. Remove the target or pin a current workload.</p>}
+    {error && <p role="alert">Cluster discovery failed. {catalog && 'Showing the last snapshot.'} Check kind and refresh.</p>}
+    <div className="wkGrid">
+      <section className="wkInventory">
+        <div className="opRow"><h2>Cluster resources <code>{listed.length} / {items.length}</code></h2>
+          <div className="opButtons"><button disabled={loading} onClick={()=>refresh(n=>n+1)}>↻ Refresh</button></div></div>
+        <div className="opFilters">
+          <input type="search" placeholder="Name or UID" aria-label="Search workloads" value={query}
+            onChange={e=>update({query:e.target.value})}/>
+          <select aria-label="Namespace" value={namespace} onChange={e=>update({namespace:e.target.value})}>
+            <option value="">All namespaces</option>
+            {[...new Set([...items.map(i=>i.namespace),namespace].filter(Boolean))].sort().map(ns=><option key={ns}>{ns}</option>)}
+          </select>
+          <select aria-label="Kind" value={kind} onChange={e=>update({kind:e.target.value})}>
+            <option value="">All kinds</option>
+            {[...new Set([...items.map(i=>i.kind),kind].filter(Boolean))].sort().map(k=><option key={k}>{k}</option>)}
+          </select>
+        </div>
+        <div className="wkList" aria-label="Workload inventory">
+          {!catalog ? <p role="status">{error?'No inventory available.':'Reading cluster metadata…'}</p> :
+            !listed.length ? <p>No matching workloads. Change the filters or refresh discovery.</p> :
+            listed.map(item=><button key={item.uid} aria-pressed={selected?.uid===item.uid}
+              onClick={()=>update({selection:selected?.uid===item.uid ? null : item})}>
+              <Cube kind={item.kind}/><span><b>{item.name}</b><code>{item.namespace}</code></span><span>{item.kind}</span>
+            </button>)}
+        </div>
+      </section>
+      {!selected ? <section className="wkPlan">
+        {selection && catalog && <p role="alert">{selection.name} was removed or replaced. Select a current UID.</p>}
+        <h2>Workload inventory</h2>
+        <p>Choose a kind to filter the list, then select a workload to inspect its identity or configure checks.</p>
+        <div className="dbKinds">{[...new Set(items.map(item=>item.kind))].sort().map(k=>{
+          const count = items.filter(item=>item.kind===k).length
+          return <button key={k} aria-pressed={kind===k} onClick={()=>update({kind:kind===k?'':k})}>
+            <Cube kind={k}/><span>{k}</span><b>{count}</b>
+          </button>
+        })}</div>
+      </section> : <section className="wkPlan">
+        <div className="opRow"><h3>Selected resource</h3><button onClick={()=>update({selection:null})}>Clear ×</button></div>
+        <h2>{selected.name}</h2>
+        <code>{selected.namespace} / {selected.kind}</code>
+        <code>UID {selected.uid}</code>
+        {!listed.includes(selected) && <p>Outside current filters</p>}
+        {selected.kind!=='Job' && <button className="ivUse" onClick={()=>{
+          update({pin:selected,question:questions.includes(question) || !question.trim() ?
+            'Why is the '+selected.name+' '+selected.kind+' unhealthy in '+selected.namespace+'?' : question})
+          focus('Overview')
+          requestAnimationFrame(()=>document.getElementById('issue')?.focus())
+        }}>Use in question ↑</button>}
+''' +s[s.index('        <div className="wkModes">'):]
+s=s.replace('setMode(id)','configure({mode:id})').replace('setChecks(e.target.checked ? [...checks,ids[i]] : checks.filter(id=>id!==ids[i]))','configure({checks:e.target.checked ? [...checks,ids[i]] : checks.filter(id=>id!==ids[i])})').replace('!selected || !ready || loading || !checks.length','!ready || !checks.length')
+s=s.replace('Inventory shows metadata only. Each investigation discovers its own scope from the local cluster.</p>','Kubernetes metadata · Refreshes every 15 seconds. Inventory filters only change the list.</p></>') 
+s=s.replace('session,mast,panel,focus,download','session,mast,panel,focus,download,draft,setDraft')
+a=s.index('  useEffect(()=>{\n    if (active)')
+b=s.index('  useEffect(()=>{ window',a)
+s=s[:a]+'''  useEffect(()=>{
+    if (active) edit(false)
+  },[active])
+  const history = latest && editing && empty[panel.name]
+''' + s[b:]
+s=s.replace('{compose ? <Catalog panel={panel} session={session} back={latest ? ()=>edit(false) : undefined}/> :', """{compose && !history ? <Catalog panel={panel} draft={draft} setDraft={setDraft} focus={focus}
+        session={{...session,act:(...args)=>{focus('Overview',true);session.act(...args)}}}
+        back={latest ? ()=>{edit(false);focus('Overview')} : undefined}/> :""")
+s=s.replace("start={()=>{focus({name:'Overview'});edit(true)}}","start={()=>{focus('Overview');setDraft({});edit(true)}}")
+p.write_text(s)

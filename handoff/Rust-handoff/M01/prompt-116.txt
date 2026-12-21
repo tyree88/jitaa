@@ -1,0 +1,17 @@
+Work in https://github.com/tyree88/ephemeral-agents on [RUST1] Capture Python invocation
+and release decisions as reproducible test vectors.
+https://github.com/tyree88/ephemeral-agents/issues/116
+
+Reverify this completed issue. Report drift without reopening it. Read AGENTS.md, ADR
+0001, BUILD_PLAN.md, ARD.md, SPEC.md, the relevant principles and PITFALLS.md. Verify the
+issue, comments and dependencies on GitHub against current main.
+
+Reproduce synthetic Python decision vectors twice and compare output byte for byte.
+Include overlapping faults, invocation versus release, missing assignments, and times just
+before, at and after expiry. A wrong caller must not advance expiry.
+
+Follow the issue’s acceptance and verification sections. Use isolated fixtures and compare
+independent observations. Stop on unexplained differences. Return a reviewable diff or
+evidence report with revision, commands, expected and observed outcomes, skips, risks and
+next eligible issue. Redact credentials and payloads. Do not merge, deploy, change
+defaults or approve decisions.

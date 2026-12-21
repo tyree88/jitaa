@@ -1,0 +1,66 @@
+from pathlib import Path
+p=Path('app/operations/page.jsx')
+s=p.read_text()
+lab = s[:s.index('const tools =')].replace('../../runtime/', '../../../runtime/').replace("from '../","from '../../").replace("from '../../../..", "from '../../..").replace("import './operations.css'", """import '../../operations/operations.css'
+import '../../operations/dashboard.css'""").replace("import Research from './research'\nimport Workloads from './workloads'\n","")
+lab += '''export default function Lab() {
+  const session = useRun()
+  const [menu,toggle] = useState(false)
+''' + s[s.index('  const {run,latest,events,error} = session'):s.index('  const canBrowse')] + '''  const mast = <aside className="dbSide" data-open={menu}>
+    <div className="dbBrand"><a href="/playground">Playground</a>
+      <button className="dbMenu" aria-label="Navigation" aria-expanded={menu} onClick={()=>toggle(!menu)}><Icon name="menu"/></button>
+    </div>
+    <div className="dbNav"><nav aria-label="Lab">
+      {views.map(name=><button key={name} aria-current={view===name?'page':undefined}
+        onClick={()=>{toggle(false);setView(name)}}><Icon name={name}/>{name}</button>)}
+    </nav></div>
+  </aside>
+''' +s[s.index("  const status = error ? 'Check connection' : view"):]
+lab=lab[:lab.index('      <nav className="dbExampleViews"')] +lab[lab.index('      <main>'):]
+lp=Path('app/playground/monitor/page.jsx')
+lp.parent.mkdir(exist_ok=True)
+lp.write_text(lab)
+s=s.replace('useEffect, useRef, useState','useEffect, useState')
+s=s[:s.index('import { outcome')] +s[s.index('import { useRun'):s.index('import { eventLabel')]+s[s.index("import './operations.css'"):]
+s=s[:s.index('const views =')]+s[s.index('function download('):s.index('function agentName')]+s[s.index('const tools ='):]
+s=s.replace("const live = useRun()", "const live = useRun('/ops')").replace("query.has('examples')?'examples':name || query.has('workloads')?'workloads':null","'workloads'")
+s=s[:s.index('  const current =')] + """  const current = live.latest?.example==='research' ? 'research' : 'workloads'
+""" +s[s.index('  const canSwitch'):]
+s=s[:s.index('  const {run,latest,events,error} = session')]+s[s.index('  const canBrowse'):]
+s=s.replace("aria-label={mode==='examples'?'Cluster '+item:item}","aria-label={item}").replace('      <h3>Investigations</h3>','      <h3>Cluster</h3>')
+s=s[:s.index("        {[['research'")]+'''        <button disabled={!canSwitch && mode!=='research'} aria-current={mode==='research'?'location':undefined}
+          onClick={()=>choose('research')}><Icon name="Research"/>Project research</button>
+'''+s[s.index('      </nav>\n      {!canSwitch'):]
+s=s[:s.index('        <a href="/playground"')]+'''        <code><Icon name="Workers"/>{live.error?'Host unavailable':live.run===undefined?'Connecting…':'Local session'}</code>
+'''+s[s.index('      </div>\n    </div>\n  </aside>'):]
+s=s[:s.index("  const status = error ? 'Check connection' : view")].replace("  if (mode === 'research') return", "  return")+'}\n'
+s='\n'.join(l for l in s.split('\n') if 'Examples:' not in l)
+p.write_text(s)
+p=Path('app/playground/page.jsx')
+s=p.read_text()
+s=s[:s.index("  if (latest?.example === 'workloads')")]+s[s.index("  const phase = latest?.phase"):]
+p.write_text(s.replace('href="/operations"','href="/playground/monitor"'))
+p=Path('test/operations.spec.mjs')
+p.write_text(p.read_text().replace("goto('/operations?examples')","goto('/playground/monitor')").replace("goto('/operations')","goto('/playground/monitor')"))
+p=Path('test/workloads.spec.mjs')
+p.write_text(p.read_text().replace('/play/action','/ops/action'))
+p=Path('app/use-run.js')
+s=p.read_text().replace("export async function send(path, body) {","async function post(path, body) {").replace("fetch('/play/' + path","fetch(path").replace("export function useRun() {","""export function useRun(base='/play') {
+  const send = (path,body)=>post(base+'/'+path,body)""").replace("new EventSource('/play/events/' + run)","new EventSource(base+'/events/' + run)").replace('return { run, events','return { send, run, events')
+p.write_text(s)
+p=Path('runtime/api.mjs')
+s=p.read_text().replace("createRun = () => new Investigation())", "createRun = () => new Investigation(), base='/play')").replace('    const sid =',"""    if (!req.url.startsWith(base+'/')) return reply(404)
+    const path = req.url.slice(base.length)
+    if (base==='/ops' && !['/session','/workloads','/research','/action'].includes(path) &&
+        !path.startsWith('/events/')) return reply(404)
+    const sid =""").replace("req.url === '/play/","path === '/").replace("req.url !== '/play/","path !== '/").replace("['/play/research','/play/workloads'].includes(req.url)", "['/research','/workloads'].includes(path)").replace("'; Path=/play; HttpOnly", "'; Path=' + base + '; HttpOnly")
+p.write_text(s)
+p=Path('server.mjs')
+s=p.read_text().replace("  const server = createServer", """  const operations = playground(origin, undefined, '/ops')
+  const server = createServer""").replace("    if (!req.url.startsWith('/play/')) return render(req, res)", """    const live = req.url.startsWith('/ops/')
+    if (!live && !req.url.startsWith('/play/')) return render(req, res)
+    if (['/play/workloads','/play/research'].includes(req.url)) {
+      res.writeHead(404)
+      return res.end()
+    }""").replace('await api.handle(req, res)', 'await (live ? operations : api).handle(req, res)').replace('listeners.push({ server, api })','listeners.push({ server, api, operations })').replace('for (const { server, api }','for (const { server, api, operations }').replace('      await api.close()', '      await Promise.all([api.close(),operations.close()])')
+p.write_text(s)
