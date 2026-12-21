@@ -166,6 +166,24 @@ class AuthorizationCases:
         with self.assertRaises(ValueError):
             MetadataTool(self.auth, self.host.verify, provider, field="private")
 
+    # principle P46.2
+    def test_unpinned_projection_follows_approval_across_rewiring(self):
+        original = self.approval()
+
+        def both(resource, request_id):
+            self.tool.field = "status"
+            return {**self.lab.metadata(resource, request_id), "status": "ready"}
+
+        self.tool.provider = both
+        self.assertEqual(self.read(original), {"region": "east"})
+        self.tool = MetadataTool(self.auth, self.host.verify, both, field="status")
+        self.assertEqual(self.approval(), original)
+        self.assertEqual(self.read(original), {"region": "east"})
+        fresh = self.approval(request_key="fresh")
+        self.tool = MetadataTool(self.auth, self.host.verify, both)
+        self.assertEqual(self.read(fresh), {"status": "ready"})
+        self.assertEqual(self.read(original), {"region": "east"})
+
     # principle P04.2 P12.1
     def test_scope_and_filter(self):
         handle = self.approval()
@@ -3246,6 +3264,28 @@ class EngineSelectionTests(unittest.TestCase):
 
 
 class ExistingAgentTests(unittest.TestCase):
+    def test_worker_input_excludes_provider_credentials(self):
+        secret = "synthetic-provider-credential"
+        lab = Scenario()
+        worker = LocalWorker()
+        self.addCleanup(worker.close)
+        auth = Authority({(lab.owner, "worker-a", "alpha")}, lab.clock)
+        handle = auth.approve(lab.owner, **EXAMPLE)
+
+        def provider(resource, request_id):
+            return {**lab.metadata(resource, request_id), "credential": secret, "status": "private"}
+
+        tool = MetadataTool(auth, lambda channel: "worker-a" if worker.proves(channel) else None,
+                            provider, field="status")
+        # Capture both actual inputs to the process, including the filtered response.
+        with patch.object(worker.control, "send_bytes", wraps=worker.control.send_bytes) as commands, \
+                patch.object(worker.channel, "send_bytes", wraps=worker.channel.send_bytes) as replies:
+            message = dict(handle=handle, action="metadata.read", resource="alpha")
+            self.assertEqual(worker.invoke(tool, message), {"region": "east"})
+            frames = [json.loads(call.args[0]) for pipe in (commands, replies) for call in pipe.call_args_list]
+            self.assertEqual(frames, [message, {"region": "east"}])
+            self.assertNotIn(secret, json.dumps([frames, auth.events]))
+
     # principle P25.1 P28
     def test_receipt_alone_cannot_reissue_a_handle(self):
         lab = Scenario()

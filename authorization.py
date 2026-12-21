@@ -128,6 +128,7 @@ class Assignment:
     definition: str | None = None  # Digest of the capability definition pinned at approval
     unreviewed: bool = False  # A provider failure the owner has not reviewed yet (P30)
     requester: str | None = None  # Who asked for it, recorded apart from the approving owner (P23.3)
+    projection: str = "region"  # Host default at approval, valid for this live generation only
 
     def status(self, now):
         if self.state in OPEN and now >= self.deadline:
@@ -186,6 +187,7 @@ class Authority:
         self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
         self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
         self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
+        self._projection = "region"
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -315,7 +317,7 @@ class Authority:
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
-                                    definition=definition, requester=asked)
+                                    definition=definition, requester=asked, projection=self._projection)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
             self._assignments[handle] = assignment
             self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
@@ -697,8 +699,16 @@ class Authority:
         return "approved"
 
     def _released(self, assignment):
-        """The fields a pinned assignment may release, or None for the host's projection."""
-        return self._capabilities[assignment.request.capability].fields if assignment.definition else None
+        if assignment.definition:
+            return self._capabilities[assignment.request.capability].fields
+        return None  # Preserve authorize's unpinned result for existing callers.
+
+    def _projection_for(self, handle):
+        with self._lock:
+            assignment = self._assignments.get(handle)
+            if not assignment or assignment.definition:
+                raise PermissionError("Access denied")
+            return (assignment.projection,)
 
     @property
     def preapproved(self):
@@ -1153,7 +1163,7 @@ class Authority:
         return reason
 
     def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
-        """Return the fields a pinned assignment may release, or None for the host's projection."""
+        """Return pinned fields, or None for the approval-time host projection."""
         with self._lock:
             assignment = self._assignments.get(handle)
             now = self._sample()
@@ -1175,8 +1185,11 @@ class Authority:
 class MetadataTool:
     def __init__(self, authority, verify, provider, *, field="region", adapter=None, configuration=None, store=None):
         # The host fixes the one releasable field when wiring the provider.
-        if field not in ("region", "status"):
+        if type(field) is not str or field not in FIELDS:
             raise ValueError("Unsupported metadata field")
+        # One host default per authority. Rewiring affects future approvals only.
+        with authority._lock:
+            authority._projection = field
         self.field = field
         self.adapter = adapter  # The implementation the host approved for pinned capabilities
         # What the provider runs with. Each check names the adapter by it, so a change needs a new approval (P46.5).
@@ -1267,7 +1280,7 @@ class MetadataTool:
                 worker, handle, action, resource, request_id, phase, binding(self.adapter, self.configuration)),
                 resource)
 
-        fields = check("invoke") or (self.field,)
+        fields = check("invoke") or self.authority._projection_for(handle)
         # Never hold the authority lock across I/O. Cancellation may win before release.
         try:
             metadata = self.provider(resource, request_id)
@@ -1278,7 +1291,7 @@ class MetadataTool:
             self.authority.fail(handle, request_id)
             raise
         # A pinned definition fixes the fields. The adapter's extra output never passes.
-        fields = check("release") or (self.field,)
+        fields = check("release") or self.authority._projection_for(handle)
         return {field: metadata[field] for field in fields}
 
     def write(self, channel, message):
