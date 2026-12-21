@@ -529,7 +529,11 @@ class _SQLiteApprovals(Authority):
         """, (state, assignment.reference, self.generation, assignment.state))
         if changed.rowcount != 1:
             raise sqlite3.IntegrityError("Conflicting terminal state")
-        self._append(db, assignment, state, now, {"generation": self.generation, "state": state})
+        snapshot = {"generation": self.generation, "state": state}
+        if state == "active":
+            # Tie resumption to the restriction history visible in this transaction.
+            snapshot["restrictions"] = db.execute("SELECT MAX(revision) FROM restriction_events").fetchone()[0]
+        self._append(db, assignment, state, now, snapshot)
 
     def close(self, owner, handle, outcome):
         if outcome not in ("cancelled", "completed"):

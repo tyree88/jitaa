@@ -515,6 +515,19 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()
         self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
 
+    # principle P32.2
+    def test_resume_before_last_lift_is_disputed_even_at_equal_times(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        self.auth.suspend("alpha-owner", "owner", "alpha")
+        self.auth.lift("organization", "organization", "alpha")
+        self.auth.lift("alpha-owner", "owner", "alpha")
+        self.auth.resume(self.owner, handle)
+        self.read(handle)
+        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.restrictions', 3) WHERE phase='active'")
+        self.assert_disputed()
+
     def assert_disputed(self):
         with self.assertRaises(PermissionError):
             self.approval(request_key="after-edit", resource="beta")
