@@ -8,6 +8,7 @@ import Research from './research'
 import Workloads from './workloads'
 
 const icons = {
+  Evaluation:'M4 4h16v16H4zM8 12l3 3 5-6',
   'Live graph':'M2 12h4l3-9 5 18 3-9h5',
   Connections:'M3 7h6v6H3zM15 11h6v6h-6zM9 10h4V7h5v4M6 13v5h6v-4h3',
   'Access map':'M5 12h6m0 0 5-7m-5 7 5 7M1 10h4v4H1zM16 3h5v5h-5zM16 16h5v5h-5z',
@@ -39,6 +40,7 @@ function download(events) {
 }
 
 const tools = ['Overview','Access map','Requests','Decisions','Assignments','Workers','Resources','Replay']
+const workspaceTools=['Live graph','Connections','Evaluation']
 const slug = name=>name.toLowerCase().replaceAll(' ','-')
 
 export default function Operations() {
@@ -62,7 +64,7 @@ export default function Operations() {
   useEffect(() => {
     function restore() {
       const query = new URLSearchParams(location.search)
-      const name = [...tools,'Connections','Live graph'].find(item=>slug(item)===query.get('view'))
+      const name = [...tools,...workspaceTools].find(item=>slug(item)===query.get('view'))
       setChoice(query.has('research')?'research':'workloads')
       setPanel({name:name || 'Overview'})
       toggle(false)
@@ -73,7 +75,7 @@ export default function Operations() {
   }, [])
   const current = live.latest?.example==='research' ? 'research' : 'workloads'
   const canSwitch = !live.latest || live.latest.phase === 'finished'
-  const workspace = ['Connections','Live graph'].includes(panel.name)
+  const workspace = workspaceTools.includes(panel.name)
   const mode = workspace ? 'workloads' : canSwitch && choice ? choice : current
   const session = !workspace && live.latest && mode !== current ? {...live, latest:undefined, events:[]} : live
   const brand = <div className="opBrand"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="3.4" aria-hidden="true">
@@ -117,13 +119,13 @@ export default function Operations() {
       </nav>
       <h3>Workspace</h3>
       <nav aria-label="Workspace">
-        {['Live graph','Connections'].map(name=><button key={name} aria-current={panel.name===name?'location':undefined}
+        {workspaceTools.map(name=><button key={name} aria-current={panel.name===name?'location':undefined}
           onClick={()=>choose('workloads',name)} aria-label={name}><Icon name={name}/>{name}
             {name==='Live graph' && waiting>0 && <code aria-label="Gateway requests">{waiting}</code>}</button>)}
         <button disabled={!canSwitch && current!=='research'} aria-current={mode==='research'?'location':undefined}
           onClick={()=>choose('research')}><Icon name="Research"/>Project research</button>
       </nav>
-      {!workspace && waiting>0 && <button className="gwAlert" onClick={()=>choose('workloads','Live graph')}>Review agent access ↗</button>}
+      {(!workspace || panel.name==='Evaluation') && waiting>0 && <button className="gwAlert" onClick={()=>choose('workloads','Live graph')}>Review agent access ↗</button>}
       {!canSwitch && <small className="dbLock">Finish this task to start another.</small>}
       <div className="dbLinks">
         <code><Icon name="Workers"/>{live.error?'Host unavailable':live.run===undefined?'Connecting…':'Local session'}</code>

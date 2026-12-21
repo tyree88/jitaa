@@ -23,6 +23,7 @@ function Inspect({row,source,filterTrace,rows,pick}){
       {Object.entries({...fields,trace,spanId,parent}).filter(([,value])=>value!=null).map(([key,value])=>
         <div key={key}><dt>{key}</dt><dd>{key==='duration'?Number(value.toFixed(3))+' ms':String(value)}</dd></div>)}
     </dl>
+    {kind==='Gateway' && row.call && <p>Gateway decision only. Provider receipt and delivery to the worker need independent evidence.</p>}
     {row.call && <div className="opButtons"><button onClick={()=>filterTrace(row.call)}>Follow call</button></div>}
     {trace && <>
       <div className="opButtons">

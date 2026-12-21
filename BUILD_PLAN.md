@@ -169,6 +169,8 @@ Use the [parent issue](https://github.com/tyree88/ephemeral-agents/issues/1) for
 
 ### RUST · Transfer the trusted authorization runtime
 
+Use the [migration specification and agent prompt](docs/rust-migration.md) for the current boundary, implementation order and operator acceptance checks.
+
 **Finish line.** A Python application and an independently running JavaScript worker can use the same Rust runtime. Rust owns the live authorization record, orders revocation against access, mediates provider calls and controls both result release and publication of findings. Removing the Python reference from the runtime path must leave these guarantees intact.
 
 Keep the [decision library](rust/README.md) stateless. Put state and I/O in a separate trusted Rust host as the transfer progresses. Native adapters can launch workers, establish transport identity, execute provider calls and compute domain facts. Rust must bind that proof to the current worker, authorize the exact operation and enforce what crosses each boundary. Require a protected provider path inaccessible to the worker. A library loaded into a worker with independent provider credentials cannot enforce this design.

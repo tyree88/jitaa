@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Question } from './diagnosis'
 import { Run, Cube } from './investigation.jsx'
 import {Connections,useCatalog} from './connections'
+import {Evaluation} from './evaluation'
 import {Network} from './network'
 import Landscape from './landscape'
 import './workloads.css'
@@ -134,14 +135,15 @@ export default function Workloads({session,feeds,mast,panel,focus,download,draft
     if (active) edit(false)
   },[active])
   const history = latest && editing && empty[panel.name]
-  const sources = ['Connections','Live graph'].includes(panel.name)
+  const evaluating=panel.name==='Evaluation'
+  const sources = ['Connections','Live graph','Evaluation'].includes(panel.name)
   const research=latest?.example==='research'
   const labels=research?['Code','Docs']:events[0]?.trace?.mode==='diagnose'?['Triage','Pod diagnosis']:
     latest?names(events[0].trace.target.kind):[]
   const roles={a:labels[0],b:labels[1]}
-  const sync = useCatalog(session,session.run!==undefined && !session.pending && !error &&
+  const sync = useCatalog(session,!evaluating && session.run!==undefined && !session.pending && !error &&
     (sources || (compose && !history && !session.busy)))
-  const connections = sources && (panel.name==='Connections'?
+  const connections = sources && (evaluating?<Evaluation session={session} focus={focus}/>:panel.name==='Connections'?
     <Connections session={session} inventory={sync} focus={focus} feeds={feeds}/>:
     <Network session={session} inventory={sync} focus={focus} roles={roles} feeds={feeds}/>)
   useEffect(()=>{ window.scrollTo(0,0) },[latest?.run,compose])

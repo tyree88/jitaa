@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 import _ephemeral_authorization
 from authorization import Authority, MetadataTool
-from scenario import LocalWorker, Scenario
-from test_authorization import AuthorizationCases, EXAMPLE, MemoryClockCases
+from scenario import Scenario
+from test_authorization import EXAMPLE, LocalAuthorizationCases
 from test_broken_sdk import BrokenSDKCases
 
 
@@ -30,6 +30,19 @@ class NativeTrace:
             yield trace
 
 
+class CoverageTests(unittest.TestCase):
+    def test_reference_cases_are_collected_by_both_engines(self):
+        import test_authorization
+        import test_broken_sdk
+
+        names = unittest.defaultTestLoader.getTestCaseNames
+        for reference, native in (
+            (test_authorization.AuthorizationTests, RustAuthorizationTests),
+            (test_broken_sdk.PythonBrokenSDKTests, RustBrokenSDKTests),
+        ):
+            self.assertFalse(set(names(reference)) - set(names(native)))
+
+
 class RustBrokenSDKTests(NativeTrace, BrokenSDKCases, unittest.TestCase):
     engine = "rust"
 
@@ -45,10 +58,7 @@ class RustBrokenSDKTests(NativeTrace, BrokenSDKCases, unittest.TestCase):
         )
 
 
-class RustAuthorizationTests(NativeTrace, MemoryClockCases, AuthorizationCases, unittest.TestCase):
-    def launch(self, alias):
-        return LocalWorker()
-
+class RustAuthorizationTests(NativeTrace, LocalAuthorizationCases, unittest.TestCase):
     def open_authority(self):
         return Authority(self.permissions, self.lab.clock, engine="rust")
 

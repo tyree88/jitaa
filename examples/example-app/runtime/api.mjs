@@ -1,3 +1,4 @@
+import {evaluation} from './evaluation.mjs'
 import {selectModel} from './gateway.mjs'
 import {feeds} from './feeds.mjs'
 import { inventoryAgent, cardPath } from './inventory-agent.mjs'
@@ -56,7 +57,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
     if (agent && [cardPath,'/ops/a2a'].includes(req.url)) return agent.handle(req,reply)
     if (!req.url.startsWith(base+'/')) return reply(404)
     const path = req.url.slice(base.length)
-    if (base==='/ops' && !['/session','/feeds','/workloads','/research','/action','/sources'].includes(path) &&
+    if (base==='/ops' && !['/session','/feeds','/workloads','/research','/action','/sources','/evaluation'].includes(path) &&
         !path.startsWith('/events/')) return reply(404)
     const sid = req.headers.cookie?.match(/(?:^|; )ea=([a-f0-9-]+)/)?.[1]
     let run = sessions.get(sid)
@@ -104,6 +105,10 @@ export function playground(origin, createRun = () => new Investigation(), base='
     // A second request may have replaced the run while the body was streaming.
     run = sessions.get(sid)
     if (run === undefined) return reply(403)
+    if(hub && path==='/evaluation'){
+      if(!input || Object.keys(input).length) return reply(400)
+      try{return reply(200,await evaluation())}catch{return reply(503)}
+    }
     if(hub && path==='/feeds') return hub.command(owners.get(sid),input,reply,
       ()=>catalogs.get(sid),()=>!catalogs.has(sid)&&syncing.get(sid))
     if (agent && path==='/sources') {

@@ -3213,7 +3213,7 @@ class MemoryClockCases:
                     self.assertEqual(self.read(handle), {"region": "east"})
 
 
-class AuthorizationTests(MemoryClockCases, AuthorizationCases, unittest.TestCase):
+class LocalAuthorizationCases(MemoryClockCases, AuthorizationCases):
     def launch(self, alias):
         return LocalWorker()
 
@@ -3233,6 +3233,10 @@ class AuthorizationTests(MemoryClockCases, AuthorizationCases, unittest.TestCase
         self.tool.provider = self.lab.metadata
         # The worker got a denial for the cancelled call, so the next exchange lines up.
         self.assertEqual(self.read(handle), {"region": "east"})
+
+
+class AuthorizationTests(LocalAuthorizationCases, unittest.TestCase):
+    pass
 
 
 class EngineSelectionTests(unittest.TestCase):

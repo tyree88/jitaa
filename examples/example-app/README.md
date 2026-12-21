@@ -15,12 +15,19 @@ npm start
 
 | Goal | Start here | What to verify |
 | --- | --- | --- |
+| Evaluate the current platform | [Evaluation](http://127.0.0.1:3100/operations?view=evaluation) | Compare the local provider and worker results, inspect migration milestones and copy the [Rust migration prompt](../../docs/rust-migration.md#agent-prompt). |
 | Connect an existing source | [Connections](http://127.0.0.1:3100/operations?view=connections) | Review a trusted MCP entry or choose a Kubernetes namespace and kind. Confirm that the source syncs or starts watching. |
 | Supervise an agent | [Live graph](http://127.0.0.1:3100/operations?view=live-graph) | Choose **Connect agent**. Use the [Python client](../../sdk/python/README.md) or a [local model](#local-model-selection). Inspect a pending scope, approve it, then revoke while the execution is active. Follow the call to distinguish invocation from release. |
 | Diagnose a workload and verify a change | [Investigations](http://127.0.0.1:3100/operations) | Set up the [dedicated lab](#local-kubernetes-setup) and [repair exercise](#review-a-repair). Review the exact probe change and the rollout evidence. |
 | Try the authorization flow without external services | [Guided Playground](http://127.0.0.1:3100/playground) | Revoke one worker and confirm the other can still read synthetic inventory. |
 
 This is a single-host evaluation. Keep it on loopback and use trusted local settings. The gateway mediates calls routed through it. Other clients need instrumentation to report activity. Only the dedicated lab supports repairs. For a cluster-free check of the connection and approval flow, run `node --test test/machine.test.mjs test/gateway.test.mjs` with temporary MCP providers.
+
+## Evaluate authorization and migration
+
+With the app dependencies installed, use Python 3.12 on macOS or Linux, stable Rust, the locked [binding dependencies](../../rust/README.md) cached locally and a Playwright browser. Use `npx playwright install chromium` once or select an installed Chrome with `CHROME_CHANNEL=chrome`. Run `npm run evaluate` here. Add `-- --issues` to read the public issue inventory with the GitHub CLI. The comparison uses the test listeners on ports 3111–3118, its own Next build, two real SDK clients and a synthetic counting MCP service on loopback. It needs no cluster or inference. The local model test is excluded.
+
+Open **Workspace → Evaluation** and refresh after the command finishes. The view reads the last completed local snapshot, including failures, from the ignored `.scratch/operations/evaluation.json`. This host-wide summary contains synthetic observations and counts. It never issues permissions. Check the revision and time before drawing conclusions. Interrupted commands leave the previous snapshot. Missing dependencies fail the affected check. The historical benchmark is replayed from archived trial summaries. Use the [separate timing procedure](../../docs/rust-m4-results.md#reproduce) to measure a new candidate.
 
 ## Investigations
 

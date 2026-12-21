@@ -175,6 +175,7 @@ function Access({session,source,connected}){
           {busy==='revoke'?'Revoking…':'Revoke access'}</button>}
       </div>
     </div>
+    <div className="gwBoundary">Revoke ends this execution’s access to all tools · {g.grants.length} active {g.grants.length===1?'grant':'grants'}</div>
     {g.task&&<p className="gwTask">{g.task}</p>}
     <div className="gwTarget"><strong>{g.connection&&!g.uid&&!g.remote&&g.connection+' · '}{g.target}</strong>{g.sample&&<span>
       Last read · {g.sampleTarget} · {g.sample} · {new Date(g.sampleAt).toISOString().slice(11,19)} UTC
