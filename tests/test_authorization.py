@@ -159,6 +159,7 @@ class AuthorizationCases:
         def provider(resource, request_id):
             return {"status": 2, "region": "east", "private": "hidden"}
 
+        self.auth.projection = "status"
         self.tool = MetadataTool(self.auth, self.host.verify, provider, field="status")
         handle = self.approval()
         self.denied(handle, field="region")
@@ -176,12 +177,23 @@ class AuthorizationCases:
 
         self.tool.provider = both
         self.assertEqual(self.read(original), {"region": "east"})
+        first = self.tool
+        with self.assertRaises(ValueError):
+            MetadataTool(self.auth, self.host.verify, both, field="status")
+        second = MetadataTool(self.auth, self.host.verify, both, field="region")
+        unchanged = self.approval(request_key="unchanged")
+        self.assertEqual(self.read(unchanged), {"region": "east"})
+        self.auth.projection = "status"
         self.tool = MetadataTool(self.auth, self.host.verify, both, field="status")
+        self.assertEqual(self.read(unchanged), {"region": "east"})
         self.assertEqual(self.approval(), original)
         self.assertEqual(self.read(original), {"region": "east"})
         fresh = self.approval(request_key="fresh")
-        self.tool = MetadataTool(self.auth, self.host.verify, both)
-        self.assertEqual(self.read(fresh), {"status": "ready"})
+        with self.assertRaises(ValueError):
+            MetadataTool(self.auth, self.host.verify, both, field="region")
+        self.auth.projection = "region"
+        for self.tool in (first, second):
+            self.assertEqual(self.read(fresh), {"status": "ready"})
         self.assertEqual(self.read(original), {"region": "east"})
 
     # principle P04.2 P12.1
@@ -3275,6 +3287,7 @@ class ExistingAgentTests(unittest.TestCase):
         def provider(resource, request_id):
             return {**lab.metadata(resource, request_id), "credential": secret, "status": "private"}
 
+        auth.projection = "status"
         tool = MetadataTool(auth, lambda channel: "worker-a" if worker.proves(channel) else None,
                             provider, field="status")
         # Capture both actual inputs to the process, including the filtered response.

@@ -164,7 +164,8 @@ class Authority:
     """The host authenticates owners and workers. Workers can only call the protected tool."""
 
     def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=(),
-                 organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None):
+                 organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None,
+                 projection="region"):
         if engine == "rust":
             from _ephemeral_authorization import evaluate
 
@@ -187,7 +188,7 @@ class Authority:
         self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
         self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
         self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
-        self._projection = "region"
+        self.projection = projection
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -703,6 +704,18 @@ class Authority:
             return self._capabilities[assignment.request.capability].fields
         return None  # Preserve authorize's unpinned result for existing callers.
 
+    @property
+    def projection(self):
+        return self._projection
+
+    @projection.setter
+    def projection(self, field):
+        """Trusted host default for future unpinned approvals only."""
+        if type(field) is not str or field not in FIELDS:
+            raise ValueError("Unsupported metadata field")
+        with self._lock:
+            self._projection = field
+
     def _projection_for(self, handle):
         with self._lock:
             assignment = self._assignments.get(handle)
@@ -1183,14 +1196,11 @@ class Authority:
 
 
 class MetadataTool:
-    def __init__(self, authority, verify, provider, *, field="region", adapter=None, configuration=None, store=None):
-        # The host fixes the one releasable field when wiring the provider.
-        if type(field) is not str or field not in FIELDS:
-            raise ValueError("Unsupported metadata field")
-        # One host default per authority. Rewiring affects future approvals only.
-        with authority._lock:
-            authority._projection = field
-        self.field = field
+    def __init__(self, authority, verify, provider, *, field=None, adapter=None, configuration=None, store=None):
+        # A tool can assert the expected default, never change another tool's approvals.
+        if field is not None and (type(field) is not str or field != authority.projection):
+            raise ValueError("Set the matching projection on Authority before wiring the tool")
+        self.field = authority.projection
         self.adapter = adapter  # The implementation the host approved for pinned capabilities
         # What the provider runs with. Each check names the adapter by it, so a change needs a new approval (P46.5).
         self.configuration = {} if configuration is None else configuration
