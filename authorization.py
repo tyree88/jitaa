@@ -23,28 +23,41 @@ METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply",
 
 
 def _plain(value, depth=0):
-    """Whether a value holds only JSON's own types, with text keys, at most 64 deep.
+    """A copy of a value made only of JSON's own types, with text keys and no surrogates, at most 64 deep.
 
-    Anything else could encode like a different value (a number key, a tuple, a subclass that reads otherwise)."""
+    Anything else could encode like a different value (a number key, a tuple, a subclass that reads otherwise, a
+    surrogate pair that escapes like the character it spells), so it raises ValueError. Each dict's items are copied
+    in one step, so a host editing its keys in place cannot break the walk or change what is named.
+    shortcut: the one-step copy relies on the GIL; on free-threaded Python, catch RuntimeError around it."""
     kind = type(value)
     if depth > 64:
-        return False
+        raise ValueError("Configuration too deep")
     if kind is dict:
-        return all(type(key) is str and _plain(item, depth + 1) for key, item in value.items())
+        return {_text(key): _plain(item, depth + 1) for key, item in list(value.items())}
     if kind is list:
-        return all(_plain(item, depth + 1) for item in value)
-    return value is None or kind in (str, int, float, bool)
+        return [_plain(item, depth + 1) for item in value]
+    if kind is str:
+        return _text(value)
+    if value is None or kind in (int, float, bool):
+        return value
+    raise ValueError("Not a JSON value")
+
+
+def _text(value):
+    if type(value) is not str or re.search(r"[\ud800-\udfff]", value):
+        raise ValueError("Not JSON text")
+    return value
 
 
 def binding(adapter, configuration):
     """The name an approval gives an adapter as configured, or None when either part cannot be named.
 
     A changed configuration is a different adapter, so it needs its own approval (P46.5)."""
-    if type(adapter) is not str or not IDENTIFIER.fullmatch(adapter) or not _plain(configuration):
+    if type(adapter) is not str or not IDENTIFIER.fullmatch(adapter):
         return None
     try:
-        canonical = json.dumps(configuration, separators=(",", ":"), sort_keys=True)
-    except ValueError:  # An integer too long to print.
+        canonical = json.dumps(_plain(configuration), separators=(",", ":"), sort_keys=True)
+    except ValueError:  # Not plain, or an integer too long to print.
         return None
     return f"{adapter}@sha256:{hashlib.sha256(canonical.encode()).hexdigest()}"
 
