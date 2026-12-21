@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 import unittest
@@ -5,10 +6,10 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, Thread
 from unittest.mock import patch
 
-from authorization import UNDATED, Authority, Capability, MetadataTool, Request
+from authorization import UNDATED, Authority, Capability, MetadataTool, Request, binding
 from workers import Host
 from scenario import IssuanceSnapshot, LocalWorker, Scenario
 
@@ -1745,11 +1746,16 @@ class AuthorizationCases:
     REGION = Capability("metadata-region", 1, ("region",))
     BROAD = Capability("metadata-region", 2, ("region", "status"))
 
+    def bound(self, adapter="region-adapter"):
+        """The name an approval gives an adapter with the tool's current configuration (P46.5)."""
+        canonical = json.dumps(self.tool.configuration, separators=(",", ":"), sort_keys=True)
+        return f"{adapter}@sha256:{hashlib.sha256(canonical.encode()).hexdigest()}"
+
     def wire(self, *capabilities, adapter="region-adapter"):
-        """Register definitions, approve one adapter for all of them, and give the tool that adapter."""
+        """Register definitions, approve one adapter as configured for all of them, and give the tool that adapter."""
         self.auth.capabilities = capabilities
-        self.auth.adapters = {adapter: {capability.digest for capability in capabilities}}
         self.tool.adapter = adapter
+        self.auth.adapters = {self.bound(adapter): {capability.digest for capability in capabilities}}
 
         def changed_adapter(resource, request_id):
             # The adapter's output gained a field without a version change.
@@ -2035,7 +2041,7 @@ class AuthorizationCases:
         self.tool.field = "status"
         self.assertEqual(self.read(pinned), {"region": "east"})
         event = self.auth.events[-1]
-        self.assertEqual((event["capability"], event["adapter"]), (self.REGION.digest, "region-adapter"))
+        self.assertEqual((event["capability"], event["adapter"]), (self.REGION.digest, self.bound()))
 
     # principle P46.3
     def test_an_unapproved_adapter_makes_no_provider_call(self):
@@ -2050,6 +2056,99 @@ class AuthorizationCases:
         # The denial spent no read.
         self.tool.adapter = "region-adapter"
         self.assertEqual(self.read(handle), {"region": "east"})
+
+    # principle P46.5
+    def test_adapter_approval_covers_its_configuration(self):
+        # PFL-151: approval named an adapter but not its configuration, so a host could repoint an approved adapter
+        # (another endpoint, another mapping) and keep reading under the same approval.
+        self.tool.configuration = {"endpoint": "regions-a", "timeout": 5}
+        self.wire(self.REGION)
+        handle = self.approval(capability="metadata-region@1")
+        self.assertEqual(self.read(handle), {"region": "east"})
+        self.assertEqual(self.auth.events[-1]["adapter"], self.bound())
+        calls = len(self.lab.calls)
+        # A changed configuration, even edited in place, is an unapproved adapter: no provider call.
+        for changed in ({"endpoint": "regions-b", "timeout": 5}, {"endpoint": "regions-a"}, {}):
+            with self.subTest(configuration=changed):
+                self.tool.configuration.clear()
+                self.tool.configuration.update(changed)
+                self.denied(handle)
+                self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]),
+                                 ("invoke", "adapter_unapproved"))
+        # A configuration no canonical form can name is refused the same way, never raised.
+        circular, deep = {}, []
+        circular["self"] = circular
+        for _ in range(100_000):
+            deep = [deep]
+        # Only JSON's own types with text keys are named, so a configuration an adapter could read differently
+        # never shares the approved name (review finding on PFL-151), and nothing it holds can raise.
+        class Alias(dict):
+            pass
+
+        class Broken(dict):
+            def items(self):
+                raise RuntimeError("broken mapping")
+
+        class Text(str):
+            def __lt__(self, other):
+                raise RuntimeError("broken key")
+
+        approved = {"endpoint": "regions-a", "timeout": 5}
+        for unnamed in ({"endpoint": object()}, {1: "a", "b": 2}, circular, deep, Alias(approved), Broken(approved),
+                        {"endpoint": Text("regions-a"), "timeout": 5}, {Text("endpoint"): "regions-a", Text("timeout"): 5},
+                        {"endpoint": "regions-a", "timeout": 10 ** 5000}):
+            with self.subTest(configuration=type(unnamed).__name__):
+                self.tool.configuration = unnamed
+                self.denied(handle)
+                self.assertEqual(self.auth.events[-1]["reason"], "adapter_unapproved")
+        # Keys and containers that encode like other values get no name, so they cannot share one.
+        for aliased in ({1: "x"}, {True: "x"}, {None: 1}, {"v": (1, 2)}, {"v": "\ud83d\ude00"}, {"\ud83d": 1}):
+            with self.subTest(configuration=repr(aliased)):
+                self.assertIsNone(binding("region-adapter", aliased))
+        # An astral character and its surrogate pair encode alike, so only the character is named.
+        self.assertIsNotNone(binding("region-adapter", {"v": "\U0001F600"}))
+        # A host editing the configuration in place while a call names it gets a name or a refusal, never an error.
+        edited, stop, interval = {f"key-{index}": index for index in range(200)}, Event(), sys.getswitchinterval()
+
+        def edit():
+            while not stop.is_set():
+                edited["moved"] = edited.pop("key-100")
+                edited["key-100"] = edited.pop("moved")
+
+        sys.setswitchinterval(1e-6)  # Switch threads often, so the edit lands inside the walk.
+        editor = Thread(target=edit)
+        editor.start()
+        try:
+            for _ in range(2000):
+                binding("region-adapter", edited)
+        finally:
+            stop.set()
+            editor.join()
+            sys.setswitchinterval(interval)
+        self.assertEqual(len(self.lab.calls), calls)
+        # Changed while the provider reads: release checks the configuration again and withholds the result.
+        self.tool.configuration = {"endpoint": "regions-a", "timeout": 5}
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+        def repointed(resource, request_id):
+            self.tool.configuration["endpoint"] = "regions-b"
+            return self.lab.metadata(resource, request_id)
+
+        self.tool.provider = repointed
+        with self.assertRaises(PermissionError):
+            self.read(handle)
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]),
+                         ("release", "adapter_unapproved"))
+        # A pinned write is refused before anything is staged, the same way.
+        self.tool.configuration["endpoint"] = "regions-a"
+        writer = self.writer(capability="metadata-region@1")
+        self.assertEqual(self.write(writer), {"committed": True})
+        self.tool.configuration["endpoint"] = "regions-c"
+        self.denied_write(writer)
+        self.assertEqual(self.auth.events[-1]["reason"], "adapter_unapproved")
+        # Approving a name with no configuration digest is refused, so every approval covers one.
+        with self.assertRaises(ValueError):
+            self.auth.adapters = {"region-adapter": {self.REGION.digest}}
 
     # principle P46.4
     def test_withdrawing_an_adapter_withholds_a_pending_result(self):
@@ -2077,7 +2176,7 @@ class AuthorizationCases:
                          ("release", "adapter_unapproved"))
         # The journal of that denial stays valid: the next read works once the adapter returns.
         self.tool.provider = self.lab.metadata
-        self.auth.adapters = {"region-adapter": {self.REGION.digest}}
+        self.auth.adapters = {self.bound(): {self.REGION.digest}}
         self.assertEqual(self.read(handle), {"region": "east"})
 
     # principle P32.4 P46
@@ -2108,7 +2207,7 @@ class AuthorizationCases:
                 future.result(timeout=5)
         self.assertEqual(self.auth.events[-1]["reason"], "suspended")
         self.tool.provider = self.lab.metadata
-        self.auth.adapters = {"region-adapter": {self.REGION.digest}}
+        self.auth.adapters = {self.bound(): {self.REGION.digest}}
         self.assertEqual(self.read(handle), {"region": "east"})
 
     # principle P46
@@ -2160,7 +2259,9 @@ class AuthorizationCases:
                                       ("ok", 1, ["region"]), ("ok", True, ("region",))):
             with self.subTest(name=name, version=version, fields=fields), self.assertRaises(ValueError):
                 Capability(name, version, fields)
-        for adapters in ({"Bad": set()}, {"ok": {"sha256:x"}}, {"ok": "sha256:" + "0" * 64}, {"ok": None}):
+        bound = "ok@sha256:" + "0" * 64
+        for adapters in ({"Bad": set()}, {bound: {"sha256:x"}}, {bound: "sha256:" + "0" * 64}, {bound: None},
+                         {"ok": {self.REGION.digest}}, {"ok@sha256:x": set()}, {"Bad@" + bound[3:]: set()}):
             with self.subTest(adapters=adapters), self.assertRaises(ValueError):
                 self.auth.adapters = adapters
         for fields in ((1, "region"), ([],), ("region", None)):
