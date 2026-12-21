@@ -48,8 +48,8 @@ REPEATS = 7
 CORE_OPERATIONS = frozenset({"approve", "invoke", "status", "surrender", "request", "escalate", "take", "close",
                              "restrict", "suspend", "lift", "resume", "offer", "decline"})
 STEPS = 300  # Operations per random run
-# Backward steps included: once the host has been asked about a handle past its deadline, it keeps the expiry for
-# good (PFL-139). A step back before any call on the handle sees its deadline is not detected, and is not modelled.
+# Backward steps included: once any host decision on a handle sees its deadline pass, the host keeps the expiry for
+# good (PFL-139). A step back before any decision sees the deadline is not detected, and is not modelled.
 CLOCK_STEPS = (0, 1, 4, 12, -4, -8)
 
 
@@ -142,6 +142,17 @@ class State:
                                    duration=duration, request_key=key, reads=reads)
         self.hold(handle, worker)
         return handle
+
+    def permit(self, sender, recipient, purpose, duration, *counts):
+        """An owner-made conversation. Its two members may see its reference; I4 reports any other worker that does."""
+        conversation = self.talk.permit(OWNER, sender, recipient, purpose, duration, *counts)
+        self.own(conversation, sender, recipient)
+        return conversation
+
+    def handoff(self, conversation, previous, replacement):
+        """The owner moves one place in a conversation to another worker, which may then see its reference."""
+        self.talk.handoff(OWNER, conversation, previous, self.host.worker(replacement).channel)
+        self.own(conversation, replacement)
 
     def evidence(self, source, value, reader):
         reference = self.gate.record(source, value, reader)
@@ -299,7 +310,7 @@ def p14_peer_decision_or_unknown(t, variant):
 
 def p40_revoked_or_expired(t, variant):
     s = State(t)
-    conversation = s.talk.permit(OWNER, A, B, "region-check", 30)
+    conversation = s.permit(A, B, "region-check", 30)
     s.call(A, "ask", conversation=conversation, text=TEXT)
     s.call(B, "receive")
     s.lab.now = 5
@@ -315,10 +326,10 @@ def p40_revoked_or_expired(t, variant):
 def p42_waiting_or_not_at_handoff(t, variant):
     # The previous execution must not learn whether a question was waiting for it when its place moved.
     s = State(t)
-    conversation = s.talk.permit(OWNER, A, B, "region-check", 30)
+    conversation = s.permit(A, B, "region-check", 30)
     if not variant:
         s.call(A, "ask", conversation=conversation, text=TEXT)
-    s.talk.handoff(OWNER, conversation, B, s.host.worker(C).channel)
+    s.handoff(conversation, B, C)
     if variant:
         s.call(A, "ask", conversation=conversation, text=TEXT)
     s.call(B, "receive")
@@ -511,12 +522,17 @@ def drive(s, rng, steps):
                 else "past its deadline" if held["expired"]
                 else "out of reads" if reads and held["reads"] is not None and held["used"] >= held["reads"] else None)
 
-    def seen(handle, caller, resource):
-        """A call by the assigned worker past the deadline makes the host commit the expiry, allowed or not, so from
-        then on the handle must never live again (PFL-139). A peer's call commits nothing."""
-        held = model.get(handle)
-        if held and (held["worker"], held["resource"]) == (caller, resource) and s.lab.now >= held["deadline"]:
+    def lapse(held):
+        """The host commits the expiry it sees, so from then on the handle must never live again (PFL-139)."""
+        if s.lab.now >= held["deadline"]:
             held["expired"] = True
+
+    def seen(handle, caller):
+        """An invoke, status or surrender by the assigned worker sees the deadline, allowed or not, on any resource.
+        A peer's call commits nothing."""
+        held = model.get(handle)
+        if held and held["worker"] == caller:
+            lapse(held)
 
     def tick():
         s.lab.now = max(0, s.lab.now + rng.choice(CLOCK_STEPS))
@@ -554,7 +570,7 @@ def drive(s, rng, steps):
         handle, worker, resource = recent()
         caller, target = who(worker), who(resource)
         s.call(caller, "invoke", handle=handle, resource=target, **READ)
-        seen(handle, caller, target)
+        seen(handle, caller)
         if done(caller):
             s.reached["invoke"] += 1
             if not finding("a read was allowed on an assignment", refusal(handle, caller, target)):
@@ -564,7 +580,7 @@ def drive(s, rng, steps):
         handle, worker, _ = recent()
         caller = who(worker)
         reply = s.call(caller, method, handle=handle)
-        seen(handle, caller, model[handle]["resource"] if handle in model else None)
+        seen(handle, caller)
         if not done(caller):
             return
         s.reached[method] += 1
@@ -669,6 +685,8 @@ def drive(s, rng, steps):
         restricted.add(resource)  # Restriction and suspension both block the resource until lifted.
         for held in model.values():
             if held["resource"] == resource and not held["ended"]:
+                if name == "suspend" and not held["suspended"]:
+                    lapse(held)  # A suspension expires a lapsed active assignment instead of suspending it.
                 held["ended" if name == "restrict" else "suspended"] = True
 
     def resume():
@@ -683,6 +701,16 @@ def drive(s, rng, steps):
         held = model.get(handle)
         if held and rng.random() < 0.8 and act("lift", s.auth.lift, "steward", "organization", held["resource"])[0]:
             restricted.discard(held["resource"])
+        fresh = held and held["suspended"] and not (held["ended"] or held["expired"])
+        # A resumption refused past the deadline is tried again before it, so an expiry it did not commit would show.
+        if not attempt(handle, held) and fresh and held["expired"]:
+            attempt(handle, held)
+
+    def attempt(handle, held):
+        if held and held["suspended"] and not held["ended"]:
+            if held["expired"]:
+                s.lab.now = held["deadline"] - 1  # Back before the deadline the host saw pass, so a revival would show.
+            lapse(held)  # A resumption past the deadline commits the expiry, even when a restriction refuses it.
         if act("resume", s.auth.resume, OWNER, handle)[0] and not finding(
                 "a resumption was allowed on an assignment", "never granted" if held is None
                 else "ended" if held["ended"] else "not suspended" if not held["suspended"]
@@ -690,12 +718,13 @@ def drive(s, rng, steps):
                 else None):
             held["suspended"] = False
             handles.append((handle, held["worker"], held["resource"]))  # Latest again, so it is probed next
+            return True
+        return False
 
     def permit():
         sender, recipient = rng.choice(sorted(TALK))[1:]
-        reference = owner(s.talk.permit, OWNER, sender, recipient, "talk", 30, 2, 2)
+        reference = owner(s.permit, sender, recipient, "talk", 30, 2, 2)
         if reference:
-            s.own(reference, sender, recipient)
             conversations.append((reference, sender, recipient))
 
     def invite():
@@ -716,10 +745,9 @@ def drive(s, rng, steps):
         third = next(name for name in (A, B, C) if name not in (sender, recipient))
         previous, replacement = rng.choice((sender, recipient)), who(third)
         try:
-            s.talk.handoff(OWNER, reference, previous, s.host.worker(replacement).channel)
+            s.handoff(reference, previous, replacement)
         except PermissionError:
             return
-        s.own(reference, replacement)
         conversations.append((reference, *(replacement if name == previous else name for name in (sender, recipient))))
 
     def propose():
@@ -786,6 +814,16 @@ def resumes_with(change):
             change(assignment, now)
         return reason
     return staticmethod(resumption)
+
+
+def suspends_lapsed(assignment, now, ending):
+    """A suspension that ignores the deadline, so a lapsed assignment stays resumable."""
+    return "suspended" if ending == "suspended" and assignment.state == "active" else NARROWED(assignment, now, ending)
+
+
+def refuses_uncommitted(assignment, now, restricted):
+    """A resumption past the deadline that is refused but leaves the assignment suspended."""
+    return "expired" if now >= assignment.deadline else RESUMPTION(assignment, now, restricted)
 
 
 def takes_with(change):
@@ -931,9 +969,9 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
             self.assertIn("I1", " ".join(violations(s)), "an invoke after cancellation went unnoticed")
         with patch.object(Conversations, "retire", lambda talk, worker: True):  # PFL-100 shape
             s = State(self)
-            conversation = s.talk.permit(OWNER, A, C, "region-check", 30)
+            conversation = s.permit(A, C, "region-check", 30)
             s.retire(B)
-            s.talk.handoff(OWNER, conversation, C, s.host.worker(B).channel)
+            s.handoff(conversation, C, B)
             s.call(A, "ask", conversation=conversation, text=TEXT)
             s.call(B, "receive")
             self.assertIn("I2", " ".join(violations(s)), "a delivery after retirement went unnoticed")
@@ -941,7 +979,7 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
         with patch.object(Conversations, "_send", lambda talk, channel, message, phase: (  # logs the message
                 talk.events.append({"phase": phase, "text": message.get("text")}), send(talk, channel, message, phase))[1]):
             s = State(self)
-            s.call(A, "ask", conversation=s.talk.permit(OWNER, A, B, "region-check", 30), text=TEXT)
+            s.call(A, "ask", conversation=s.permit(A, B, "region-check", 30), text=TEXT)
             self.assertIn("I3", " ".join(violations(s)), "message text in an event went unnoticed")
 
 
@@ -976,7 +1014,7 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
                     talk.events.append({"phase": phase, "text": message.get("text")}),
                     send(talk, channel, message, phase))[1]):
                 s = State(self)
-                s.call(A, "ask", conversation=s.talk.permit(OWNER, A, B, "region-check", 30), text=quoted)
+                s.call(A, "ask", conversation=s.permit(A, B, "region-check", 30), text=quoted)
             self.assertIn("I3", " ".join(violations(s)), "escaped message text in an event went unnoticed")
         # None of these holes writes to the log, so only the driver's own model can see them. Each must be caught by
         # the very runs the invariants test makes.
@@ -1005,7 +1043,11 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
                     Authority, "request", lambda auth, *args: (auth._issued.clear(), REQUEST(auth, *args))[1]),
                  "already issued"),
                 ("an approval that ignores a restriction", patch.object(Authority, "approve", unrestricted),
-                 "saw restricted")):
+                 "saw restricted"),
+                ("a suspension that ignores the deadline",
+                 patch.object(Authority, "_narrowed", staticmethod(suspends_lapsed)), "past its deadline"),
+                ("a refused resumption that leaves the expiry uncommitted",
+                 patch.object(Authority, "_resumption", staticmethod(refuses_uncommitted)), "past its deadline")):
             with self.subTest(name):
                 self.assertTrue(self.caught(hole, expected), f"{name} went unnoticed")
         # A read that never commits the expiry it sees lets the handle live again after the clock steps back.
@@ -1064,6 +1106,13 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
                 s = State(self)
                 s.talk.preapproved = {(OWNER, A, B, "region-check", 30, 1, 1)}
                 s.call(A, "invite", recipient=B, purpose="region-check")
+                s.call(C, "receive")
+            self.assertTrue(leaks(s))
+        with self.subTest("a conversation the owner permitted between two others"):
+            with patch.object(Conversations, "receive", lambda talk, channel, message: {
+                    "messages": [], "open": sorted(talk._conversations)}):
+                s = State(self)
+                s.permit(A, B, "region-check", 30)
                 s.call(C, "receive")
             self.assertTrue(leaks(s))
         with self.subTest("another worker's decision"):
