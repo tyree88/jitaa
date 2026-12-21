@@ -11,6 +11,23 @@ examples/postgres/run.sh
 
 The first command checks readiness, seeds two rows and verifies privileges. The second runs eight direct tests and one [dynamic delegation check](../delegation/README.md) using disposable fixtures. See [which safeguards the tests caught when deliberately broken](MUTATIONS.md). Expect zero reads on a denial before admission and one read with no result if the owner cancels after the lookup. [Hosted direct checks](https://github.com/tyree88/ephemeral-agents/actions/runs/49782622134) run independently of model inference.
 
+## Cancel a write that is already committing
+
+`run.sh` then runs [the cancellation tests](test_cancel.py). PostgreSQL's own locks hold an approved write mid-commit while the owner cancels, and a separate connection reads the row before and after the lock is released.
+
+| When the owner cancels | Owner is told | Row |
+| --- | --- | --- |
+| The write is waiting for its row | `cancelled` | Never changes |
+| The write is stuck inside COMMIT | `cancelled`, once PostgreSQL ends it after one second | Never changes |
+| The write finished first | `cancelled` | Already changed, and holds still |
+| PostgreSQL cannot answer | `Unconfirmed`. The worker is stopped. Cancel again to settle it. | Unknown |
+
+[The store](store.py) commits and revokes a write by inserting the same request ID into one ledger table, in the same transaction as the effect, so the primary key lets only one win. The tool's credential can commit, revoke and take over through functions, and nothing else. A host that dies mid-commit leaves its write running. So each host takes over in PostgreSQL when it opens the store, and writes from every earlier host are refused from then on. Open the store before the new host accepts a cancellation or restriction. Only one host can write at a time. A host killed while opening the store can still replace the live one a moment later. The live host's writes are then refused until a host opens the store again.
+
+When a commit fails, the host asks PostgreSQL what happened. If the write was refused, nothing landed and there is nothing to review. If PostgreSQL does not answer within two seconds, the host keeps a failure and refuses the assignment's next writes. Each refused attempt asks again.
+
+This needs PostgreSQL 17 and an effect that shares a transaction with the ledger. An email or payment API cannot give this guarantee. Nothing prunes the ledger: deleting a `revoked` row would let a very late commit with that ID land.
+
 ## Run the agent
 
 Install [llama.cpp](https://github.com/ggml-org/llama.cpp) with `llama-server` on your PATH. On macOS with Homebrew, use `brew install llama.cpp`. Check `llama-server --version` before running. The commands below use curl and shasum to fetch and verify a [Qwen3 0.6B Q4_K_M model](https://huggingface.co/unsloth/Qwen3-0.6B-GGUF) of about 397 MB.

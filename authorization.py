@@ -6,7 +6,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from math import isfinite
-from threading import Condition, RLock
+from threading import Condition, RLock, Thread
 from types import MappingProxyType
 
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -155,6 +155,10 @@ def usable(now):
 NARROWING = ("recommend", "require")
 
 
+class Unconfirmed(RuntimeError):
+    """The ending holds on this host, but a write it covers may still land. End it again to ask the store again."""
+
+
 class Authority:
     """The host authenticates owners and workers. Workers can only call the protected tool."""
 
@@ -177,6 +181,11 @@ class Authority:
         self._invoked = {}  # request id -> (suspensions, reference) when its invoke was approved
         self._committing = {}  # request id -> reference of a write past its commit check, until committed or failed
         self._commits_done = Condition(self._lock)
+        self._fences = {}  # request id -> its store's revoke, from the commit check until the outcome is known
+        self._asking = set()  # request ids a store is being asked to refuse now
+        self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
+        self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
+        self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -324,6 +333,7 @@ class Authority:
             self._drain(lambda: {assignment.reference})
             before = assignment.state
             if before not in OPEN:
+                self._confirm({assignment.reference})
                 return before  # Nothing left to decide, so no reading is needed.
             now = self._decision_time()
             if assignment.status(now) in OPEN:
@@ -332,6 +342,7 @@ class Authority:
             else:
                 # The close found it lapsed. Record the expiry, as SQLite does.
                 self._record(assignment, owner, assignment.state, "approved", secrets.token_hex(12), now=now)
+            self._confirm({assignment.reference})
             return assignment.state
 
     @property
@@ -461,7 +472,10 @@ class Authority:
     def _failed(self, handle, request_id):
         """The assignment whose approved invoke this host-issued request ID names, or None."""
         assignment, invoked = self._assignments.get(handle), self._invoked.pop(request_id, None)
-        if self._committing.pop(request_id, None):
+        committing = self._committing.pop(request_id, None)
+        if committing:
+            if request_id in self._fences:
+                self._late[request_id] = committing  # A failed call does not show that nothing will land.
             self._commits_done.notify_all()
         return assignment if assignment and invoked and invoked[1] == assignment.reference else None
 
@@ -473,12 +487,109 @@ class Authority:
         and start a commit meanwhile: `covered()` is read again at each wake and at the end, so that commit counts.
         One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07). Keeping it drops its
         registration, so when it returns `committed` quarantines its receipt (P20.3). The lock is held from here until
-        the ending is applied, so nothing registers in between."""
-        if not self._commits_done.wait_for(lambda: covered().isdisjoint(self._committing.values()), COMMIT_WAIT):
+        the ending is applied, so nothing registers in between.
+
+        A store that offers `revoke` is asked to refuse each covered write instead of only being waited for, once per
+        ending and on a thread, so a hung store holds neither the lock nor the ending."""
+        asked = set()
+
+        def settled():
+            references = covered()
+            for request_id in self._unknown(references) - asked:
+                if request_id in self._committing:
+                    self._ending.add(request_id)
+                if request_id not in self._asking:  # An older question may still fail. Then this ending asks its own.
+                    asked.add(request_id)
+                    self._ask(request_id)
+            return references.isdisjoint(self._committing.values()) and not self._unknown(references)
+
+        if not self._commits_done.wait_for(settled, COMMIT_WAIT):
             references = covered()
             for request_id, reference in list(self._committing.items()):
                 if reference in references:
                     self.fail(self._handles.get(reference), request_id)
+
+    def _unknown(self, references):
+        """Request ids of fenced writes under these assignments whose outcome the store has not confirmed."""
+        return {request_id for writes in (self._committing, self._late) for request_id, reference in writes.items()
+                if reference in references and request_id in self._fences}
+
+    def _undecided(self, assignment):
+        """Whether an earlier write of this assignment may still land. Asks its store again, so an outage does not
+        lock the worker out for good. Unknown writes, and questions about them, stay bounded by the writes one
+        assignment had running at once."""
+        unknown = self._unknown({assignment.reference}) & self._late.keys()
+        for request_id in unknown:
+            self._ask(request_id)
+        return bool(unknown) or assignment.reference in self._failing.values()  # A failed commit asks for itself.
+
+    def _ask(self, request_id):
+        """Caller holds the lock. One question per write at a time, so a worker cannot pile up threads."""
+        if request_id in self._asking:
+            return
+        self._asking.add(request_id)
+        try:
+            Thread(target=self._revoke, args=(request_id, self._fences[request_id]), daemon=True).start()
+        except RuntimeError:  # No thread to spare. The outcome stays unknown and the ending still applies.
+            self._asking.discard(request_id)
+
+    def _revoke(self, request_id, revoke):
+        """Ask the store to refuse one write for good. It answers which came first, or raises if it cannot tell."""
+        try:
+            outcome = revoke(request_id)
+        except BaseException:  # Even SystemExit: a question that never ends would block every later one.
+            outcome = None  # Still unknown, so an ending stays unconfirmed.
+        with self._lock:
+            self._asking.discard(request_id)
+            self._commits_done.notify_all()  # A failed commit may be waiting for this answer, known or not.
+            if outcome not in ("revoked", "committed") or self._fences.pop(request_id, None) is None:
+                return  # Unknown, or the write itself reported first.
+            reference = self._late.pop(request_id, None) or self._committing.get(request_id)
+            if outcome == "revoked":
+                # Nothing landed, so there is no uncertain effect to review. A landed write is still waited for.
+                self._committing.pop(request_id, None)
+                self._invoked.pop(request_id, None)
+                assignment = self._assignments.get(self._handles.get(reference))
+                if assignment:
+                    self._record(assignment, assignment.request.worker, "commit", "revoked", request_id,
+                                 assignment.request.resource)
+
+    def _confirm(self, references):
+        """Caller holds the lock and has applied the ending. Never acknowledge one a write may still outrun."""
+        if self._unknown(references):
+            raise Unconfirmed("Access ended, but a write may still land")
+
+    def fence(self, request_id, revoke):
+        """The tool registers how its store refuses this write before the commit check. None forgets it."""
+        with self._lock:
+            if revoke is None:
+                self._fences.pop(request_id, None)
+            else:
+                self._fences[request_id] = revoke
+
+    def commit_failed(self, handle, request_id):
+        """Ask the store what became of a failed commit, and keep the failure unless it was refused in time.
+
+        True if the assignment ended first, so the worker gets the same denial as for any ended write (P14)."""
+        with self._lock:
+            taken = request_id not in self._committing
+            assignment = self._assignments.get(handle)
+            self._failing[request_id] = assignment and assignment.reference  # No other write may start meanwhile.
+
+            def answered():
+                return request_id not in self._asking
+
+            # An ending may have asked already. Ask again if that answer was lost. A refusal leaves nothing to review.
+            try:
+                if self._commits_done.wait_for(answered, COMMIT_WAIT) and request_id in self._fences:
+                    self._ask(request_id)
+                    self._commits_done.wait_for(answered, COMMIT_WAIT)
+                return (taken or request_id in self._ending or assignment is None
+                        or not self._receivable(assignment, self._sample()))
+            finally:  # Even when interrupted, the failure is kept before another write may start.
+                self._ending.discard(request_id)
+                self.fail(handle, request_id)
+                del self._failing[request_id]
 
     def _on(self, resource):
         """References of every assignment on a resource, for an ending that applies to all of them."""
@@ -784,13 +895,15 @@ class Authority:
         elif phase == "release":
             before = self._invoked.pop(request_id, None)
             # A suspension since the invoke outranks any later policy denial, as replay expects.
-            if (reason in ("approved", "capability_unverified", "adapter_unapproved", "narrower_required")
+            if (reason in ("approved", "capability_unverified", "adapter_unapproved", "narrower_required",
+                           "outcome_unknown")
                     and before is not None and before[0] != assignment.suspensions):
                 return "suspended"
             if reason == "approved" and before is not None and assignment.request.action == "metadata.write":
                 # A commit follows. Keep the invoke until `committed` or `fail` reports the outcome (P30).
                 self._invoked[request_id] = before
                 self._committing[request_id] = assignment.reference
+                self._commits_done.notify_all()  # An ending already waiting must ask about this one too.
         return reason
 
     def _receivable(self, assignment, now):
@@ -810,6 +923,9 @@ class Authority:
         one returns to a live assignment unless it expired, which the state shows."""
         with self._lock:
             reference = self._committing.pop(request_id, None)
+            self._fences.pop(request_id, None)  # It landed, so nothing is unknown.
+            self._late.pop(request_id, None)
+            self._ending.discard(request_id)
             if reference is not None:
                 self._commits_done.notify_all()
             handle = self._handles.get(reference)
@@ -845,6 +961,7 @@ class Authority:
                 if state:
                     self._apply(assignment, state)
                     self._record(assignment, actor, state, "approved", secrets.token_hex(12), now=now)
+            self._confirm(self._on(resource))
 
     def resume(self, owner, handle):
         """The owner resumes a suspended assignment once no restriction applies. Deadline and budget stay."""
@@ -1021,6 +1138,9 @@ class Authority:
                 assignment.owner, assignment.request.resource):
             # P29: before any read is charged, and again before release (P06).
             reason = "narrower_required"
+        if reason == "approved" and phase in ("invoke", "release") and self._undecided(assignment):
+            # P07: one unknown outcome at a time, checked again for a write staged meanwhile (P06).
+            reason = "outcome_unknown"
         if reason == "approved" and phase == "invoke" and self._mandatory_review(assignment):
             # A mandatory review blocks the retry before any read is charged or provider called.
             reason = "review_required"
@@ -1064,7 +1184,7 @@ class MetadataTool:
         self.authority = authority
         self.verify = verify
         self.provider = provider
-        self.store = store  # prepare, commit and abort for metadata.write; None offers no writes
+        self.store = store  # prepare, commit, abort and optionally revoke for metadata.write; None offers no writes
 
     def _admit(self, message, keys, phase, request_id):
         if (
@@ -1182,17 +1302,23 @@ class MetadataTool:
             self.authority.fail(handle, request_id)
             raise
         # For a write, release is the commit decision. Nothing is visible before it passes.
+        # A store with `revoke` can still refuse the write after it, so an ending need not trust this check.
+        self.authority.fence(request_id, getattr(self.store, "revoke", None))
         try:
             check("release")
         except BaseException:
-            self.store.abort(staged)
+            self.authority.fence(request_id, None)
+            try:
+                self.store.abort(staged)
+            except Exception:  # The denial stands, and never shows the worker the store's error (P14).
+                self.authority.record_denial("abort", "abort_failed", request_id, target=resource)
             raise
-        # shortcut: a cancellation after this check cannot stop the commit; atomic provider fencing would.
         try:
             self.store.commit(staged)
-        except BaseException:
+        except BaseException as error:
             # Whether the effect landed is uncertain. The host keeps the failure for review.
-            self.authority.fail(handle, request_id)
+            if self.authority.commit_failed(handle, request_id) and isinstance(error, Exception):
+                raise PermissionError("Access denied") from None  # As for any write that ended (P14).
             raise
         if not self.authority.committed(request_id):
             raise PermissionError("Access denied")

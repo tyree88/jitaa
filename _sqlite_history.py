@@ -129,11 +129,13 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrup
             require(now < assignment["deadline"])
             # The raw requested action is intentionally redacted. A matching
             # resource alone cannot rule out assignment denied out-of-scope action.
-            # P29's context lives in host memory, so replay cannot confirm narrower_required. It grants nothing.
+            # P29's context and unknown writes live in host memory, so replay cannot confirm either. Both grant nothing.
             require(allowed or reason in ("outside_assignment", "budget_exhausted", "review_required",
-                                          "narrower_required", *IMPLEMENTATION))
+                                          "narrower_required", "outcome_unknown", *IMPLEMENTATION))
             # Only an assignment with an unreviewed failure can be held for review.
             require(reason != "review_required" or (phase == "invoke" and assignment["unreviewed"] == 1))
+            # Only a write can have an undecided earlier write.
+            require(reason != "outcome_unknown" or assignment["action"] == "metadata.write")
             # Only a pinned assignment can fail its definition or adapter check.
             require(reason not in IMPLEMENTATION or assignment["definition"] is not None)
             if allowed:
