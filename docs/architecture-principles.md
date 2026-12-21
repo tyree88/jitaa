@@ -143,7 +143,7 @@ Cancellation, surrender, restriction and suspension wait for the writes of the a
 
 **Local evidence on PostgreSQL.** A store may offer `revoke`. The host then asks it to refuse each write an ending covers, and never acknowledges the ending while an outcome is unknown: it ends access and raises `Unconfirmed`. The [PostgreSQL store](../examples/postgres/store.py) commits and revokes a write by inserting the same request ID into one ledger, so the database decides which came first. The [stalled, unreachable and raced cases](../examples/postgres/test_cancel.py) read the rows over a separate connection. See [T34](../SPEC.md).
 
-**Still to prove.** Expiry is not acknowledged, so a commit decided just before the deadline can land just after it; the PostgreSQL store bounds that at its one-second transaction timeout. A store without `revoke` keeps the two-second bound above. Define when to retain, reverse or escalate a committed effect. Recovery needs independent authority. Waits are host-local: another host's ending does not wait.
+**Still to prove.** Expiry is not acknowledged, so a commit decided just before the deadline can land just after it; the PostgreSQL store bounds that at its one-second transaction timeout. A store without `revoke` keeps the two-second bound above. A host that dies mid-commit forgets which writes were undecided ([PFL-160](../PITFALLS.md)). Define when to retain, reverse or escalate a committed effect. Recovery needs independent authority. Waits are host-local: another host's ending does not wait.
 
 **Test.**
 

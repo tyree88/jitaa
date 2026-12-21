@@ -643,7 +643,7 @@ class _SQLiteApprovals(Authority):
             if not self._live() or (self._fenced and not emergency):
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                 raise PermissionError("Restriction denied")
-            if not self._fenced:
+            if phase != "lift":  # A lift ends nothing, so it must not refuse a write.
                 self._drain(lambda: self._on(resource))
             if not self._live() or (self._fenced and not emergency):
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)

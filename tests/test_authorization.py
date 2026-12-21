@@ -619,6 +619,59 @@ class AuthorizationCases:
                     if name != "cancel":
                         self.auth.lift("beta-owner", "owner", "beta")
 
+    # principle P07.2 P22
+    def test_an_ending_applies_when_the_store_cannot_be_asked(self):
+        handle = self.writer()
+
+        def during():
+            with patch("authorization.Thread.start", side_effect=RuntimeError("can't start new thread")):
+                with self.assertRaises(Unconfirmed):
+                    self.auth.close(self.owner, handle, "cancelled")
+            self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+
+        with patch.object(self.lab, "revoke", lambda request_id: "revoked", create=True):
+            self.assertIsInstance(self.late_commit(handle, "alpha", during)[0], PermissionError)
+
+    # principle P07 P14
+    def test_a_worker_cannot_pile_up_questions_to_a_hung_store(self):
+        handle, asked, answer = self.writer(), [], Event()
+
+        def hung(request_id):
+            asked.append(request_id)
+            answer.wait(5)
+            return "revoked"
+
+        def during():
+            for _ in range(4):
+                self.auth.surrender(self.a, handle, "host")
+            self.assertEqual(len(asked), 1)
+            answer.set()
+            self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "surrendered")
+
+        with patch.object(self.lab, "revoke", hung, create=True):
+            self.late_commit(handle, "alpha", during)
+        self.assertEqual(self.auth._asking, set())
+
+    # principle P07 P22
+    def test_a_lift_does_not_refuse_a_write_in_flight(self):
+        self.auth.stewards, asked = self.STEWARDS, []
+        handle = self.writer()
+        with patch.object(self.lab, "revoke", lambda request_id: asked.append(request_id) or "revoked", create=True):
+            reply, _ = self.late_commit(handle, "alpha",
+                                        lambda: self.auth.lift("organization", "organization", "alpha"))
+        self.assertEqual((reply, asked), ({"committed": True}, []))
+
+    # principle P07 P30
+    def test_a_failed_commit_is_settled_without_waiting_for_an_ending(self):
+        handle = self.writer()
+        with patch.object(self.lab, "revoke", lambda request_id: "revoked", create=True), \
+                patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")):
+            with self.assertRaises(TimeoutError):
+                self.write(handle)
+            with self.auth._lock:
+                self.assertTrue(self.auth._commits_done.wait_for(lambda: not self.auth._late, 5))
+        self.assertEqual(self.auth._fences, {})
+
     # principle P07 P30
     def test_a_write_the_store_refused_leaves_nothing_to_review(self):
         self.auth.recovery = {"alpha": "review"}
@@ -638,7 +691,7 @@ class AuthorizationCases:
         with patch.object(self.lab, "revoke", lambda request_id: "revoked", create=True):
             with patch.object(self.lab, "commit", commit), ThreadPoolExecutor(1) as executor:
                 suspension = executor.submit(suspend)
-                with self.assertRaises(ZeroDivisionError):
+                with self.assertRaises(PermissionError):  # Not the store's error: like any other refusal (P14).
                     self.write(handle)
                 suspension.result(timeout=5)
             self.assertNotIn("failed", [e["phase"] for e in self.auth.events])

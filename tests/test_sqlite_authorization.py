@@ -238,6 +238,22 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()
         self.auth.stewards = self.STEWARDS
 
+    # principle P22 P07.2
+    def test_a_fenced_host_still_asks_the_store_to_refuse_a_write(self):
+        self.use_registry()
+        self.auth.stewards = self.STEWARDS
+        handle, asked = self.writer(), []
+
+        def during():
+            self.auth._fenced = True
+            self.auth.restrict("organization", "organization", "alpha")
+
+        with unittest.mock.patch.object(self.lab, "revoke", lambda request_id: asked.append(request_id) or "revoked",
+                                        create=True):
+            reply, request_id = self.late_commit(handle, "alpha", during)
+        self.assertIsInstance(reply, PermissionError)
+        self.assertEqual(asked, [request_id])
+
     # principle P22.1 P31.7
     def test_a_restriction_is_confirmed_by_the_registry_while_the_journal_fails(self):
         # PFL-153: a restriction whose journal write failed raised and fenced the host in memory only, so a restart

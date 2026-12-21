@@ -182,6 +182,7 @@ class Authority:
         self._committing = {}  # request id -> reference of a write past its commit check, until committed or failed
         self._commits_done = Condition(self._lock)
         self._fences = {}  # request id -> its store's revoke, from the commit check until the outcome is known
+        self._asking = set()  # request ids a store is being asked to refuse now
         self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
@@ -494,7 +495,7 @@ class Authority:
             references = covered()
             for request_id in self._unknown(references) - asked:
                 asked.add(request_id)
-                Thread(target=self._revoke, args=(request_id, self._fences[request_id]), daemon=True).start()
+                self._ask(request_id)
             return references.isdisjoint(self._committing.values()) and not self._unknown(references)
 
         if not self._commits_done.wait_for(settled, COMMIT_WAIT):
@@ -508,17 +509,26 @@ class Authority:
         return {request_id for writes in (self._committing, self._late) for request_id, reference in writes.items()
                 if reference in references and request_id in self._fences}
 
+    def _ask(self, request_id):
+        """Caller holds the lock. One question per write at a time, so a worker cannot pile up threads."""
+        if request_id in self._asking:
+            return
+        self._asking.add(request_id)
+        try:
+            Thread(target=self._revoke, args=(request_id, self._fences[request_id]), daemon=True).start()
+        except RuntimeError:  # No thread to spare. The outcome stays unknown and the ending still applies.
+            self._asking.discard(request_id)
+
     def _revoke(self, request_id, revoke):
         """Ask the store to refuse one write for good. It answers which came first, or raises if it cannot tell."""
         try:
             outcome = revoke(request_id)
         except Exception:
-            return  # Still unknown, so the ending stays unconfirmed.
-        if outcome not in ("revoked", "committed"):
-            return
+            outcome = None  # Still unknown, so an ending stays unconfirmed.
         with self._lock:
-            if self._fences.pop(request_id, None) is None:
-                return  # The write itself reported first.
+            self._asking.discard(request_id)
+            if outcome not in ("revoked", "committed") or self._fences.pop(request_id, None) is None:
+                return  # Unknown, or the write itself reported first.
             reference = self._late.pop(request_id, None) or self._committing.get(request_id)
             if outcome == "revoked":
                 # Nothing landed, so there is no uncertain effect to review. A landed write is still waited for.
@@ -542,6 +552,15 @@ class Authority:
                 self._fences.pop(request_id, None)
             else:
                 self._fences[request_id] = revoke
+
+    def commit_failed(self, handle, request_id):
+        """Keep a failed commit, and ask its store what became of it. True if an ending had already taken it over."""
+        with self._lock:
+            ended = request_id not in self._committing or request_id in self._asking
+            self.fail(handle, request_id)
+            if request_id in self._late:
+                self._ask(request_id)  # Without this, only a later ending would settle it.
+            return ended
 
     def _on(self, resource):
         """References of every assignment on a resource, for an ending that applies to all of them."""
@@ -1258,9 +1277,10 @@ class MetadataTool:
             raise
         try:
             self.store.commit(staged)
-        except BaseException:
+        except BaseException as error:
             # Whether the effect landed is uncertain. The host keeps the failure for review.
-            self.authority.fail(handle, request_id)
+            if self.authority.commit_failed(handle, request_id) and isinstance(error, Exception):
+                raise PermissionError("Access denied") from None  # As for any write that ended (P14).
             raise
         if not self.authority.committed(request_id):
             raise PermissionError("Access denied")

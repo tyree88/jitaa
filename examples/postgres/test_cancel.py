@@ -95,7 +95,7 @@ class CancelTests(unittest.TestCase):
             self.assertEqual(self.write(self.b, self.approve("b", "beta"), "beta"), {"committed": True})
             self.assertEqual(self.status("beta"), "new")
             self.assertFalse(write.done(), "The write was not held across the cancellation")
-        self.assertIsInstance(write.exception(), Unavailable)
+        self.assertIsInstance(write.exception(), PermissionError)
         self.assertEqual((acknowledged, self.status("alpha")), ("old", "old"),
                          "The row changed after the owner was told cancelled")
         with self.assertRaises(PermissionError):
@@ -107,7 +107,7 @@ class CancelTests(unittest.TestCase):
         with patch("authorization.COMMIT_WAIT", 5), self.stalled(STALLS["inside COMMIT"]) as (handle, write):
             self.assertEqual(self.cancel(handle), "cancelled")
             self.assertEqual(self.status("alpha"), "old")
-        self.assertIsInstance(write.exception(), Unavailable)
+        self.assertIsInstance(write.exception(), PermissionError)
         self.assertEqual(self.status("alpha"), "old")
 
     def test_an_undecided_write_is_never_reported_as_cancelled(self):
@@ -188,13 +188,14 @@ class CancelTests(unittest.TestCase):
             docker("exec", self.a.instance_id, "nc", "-z", "-w", "2", ip, "5432")
 
     def test_random_races_never_change_an_acknowledged_row(self):
-        """Cancel at random moments around the commit, in parallel lanes with one row each."""
+        """Cancel at random moments around the commit, in parallel lanes with one row each, at the shipped limits."""
+        self.limit(self.shipped)
         lanes, rounds, seed = 8, 30, random.randrange(10**6)
         self.lab.admin("".join(f"INSERT INTO records VALUES ('lane{lane}', 'east', 'x', 'old') "
                                "ON CONFLICT DO NOTHING;" for lane in range(lanes)))
 
         def race(lane):
-            row, rng, landed = f"lane{lane}", random.Random(seed + lane), 0
+            row, rng, landed, unconfirmed = f"lane{lane}", random.Random(seed + lane), 0, 0
             jitter = random.Random(seed - lane - 1)
 
             class Slow:
@@ -214,7 +215,14 @@ class CancelTests(unittest.TestCase):
                                                resource=row, duration=300, request_key=value)
                     write = pool.submit(tool.write, "a", {"handle": handle, "resource": row, "value": value})
                     time.sleep(rng.uniform(0, 0.3))
-                    self.assertEqual(authority.close("owner", handle, "cancelled"), "cancelled")
+                    for _ in range(10):
+                        try:
+                            self.assertEqual(authority.close("owner", handle, "cancelled"), "cancelled")
+                            break
+                        except Unconfirmed:
+                            unconfirmed += 1  # A slow machine. The owner asks again.
+                    else:
+                        self.fail("Never confirmed")
                     acknowledged = self.status(row)
                     failed = write.exception() is not None
                     self.assertEqual(self.status(row), acknowledged, f"seed {seed}, {row}, round {turn}")
@@ -223,11 +231,12 @@ class CancelTests(unittest.TestCase):
                         self.assertEqual(acknowledged, value, "A receipt for a write that did not land")
                     landed += acknowledged == value
             revoked = sum(event["reason"] == "revoked" and event["phase"] == "commit" for event in authority.events)
-            return landed, revoked
+            return landed, revoked, unconfirmed
 
-        with patch("authorization.COMMIT_WAIT", 20), ThreadPoolExecutor(lanes) as pool:
-            landed, revoked = map(sum, zip(*pool.map(race, range(lanes))))
-        print(f"races: {lanes * rounds}, landed {landed}, revoked in PostgreSQL {revoked}, seed {seed}")
+        with ThreadPoolExecutor(lanes) as pool:
+            landed, revoked, unconfirmed = map(sum, zip(*pool.map(race, range(lanes))))
+        print(f"races: {lanes * rounds}, landed {landed}, revoked in PostgreSQL {revoked}, "
+              f"asked again {unconfirmed}, seed {seed}")
         self.assertGreater(landed, 20, "Too few writes won for the race to test anything")
         self.assertGreater(revoked, 20, "Too few cancellations won in PostgreSQL for the race to test anything")
 
