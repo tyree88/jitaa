@@ -48,7 +48,7 @@ export function Network({session,roles,feeds,inventory,focus}){
   const fresh=[...feeds.events.map(row=>({...row,id:'feed/'+row.seq})),...localRows(session.events,roles,inventory)]
     .sort((a,b)=>b.received-a.received||(b.sequence||0)-(a.sequence||0))
   const rows=frozen?frozen.filter(row=>names.has(row.source)):fresh
-  const visible=rows.filter(r=>(!source||source===r.source)&&(!kind||kind===r.kind)&&
+  const visible=rows.filter(r=>(!source||source===r.source||source===r.connection)&&(!kind||kind===r.kind)&&
     [names.get(r.source),...Object.values(r)].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const groups=paths(visible)
   const current=visible.find(r=>r.id===selected)||visible[0]

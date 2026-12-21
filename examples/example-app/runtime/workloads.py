@@ -5,8 +5,8 @@ import threading
 import time
 
 from authorization import Authority, Capability, MetadataTool, binding
-from cluster import TargetChanged, WatchExpired, changed, checks, inventory, local_api, read_status, watch_cursor
-from pod import CONTEXT, PodAgent, Stopped, supervise
+from cluster import TargetChanged, WatchExpired, changed, checks, inventory, read_status, watch_cursor
+from pod import local_api, CONTEXT, PodAgent, Stopped, supervise
 
 SECONDS = 120
 MAX_READS = 60

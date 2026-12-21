@@ -9,9 +9,61 @@ from unittest.mock import Mock, patch
 
 from cluster import TargetChanged, WatchExpired, changed, inventory, project, read_status, watch_cursor
 from workloads import Monitor, Stopped
+from pod import delete_worker, NAMESPACE
+from gateway_agent import workloads as run_workloads
 
 
 TARGET = dict(kind="Deployment", namespace="default", name="reports", uid="abc-123")
+
+
+class WorkerLifecycleTests(unittest.TestCase):
+    @patch("pod.local_api")
+    @patch("kubernetes.client.CoreV1Api")
+    @patch("pod.subprocess.Popen")
+    @patch("pod.kube")
+    def test_replacement_during_startup_never_receives_exec_or_delete(self, kube, launch, client, api):
+        from kubernetes.client.exceptions import ApiException
+        worker = Monitor("a", TARGET, "watch")
+        worker.emit = Mock()
+        kube.side_effect = [json.dumps({"metadata": {"uid": "created"}}), "",
+                            json.dumps({"metadata": {"uid": "new"}, "status": {"phase": "Running"}})]
+        pods = client.return_value
+        pods.delete_namespaced_pod.side_effect = ApiException(status=409)
+        pods.read_namespaced_pod.return_value.metadata.uid = "new"
+        worker.work()
+        launch.assert_not_called()
+        worker.emit.assert_any_call("exited")
+        pods.delete_namespaced_pod.assert_called_once_with(worker.pod, NAMESPACE,
+            body={"preconditions": {"uid": "created"}}, _request_timeout=6)
+        pods.read_namespaced_pod.assert_called_once()
+
+    @patch("pod.local_api")
+    @patch("kubernetes.client.CoreV1Api")
+    def test_cleanup_waits_only_for_original_uid_and_reports_uncertain_exit(self, client, api):
+        from kubernetes.client.exceptions import ApiException
+        pods = client.return_value
+        pods.read_namespaced_pod.return_value.metadata.uid = "replacement"
+        delete_worker("worker", "created")
+        pods.delete_namespaced_pod.assert_called_once_with("worker", NAMESPACE,
+            body={"preconditions": {"uid": "created"}}, _request_timeout=6)
+        pods.read_namespaced_pod.assert_called_once()
+        pods.delete_namespaced_pod.side_effect = ApiException(status=403)
+        with self.assertRaises(ApiException):
+            delete_worker("worker", "created")
+        with self.assertRaises(ValueError):
+            delete_worker("worker", None)
+        self.assertEqual(pods.delete_namespaced_pod.call_count, 2)
+
+    def test_named_watch_is_selected_before_deduplicating_overlapping_uids(self):
+        connections = [dict(id=i, name=i, cluster="cluster", contextGroup=group)
+                       for i, group in (("first", "one"), ("second", "one"), ("third", "two"))]
+        agent = Mock()
+        agent.discover_workloads.return_value = [dict(TARGET, source=c["id"]) for c in connections]
+        infer = Mock(return_value={"action": "check", "scope": "name"})
+        for suffix, expected in [(" on connection second", ["second"]), ("", ["first", "third"])]:
+            agent.call_tool.reset_mock()
+            self.assertEqual(run_workloads(agent, "Check deployment reports"+suffix, infer, connections), 0)
+            self.assertEqual([c.args[1]["source"] for c in agent.call_tool.call_args_list], expected)
 
 
 class WorkloadTests(unittest.TestCase):

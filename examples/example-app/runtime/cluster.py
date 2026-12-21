@@ -2,9 +2,8 @@
 from contextlib import contextmanager
 import json
 import re
-from urllib.parse import urlparse
 
-from pod import CONFIG, CONTEXT, NAMESPACE
+from pod import NAMESPACE
 
 # No API paths or selectors come from a task, worker, or browser.
 KINDS = {
@@ -21,16 +20,6 @@ LIMIT = 500
 
 class TargetChanged(Exception):
     pass
-
-
-@contextmanager
-def local_api():
-    from kubernetes import config
-    with config.new_client_from_config(config_file=str(CONFIG), context=CONTEXT, persist_config=False) as api:
-        endpoint = urlparse(api.configuration.host)
-        if endpoint.scheme != "https" or endpoint.hostname != "127.0.0.1":
-            raise ValueError("Expected the local kind endpoint")
-        yield api
 
 
 @contextmanager

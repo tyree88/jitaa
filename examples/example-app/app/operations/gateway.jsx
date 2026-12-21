@@ -176,7 +176,7 @@ function Access({session,source,connected}){
       </div>
     </div>
     {g.task&&<p className="gwTask">{g.task}</p>}
-    <div className="gwTarget"><strong>{g.target}</strong>{g.sample&&<span>
+    <div className="gwTarget"><strong>{g.connection&&!g.uid&&!g.remote&&g.connection+' · '}{g.target}</strong>{g.sample&&<span>
       Last read · {g.sampleTarget} · {g.sample} · {new Date(g.sampleAt).toISOString().slice(11,19)} UTC
     </span>}
       {g.grants?.map(r=><code key={[r.source,r.tool,r.uid].join(':')}>Allowed · {r.connection} · {r.tool} · {r.target}</code>)}

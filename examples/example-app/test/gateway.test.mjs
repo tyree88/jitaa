@@ -8,6 +8,7 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {feeds} from '../runtime/feeds.mjs'
+import {Gateway} from '../runtime/gateway.mjs'
 
 async function until(fn){
   for(let i=0;i<250;i++){
@@ -47,8 +48,9 @@ async function setup(t,tool='read_status'){
   await until(()=>source(up)?.state==='Synced')
   const route={server:up,tool,fields:['ready'],input:{},trusted:true}
   const register=(name,owner)=>send({action:'add',config:{name,type:'gateway',route}},owner)
-  const open=async (name,dynamic=false)=>{
-    const {id,credential}=dynamic?await send({action:'add',config:{name,type:'gateway',route:{local:false}}}):await register(name)
+  const open=async (name,dynamic=false,server=up)=>{
+    const {id,credential}=dynamic?await send({action:'add',config:{name,type:'gateway',route:{local:false}}}):
+      await send({action:'add',config:{name,type:'gateway',route:{...route,server}}})
     const transport=new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{
       headers:{authorization:'Bearer '+credential}}})
     const client=new Client({name:'caller',version:'1'})
@@ -241,4 +243,41 @@ test('local agent selects the connected MCP listing from a task and waits for ow
   await until(()=>source(id).gateway.closed)
   assert.equal(requests.length,1)
   assert.equal(source(id).gateway.released,1)
+})
+
+test('same-host fixed tool approvals and graph events retain the selected source',async t=>{
+  const {open,send,origin,source,up}=await setup(t)
+  const {id:second}=await send({action:'add',config:{type:'mcp',name:'Alternate',url:origin+'/provider'}})
+  await until(()=>source(second)?.state==='Synced')
+  for(const [server,name] of [[up,'Provider'],[second,'Alternate']]){
+    const agent=await open('Reader '+name,false,server)
+    const pending=agent.call()
+    const view=()=>source(agent.id).gateway
+    await until(()=>view().request)
+    assert.equal(view().connection,name)
+    await agent.approve()
+    assert.deepEqual((await pending).structuredContent,{ready:3})
+    assert.equal(view().grants[0].connection,name)
+    for(const operation of ['Requested','Approved','Invoked','Released']){
+      const row=agent.events().find(r=>r.operation===operation)
+      assert.equal(row.connection,server)
+      assert.equal(row.target,name)
+    }
+  }
+})
+
+test('a Job without a fixed completion target still releases its approved count',async t=>{
+  const job={kind:'Job',name:'batch',namespace:'default',uid:'job-id'}
+  const feed={id:'watch',name:'Watched jobs',type:'k8s',cluster:'local',context:'lab',items:[job]}
+  const gateway=new Gateway({name:'Reader',dynamic:true},()=>{},()=>[feed])
+  t.after(()=>gateway.dispose())
+  gateway.state='Connected'
+  gateway.connect=async()=>({callTool:async()=>({structuredContent:{count:3,desired:null,other:'private'}})})
+  const call=(name,args)=>gateway.call({name,arguments:args},{signal:new AbortController().signal})
+  await call('discover_workloads',{kind:'Job'})
+  const read=call('job_completions',{source:feed.id,uid:job.uid})
+  await until(()=>gateway.view().request)
+  assert.ok(await gateway.decide('approve',gateway.view().request))
+  assert.deepEqual((await read).structuredContent,{count:3,desired:null})
+  assert.equal(gateway.view().sample,'3 succeeded · no fixed completion target')
 })

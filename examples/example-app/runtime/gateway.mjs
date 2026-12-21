@@ -83,6 +83,10 @@ function project(rule,reply){
   for(const field of rule.projection){
     if(!Object.hasOwn(data,field)) throw Error()
     const value=data[field]
+    if(rule.kubernetes&&rule.tool==='job_completions'&&field==='desired'&&value===null){
+      result[field]=null
+      continue
+    }
     if(typeof value==='string'?value.length>2048:typeof value!=='boolean'&&!Number.isFinite(value)) throw Error()
     result[field]=value
   }
@@ -140,7 +144,7 @@ export class Gateway {
   get closed(){return this.ending || terminal.has(this.state)}
   view(){
     const p=this.pending
-    return {execution:this.execution,task:this.task,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection,
+    return {execution:this.execution,task:this.task,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
       remote:p?.rule.remote?{server:p.rule.source,tool:p.rule.tool,inputs:p.rule.inputs,outputs:p.rule.outputs}:undefined,model:this.cfg.model,problem:this.problem,sample:this.sample,sampleAt:this.sampleAt,
       sampleTarget:this.sampleTarget,state:this.state,deadline:p?.deadline??this.deadline,calls:this.calls,
       request:p?.call,requestedTool:p?.rule.tool,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
@@ -158,16 +162,20 @@ export class Gateway {
     this.until=performance.now()+ms
     this.timer=setTimeout(()=>this.finish('Expired'),ms).unref()
   }
-  async finish(state){
-    if(this.closed) return this.closing
-    this.ending=true
-    this.state=state==='Revoked'?'Revoking':'Closing'
+  stopCalls(){
     clearTimeout(this.timer)
     this.deadline=undefined
     this.stop.abort()
     this.pending?.gate.resolve(false)
     clearTimeout(this.pending?.timer)
     for(const {client} of this.clients.values()) client.close().catch(()=>{})
+    this.pending=undefined
+  }
+  async finish(state){
+    if(this.closed) return this.closing
+    this.ending=true
+    this.state=state==='Revoked'?'Revoking':'Closing'
+    this.stopCalls()
     this.closing=(async()=>{
       const outcomes=await Promise.all([...this.grants.values()].map(async g=>{
         if(!g.auth) return true
@@ -264,14 +272,13 @@ export class Gateway {
   discover(args,signal,note){
     if(!validDiscovery(args)||!this.live(signal)||this.discoveries>=10) return deny()
     this.discoveries++
-    const seen=new Set(), matches=[]
+    const matches=[]
     for(const feed of this.inventory()){
       if(feed.type!=='k8s') continue
       const count=matches.length
       for(const item of feed.items){
-        const key=JSON.stringify([feed.context,item.uid])
-        if(item.kind!==args.kind||seen.has(key)) continue
-        seen.add(key)
+        // An overlapping watch is still a distinct, independently revocable route.
+        if(item.kind!==args.kind) continue
         matches.push({...item,source:feed.id,connection:feed.name,cluster:feed.cluster,context:feed.context})
       }
       note('Discovered',{connection:feed.id,target:feed.name,provider:feed.cluster,resource:args.kind,
@@ -288,7 +295,9 @@ export class Gateway {
     const available=this.inventory()
     const kinds=new Set(available.filter(s=>s.type==='k8s').flatMap(s=>s.items.map(t=>t.kind)))
     const tools=descriptors.filter(t=>t.name==='discover_workloads'||kinds.has(checks[t.name].kind))
-    const connections=available.filter(s=>s.type==='k8s').map(({id,name,cluster})=>({id,name,cluster}))
+    const connections=available.filter(s=>s.type==='k8s').map(({id,name,cluster,context})=>({
+      id,name,cluster,contextGroup:hash(context),
+    }))
     tools[0]={...tools[0],_meta:{connections}}
     this.remote.clear()
     for(const s of available){
@@ -312,7 +321,7 @@ export class Gateway {
   route(name,args){
     if(!this.cfg.dynamic) return name===this.cfg.tool&&!Object.keys(args).length?
       {tool:name,provider:this.cfg.url,address:this.cfg.address,projection:this.cfg.fields,input:this.cfg.input,
-        fixed:true,source:this.cfg.server,digest:this.cfg.digest}:null
+        fixed:true,source:this.cfg.server,connection:this.cfg.connection,digest:this.cfg.digest}:null
     if(this.remote.has(name)&&!Object.keys(args).length) return {...this.remote.get(name)}
     if(!Object.hasOwn(checks,name)||Object.keys(args).some(k=>k!=='uid'&&k!=='source')) return
     const spec=checks[name]
@@ -358,7 +367,7 @@ export class Gateway {
     const signal=AbortSignal.any([this.stop.signal,extra.signal])
     const target=rule?.kubernetes?{target:label(rule.input),uid:rule.input.uid,resource:rule.input.kind,
       provider:rule.provider,connection:rule.source,connectionName:rule.connection}:
-      rule?.remote?{target:rule.connection,connection:rule.source,provider:providerName(rule)}:{}
+      (rule?.remote||rule?.fixed)?{target:rule.connection,connection:rule.source,provider:providerName(rule)}:{}
     const note=(op,details)=>this.emit(op,{tool,call,...target,...details})
     const blocked=(!rule&&!discover)||task||!this.live(signal)||this.inFlight>=4||rule&&!this.current(rule)
     this.calls++
@@ -441,14 +450,10 @@ export class Gateway {
     return this.transport.handleRequest(req,res,body)
   }
   dispose(){
-    clearTimeout(this.timer)
     this.state='Ended'
     this.record=()=>{}
-    this.stop.abort()
-    this.pending?.gate.resolve(false)
-    clearTimeout(this.pending?.timer)
+    this.stopCalls()
     for(const g of this.grants.values()) g.auth?.stop()
-    for(const {client} of this.clients.values()) client.close().catch(()=>{})
     this.server?.close().catch(()=>{})
   }
 }

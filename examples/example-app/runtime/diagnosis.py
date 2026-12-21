@@ -6,11 +6,11 @@ import threading
 import time
 
 from authorization import Authority, Capability, MetadataTool, binding
-from cluster import TargetChanged, inventory, local_api
+from cluster import TargetChanged, inventory
 from diagnostic import session
 from planner import LIMIT, LocalModel, PlanningError, Workspace, resolve
 from health import FIELDS, confirm, health, related
-from pod import CONTEXT, PodAgent, Stopped, supervise
+from pod import local_api, CONTEXT, PodAgent, Stopped, supervise
 from workloads import SECONDS
 from repair import apply_and_verify, proposal, SAMPLES, DURATION
 

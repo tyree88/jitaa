@@ -34,6 +34,10 @@ export function measurement(tool,data){
     if(![probePort,declaredPort].every(n=>Number.isInteger(n)&&n>0&&n<=65535)) throw Error()
     return 'Probe '+probePort+' · declared '+declaredPort
   }
+  if(tool==='job_completions'&&data.desired===null){
+    if(!Number.isSafeInteger(data.count)||data.count<0) throw Error()
+    return data.count+' succeeded · no fixed completion target'
+  }
   if(!Object.values(data).every(n=>Number.isSafeInteger(n)&&n>=0)) throw Error()
   if(tool==='job_completions') return data.count+' / '+data.desired+' complete'
   return tool==='pod_restarts'?data.restarts+' restarts':data.count+' / '+data.desired+' ready'

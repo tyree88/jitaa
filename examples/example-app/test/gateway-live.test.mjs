@@ -150,6 +150,7 @@ test('dashboard namespace watches and host contexts stay separate even with iden
   }
   const first=await watch('Lab feed','lab')
   const second=await watch('Host feed','host/'+contexts.lab)
+  const alternate=await watch('Alternate lab feed','lab')
   const {id,credential}=await command({action:'add',config:{name:'Reader',type:'gateway',route:{local:false}}})
   await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{
     headers:{authorization:'Bearer '+credential}}}))
@@ -158,7 +159,11 @@ test('dashboard namespace watches and host contexts stay separate even with iden
   const {workloads}=(await discover('Deployment')).structuredContent
   assert.ok(workloads.every(t=>t.namespace==='default'))
   const {uid}=workloads[0]
-  assert.deepEqual(workloads.filter(t=>t.uid===uid).map(t=>t.source),[first,second])
+  assert.deepEqual(workloads.filter(t=>t.uid===uid).map(t=>t.source),[first,second,alternate])
+  const directory=(await client.listTools()).tools.find(t=>t.name==='discover_workloads')
+  const group=id=>directory._meta.connections.find(c=>c.id===id).contextGroup
+  assert.equal(group(first),group(alternate))
+  assert.notEqual(group(first),group(second))
   const read=source=>client.callTool({name:'deployment_readiness',arguments:{uid,source}})
   assert.equal((await read()).isError,true)
   const pending=read(second)

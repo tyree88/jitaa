@@ -1,5 +1,5 @@
 """Disposable cluster workers. Only the host has Kubernetes credentials."""
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 import json
 from pathlib import Path
 import secrets
@@ -7,6 +7,8 @@ import select
 import subprocess
 import sys
 import threading
+import time
+from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -26,6 +28,47 @@ def send(alias, kind, **fields):
 def kube(*args, data=None, timeout=12):
     return subprocess.run([*KUBE, "--request-timeout=10s", *args], input=data or "", text=True,
                           capture_output=True, check=True, timeout=timeout).stdout
+
+
+@contextmanager
+def local_api():
+    from kubernetes import config
+    with config.new_client_from_config(config_file=str(CONFIG), context=CONTEXT, persist_config=False) as api:
+        endpoint = urlparse(api.configuration.host)
+        if endpoint.scheme != "https" or endpoint.hostname != "127.0.0.1":
+            raise ValueError("Expected the local kind endpoint")
+        yield api
+
+
+def delete_worker(name, uid):
+    """A name can be reused between the last identity check and deletion."""
+    from kubernetes.client import CoreV1Api
+    from kubernetes.client.exceptions import ApiException
+    if not isinstance(uid, str) or not uid:
+        raise ValueError("Missing worker UID")
+    with local_api() as api:
+        pods = CoreV1Api(api)
+        try:
+            pods.delete_namespaced_pod(name, NAMESPACE, body={"preconditions": {"uid": uid}},
+                                       _request_timeout=6)
+        except ApiException as error:
+            if error.status == 404:
+                return
+            if error.status != 409:
+                raise
+            # A conflict is safe only once we confirm the original pod is gone.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                current = pods.read_namespaced_pod(name, NAMESPACE, _request_timeout=3)
+            except ApiException as error:
+                if error.status == 404:
+                    return
+                raise
+            if current.metadata.uid and current.metadata.uid != uid:
+                return
+            time.sleep(0.2)
+        raise TimeoutError("Worker exit unconfirmed")
 
 
 def pod_spec(name):
@@ -82,7 +125,13 @@ class PodAgent:
         self.check()
         return value
 
+    def verify_pod(self, uid):
+        actual = json.loads(kube("get", "pod", self.pod, "-o", "json"))
+        if not uid or actual["metadata"]["uid"] != uid or actual["status"]["phase"] != "Running":
+            raise ValueError("Worker replaced or stopped")
+
     def work(self):
+        uid = None
         created = False
         try:
             self.check()
@@ -92,6 +141,7 @@ class PodAgent:
             uid = pod["metadata"]["uid"]
             kube("wait", "--for=condition=Ready", "pod/"+self.pod, "--timeout=30s", timeout=35)
             self.check()
+            self.verify_pod(uid)
             self.emit("started", pod=self.pod, uid=uid, image=IMAGE)
             command = [*KUBE, "exec", "-i", self.pod, "--", "python", "-I", "-B", "-u", "-c",
                        (HERE/self.script).read_text()]
@@ -99,9 +149,7 @@ class PodAgent:
                 self.channel = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                 stderr=subprocess.DEVNULL, text=True)
                 cleanup.callback(self.stop)
-                actual = json.loads(kube("get", "pod", self.pod, "-o", "json"))
-                if actual["metadata"]["uid"] != uid or actual["status"]["phase"] != "Running":
-                    raise ValueError
+                self.verify_pod(uid)
                 with self.lock:
                     self.check()
                     self.emit("bound", pod=self.pod, uid=uid)
@@ -116,7 +164,7 @@ class PodAgent:
             self.cancel(cleanup=True)
             try:
                 if created:
-                    kube("delete", "pod", self.pod, "--ignore-not-found", "--wait=true")
+                    delete_worker(self.pod, uid)
                 self.emit("exited" if created else "notStarted")
             except Exception:
                 self.emit("exitFailed")

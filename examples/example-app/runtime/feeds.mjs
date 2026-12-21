@@ -295,7 +295,8 @@ export function feeds(file=':memory:',origin){
           const src=sources.get(route.server)
           if(!src || src.owner!==owner || src.cfg.type!=='mcp'||src.state!=='Synced'||
             !src.records.some(r=>r.name===route.tool && r.detail==='Read-only hint')) return reply(400)
-          Object.assign(cfg,{url:src.provider||src.cfg.url,address:src.cfg.address,server:src.id,fields:route.fields,tool:route.tool,input:route.input,
+          Object.assign(cfg,{url:src.provider||src.cfg.url,address:src.cfg.address,server:src.id,connection:src.cfg.name,
+            fields:route.fields,tool:route.tool,input:route.input,
             digest:src.records.find(r=>r.name===route.tool).digest})
         }
       }

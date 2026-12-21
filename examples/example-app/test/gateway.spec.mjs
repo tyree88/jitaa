@@ -219,6 +219,11 @@ test('one local task requests a synced MCP read and a Kubernetes read through se
     await click(page,'Approve access')
     await expect(page.locator('.gwResult')).toContainText('0 / 1 ready',{timeout:15000})
     await expect(page.locator('.netLog button').filter({hasText:'Released'})).toHaveCount(2)
+    await page.getByLabel('Filter source').selectOption({label:'Service health'})
+    const activity=page.locator('.netLog')
+    for(const event of ['Approved','Invoked','Released']) await expect(activity).toContainText(event)
+    await expect(activity).toContainText('read_status')
+    await expect(activity).not.toContainText('deployment_readiness')
     await expect(page.locator('body')).not.toContainText('private MCP output')
   }finally{server.closeAllConnections();server.close()}
 })

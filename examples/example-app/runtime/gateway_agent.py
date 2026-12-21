@@ -139,7 +139,14 @@ def workloads(agent, task, infer, connections):
     items = agent.discover_workloads(kind)
     if sources:
         items = [t for t in items if t["source"] in sources]
-    targets = match(items, task, scope)
+    # Filter named connections before collapsing overlapping watches. Identical
+    # UIDs in different contexts still require independent approvals.
+    groups = {c["id"]: c.get("contextGroup", c["id"]) for c in connections}
+    unique = {}
+    for item in items:
+        source = item["source"]
+        unique.setdefault((groups.get(source, source), item["uid"]), item)
+    targets = match(list(unique.values()), task, scope)
     if not 1 <= len(targets) <= LIMIT:
         return 4
     waiting = []
