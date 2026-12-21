@@ -36,6 +36,12 @@ class ApprovalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 host.decide("owner", "other", replace(proposal, **changes), allow=True)
 
+    # principle P23.3
+    def test_the_assignment_records_the_requesting_agent_apart_from_the_owner(self):
+        review = Commissioner().decide("owner", "one", Proposal("alpha"), allow=True)
+        approval = [e for e in review.authority.events if e["phase"] == "approve"]
+        self.assertEqual([(e["principal"], e["requester"]) for e in approval], [("owner", "discovery")])
+
     def test_duplicate_decisions(self):
         host = Commissioner()
 

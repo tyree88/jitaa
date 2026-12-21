@@ -517,6 +517,45 @@ class AuthorizationCases:
                          ["invoke", "release", "failed"])
         self.assertEqual([e["phase"] for e in self.auth.events][-2:], ["failed", "cancelled"])
 
+    # principle P23.3
+    def test_each_assignment_records_who_requested_it_apart_from_who_approved_it(self):
+        # PFL-150: an approval recorded only the approving owner, so an assignment another agent asked for
+        # did not say who asked. The requester is recorded, never trusted: it grants nothing.
+        own = self.approval()
+        asked = self.approval(request_key="asked", requester="discovery")
+        self.assertEqual([(e["principal"], e["requester"]) for e in self.auth.events if e["phase"] == "approve"],
+                         [(self.owner, self.owner), (self.owner, "discovery")])
+        # A retry under the same key cannot change who asked.
+        with self.assertRaises(ValueError):
+            self.approval(request_key="asked", requester="other")
+        self.assertEqual(self.approval(request_key="asked", requester="discovery"), asked)
+        # Every later decision on the assignment names the same requester and approver.
+        self.read(asked)
+        self.denied(own, caller=self.b)
+        self.assertEqual([(e["phase"], e["requester"]) for e in self.auth.events[-3:]],
+                         [("invoke", "discovery"), ("release", "discovery"), ("invoke", self.owner)])
+        # A name the journal can hold safely, or none: free text, a handle or a non-string is refused.
+        for index, bad in enumerate(("", "Bad Name", "x" * 65, own, 7, ["discovery"])):
+            with self.subTest(requester=bad), self.assertRaises(ValueError):
+                self.approval(request_key=f"bad-{index}", requester=bad)
+        self.assertEqual(sum(e["phase"] == "approve" for e in self.auth.events), 2)
+
+    # principle P23.3 P30
+    def test_naming_a_requester_changes_the_record_not_the_decision(self):
+        # Review finding on PFL-150: the mandatory-review gate keyed on any named requester, so an owner's
+        # approval of a commissioned proposal was refused where the same approval without a name passed.
+        self.auth.recovery = {"alpha": "review"}
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 5)}
+        self.failing_handle = self.approval(reads=2)
+        self.fail_next_read()
+        for key, requester in (("unnamed", None), ("named-owner", self.owner), ("commissioned", "discovery")):
+            with self.subTest(requester=requester):
+                self.assertTrue(self.approval(request_key=key, requester=requester))
+        # Only a request under a preapproval cannot step around the unreviewed failure.
+        with self.assertRaises(PermissionError):
+            self.host.worker(self.a).invoke(self.tool, dict(resource="alpha", request_key="preapproved"),
+                                            method="request")
+
     # principle P07
     def test_read_and_write_approvals_do_not_cross(self):
         reader = self.approval()

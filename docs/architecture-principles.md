@@ -420,9 +420,9 @@ Grant authority only after mandatory approval records commit. If the primary aud
 
 An agent may request work outside its own scope. The resource owner must independently approve the specialist's assignment. An agent may delegate only authority it holds and has explicit permission to delegate. A commissioning relationship alone grants no access to a specialist's resources or findings.
 
-**Local evidence.** The [commissioner](../examples/delegation/review.py) separates discovery from owner approval. The [independent review tests](../tests/test_delegation.py) show that cancelling one peer leaves the other able to finish. These are sibling assignments. The [order review](../examples/example-app/runtime/examples.mjs) still requires both findings when the owner asks for both. Under [P29](#p29) a shipping commission can end on one verified blocker, and policy can require the host to refuse the other check.
+**Local evidence.** The [commissioner](../examples/delegation/review.py) separates discovery from owner approval. The [independent review tests](../tests/test_delegation.py) show that cancelling one peer leaves the other able to finish. These are sibling assignments. Each assignment [records who requested it](../tests/test_authorization.py) apart from the owner who approved it: the commissioning agent, a worker under a preapproval, or the owner itself. Every decision event names both, SQLite keeps the requester in its journal, and a retry cannot change it. The requester is a record, never authority. The [order review](../examples/example-app/runtime/examples.mjs) still requires both findings when the owner asks for both. Under [P29](#p29) a shipping commission can end on one verified blocker, and policy can require the host to refuse the other check.
 
-**Still to prove.** Record who requested each assignment separately from who approved it. Let explicit policy determine which children require an active parent.
+**Still to prove.** Let explicit policy determine which children require an active parent.
 
 **Test.**
 
