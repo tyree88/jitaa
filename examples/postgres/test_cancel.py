@@ -214,11 +214,39 @@ class CancelTests(unittest.TestCase):
         self.replacement()  # Decided now, either way.
 
     def test_a_replacement_starts_once_the_server_ends_a_dead_hosts_commit(self):
-        self.limit(self.shipped)
+        self.limit("3s")  # Longer than shipped, so killing the host fits inside it.
         with self.orphaned(STALLS["inside COMMIT"]):
             self.replacement()
             self.assertEqual(self.status("alpha"), "old")
         self.assertEqual(self.status("alpha"), "old")
+
+    def test_a_takeover_that_arrives_late_does_not_replace_the_live_host(self):
+        """A host killed while opening the store can leave its takeover running."""
+        call = Writes._call
+
+        def overtaken(store_, function, *values):
+            if function == "take_over":  # Another host opens the store before this takeover reaches PostgreSQL.
+                with patch.object(Writes, "_call", call):
+                    self.tool.store = Writes(self.lab.reader, self.password)
+            return call(store_, function, *values)
+
+        with patch.object(Writes, "_call", overtaken), self.assertRaises(Unavailable):
+            Writes(self.lab.reader, self.password)
+        self.assertEqual(self.write(self.b, self.approve("b", "beta"), "beta"), {"committed": True})
+
+    def test_a_busy_host_cannot_keep_a_replacement_out(self):
+        """Its later commits queue behind the takeover instead of joining the commit the takeover waits for."""
+        with ThreadPoolExecutor(2) as pool:
+            with self.stalled(STALLS["inside COMMIT"]) as (_, write):
+                replacement = pool.submit(Writes, self.lab.reader, self.password)
+                self.wait(lambda: self.writers("wait_event_type = 'Lock'") == "2", "The takeover never waited")
+                later = pool.submit(self.write, self.b, self.approve("b", "beta"), "beta")
+                self.wait(lambda: later.done() or self.writers("wait_event_type = 'Lock'") == "3", "Never queued")
+                self.assertFalse(later.done(), "A later commit overtook the waiting replacement")
+            self.assertEqual(write.result(), {"committed": True})
+            replacement.result()
+            self.assertIsInstance(later.exception(), Unavailable)
+        self.assertEqual(self.status("beta"), "old")
 
     def test_a_dead_hosts_write_lands_when_nothing_replaces_it(self):
         """Control: killing the host does not stop its write."""
@@ -256,7 +284,7 @@ class CancelTests(unittest.TestCase):
                 self.assertEqual(self.status("alpha"), "new" if landed else "old")
 
     def test_no_way_around_the_ledger(self):
-        # The tool's own credential can only commit or revoke by request ID.
+        # The tool's own credential can only take over, and commit or revoke by request ID.
         for statement in ("UPDATE records SET status = 'x'", "SELECT * FROM records", "SELECT * FROM writes",
                           "DELETE FROM writes", "UPDATE host SET number = 0", "INSERT INTO writes VALUES ('x', 'committed')"):
             with self.subTest(statement), self.assertRaises(subprocess.CalledProcessError) as failure:
@@ -268,7 +296,7 @@ class CancelTests(unittest.TestCase):
             sql(self.lab.reader, "SELECT commit_write('x', 'alpha', 'x', 1)")
         self.assertIn("permission denied", failure.exception.stderr)
         with self.assertRaises(subprocess.CalledProcessError) as failure:
-            sql(self.lab.reader, "SELECT take_over()")
+            sql(self.lab.reader, "SELECT take_over(1)")
         self.assertIn("permission denied", failure.exception.stderr)
         # The worker has no route to the database that the tool's client reaches at the same address.
         ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", self.lab.db)

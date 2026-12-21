@@ -1,6 +1,7 @@
 import hashlib
 import json
 import sys
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -618,6 +619,54 @@ class AuthorizationCases:
                     self.assertEqual((self.auth._fences, self.auth._late, self.auth._committing), ({}, {}, {}))
                     if name != "cancel":
                         self.auth.lift("beta-owner", "owner", "beta")
+
+    # principle P07 P30
+    def test_a_refusal_that_answers_after_the_commit_fails_leaves_nothing_to_review(self):
+        self.auth.recovery, self.auth.stewards = {"alpha": "review"}, self.STEWARDS
+        handle, committing, asked = self.writer(), Event(), Event()
+
+        def commit(staged):
+            committing.set()
+            self.assertTrue(asked.wait(5))
+            raise ZeroDivisionError("refused by the store")
+
+        def revoke(request_id):
+            asked.set()
+            time.sleep(0.2)  # The commit's error reaches the host first.
+            return "revoked"
+
+        with patch.object(self.lab, "revoke", revoke, create=True), patch.object(self.lab, "commit", commit), \
+                ThreadPoolExecutor(1) as executor:
+            write = executor.submit(self.write, handle)
+            self.assertTrue(committing.wait(5))
+            self.auth.suspend("organization", "organization", "alpha")
+            self.assertIsInstance(write.exception(timeout=5), PermissionError)
+        self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
+
+    # principle P07 P14
+    def test_a_lost_refusal_does_not_show_the_worker_the_stores_error(self):
+        handle, committing, lost = self.writer(), Event(), Event()
+
+        def commit(staged):
+            committing.set()
+            self.assertTrue(lost.wait(5))
+            with self.auth._lock:
+                self.assertTrue(self.auth._commits_done.wait_for(lambda: not self.auth._asking, 1))
+            raise ZeroDivisionError("refused by the store")
+
+        def revoke(request_id):
+            if lost.is_set():
+                return "revoked"
+            lost.set()
+            raise TimeoutError("reply lost")
+
+        with patch.object(self.lab, "revoke", revoke, create=True), patch.object(self.lab, "commit", commit), \
+                ThreadPoolExecutor(1) as executor:
+            write = executor.submit(self.write, handle)
+            self.assertTrue(committing.wait(5))
+            self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+            self.assertIsInstance(write.exception(timeout=5), PermissionError)
+        self.assertEqual(self.auth._ending, set())
 
     # principle P07.2 P22
     def test_an_ending_applies_when_the_store_cannot_be_asked(self):

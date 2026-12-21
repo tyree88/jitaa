@@ -20,10 +20,17 @@ SCHEMA = """
     CREATE TABLE host (only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row), number bigint NOT NULL);
     INSERT INTO host (number) VALUES (0);
 
-    -- Waits for commits already past their host check, so once it returns no earlier host's write can land.
-    CREATE FUNCTION take_over() RETURNS bigint
+    CREATE FUNCTION current_host() RETURNS bigint
         LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS
-        $$ UPDATE public.host SET number = number + 1 RETURNING number $$;
+        $$ SELECT number FROM public.host $$;
+
+    -- Waits for commits already past their host check, so once it returns no earlier host's write can land. Later
+    -- commits queue behind the table lock. A takeover that arrives late finds another number and changes nothing.
+    CREATE FUNCTION take_over(expected bigint) RETURNS bigint
+        LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+        LOCK TABLE public.host IN EXCLUSIVE MODE;
+        UPDATE public.host SET number = number + 1 WHERE number = expected RETURNING number;
+    $$;
 
     -- The host check and ledger entry come last, so a write stuck on its row holds up neither a new host nor a revoke.
     CREATE FUNCTION commit_write(id text, target text, value text, writer_host bigint) RETURNS text
@@ -44,9 +51,9 @@ SCHEMA = """
         RETURN (SELECT outcome FROM public.writes WHERE request_id = id);
     END $$;
 
-    REVOKE EXECUTE ON FUNCTION take_over, commit_write, revoke_write FROM PUBLIC;
+    REVOKE EXECUTE ON FUNCTION current_host, take_over, commit_write, revoke_write FROM PUBLIC;
     CREATE ROLE writer LOGIN PASSWORD '{password}';
-    GRANT EXECUTE ON FUNCTION take_over, commit_write, revoke_write TO writer;
+    GRANT EXECUTE ON FUNCTION current_host, take_over, commit_write, revoke_write TO writer;
     -- The server ends a stalled write by itself, even if the host is gone. Shorter than the host's COMMIT_WAIT.
     ALTER ROLE writer SET transaction_timeout = '1s';
 """
@@ -68,7 +75,9 @@ class Writes:
     def __init__(self, client, password):
         self.client = client  # Any container on the database network with psql
         self.password = password
-        self.number = self._call("take_over")
+        self.number = self._call("take_over", self._call("current_host"))
+        if not self.number:
+            raise Unavailable("Another host took over")
 
     def _call(self, function, *values):
         # psql parses backslash commands before binding. Only accept canonical identifiers.

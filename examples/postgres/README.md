@@ -22,7 +22,7 @@ The first command checks readiness, seeds two rows and verifies privileges. The 
 | The write finished first | `cancelled` | Already changed, and holds still |
 | PostgreSQL cannot answer | `Unconfirmed`. The worker is stopped. Cancel again to settle it. | Unknown |
 
-[The store](store.py) commits and revokes a write by inserting the same request ID into one ledger table, in the same transaction as the effect, so the primary key lets only one win. The tool's credential can call those two functions and nothing else. A host that dies mid-commit leaves its write running. So each host takes over in PostgreSQL when it opens the store, and writes from every earlier host are refused from then on. Open the store before the new host accepts a cancellation or restriction. Only one host can write at a time.
+[The store](store.py) commits and revokes a write by inserting the same request ID into one ledger table, in the same transaction as the effect, so the primary key lets only one win. The tool's credential can commit, revoke and take over through functions, and nothing else. A host that dies mid-commit leaves its write running. So each host takes over in PostgreSQL when it opens the store, and writes from every earlier host are refused from then on. Open the store before the new host accepts a cancellation or restriction. Only one host can write at a time.
 
 This needs PostgreSQL 17 and an effect that shares a transaction with the ledger. An email or payment API cannot give this guarantee. Nothing prunes the ledger: deleting a `revoked` row would let a very late commit with that ID land.
 

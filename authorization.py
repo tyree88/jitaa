@@ -183,6 +183,7 @@ class Authority:
         self._commits_done = Condition(self._lock)
         self._fences = {}  # request id -> its store's revoke, from the commit check until the outcome is known
         self._asking = set()  # request ids a store is being asked to refuse now
+        self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
         self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
@@ -495,6 +496,8 @@ class Authority:
             references = covered()
             for request_id in self._unknown(references) - asked:
                 asked.add(request_id)
+                if request_id in self._committing:
+                    self._ending.add(request_id)
                 self._ask(request_id)
             return references.isdisjoint(self._committing.values()) and not self._unknown(references)
 
@@ -527,6 +530,7 @@ class Authority:
             outcome = None  # Still unknown, so an ending stays unconfirmed.
         with self._lock:
             self._asking.discard(request_id)
+            self._commits_done.notify_all()  # A failed commit may be waiting for this answer, known or not.
             if outcome not in ("revoked", "committed") or self._fences.pop(request_id, None) is None:
                 return  # Unknown, or the write itself reported first.
             reference = self._late.pop(request_id, None) or self._committing.get(request_id)
@@ -538,7 +542,6 @@ class Authority:
                 if assignment:
                     self._record(assignment, assignment.request.worker, "commit", "revoked", request_id,
                                  assignment.request.resource)
-            self._commits_done.notify_all()
 
     def _confirm(self, references):
         """Caller holds the lock and has applied the ending. Never acknowledge one a write may still outrun."""
@@ -556,7 +559,10 @@ class Authority:
     def commit_failed(self, handle, request_id):
         """Keep a failed commit, and ask its store what became of it. True if an ending had already taken it over."""
         with self._lock:
-            ended = request_id not in self._committing or request_id in self._asking
+            # An ending's question may be about to show that nothing landed, which leaves nothing to review.
+            self._commits_done.wait_for(lambda: request_id not in self._asking, COMMIT_WAIT)
+            ended = request_id not in self._committing or request_id in self._ending
+            self._ending.discard(request_id)
             self.fail(handle, request_id)
             if request_id in self._late:
                 self._ask(request_id)  # Without this, only a later ending would settle it.
@@ -894,6 +900,7 @@ class Authority:
             reference = self._committing.pop(request_id, None)
             self._fences.pop(request_id, None)  # It landed, so nothing is unknown.
             self._late.pop(request_id, None)
+            self._ending.discard(request_id)
             if reference is not None:
                 self._commits_done.notify_all()
             handle = self._handles.get(reference)
