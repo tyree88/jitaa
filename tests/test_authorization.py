@@ -616,7 +616,8 @@ class AuthorizationCases:
                         self.auth.close(self.owner, handle, "cancelled")
                     failed = [e["phase"] for e in self.auth.events if e["request_id"] == request_id].count("failed")
                     self.assertEqual(failed, 0 if answer == "revoked" else 1)
-                    self.assertEqual((self.auth._fences, self.auth._late, self.auth._committing), ({}, {}, {}))
+                    self.assertEqual((self.auth._fences, self.auth._late, self.auth._committing, self.auth._ending),
+                                     ({}, {}, {}, set()))
                     if name != "cancel":
                         self.auth.lift("beta-owner", "owner", "beta")
 
