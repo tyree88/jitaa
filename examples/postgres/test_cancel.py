@@ -3,8 +3,11 @@
 PostgreSQL's own locks stall the commit, and a separate admin connection reads the rows. Neither the tool's reply
 nor the host's audit log decides a result."""
 
+import os
 import random
+import signal
 import subprocess
+import sys
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -15,7 +18,7 @@ from authorization import Authority, MetadataTool, Unconfirmed
 from examples.postgres import store
 from examples.postgres.fixture import docker, fixture, sql
 from examples.postgres.provider import Unavailable
-from examples.postgres.store import Writes
+from examples.postgres.store import Writes, install
 from workers import DockerWorker, Host
 
 # Where the commit is held: its UPDATE waits for the row, or its COMMIT waits in a deferred trigger.
@@ -24,6 +27,18 @@ STALLS = {
     "inside COMMIT": "SELECT pg_advisory_xact_lock(1);",
 }
 
+# A whole host in its own process, so a test can kill it. It writes alpha once.
+HOST = """
+import sys, time
+from authorization import Authority, MetadataTool
+from examples.postgres.store import Writes
+authority = Authority({("owner", "a", "alpha")}, time.monotonic)
+tool = MetadataTool(authority, lambda channel: channel, None, store=Writes(sys.argv[1], sys.stdin.readline().strip()))
+handle = authority.approve("owner", worker="a", recipient="a", action="metadata.write", resource="alpha",
+                           duration=300, request_key="write")
+tool.write("a", {"handle": handle, "resource": "alpha", "value": "new"})
+"""
+
 
 class CancelTests(unittest.TestCase):
     @classmethod
@@ -31,7 +46,7 @@ class CancelTests(unittest.TestCase):
         stack = ExitStack()
         cls.addClassCleanup(stack.close)
         cls.lab = stack.enter_context(fixture())
-        cls.store = Writes(cls.lab)
+        cls.password = install(cls.lab)
         cls.shipped = cls.lab.admin("SELECT split_part(rolconfig[1], '=', 2) FROM pg_roles WHERE rolname = 'writer'")
         cls.lab.admin("""
             CREATE FUNCTION hold() RETURNS trigger LANGUAGE plpgsql AS
@@ -43,6 +58,7 @@ class CancelTests(unittest.TestCase):
     def setUp(self):
         self.lab.admin("UPDATE records SET status = 'old'")
         self.limit("30s")
+        self.store = Writes(self.lab.reader, self.password)
         host = Host(lambda alias: DockerWorker())
         self.addCleanup(host.close)
         self.a, self.b = host.start("a"), host.start("b")
@@ -59,27 +75,57 @@ class CancelTests(unittest.TestCase):
     def status(self, resource):
         return self.lab.admin(f"SELECT status FROM records WHERE resource = '{resource}'")
 
+    def writers(self, condition="true"):
+        return self.lab.admin(f"SELECT count(*) FROM pg_stat_activity WHERE usename = 'writer' AND {condition}")
+
+    def wait(self, condition, message):
+        deadline = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, message)
+
+    @contextmanager
+    def held(self, lock):
+        """Whatever needs this lock waits inside PostgreSQL until the block ends."""
+        blocker = subprocess.Popen(["docker", "exec", "-i", self.lab.db, "psql", "-XqAt", "-d", "postgres"],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        with blocker:
+            try:
+                blocker.stdin.write(f"BEGIN; {lock}\n\\echo held\n")
+                blocker.stdin.flush()
+                while blocker.stdout.readline().strip() != "held":
+                    self.assertIsNone(blocker.poll(), "The blocking session ended early")
+                yield
+            finally:
+                blocker.stdin.close()  # Ends the session, which rolls back and frees the write.
+
+    def wait_until_held(self):
+        self.wait(lambda: self.writers("wait_event_type = 'Lock'") == "1", "The write was never held")
+
     @contextmanager
     def stalled(self, lock):
         """A's approved write, held inside PostgreSQL until the block ends."""
-        blocker = subprocess.Popen(["docker", "exec", "-i", self.lab.db, "psql", "-XqAt", "-d", "postgres"],
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        with ThreadPoolExecutor(1) as pool, blocker:
-            blocker.stdin.write(f"BEGIN; {lock}\n\\echo held\n")
-            blocker.stdin.flush()
-            while blocker.stdout.readline().strip() != "held":
-                self.assertIsNone(blocker.poll(), "The blocking session ended early")
+        with ThreadPoolExecutor(1) as pool, self.held(lock):
             handle = self.approve("a", "alpha")
             write = pool.submit(self.write, self.a, handle, "alpha")
+            self.wait_until_held()
+            yield handle, write
+
+    @contextmanager
+    def orphaned(self, lock):
+        """Another host's write, held inside PostgreSQL after that host was killed."""
+        with self.held(lock):
+            host = subprocess.Popen([sys.executable, "-B", "-c", HOST, self.lab.reader], stdin=subprocess.PIPE,
+                                    text=True, start_new_session=True)
             try:
-                deadline = time.monotonic() + 10
-                while self.lab.admin("SELECT count(*) FROM pg_stat_activity "
-                                     "WHERE usename = 'writer' AND wait_event_type = 'Lock'") != "1":
-                    self.assertFalse(write.done(), "The write was never held")
-                    self.assertLess(time.monotonic(), deadline, "The write was never held")
-                yield handle, write
+                host.stdin.write(self.password + "\n")
+                host.stdin.flush()
+                self.wait_until_held()
             finally:
-                blocker.stdin.close()  # Ends the session, which rolls back and frees the write.
+                os.killpg(host.pid, signal.SIGKILL)  # Its docker client dies with it.
+                host.communicate()
+            self.assertEqual(self.writers(), "1", "The write did not outlive its host")
+            yield
+        self.wait(lambda: self.writers() == "0", "A write never ended")
 
     def limit(self, timeout):
         """How long PostgreSQL lets a write run. 30 seconds outlasts a test, so only the ledger can stop the write."""
@@ -147,6 +193,46 @@ class CancelTests(unittest.TestCase):
                     self.assertEqual(self.status("alpha"), "old")
                 self.assertEqual(write.result(), {"committed": True})
                 self.assertEqual(self.status("alpha"), "new")
+
+    def replacement(self):
+        """A new host that knows nothing about the dead one. Return its restriction, once acknowledged."""
+        Writes(self.lab.reader, self.password)
+        authority = Authority(set(), time.monotonic, stewards={("organization", "organization", "alpha")})
+        authority.restrict("organization", "organization", "alpha")
+
+    def test_a_dead_hosts_write_never_lands_after_its_replacement_restricts(self):
+        with self.orphaned(STALLS["at the row"]):
+            self.replacement()
+            acknowledged = self.status("alpha")
+        self.assertEqual((acknowledged, self.status("alpha")), ("old", "old"),
+                         "The row changed after the replacement acknowledged a restriction")
+
+    def test_a_replacement_does_not_start_while_a_dead_hosts_commit_is_undecided(self):
+        with self.orphaned(STALLS["inside COMMIT"]):
+            with self.assertRaises(Unavailable):
+                self.replacement()
+        self.replacement()  # Decided now, either way.
+
+    def test_a_replacement_starts_once_the_server_ends_a_dead_hosts_commit(self):
+        self.limit(self.shipped)
+        with self.orphaned(STALLS["inside COMMIT"]):
+            self.replacement()
+            self.assertEqual(self.status("alpha"), "old")
+        self.assertEqual(self.status("alpha"), "old")
+
+    def test_a_dead_hosts_write_lands_when_nothing_replaces_it(self):
+        """Control: killing the host does not stop its write."""
+        with self.orphaned(STALLS["at the row"]):
+            self.assertEqual(self.status("alpha"), "old")
+        self.assertEqual(self.status("alpha"), "new")
+
+    def test_a_replaced_host_that_is_still_running_cannot_write(self):
+        replacement = Writes(self.lab.reader, self.password)
+        with self.assertRaises(Unavailable):
+            self.write(self.a, self.approve("a", "alpha"), "alpha")
+        self.assertEqual(self.status("alpha"), "old")
+        self.tool.store = replacement
+        self.assertEqual(self.write(self.b, self.approve("b", "beta"), "beta"), {"committed": True})
 
     def test_a_lost_reply_is_settled_by_the_ledger(self):
         """The client fails around the commit. Only PostgreSQL knows whether the write landed."""

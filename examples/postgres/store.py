@@ -41,13 +41,19 @@ SCHEMA = """
 """
 
 
+def install(lab):
+    """Set up the database once, as its administrator. Return the password every host opens the store with."""
+    password = secrets.token_hex(24)
+    lab.admin(SCHEMA.replace("{password}", password))
+    return password
+
+
 class Writes:
     """The store MetadataTool.write expects: prepare, commit, abort and revoke."""
 
-    def __init__(self, lab):
-        self.client = lab.reader  # Any container on the database network with psql
-        self.password = secrets.token_hex(24)
-        lab.admin(SCHEMA.replace("{password}", self.password))
+    def __init__(self, client, password):
+        self.client = client  # Any container on the database network with psql
+        self.password = password
 
     def _call(self, function, *values):
         # psql parses backslash commands before binding. Only accept canonical identifiers.
