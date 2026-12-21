@@ -1141,6 +1141,7 @@ class MemoryIndistinguishableTests(Indistinguishable, unittest.TestCase):
 
 class SQLiteIndistinguishableTests(Indistinguishable, unittest.TestCase):
     keyring = None
+    registry = None
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
