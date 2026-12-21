@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from threading import Barrier, Event
+from threading import Barrier, Event, Thread
 from unittest.mock import patch
 
 from authorization import UNDATED, Authority, Capability, MetadataTool, Request, binding
@@ -2102,9 +2102,29 @@ class AuthorizationCases:
                 self.denied(handle)
                 self.assertEqual(self.auth.events[-1]["reason"], "adapter_unapproved")
         # Keys and containers that encode like other values get no name, so they cannot share one.
-        for aliased in ({1: "x"}, {True: "x"}, {None: 1}, {"v": (1, 2)}):
+        for aliased in ({1: "x"}, {True: "x"}, {None: 1}, {"v": (1, 2)}, {"v": "\ud83d\ude00"}, {"\ud83d": 1}):
             with self.subTest(configuration=repr(aliased)):
                 self.assertIsNone(binding("region-adapter", aliased))
+        # An astral character and its surrogate pair encode alike, so only the character is named.
+        self.assertIsNotNone(binding("region-adapter", {"v": "\U0001F600"}))
+        # A host editing the configuration in place while a call names it gets a name or a refusal, never an error.
+        edited, stop, interval = {f"key-{index}": index for index in range(200)}, Event(), sys.getswitchinterval()
+
+        def edit():
+            while not stop.is_set():
+                edited["moved"] = edited.pop("key-100")
+                edited["key-100"] = edited.pop("moved")
+
+        sys.setswitchinterval(1e-6)  # Switch threads often, so the edit lands inside the walk.
+        editor = Thread(target=edit)
+        editor.start()
+        try:
+            for _ in range(2000):
+                binding("region-adapter", edited)
+        finally:
+            stop.set()
+            editor.join()
+            sys.setswitchinterval(interval)
         self.assertEqual(len(self.lab.calls), calls)
         # Changed while the provider reads: release checks the configuration again and withholds the result.
         self.tool.configuration = {"endpoint": "regions-a", "timeout": 5}
