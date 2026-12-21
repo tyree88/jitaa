@@ -24,7 +24,7 @@ async function visibleMap(page) {
 }
 
 test('guided comparison stays visible across replay, resize and fresh approval', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/playground')
   await visibleMap(page)
   await click(page, 'Start investigation')
   await click(page, 'Approve both')
@@ -57,7 +57,7 @@ test('guided comparison stays visible across replay, resize and fresh approval',
 })
 
 test('a denied proposal and a new run share no workers or event history', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/playground')
   await click(page, 'Start investigation')
   await click(page, 'Deny request')
   await expect(page.locator('.log')).toContainText('No workers started')
@@ -74,7 +74,7 @@ test.describe('shared database', () => {
   test.skip(!process.env.PLAY_DB, 'Requires Docker')
   for (const race of [false, true]) {
     test(race ? 'cancel in SQL release gap' : 'compare actual SQL reads', async ({ page }) => {
-      await page.goto('/')
+      await page.goto('/playground')
       await page.getByLabel('Data source').selectOption('PostgreSQL')
       await click(page, 'Start investigation')
       await click(page, 'Approve both')
@@ -107,7 +107,7 @@ test.describe('shared database', () => {
 
 for (const [index, scenario] of ['expiry', 'outage', 'shutdown'].entries()) {
   test('render ' + scenario + ' honestly', async ({ page }) => {
-    await page.goto('http://127.0.0.1:' + (3112 + index))
+    await page.goto('http://127.0.0.1:' + (3112 + index) + '/playground')
     if (process.env.PLAY_DB) await page.getByLabel('Data source').selectOption('PostgreSQL')
     await click(page, 'Start investigation')
     await click(page, 'Approve both')
@@ -129,7 +129,7 @@ for (const [index, scenario] of ['expiry', 'outage', 'shutdown'].entries()) {
 }
 
 test('lost connection never replays an owner decision', async ({ page, context }) => {
-  await page.goto('/')
+  await page.goto('/playground')
   await click(page, 'Start investigation')
   await click(page, 'Approve both')
   await expect(page.locator('.mapNode.a')).toContainText('Active')
@@ -153,7 +153,7 @@ for (const variant of ['Qwen', 'QwenChanged']) {
   test('live browser run with ' + variant, async ({ page }) => {
     test.skip(!process.env.PLAY_LIVE, 'Requires Docker and pinned local Qwen')
     test.setTimeout(100000)
-    await page.goto('/')
+    await page.goto('/playground')
     await click(page, 'Live Qwen')
     await page.getByLabel('Test data').selectOption(variant)
     await click(page, 'Start investigation')
@@ -180,7 +180,7 @@ for (const variant of ['Qwen', 'QwenChanged']) {
 }
 
 test('guided specialists retain their scope across refresh and change jobs only on a new run', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/playground')
   await page.getByRole('combobox', { name: 'Example', exact: true }).selectOption('release')
   await click(page, 'Start investigation')
   await click(page, 'Approve both')
@@ -220,7 +220,7 @@ test('guided specialists retain their scope across refresh and change jobs only 
 
 test('phone users can start an order from the first screen', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto('/')
+  await page.goto('/playground')
   await page.getByRole('combobox', { name: 'Example' }).selectOption('order')
   await expect(page.locator('h1')).toHaveText('Order fulfillment')
   await page.evaluate(() => window.scrollTo(0, 0))
@@ -228,7 +228,7 @@ test('phone users can start an order from the first screen', async ({ page }) =>
 })
 
 for (const example of ['order', 'release']) test(example + ' replay shows revocation before withholding and preserves an incomplete review', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/playground')
   await page.getByRole('combobox', { name: 'Example' }).selectOption(example)
   await click(page, 'Start investigation')
   await click(page, 'Approve both')
@@ -251,7 +251,7 @@ for (const [index, variant] of ['hold', 'contradiction', 'missing_weights', 'liv
     test.skip(variant === 'live' && !process.env.PLAY_LIVE, 'Needs local Qwen')
     test.setTimeout(90000)
     if (variant === 'contradiction') await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto(variant === 'live' ? '/' : 'http://127.0.0.1:' + (3115 + index))
+    await page.goto(variant === 'live' ? '/playground' : 'http://127.0.0.1:' + (3115 + index) + '/playground')
     await page.getByRole('combobox', { name: 'Example' }).selectOption('release')
     await click(page, 'Live Qwen')
     await expect(page.locator('h1')).toHaveText('Release readiness')
@@ -298,7 +298,7 @@ test('live 32-hour review never presents a stale backup as fresh', async ({ page
   test.skip(!process.env.PLAY_LIVE, 'Needs local Qwen')
   test.setTimeout(90000)
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.goto('/')
+  await page.goto('/playground')
   await click(page, 'Live Qwen')
   await page.getByRole('combobox', { name: 'Example' }).selectOption('release')
   await click(page, 'Start investigation')
@@ -306,7 +306,8 @@ test('live 32-hour review never presents a stale backup as fresh', async ({ page
   await click(page, 'Run both checks')
   const publish = page.getByRole('button', { name: /^Publish (both|verified finding)$/ })
   await expect(publish).toBeEnabled({ timeout: 60000 })
-  const partial = await publish.innerText() === 'Publish verified finding'
+  // The visible button text also includes an aria-hidden arrow.
+  const partial = await page.getByRole('button', { name:'Publish verified finding', exact:true }).isVisible()
   await publish.click()
   console.log(partial ? '32h inconclusive — checking withheld contradiction' : '32h checking verified hold')
   if (partial) {
@@ -326,7 +327,7 @@ test('live 32-hour review never presents a stale backup as fresh', async ({ page
 test('live order verifies the two independent specialists', async ({ page }) => {
   test.skip(!process.env.PLAY_LIVE, 'Needs local Qwen')
   test.setTimeout(90000)
-  await page.goto('/')
+  await page.goto('/playground')
   await page.getByRole('combobox', { name: 'Example', exact: true }).selectOption('order')
   for (const action of ['Live Qwen', 'Start investigation', 'Approve both', 'Run both checks', 'Publish both']) {
     await click(page, action)
@@ -351,7 +352,7 @@ for (const live of [false, true]) {
     test((live ? 'Qwen' : 'Guided') + ' preset ' + preset, async ({ page }) => {
       test.skip(live && !process.env.PLAY_LIVE, 'Needs local Qwen')
       test.setTimeout(90000)
-      await page.goto('/')
+      await page.goto('/playground')
       await page.getByRole('combobox', { name: 'Example' }).selectOption(example)
       if (live) await click(page, 'Live Qwen')
       await page.getByLabel('Test data').selectOption(preset)
@@ -381,7 +382,7 @@ for (const live of [false, true]) {
 test('SQLite receipt survives host replacement without granting reads or publication', async ({ page, browser }) => {
   const logs = []
   page.on('console', message => logs.push(message.text()))
-  await page.goto('/')
+  await page.goto('/playground')
   await page.getByRole('link', { name: 'Explore SQLite recovery' }).click()
   async function step(name, reads, published) {
     const reply = page.waitForResponse(response => response.url().endsWith('/play/recovery') &&

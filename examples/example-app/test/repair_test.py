@@ -1,0 +1,159 @@
+"""Exercise the real authority and store with a controlled local Kubernetes adapter."""
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+import json
+from threading import Event
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from cluster import TargetChanged
+from diagnosis import Investigator, Stopped
+from health import mismatch
+from repair import ProbeStore, apply_and_verify, proposal, rollout
+
+
+TARGET = dict(uid="service", namespace="default", name="cart", kind="Deployment")
+POD = dict(TARGET,uid="instance",name="cart-123",kind="Pod")
+SPEC = dict(containers=[dict(name="app",ports=[dict(containerPort=8080)],
+                             readinessProbe=dict(httpGet=dict(port=8081)))])
+DEPLOYMENT = dict(kind="Deployment",metadata=dict(TARGET,generation=4,resourceVersion="101"),
+                  spec=dict(replicas=1,template=dict(spec=SPEC)),status=dict(readyReplicas=0))
+POD_DATA = dict(spec=SPEC,status=dict(conditions=[dict(type="Ready",status="False")]))
+CHANGE = dict(target=TARGET,pod=POD,desired=1,ready=0,**mismatch(DEPLOYMENT),
+              path="/spec/template/spec/containers/0/readinessProbe/httpGet/port")
+
+
+def fixed():
+    obj=deepcopy(DEPLOYMENT)
+    obj["metadata"]["generation"]=5
+    obj["spec"]["template"]["spec"]["containers"][0]["readinessProbe"]["httpGet"]["port"]=8080
+    obj["status"]=dict(observedGeneration=5,replicas=1,updatedReplicas=1,readyReplicas=1,availableReplicas=1)
+    return obj
+
+
+class RepairTests(unittest.TestCase):
+    def setUp(self):
+        triage=Investigator("a","Why is cart down?")
+        self.agent=Investigator("b",upstream=triage)
+        self.agent.channel=SimpleNamespace(poll=lambda:None)
+        self.agent.api=Mock()
+        self.agent.api.call_api.return_value.data=json.dumps(fixed())
+        self.pending=Event()
+        self.events=[]
+        def emit(kind,**fields):
+            self.events.append(kind)
+            if kind=="requested":
+                self.pending.set()
+        self.agent.emit=emit
+        self.enterContext(patch("repair.related",return_value={"instance":(POD,TARGET)}))
+        self.status=self.enterContext(patch("repair.status_object",side_effect=[POD_DATA,DEPLOYMENT,fixed()]))
+        self.pool=self.enterContext(ThreadPoolExecutor(1))
+
+    def start(self,action="apply"):
+        task=self.pool.submit(apply_and_verify,self.agent,CHANGE)
+        self.assertTrue(self.pending.wait(3))
+        ticket=self.agent.ticket
+        self.agent.decide("apply","old-ticket")
+        self.agent.decide("approve",ticket)
+        self.assertFalse(self.agent.gate.is_set())
+        self.agent.decide(action,ticket)
+        return task
+
+    def test_exact_change_after_explicit_approval(self):
+        self.assertTrue(self.start().result(3))
+        call=self.agent.api.call_api
+        call.assert_called_once()
+        self.assertEqual(call.call_args.args,("/apis/apps/v1/namespaces/default/deployments/cart","PATCH"))
+        operations=call.call_args.kwargs["body"]
+        self.assertEqual([op["op"] for op in operations],["test"]*5+["replace"])
+        self.assertEqual([op["value"] for op in operations],["service",4,"101","app",8081,8080])
+        self.assertEqual(operations[-1]["path"],CHANGE["path"])
+        self.assertEqual(self.events[-3:],["applied","checking","verified"])
+
+    def test_denial_never_reads_or_writes(self):
+        with self.assertRaises(Stopped):
+            self.start("deny").result(3)
+        self.status.assert_not_called()
+        self.agent.api.call_api.assert_not_called()
+
+    def test_revocation_while_staged_prevents_patch(self):
+        entered,resume=Event(),Event()
+        original=ProbeStore.prepare
+        def pause(store,*args):
+            staged=original(store,*args)
+            entered.set()
+            resume.wait(4)
+            return staged
+        with patch.object(ProbeStore,"prepare",pause):
+            task=self.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                self.agent.cancel()
+            finally:
+                resume.set()
+            self.assertFalse(task.result(3))
+        self.agent.api.call_api.assert_not_called()
+
+    def test_drift_before_commit_and_after_patch(self):
+        changed=deepcopy(DEPLOYMENT)
+        changed["metadata"]["generation"]+=1
+        self.status.side_effect=[POD_DATA,changed]
+        self.assertFalse(self.start().result(3))
+        self.agent.api.call_api.assert_not_called()
+        changed=fixed()
+        changed["metadata"]["generation"]+=1
+        with self.assertRaises(TargetChanged):
+            rollout(changed,CHANGE)
+
+    def test_revoke_after_dispatch_retains_effect_but_drops_verification(self):
+        def fetch(api,target):
+            if "applied" in self.events:
+                self.agent.cancel()
+                return fixed()
+            return POD_DATA if target==POD else DEPLOYMENT
+        self.status.side_effect=fetch
+        self.assertFalse(self.start().result(3))
+        self.agent.api.call_api.assert_called_once()
+        self.assertNotIn("verified",self.events)
+        self.assertIn("repairStopped",self.events)
+
+    def test_inconclusive_patch_is_never_retried(self):
+        self.agent.api.call_api.side_effect=TimeoutError()
+        self.assertFalse(self.start().result(3))
+        self.agent.api.call_api.assert_called_once()
+        self.assertNotIn("verified",self.events)
+
+    def test_all_rollout_counters_must_agree(self):
+        for key in ("observedGeneration","updatedReplicas","readyReplicas","availableReplicas",
+                    "replicas","unavailableReplicas"):
+            obj=fixed()
+            obj["status"][key]=2
+            self.assertFalse(rollout(obj,CHANGE)["healthy"])
+
+    def test_system_and_ambiguous_targets_do_not_qualify(self):
+        obj=deepcopy(DEPLOYMENT)
+        obj["metadata"]["namespace"]="kube-system"
+        self.assertIsNone(mismatch(obj))
+        obj=deepcopy(DEPLOYMENT)
+        obj["spec"]["template"]["spec"]["containers"][0]["ports"].append(dict(containerPort=9000))
+        self.assertIsNone(mismatch(obj))
+        self.assertIsNone(mismatch(fixed()))
+
+    def test_only_observed_failure_on_the_affected_owner_can_qualify(self):
+        a=self.agent
+        a.goal="diagnosis"
+        a.owners={"instance":(POD,TARGET)}
+        a.upstream.workspace=SimpleNamespace(targets={"D1":TARGET},evidence={
+            "replicas":{"D1":dict(count=0,desired=1,probe=mismatch(DEPLOYMENT))}})
+        a.workspace=SimpleNamespace(targets={"P1":POD},evidence={
+            "containers":{"P1":dict(ready=False)},"events":{"P1":dict(warnings=[])}})
+        self.assertIsNone(proposal(a))
+        a.workspace.evidence["events"]["P1"]["warnings"]=["Readiness probe failed"]
+        self.assertEqual(proposal(a),CHANGE)
+        a.workspace.evidence["containers"]["P1"]["ready"]=True
+        self.assertIsNone(proposal(a))
+
+
+if __name__=="__main__":
+    unittest.main()

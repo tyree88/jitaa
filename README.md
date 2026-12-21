@@ -83,7 +83,11 @@ npm run dev
 
 If port 3100 is busy, use `PORT=3187 npm run dev` and open the same paths on port 3187.
 
-1. Open [the local Playground](http://127.0.0.1:3100) and click **Start investigation** (launches two independent workers, **Agent A** and **Agent B**, against the same resource).
+For local source discovery, see [Operations setup](examples/example-app/README.md#start-here). To connect your own agent, use the [Python SDK](sdk/python/README.md) or a standard Streamable HTTP MCP client with the [local enforcement gateway](examples/example-app/README.md#mcp-enforcement-gateway). The [live graph](http://127.0.0.1:3100/operations?view=live-graph) shows individual calls, approvals and revocations.
+
+The home page opens [Investigations](http://127.0.0.1:3100/operations) for the [local Kubernetes cluster](examples/example-app/README.md#local-kubernetes-setup). To try the guided example without a cluster, follow these steps.
+
+1. Open [the local Playground](http://127.0.0.1:3100/playground) and click **Start investigation** (launches two independent workers, **Agent A** and **Agent B**, against the same resource).
 2. Approve both agents and run both checks.
 3. **Revoke A**, retry both checks, and watch **A** get denied (`0` new reads) while **B** completes.
 4. Click **Reapprove A** to see the same running worker resume with a fresh assignment.
@@ -201,7 +205,7 @@ All three launchers use [AuthorizationCases](https://github.com/tyree88/ephemera
 | 🟩 Verified locally | [Dynamic delegation](https://github.com/tyree88/ephemeral-agents/milestone/3) | Dynamic workers, fixed program, independent approvals and measured PostgreSQL reads |
 | 🟩 Verified locally | [Model-driven delegation](examples/delegation/EVALUATION.md) | Qwen discovery and specialist decisions, compared with fixed controls |
 
-[GKE workload identity](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity) and the [OAuth Workload Authorization Grant draft](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant-02) are optional experiments. A2A (Agent-to-Agent protocol), cloud identities, and OAuth token exchange remain untested.
+[GKE workload identity](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity) and the [OAuth Workload Authorization Grant draft](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant-02) are optional experiments. The [local dashboard](examples/example-app/README.md#connections) exercises A2A and MCP for Kubernetes inventory. Assignment transport over A2A, cloud identities and OAuth token exchange remain untested.
 
 ### Runtime pitfalls
 

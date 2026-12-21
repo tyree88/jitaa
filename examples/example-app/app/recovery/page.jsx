@@ -39,7 +39,7 @@ export default function Recovery() {
     finally { setBusy(false) }
   }
   return <main className="recovery">
-    <a href="/">← Playground</a>
+    <a href="/playground">← Playground</a>
     <div className="heading"><h1>What survives a restart?</h1><span className="badge">SQLite · Synthetic</span></div>
     <p>Each step starts a local host and worker, then stops both. Only the assignment history persists between steps.</p>
     <div className="ledger" aria-live="polite">

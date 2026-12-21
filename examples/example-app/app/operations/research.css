@@ -1,0 +1,91 @@
+.research { --light:#ebe8de; --coral:#ff9c8c }
+.rsCluster { margin-top:32px; border-top:var(--rule); padding:0 12px 14px }
+.rsCluster h3 { padding-left:0 }
+.rsCluster code { display:block; margin-top:5px }
+.rsComposer,.rsQuestion { background:var(--black-a26); border:var(--rule); border-radius:9px; padding:20px var(--edge) }
+.rsComposer label { color:var(--akaroa); font-stretch:83%; text-transform:uppercase; font-weight:600; letter-spacing:.07em; font-size:13px }
+.rsComposer textarea { display:block; width:100%; resize:vertical; min-height:64px; padding:7px 0; margin:6px 0 12px; color:var(--ink); font:500 21px/1.37 var(--font-display); background:none; border:0; border-bottom:var(--rule) }
+.rsComposer textarea:focus { outline:1px solid var(--gold-a55); outline-offset:4px; border-color:transparent }
+.rsComposer p,.rsNote { margin:12px 0 0; color:var(--ink-dim); font-size:13px }
+.rsRefs { display:flex; gap:7px; flex-wrap:wrap }
+.rsRefs button,.rsScope { color:var(--akaroa); border:var(--rule); font-size:13px; padding:5px 11px; border-radius:5px; font-weight:500 }
+.rsQuestion h2 { flex:1 1 360px; line-height:1.4; overflow-wrap:anywhere }
+.rsStrip,.rsMini { display:flex; align-items:center; gap:20px; border:var(--rule); background:var(--panel); border-radius:8px; position:sticky; top:6px; z-index:2; padding:12px var(--edge); margin-top:12px }
+.rsTiming { display:flex; align-items:center; gap:14px; margin-right:auto; color:var(--ink-dim); font:400 12px var(--font-data) }
+.rsBars { width:clamp(72px,9vw,188px); display:grid; gap:4px }
+.rsBars>span { position:relative; height:4px; border-radius:2px; background:#38383b }
+.rsBars i { position:absolute; height:100%; background:var(--accent); border-radius:2px }
+.rsEvidence { display:block; margin-top:14px; width:100%; color:var(--light); font:400 15px/1.48 var(--font-display); text-align:left; padding:10px 14px; background:var(--black-a26); border-left:2px solid var(--accent); overflow-wrap:anywhere }
+.rsEvidence:hover { background:var(--tint) }
+.rsEvidence span { display:block; font:400 12px/1.5 var(--font-data); color:var(--accent); margin-bottom:4px }
+@media(min-width:791px) and (max-width:1190px) { .rsTiming { flex-direction:column; align-items:flex-start; gap:5px } }
+.rsStrip div,.rsMini div { display:flex; align-items:center; gap:10px; color:var(--accent); font-size:14px }
+.rsRevoke { color:var(--coral); font-size:14px; font-weight:600; padding:8px 16px; border:1px solid #ff9c8c80; border-radius:6px; background:#ff9c8c0d }
+.rsRevoke:hover:not(:disabled) { color:var(--bg); background:var(--coral); border-color:var(--coral) }
+.rsState { padding:7px 0; color:var(--ink-dim) }
+.rsState:is([data-state=Revoked],[data-state=Unconfirmed],[data-state=Expired]) { color:var(--coral) }
+.rsPair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin-top:20px }
+.rsAgent { --edge:clamp(15px,1.6vw,26px); border-radius:9px; overflow:hidden; background:var(--black-a22); border:1px solid color-mix(in srgb,var(--accent) 27%,transparent) }
+.rsHead { display:flex; align-items:center; gap:12px; padding:17px var(--edge); background:var(--tint) }
+.rsHead h2 { color:var(--accent); font-size:19px; margin-bottom:1px }
+.rsHead .agent { width:39px; height:39px; font-size:18px }
+.rsHead>div { min-width:0 }
+.rsHead code { display:block; overflow-wrap:anywhere }
+.rsHead .rsScope { margin-left:auto; color:var(--accent); border-color:color-mix(in srgb,var(--accent) 32%,transparent); white-space:nowrap }
+.rsStages { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; padding:19px var(--edge) 0 }
+.rsStages span { border-top:3px solid #36373b; padding-top:6px; color:var(--ink-dim); font-size:12px; font-weight:500; letter-spacing:.01em }
+.rsStages span[data-hit=true] { color:var(--accent); border-color:var(--accent) }
+.rsWork { padding:18px var(--edge); overflow-wrap:anywhere }
+.rsWork strong { font-size:17px; font-weight:620 }
+.rsWork strong[data-live=true]:before { content:''; display:inline-block; width:8px; height:8px; vertical-align:middle; margin-right:9px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 5px var(--tint) }
+.rsWork p { font-size:14px; margin:5px 0 0; line-height:1.45 }
+.rsWork code { display:block; margin-top:10px; color:var(--accent) }
+.rsAnswer { font-size:16px; line-height:1.55; margin-top:14px; white-space:pre-wrap }
+.rsRefs { padding:0 var(--edge) 18px }
+.rsRefs button { text-align:left; overflow-wrap:anywhere; font:400 11px/1.6 var(--font-data); color:var(--accent); background:var(--tint); border:1px solid transparent }
+.research .opJournal { scroll-margin:95px }
+.rsEvent { display:grid; width:100%; grid-template-columns:106px 56px 1.1fr .94fr 1.9fr 10px; gap:12px; align-items:center; text-align:left; padding:12px var(--edge); border-bottom:var(--rule); font-size:14px; overflow-wrap:anywhere }
+.rsEvent.opLabels { font-size:12px }
+.rsEvent:last-child { border-bottom:none }
+.rsEvent span:nth-child(2) { color:var(--accent,var(--akaroa)); font-weight:550 }
+button.rsEvent:hover { background:var(--tint,var(--gold-hi-a08)) }
+.rsEvent code:nth-child(5) { font-size:12px; color:var(--ink) }
+.rsDetail { width:min(610px,100vw) }
+.rsDetail h3 { margin:18px 0 10px }
+.rsDetail pre { color:var(--ink); font:400 13px/1.7 var(--font-data); white-space:pre-wrap; overflow-wrap:anywhere; padding:14px; background:var(--bg); border-radius:6px; max-height:none }
+.rsDetail code { display:block; padding:7px 0; overflow-wrap:anywhere }
+.rsMini { top:0; margin-bottom:12px; justify-content:space-between }
+@media(max-width:1150px) {
+  .rsEvent { grid-template-columns:96px 44px 1fr 1fr 1.7fr 8px; gap:9px }
+  .rsHead { gap:9px }
+  .rsHead code { font-size:11px }
+}
+@media(max-width:1040px) { .rsCluster { display:none } }
+@media(max-width:790px) {
+  .rsPair { grid-template-columns:1fr; gap:12px; margin-top:12px }
+  .rsStrip { flex-wrap:wrap; gap:5px 18px; justify-content:space-between }
+  .rsTiming { width:100%; gap:7px; font-size:11px; justify-content:space-between; flex-wrap:wrap }
+  .rsBars { flex:1; min-width:35px }
+  .rsEvent { grid-template-columns:55px 1fr 96px; padding-block:10px; gap:4px 9px }
+  .rsEvent time { grid-column:3; grid-row:1 }
+  .rsEvent span:nth-child(3) { grid-column:2; grid-row:1 }
+  .rsEvent code { grid-column:1/-1 }
+  .rsEvent.opLabels,.rsEvent span:last-child { display:none }
+  .rsComposer textarea { font-size:17px; min-height:92px }
+  .research .opJournal { scroll-margin:128px }
+  .rsComposer,.rsQuestion { padding:15px }
+  .rsHead { padding-block:13px }
+  .rsHead h2 { font-size:17px }
+  .rsWork { padding-block:12px }
+  .rsHead .agent { width:31px; height:31px }
+  .rsStages { padding-top:12px }
+}
+@media(max-width:460px) {
+  .rsStrip,.rsMini { padding:10px; gap:6px }
+  .rsRevoke { padding:10px }
+  .rsStrip div,.rsMini div { gap:4px; font-size:13px }
+  .rsScope { padding:6px }
+  .rsStages { gap:4px }
+  .rsStages span { font-size:11px }
+  .research .opTitle h1 { font-size:23px }
+}

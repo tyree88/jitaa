@@ -34,15 +34,42 @@ export async function openHost({ recoveryFile, conflict = false, example = 'stor
     if (done) throw new Error('Tool host disconnected')
     return JSON.parse(value)
   }
-  // The trusted supervisor serializes control commands. Workers only see the socket.
+  // Keep ordinary commands in order. A cancellation has its own reply and
+  // can pass an outstanding automatic read on the same private control pipe.
   let queue = Promise.resolve()
-  function command(op, params) {
-    const next = queue.then(async () => {
-      host.stdin.write(JSON.stringify({ op, ...params }) + '\n')
-      return response()
+  let serial = 0
+  const waiting = new Map()
+  let failed
+  function fail(error) {
+    failed = error
+    for (const item of waiting.values()) item.reject(error)
+    waiting.clear()
+  }
+  host.stdin.on('error', fail)
+  async function listen() {
+    for (;;) {
+      const message = await response()
+      const item = waiting.get(message.serial)
+      if (!item) throw new Error('Unexpected host reply')
+      if (message.progress) {
+        item.progress(message.progress, message.request)
+      } else {
+        waiting.delete(message.serial)
+        item.resolve(message.result)
+      }
+    }
+  }
+  function send(op, params, progress) {
+    return new Promise((resolve,reject) => {
+      if (failed) return reject(failed)
+      const id = ++serial
+      waiting.set(id, { resolve, reject, progress })
+      host.stdin.write(JSON.stringify({ op, ...params, serial:id }) + '\n')
     })
-    queue = next
-    return next
+  }
+  function command(op, params, progress) {
+    queue = queue.then(() => send(op, params, progress))
+    return queue
   }
   async function close() {
     host.stdin.end()
@@ -60,8 +87,10 @@ export async function openHost({ recoveryFile, conflict = false, example = 'stor
     await close()
     throw error
   }
+  listen().catch(fail)
   return {
     command, close,
+    interrupt(alias, key) { return send('interrupt', { alias, key }) },
     async start(alias, onStart) {
       if (workers.has(alias)) throw new Error('Alias already used')
       const worker = await startWorker(socketPath, setup.probe)
@@ -74,14 +103,14 @@ export async function openHost({ recoveryFile, conflict = false, example = 'stor
       }
       return worker.pid
     },
-    async read(alias, key, resource, checkpoint) {
+    async read(alias, key, resource, checkpoint, progress) {
       const worker = workers.get(alias)
       const [answer, observation] = await Promise.allSettled([
-        worker.turn({ resource, live, quantity }), command('read', { alias, key, checkpoint }),
+        worker.turn({ resource, live, quantity }), command('read', { alias, key, checkpoint }, progress),
       ])
       if (observation.status === 'rejected') throw observation.reason
       const effects = observation.value
-      if (effects.rejected) throw new Error('Host refused turn')
+      if (effects.rejected || effects.failed) throw new Error('Host refused turn')
       if (answer.status === 'rejected') return { ...effects, disconnected: true }
       // Only the host can report reads, release, denial and request identity.
       if (effects.inference || effects.disconnected || effects.surrendered || effects.skipped) return effects

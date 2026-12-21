@@ -1,0 +1,261 @@
+/* Shared operations frame and live cluster topology */
+.dbShell .opBody { margin:auto; max-width:1480px }
+.dbTools,.dbTools nav,.dbTools button,.dbLegend,.dbNetwork,.dbBranch,.dbRoute,.dbRoute ol,.dbRoute li,.dbScrub { display:flex; align-items:center }
+.dbTools { justify-content:space-between; padding-block:12px; gap:18px }
+.dbTools nav { gap:4px; overflow:auto }
+.dbTools button,.dbTools a { font-size:14px; padding:10px; gap:6px; color:var(--ink-dim) }
+.dbTools button[aria-current] { color:var(--gold-hi); background:var(--gold-hi-a08); border-radius:6px }
+.dbIntro { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(375px,1fr); gap:var(--gap); margin-bottom:var(--gap) }
+.ivWorkspace .dbIntro .wkQuestion { display:flex; flex-direction:column; margin:0; border:1px solid var(--gold-a38); padding:var(--edge); background:radial-gradient(ellipse at 0 0,#efbd4e0e,transparent 78%),#111214 }
+.ivWorkspace .dbIntro textarea { min-height:94px; line-height:1.3; margin-top:15px; flex:1; resize:vertical }
+.dbIntro .wkQuestion p { line-height:1.55 }
+.ivWorkspace .wkGrid { grid-template-columns:minmax(0,1.5fr) minmax(375px,1fr); gap:var(--gap) }
+.dbMap,.ivWorkspace .wkInventory,.ivWorkspace .wkPlan { border-radius:10px; border:var(--line); background:#111214; padding:var(--edge) }
+.dbMap { position:relative; overflow:hidden; isolation:isolate; display:flex; flex-direction:column; gap:12px }
+.dbMap:before { content:""; position:absolute; inset:0; z-index:-1; background-image:radial-gradient(#c5b99627 .85px,transparent 1px); background-size:15px 15px; mask-image:linear-gradient(transparent,#000 22%,#000 78%,transparent) }
+.dbNetwork { flex:1; justify-content:space-between; padding:4px 0 }
+.dbAnchor { display:grid; justify-items:center; gap:6px; width:30%; color:var(--gold-hi); font:500 12px var(--font-data) }
+.dbAnchor svg { stroke:currentColor; stroke-width:1.6; width:80px; max-width:95%; fill:none; filter:drop-shadow(0 0 14px #eab74726) }
+.dbAnchor:hover svg { color:var(--ink) }
+.dbBranches { width:56%; display:grid }
+.dbBranch { gap:10px; position:relative; text-align:left; padding:12px; color:var(--ink); margin:0; min-height:70px }
+.dbBranch:before { position:absolute; inset:4px 0; content:""; background:#17191c; border:1px solid #5ddaca40; border-radius:8px; z-index:-1 }
+.dbBranch:nth-child(even):before { border-color:#b7a0ff55 }
+.dbBranch:is(:hover,[aria-pressed=true]):before { background:#28231b; border-color:var(--gold-hi) }
+.dbBranch b,.dbBranch small { display:block; font-size:14px }
+.dbBranch small { font:400 11px/1.6 var(--font-data); color:var(--ink-dim) }
+.dbWire { position:absolute; width:43%; height:100%; left:-43%; top:0; overflow:visible; z-index:-2; fill:none; stroke:#5ddaca88; stroke-width:1.5 }
+.dbBranch:nth-child(even) .dbWire { stroke:#b7a0ff99 }
+.dbBranch:is(:hover,[aria-pressed=true]) .dbWire { stroke:var(--gold-hi) }
+.dbBranch .wkCube { flex:none; width:20px }
+.dbDots { display:grid; grid-template-columns:repeat(3,5px); gap:3px; margin-left:auto }
+.dbDots i { width:5px; height:5px; border-radius:1px; background:#5ddaca }
+.dbDots [data-kind=Pod] { background:#8caff6 }
+.dbDots [data-kind=DaemonSet] { background:#b7a0ff }
+.dbLegend { justify-content:space-between; font:400 12px var(--font-data); color:var(--ink-dim); gap:10px }
+.dbPolicy { padding:18px 0; border-bottom:var(--line); color:var(--gold-hi) }
+.dbPolicy strong:before { content:""; display:inline-block; width:9px; height:9px; border:1px solid currentColor; transform:rotate(45deg); margin-right:10px }
+.ivTeam .wkRole { padding-block:18px }
+.ivTeam .agent { flex:none }
+.ivWorkspace .wkList { max-height:380px }
+.ivWorkspace .wkList button { padding:9px 12px; border-color:transparent; border-bottom:var(--line); border-radius:0 }
+.ivWorkspace .wkList button:is(:hover,[aria-pressed=true]) { background:var(--gold-hi-a08) }
+.ivWorkspace .wkList button[aria-pressed=true] { box-shadow:inset 2px 0 var(--gold-hi) }
+
+/* A single route for active decisions and read-only replay. */
+.dbRoute { gap:14px 24px; margin:18px 0 8px; padding:14px 18px; border:var(--line); border-radius:9px; background:#111214; flex-wrap:wrap }
+.dbRoute ol { list-style:none; margin:0; padding:0; flex:1; gap:8px }
+.dbRoute li { font-size:14px; font-weight:520; gap:8px; white-space:nowrap; color:var(--ink-dim) }
+.dbRoute li:not(:last-child) { flex:1 }
+.dbRoute li:not(:last-child):after { content:""; height:1px; flex:1; min-width:16px; background:currentColor; opacity:.32; margin:0 8px }
+.dbRoute li span { width:23px; height:23px; border:1px solid; border-radius:50%; display:grid; place-items:center; font:500 12px var(--font-data) }
+.dbRoute li[data-phase=done],.dbRepair[data-result=ok] h2,.ivFeed [data-kind=verified] strong { color:var(--live) }
+.dbRoute li[data-phase=current] { color:var(--gold-hi) }
+.dbRoute li[data-phase=stop],.dbRepair[data-result=halt] h2,.ivFeed [data-kind=repairStopped] strong { color:var(--coral) }
+.dbScrub { width:100%; gap:14px; border-top:var(--line); padding-top:10px; color:var(--ink-dim); font-size:13px }
+.dbScrub input { flex:1; accent-color:var(--gold-hi); cursor:pointer; min-width:0 }
+.dbScrub button { color:var(--gold-hi) }
+.dbRepair[data-result=ok] { background:#101918; border-color:#65d8b04d }
+.dbRepair[data-result=halt] { border-color:#ff9c8c55 }
+.dbDiff { border:var(--line); border-radius:7px; overflow:hidden; margin:16px 0; background:#0d0e11 }
+.dbDiff>div { display:flex; flex-wrap:wrap; padding:9px 14px; gap:6px 14px; font-size:14px }
+.dbDiff>code { display:block; padding:6px 14px; font-size:15px; white-space:pre-wrap; color:var(--coral); background:#fa817211 }
+.dbDiff>code:last-child { color:#7ae6bf; background:#65d8b016 }
+.dbReadout { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:18px 0 }
+.dbReadout span { font-size:13px; color:var(--ink-dim) }
+.dbReadout b { color:var(--ink); display:block; margin-top:5px; font:500 17px var(--font-data) }
+.dbRepair summary { font-size:14px; border-top:var(--line); padding:12px 0; cursor:pointer }
+.dbRepair details code { display:block }
+.dbRepair .wkActions { margin-top:14px }
+.dbRepair .wkActions code { display:block }
+@media(max-width:1000px) {
+  .dbDots { display:none }
+  .dbIntro,.ivWorkspace .wkGrid { grid-template-columns:minmax(0,1.3fr) minmax(320px,1fr) }
+  .dbLegend { font-size:11px }
+  .dbRoute>code { text-align:center; flex-basis:100% }
+  .dbRoute li { font-size:13px }
+}
+@media(max-width:790px) {
+  .dbIntro,.ivWorkspace .wkGrid { grid-template-columns:minmax(0,1fr) }
+  .dbAnchor svg { width:65px }
+  .ivWorkspace .dbIntro textarea { min-height:65px }
+  .dbRoute ol { flex-wrap:wrap; justify-content:center }
+  .dbRoute li { flex-direction:column; flex:1; gap:5px; font-size:12px }
+  .dbRoute li:not(:last-child):after { display:none }
+  .dbRoute { padding:10px 5px }
+  .dbRoute ol { gap:0 }
+  .dbScrub { padding-inline:7px }
+  .dbReadout { grid-template-columns:1fr 1fr }
+  .dbTools a,.dbTools svg { display:none }
+  .dbTools button { font-size:12px; padding:6px }
+  .dbTools { padding-inline:10px }
+  .dbBranch { padding:8px; gap:6px; min-height:62px }
+  .dbBranch b { font-size:13px }
+  .dbNetwork { padding:0 }
+  .dbMap .dbLegend { flex-wrap:wrap }
+  .dbAnchor b { font-size:10px }
+  .dbBranch small { font-size:10px }
+}
+.dbRepair summary { display:flex; border-bottom:0; color:var(--gold-hi) }
+.dbTrack { flex:1; display:grid; gap:2px }
+.dbTrack input { width:100%; margin:0; height:12px }
+.dbMarkers { display:flex; overflow:hidden; gap:1px; height:14px; align-items:end }
+.dbMarkers i { flex:1; height:7px; background:var(--accent,var(--ink-dim)); border-radius:2px; opacity:.7 }
+.dbMarkers [data-type=requested],.dbMarkers [data-type=granted],.dbMarkers [data-type=applying] { height:14px; background:var(--gold-hi); opacity:1 }
+.dbMarkers [data-type=revoked],.dbMarkers [data-type=repairStopped],.dbMarkers [data-type=declined] { height:14px; background:var(--coral) }
+.dbMarkers [data-type=verified],.dbMarkers [data-type=released] { height:12px }
+.dbMarkers i[data-past=false] { opacity:.18 }
+.wkSignal code { display:block; margin-top:5px }
+
+/* The same workspace rail stays available across investigations and examples. */
+.ops.ivWorkspace,.ops.dbShell { display:grid; grid-template-columns:210px minmax(0,1fr); align-items:start; --gutter:clamp(18px,2.2vw,38px); --edge:clamp(16px,1.4vw,24px) }
+.ivWorkspace main.ivWidth,.dbShell .opBody { margin:0 auto; width:100% }
+.dbSide { position:sticky; top:0; height:100dvh; display:flex; flex-direction:column; padding:0 13px; border-right:1px solid #e2d9bc21; background:#101113; z-index:5; overflow:auto }
+.dbSide .opBrand { font-size:16px; padding:24px 4px }
+.dbBrand,.dbSide :is(button,a),.dbLinks code { display:flex; align-items:center; gap:10px }
+.dbSide .dbMenu { display:none }
+.dbNav { display:flex; flex-direction:column; flex:1 }
+.dbSide h3 { padding:24px 11px 10px; font-size:11px; color:var(--ink-dim); text-transform:uppercase; letter-spacing:.1em }
+.dbSide :is(button,a) { color:#bdbcb7; width:100%; padding:10px 11px; border:none; justify-content:flex-start; font-size:14px; font-weight:520; border-radius:6px }
+.dbSide :is(button,a):hover:not(:disabled) { background:#ffffff08; color:var(--ink) }
+.dbSide button[aria-current] { color:var(--gold-hi); background:var(--gold-hi-a08) }
+.dbSide button[aria-current=location] { box-shadow:inset 2px 0 var(--gold-hi) }
+.dbSide button[aria-current=page] { background:none }
+.dbSide button:disabled { opacity:.55 }
+.dbSide code,.dbSide kbd { margin-left:auto; font:400 12px var(--font-data) }
+.dbSide .dbFind { border:1px solid #e2d9bc24; background:#16171a }
+.dbLinks { border-top:1px solid #e2d9bc20; padding:12px 0; margin-top:auto }
+.dbLinks code { padding:12px 11px; color:var(--gold-hi) }
+.dbEmpty,main>.dbAccess { margin-bottom:var(--gap) }
+.ivWorkspace .ivColumns { grid-template-columns:minmax(0,1.07fr) minmax(418px,1fr) }
+.dbObserve { display:grid; gap:var(--gap); grid-template-columns:minmax(0,1fr); position:sticky; top:100px }
+.dbObserve .ivActivity { position:static }
+.dbObserve .ivFeed { max-height:clamp(250px,calc(100dvh - 600px),560px) }
+.dbObserve .ivActivity:first-child .ivFeed { max-height:clamp(280px,calc(100dvh - 280px),750px) }
+.dbObserve .dbSearch { border:0; border-bottom:var(--line); border-radius:0; width:100%; margin:0; padding:10px var(--edge); background:var(--black-a22); color:var(--ink); font-size:14px; outline-offset:-2px }
+.dbRoster div { padding:14px 0; border-bottom:var(--line) }
+.dbRoster b { color:var(--accent) }
+.dbRoster code { display:block; margin-top:6px }
+.dbRoster .ivUse { margin-right:10px }
+.ivMain>* { order:3 }
+.ivMain .ivRequest,.ivMain [role=alert] { order:0 }
+.ivMain .dbRoster,.ivMain .wkFindings { order:2 }
+.ivColumns[data-panel=Resources] .ivTrail,.ivColumns[data-panel=Requests] .ivHistory,.ivColumns[data-panel=Decisions] .ivPlan { order:1 }
+.dbAccess { overflow:hidden; container-type:inline-size; --col:23%; --edge-width:11% }
+.dbGraph { background:radial-gradient(#c5b9961f .85px,transparent 1px) 0 0 / 13px 13px; margin-top:14px }
+.dbHead,.dbLane { display:grid; grid-template-columns:var(--col) minmax(0,1fr); align-items:center }
+.dbHead { grid-template-columns:var(--col) calc(39% - var(--edge-width)) 1fr; column-gap:calc(var(--edge-width)*.77); text-align:center; color:var(--ink-dim); font:400 11px/1.8 var(--font-data) }
+.dbLane { padding-block:3px }
+.dbLane button,.dbPath>div { text-align:center; min-width:0; border:1px solid #ffffff22; background:#181a1d; padding:8px; border-radius:7px; font-size:13px }
+.dbLane .dbActor { display:grid; gap:3px; justify-items:center; background:color-mix(in srgb,var(--accent) 8%,#101113); color:var(--accent); border-color:color-mix(in srgb,var(--accent) 38%,transparent) }
+.dbActor span { border-radius:50%; border:1px solid currentColor; width:23px; height:23px; display:grid; place-items:center; font-weight:650 }
+.dbPath { display:grid; grid-template-columns:var(--edge-width) minmax(0,1fr) var(--edge-width) minmax(0,1.07fr); height:64px; align-items:center }
+.dbEdge { width:100%; height:64px; overflow:visible; pointer-events:none }
+.dbEdge path { stroke:var(--accent); fill:none; stroke-width:1.45; vector-effect:non-scaling-stroke }
+.dbEdge [data-live=true] { stroke-dasharray:5 3; animation:transit 1s linear infinite }
+@keyframes transit { to { stroke-dashoffset:-16 } }
+@media(prefers-reduced-motion:reduce){.dbEdge [data-live=true] { animation:none }}
+.dbPath[data-state=Pending] path,.dbPath[data-state=idle] path { stroke-dasharray:3 4 }
+.dbPath[data-state=Pending] path { stroke:var(--gold-hi) }
+.dbPath[data-state=idle] path { stroke:#888780 }
+.dbPath[data-state=Pending] button:first-of-type { color:var(--gold-hi); border-color:var(--gold-a55) }
+.dbPath:is([data-state=Revoked],[data-state=Denied],[data-state=Expired]) button:first-of-type { color:var(--coral) }
+.dbGraph [data-muted=true] { opacity:.47 }
+.dbLane b,.dbLane small { display:block; max-width:100%; font-weight:550 }
+.dbPath b,.dbLane small { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.dbLane small { font:400 11px/1.4 var(--font-data); color:var(--ink-dim); margin-top:3px }
+.dbLane button:is(:hover:not(:disabled),[aria-pressed=true]) { border-color:var(--accent); color:var(--accent) }
+.dbInspect { border-top:var(--line); margin-top:10px; padding-top:12px; max-height:174px; overflow:auto; font-size:14px }
+.dbInspect b { color:var(--accent) }
+.dbInspect code { display:block }
+.dbInspect .opRow button { font-size:13px }
+.dbAccess>p { font-size:13px }
+@container (max-width:440px){
+  .dbGraph { --edge-width:8%; --col:24% }
+  .dbLane button,.dbPath>div { font-size:12px; padding:7px 3px }
+  .dbLane small { font-size:10px }
+}
+@container (min-width:780px) {
+  .dbGraph { --col:20%; --edge-width:14% }
+  .dbLane .dbActor { display:flex; justify-content:center; gap:10px; flex-wrap:wrap; padding:14px }
+  .dbLane b { font-size:15px }
+}
+@media(max-width:1150px) {
+  .ops.ivWorkspace,.ops.dbShell { grid-template-columns:181px minmax(0,1fr); --gutter:16px }
+  .dbSide { padding:0 8px }
+  .dbSide .opBrand { gap:7px; font-size:14px }
+  .ivWorkspace .ivColumns { grid-template-columns:minmax(0,1.12fr) minmax(352px,1fr) }
+  .dbIntro,.ivWorkspace .wkGrid { grid-template-columns:minmax(0,1.25fr) minmax(315px,1fr) }
+  .dbDots { display:none }
+  .dbLane b { font-size:12px }
+  .dbObserve { top:118px }
+}
+@media(max-width:980px) {
+  .ops.ivWorkspace,.ops.dbShell { display:block }
+  .dbSide { position:relative; height:auto; background:#101113; border:none; border-bottom:1px solid #e2d9bc20; padding:0 var(--gutter) }
+  .dbBrand { justify-content:space-between }
+  .dbBrand .opBrand { padding:14px 0 }
+  .dbSide .dbMenu { display:flex; width:auto; border:var(--rule) }
+  .dbSide:not([data-open=true]) .dbNav { display:none }
+  .dbNav { padding-bottom:10px }
+  .dbNav nav { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .dbSide h3 { padding-top:12px }
+  .dbLinks { display:flex; padding:4px 0 }
+  .dbLinks code { display:none }
+}
+@media(max-width:850px){
+  .ivWorkspace .ivColumns { grid-template-columns:minmax(0,1fr) }
+  .dbObserve { display:contents }
+  .ivColumns .dbAccess { order:1 }
+  .ivColumns .ivActivity { order:4 }
+  .dbObserve .ivFeed { max-height:420px }
+  .ivWorkspace .wkGrid,.dbIntro { grid-template-columns:minmax(0,1fr) }
+}
+
+.dbPath button { display:block; width:100%; min-height:50px }
+.dbPath button b,.dbPath button small { display:block; width:100% }
+.dbSide .opBrand { font-size:14px; gap:7px }
+.dbSide .opBrand svg { width:26px }
+.dbGraph .dbLane[data-muted=true] .dbPath { opacity:1 }
+.dbGraph [data-muted=true] { opacity:.58 }
+.dbActor small { max-width:100%; white-space:normal }
+.dbSide :is(button,a) svg { flex:none }
+.dbSide button[aria-current=location] { color:var(--gold-hi); background:var(--gold-hi-a08) }
+.dbAccess .dbInspect code { margin-top:4px }
+.dbRoster .ivUse { display:block }
+@media(max-width:980px){
+  .dbSide .dbMenu { gap:7px; font-size:13px }
+  .dbSide .dbMenu:after { content:"Menu" }
+}
+
+.dbLock { display:block; margin:16px 11px; font-size:13px; color:var(--ink-dim); line-height:1.5 }
+.dbNav button code { background:#efbd4e; color:#18140e; padding:2px 6px; border-radius:5px }
+.dbEmpty .opButtons { margin-top:20px }
+.dbKinds { margin-top:18px }
+.dbKinds button { display:flex; width:100%; align-items:center; gap:12px; text-align:left; padding:12px 6px; border-bottom:var(--line); font-size:14px }
+.dbKinds b { margin-left:auto; font:500 14px var(--font-data) }
+.dbKinds button:is(:hover,[aria-pressed=true]) { color:var(--gold-hi); background:var(--gold-hi-a08) }
+.dbUnassigned { padding:0 16px }
+.dbMoment { margin:0 0 var(--gap); font-size:14px; line-height:1.6 }
+.dbMoment code { margin-right:12px }
+.dbIntro .ivFocus { margin-top:12px }
+.wkInventory .opFilters { flex-wrap:wrap }
+.wkInventory .opFilters input { flex:1 1 135px }
+.wkInventory .opFilters select { flex:1 1 115px }
+.ivColumns[data-panel="Access map"] .ivMain .dbAccess { order:-1 }
+.ivColumns[data-panel="Access map"] .dbGraph { margin-block:24px }
+.dbSide .dbBrand>a { padding:20px 10px }
+.wkPlan .wkRole input { margin-left:auto }
+@media(max-width:600px){
+  .wkInventory .opFilters input { flex-basis:100% }
+  .dbNav { overflow:auto; max-height:calc(100dvh - 65px) }
+}
+
+.dbRoute ol { flex-wrap:wrap }
+.dbRoute li { min-width:max-content }
+.dbRoute>code { font-size:12px }
+@media(max-width:520px){
+  .dbRoute li { font-size:11px }
+  .dbRoute li,.dbRoute li:not(:last-child) { flex:1 1 30% }
+  .dbRoute ol { row-gap:10px }
+}

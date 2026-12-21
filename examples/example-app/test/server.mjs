@@ -46,3 +46,7 @@ for (const [index, variant] of ['hold', 'contradiction', 'missing_weights'].entr
     return run
   })
 }
+
+// Give Operations its own session pool. The complete browser suite uses more
+// than the local host's 32 sessions when all optional fixtures are enabled.
+serve(3118)
