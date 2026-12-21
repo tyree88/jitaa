@@ -1,0 +1,81 @@
+// Use the existing Playground's Playwright installation. Optional argument tests the offline exports.
+const { chromium } = require(require.resolve('playwright',{paths:[__dirname+'/../../example-app']}))
+const assert = require('node:assert/strict')
+const { pathToFileURL } = require('node:url')
+const { readFile } = require('node:fs/promises')
+
+async function check(page,width) {
+  const desktop = width>1000
+  await page.setViewportSize({width,height:desktop?930:850})
+  async function open(name) {
+    const route = process.argv[2]? pathToFileURL(process.argv[2]+'/'+name+'.html').href :
+      pathToFileURL(__dirname+'/index.html').href+'#'+name.toLowerCase()
+    await page.goto(route)
+    await page.waitForSelector('body.'+name.toLowerCase())
+    assert.equal(await page.evaluate(()=>document.querySelector('main').scrollWidth<=innerWidth),true,name+' overflow at '+width)
+  }
+  const click=key=>page.locator('[data-action="'+key+'"]').first().click()
+  const expect=async(selector,re)=>assert.match(await page.locator(selector).first().innerText(),re)
+  await open('Orbit')
+  await expect('.reading',/0 reads/)
+  await page.click('.s1')
+  await expect('.reading',/1 read/)
+  await click('toggle1')
+  await expect('.reading',/0 reads/)
+  await click('reset')
+  await page.locator('#scrub').press('Home')
+  await expect('.s0',/Ready/)
+  await page.locator('#scrub').press('End')
+  await expect('.s0',/Denied/)
+  await open('Timeline')
+  await expect('.outputs article',/Withheld/)
+  for(const [key,outcome] of [['time2',/0 reads.*0 releases/],['time6',/1 read.*0 releases/],['time10',/1 read.*1 release/]]){
+    await click(key)
+    await expect('.outputs article h2',outcome)
+  }
+  await page.locator('#cut').press('Home')
+  await expect('.outputs article',/Denied/)
+  await page.locator('#cut').press('End')
+  await expect('.outputs article',/Released/)
+  await click('play')
+  await expect('.outputs article',/Ready/)
+  await click('play')
+  await open('Passes')
+  await click('flipAll')
+  await expect('.pass0',/Denied/)
+  await click('toggle0')
+  await expect('.pass0',/Released/)
+  await click('flip0')
+  assert.equal(await page.locator('.pass0 canvas').count(),1)
+  await open('Relay')
+  await click('toggle0')
+  await expect('.meter',/Released/)
+  await click('mid')
+  await expect('.meter',/Withheld/)
+  await click('toggle1')
+  await expect('.meter:last-child',/Denied/)
+  await open('Dossier')
+  await click('report1')
+  await expect('.receipt',/Agent B/)
+  await click('change')
+  await click('time2')
+  await expect('.receipt',/Agent A/)
+  const [file]=await Promise.all([page.waitForEvent('download'),click('save')])
+  const data=JSON.parse(await readFile(await file.path(),'utf8'))
+  assert.deepEqual([data.simulation,data.reads,data.outcome,data.releaseCheck],[true,0,'Denied',null])
+  await page.click('[href="#orbit"]')
+  await expect('.reading',/Agent A/)
+  console.log('All five prototype interactions passed at',width)
+}
+async function run(){
+  const browser=await chromium.launch(process.env.CHANNEL?{channel:process.env.CHANNEL}:{})
+  try{
+    const page=await browser.newPage({reducedMotion:'reduce'})
+    const errors=[]
+    page.on('pageerror',err=>errors.push(err.message))
+    page.setDefaultTimeout(3500)
+    for(const width of [1440,390,320,768,1024])await check(page,width)
+    assert.deepEqual(errors,[])
+  }finally{await browser.close()}
+}
+run().catch(e=>{console.error(e);process.exitCode=1})

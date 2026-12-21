@@ -1,0 +1,37 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const simulation = require('./simulation.js')
+
+test('the two workers have independent permissions on the same bucket',()=>{
+  const s = simulation()
+  assert.equal(s.read(s.current('A')), 'Denied')
+  assert.equal(s.history[0].reads,0)
+  assert.equal(s.read(s.current('B')), 'Released')
+  assert.equal(s.history[0].reads,1)
+})
+
+test('revocation between checks withholds a result after one provider read',()=>{
+  const s = simulation()
+  const b=s.current('B')
+  assert.equal(s.read(b,true),'Withheld')
+  assert.equal(s.history[0].reads,1)
+  assert.equal(s.history[1].event,'Revocation')
+  assert.equal(s.read(b),'Denied')
+  assert.equal(s.history[0].reads,0)
+})
+
+test('fresh approval preserves history and the exact deadline denies reads',()=>{
+  const s=simulation()
+  const old=s.current('A')
+  const fresh=s.approve('A',1)
+  assert.notEqual(old.id,fresh.id)
+  assert.equal(s.read(old),'Denied')
+  s.advance(59)
+  assert.equal(s.read(fresh),'Released')
+  s.advance()
+  assert.equal(s.read(fresh),'Denied')
+  assert.equal(s.history[0].reason,'Expired')
+  s.advance(180)
+  assert.equal(s.history[0].time,s.current('B').deadline)
+  assert.equal(old.status,'Revoked')
+})
