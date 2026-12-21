@@ -279,8 +279,9 @@ class _SQLiteApprovals(Authority):
         db.execute("PRAGMA foreign_keys = ON")
         return db
 
-    def approve(self, owner, *, requester=None, **fields):
+    def approve(self, owner, *, requester=None, preapproved=False, **fields):
         request = Request(**fields)
+        asked = self._requester(owner, requester)
         if ((owner, request.worker, request.resource) not in self.permissions
                 or request.recipient != request.worker):
             raise PermissionError("Approval denied")
@@ -306,7 +307,7 @@ class _SQLiteApprovals(Authority):
                     raise PermissionError("Approval denied")
                 # An unreviewed failure under mandatory review survives restarts. A preapproved
                 # request cannot step around it; only the owner's own approval can.
-                if (requester is not None and self.recovery.get(request.resource) == "review"
+                if (preapproved and self.recovery.get(request.resource) == "review"
                         and db.execute("SELECT 1 FROM assignments WHERE worker=? AND resource=? AND unreviewed=1",
                                        (request.worker, request.resource)).fetchone()):
                     raise PermissionError("Approval denied")
@@ -318,15 +319,16 @@ class _SQLiteApprovals(Authority):
                     (owner, digest),
                 ).fetchone()
                 if prior is not None:
-                    return self._retry(owner, prior["reference"], request)
+                    return self._retry(owner, prior["reference"], request, asked)
                 definition = self._definition(request)
                 lapsed = []
                 self._reserve(owner, request, now, self._holdings(db, now, lapsed))
                 deadline = float(now) + request.duration
                 if not math.isfinite(deadline) or deadline <= now:
                     raise ValueError("Invalid deadline")
-                assignment = Assignment(owner, request, secrets.token_hex(12), deadline, definition=definition)
-                self._insert(db, assignment, digest, now, requester)
+                assignment = Assignment(owner, request, secrets.token_hex(12), deadline, definition=definition,
+                                        requester=asked)
+                self._insert(db, assignment, digest, now)
 
             for ended in lapsed:
                 ended.state = "expired"
@@ -355,24 +357,24 @@ class _SQLiteApprovals(Authority):
                 live = False
             yield row["owner"], row["reads"] if live else row["charges"]
 
-    def _retry(self, owner, reference, request):
+    def _retry(self, owner, reference, request, asked):
         # Never reconstruct a handle or compare a previous generation's clock.
         handle = self._handles.get(reference)
         assignment = self._assignments.get(handle)
         if not assignment or assignment.owner != owner or assignment.reference != reference:
             raise PermissionError("Approval denied")
-        if assignment.request != request:
+        if assignment.request != request or assignment.requester != asked:
             raise ValueError("Request key already used with different inputs")
         return handle
 
-    def _insert(self, db, assignment, digest, now, requester):
+    def _insert(self, db, assignment, digest, now):
         request = assignment.request
         snapshot = dict(
             reference=assignment.reference, generation=self.generation,
             owner=assignment.owner, worker=request.worker, recipient=request.recipient,
             action=request.action, resource=request.resource, duration=request.duration,
             deadline=assignment.deadline, state=assignment.state, key_hash=digest, reads=request.reads,
-            requester=requester, capability=request.capability, definition=assignment.definition, unreviewed=0,
+            requester=assignment.requester, capability=request.capability, definition=assignment.definition, unreviewed=0,
         )
         inserted = db.execute("""
             INSERT INTO assignments

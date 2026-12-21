@@ -274,7 +274,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.approval()
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(set(db.execute("SELECT requester FROM assignments").fetchall()),
-                             {(None,), (self.a,)})
+                             {(self.owner,), (self.a,)})
         self.restart_authority()
         self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
 
@@ -407,6 +407,12 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.assertEqual(db.execute("SELECT DISTINCT definition FROM assignments").fetchall(),
                              [(self.REGION.digest,)])
         self.change(f"UPDATE assignments SET definition='{self.BROAD.digest}'")
+        self.assert_disputed()
+
+    # principle P23.3
+    def test_journal_with_a_requester_the_host_would_refuse_is_disputed(self):
+        self.approval(requester="discovery")
+        self.edit_approval(requester="'Bad Name'")
         self.assert_disputed()
 
     def edit_approval(self, **values):

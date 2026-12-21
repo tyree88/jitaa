@@ -6,7 +6,7 @@ import json
 import math
 import re
 
-from authorization import DIGEST, Request
+from authorization import DIGEST, IDENTIFIER, Request
 
 # Policy denials replay cannot derive from the journal: a changed definition or an unapproved adapter.
 IMPLEMENTATION = ("capability_unverified", "adapter_unapproved")
@@ -95,8 +95,10 @@ def _approval(snapshot, ref, now):
     # A pinned assignment names its definition and that definition's digest, or neither.
     require((snapshot["capability"] is None) == (snapshot["definition"] is None))
     require(snapshot["definition"] is None or DIGEST.fullmatch(snapshot["definition"]))
-    # A preapproved request names the worker that asked, which must be the assigned worker.
-    require(snapshot["requester"] in (None, snapshot["worker"]))
+    # The requester is the approving owner or a name the host accepts (P23.3); journals from before it hold none.
+    requester = snapshot["requester"]
+    require(requester is None or requester == snapshot["owner"]
+            or (type(requester) is str and IDENTIFIER.fullmatch(requester)))
     Request(snapshot["worker"], snapshot["action"], snapshot["resource"], snapshot["recipient"],
             snapshot["duration"], "check", snapshot["reads"], snapshot["capability"])
     require(type(snapshot["owner"]) is str and snapshot["owner"])

@@ -85,6 +85,7 @@ class Assignment:
     suspensions: int = 0  # A release whose invoke came before a suspension stays withheld
     definition: str | None = None  # Digest of the capability definition pinned at approval
     unreviewed: bool = False  # A provider failure the owner has not reviewed yet (P30)
+    requester: str | None = None  # Who asked for it, recorded apart from the approving owner (P23.3)
 
     def status(self, now):
         if self.state in OPEN and now >= self.deadline:
@@ -186,6 +187,7 @@ class Authority:
             # Which definition and implementation governed the decision.
             "capability": assignment.definition if assignment else None,
             "adapter": adapter,
+            "requester": assignment.requester if assignment else None,
         }
 
     def record_denial(self, phase, reason, request_id, actor=None, target=None, *, now=None):
@@ -211,9 +213,22 @@ class Authority:
             raise ValueError("Invalid authority time")
         return now
 
-    def approve(self, owner, *, requester=None, **fields):
-        """requester names a worker that asked under a preapproval, for the record."""
+    @staticmethod
+    def _requester(owner, requester):
+        """The name an assignment records as its requester: the owner's, unless another agent asked (P23.3).
+
+        A trusted caller supplies it, never an agent's message. It is recorded, never trusted, so it grants nothing."""
+        if requester is None:
+            return owner
+        if type(requester) is not str or not IDENTIFIER.fullmatch(requester):
+            raise ValueError("Invalid requester")
+        return requester
+
+    def approve(self, owner, *, requester=None, preapproved=False, **fields):
+        """requester names the agent that asked: a worker under a preapproval, or a commissioning agent.
+        preapproved marks a request the host approves for the owner under a preapproval."""
         request = Request(**fields)
+        asked = self._requester(owner, requester)
         # The tool returns a finding or a write receipt directly to the calling worker.
         scope = (owner, request.worker, request.resource)
         if scope not in self.permissions or request.recipient != request.worker:
@@ -227,13 +242,13 @@ class Authority:
             if self._narrower_required(owner, request.resource):
                 raise PermissionError("Approval denied")
             # A preapproved request cannot step around an unreviewed failure under mandatory review (P30).
-            if requester is not None and any(
+            if preapproved and any(
                     held.unreviewed and (held.request.worker, held.request.resource) == (request.worker, request.resource)
                     and self._mandatory_review(held) for held in self._assignments.values()):
                 raise PermissionError("Approval denied")
             if key in self._requests:
                 assignment = self._requests[key]
-                if assignment.request != request:
+                if assignment.request != request or assignment.requester != asked:
                     raise ValueError("Request key already used with different inputs")
                 # A historical receipt can never mint a replacement binding.
                 handle = self._handles.get(assignment.reference)
@@ -249,7 +264,7 @@ class Authority:
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
-                                    definition=definition)
+                                    definition=definition, requester=asked)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
             self._assignments[handle] = assignment
             self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
@@ -561,7 +576,7 @@ class Authority:
                 raise PermissionError("Access denied")
             try:
                 # Approval applies the owner's permissions, restrictions and read pools as usual.
-                handle = self.approve(owner, requester=worker, worker=worker, action="metadata.read",
+                handle = self.approve(owner, requester=worker, preapproved=True, worker=worker, action="metadata.read",
                                       resource=resource, recipient=worker, duration=duration,
                                       request_key=key, reads=reads)
             except (PermissionError, ValueError):
@@ -658,7 +673,7 @@ class Authority:
                 raise PermissionError("Access denied")
             owner, duration, reads = case["offer"]
             try:
-                handle = self.approve(owner, requester=worker, worker=worker, action="metadata.read",
+                handle = self.approve(owner, requester=worker, preapproved=True, worker=worker, action="metadata.read",
                                       resource=case["resource"], recipient=worker, duration=duration,
                                       request_key=key, reads=reads)
             except (PermissionError, ValueError):
