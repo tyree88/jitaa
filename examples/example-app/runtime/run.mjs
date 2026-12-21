@@ -30,11 +30,13 @@ export class Investigation {
   mode = 'Guided'
 
   emit(kind, alias, details = {}) {
+    const at = Date.now()
     // Each snapshot is assembled from public fields. Never spread a host response here.
     const event = structuredClone({
-      run: this.id, example: this.example, quantity: this.quantity, seq: this.events.length + 1, at: Date.now(), kind, alias,
+      run: this.id, example: this.example, quantity: this.quantity, seq: this.events.length + 1, at, kind, alias,
       phase: this.phase, proposed: this.proposed, workers: this.workers, provider: this.provider, mode: this.mode,
       request: details.request, reason: details.reason,
+      ...(['research','workloads'].includes(this.example) && details.trace ? { trace:details.trace } : {}),
     })
     this.events.push(event)
     for (const listener of this.listeners) listener(event)
@@ -81,6 +83,9 @@ export class Investigation {
 
   async expire() {
     this.ending = true
+    if (this.phase === 'automatic' && !this.closing) {
+      for (const alias of ['a','b']) this.interrupt(alias, this.events.length)
+    }
     await this.pending
     if (this.phase !== 'finished') {
       this.teardown ??= this.perform('finish')
@@ -109,28 +114,46 @@ export class Investigation {
     })
     this.workers[alias].identity = 'Verified'
     this.emit('bound', alias)
+    if (this.revocations?.has(alias)) {
+      this.workers[alias].permission = 'Not granted'
+      this.emit('skippedGrant', alias)
+      return
+    }
     await this.grant(alias)
+    if (this.revocations?.has(alias)) await this.cancelActive(alias)
   }
 
   async read(alias, checkpoint) {
     const worker = this.workers[alias]
     delete worker.assessment
-    const result = await this.host.read(alias, this.key(alias), this.tasks[alias].resource, checkpoint)
+    const streamed = new Set()
+    const progress = (kind, request) => {
+      if (streamed.has(kind)) return
+      if (this.mode === 'Qwen' && request && !streamed.has('selected')) {
+        streamed.add('selected')
+        this.emit('selected', alias, { request })
+      }
+      if (kind === 'lookup') worker.reads++
+      if (kind === 'released') worker.releases++
+      streamed.add(kind)
+      this.emit(kind, alias, { request, reason: 'approved' })
+    }
+    const result = await this.host.read(alias, this.key(alias), this.tasks[alias].resource, checkpoint, progress)
     this.claims.delete(alias)
-    if (this.mode === 'Qwen') {
+    if (this.mode === 'Qwen' && !streamed.has('selected')) {
       if (result.request) this.emit('selected', alias, { request: result.request })
       else return this.inconclusive(alias, result)
     }
     const admission = { request: result.request, reason: result.reads ? 'approved' : result.reason }
-    this.emit(result.reads ? 'allowed' : 'denied', alias, admission)
-    if (result.reads) {
+    if (!streamed.has('allowed')) this.emit(result.reads ? 'allowed' : 'denied', alias, admission)
+    if (result.reads && !streamed.has('lookup')) {
       worker.reads += result.reads
       this.emit('lookup', alias, admission)
     }
     if (result.disconnected) {
       worker.identity = 'Unknown'
       worker.execution = 'Unknown'
-      if (result.released) {
+      if (result.released && !streamed.has('released')) {
         worker.releases++
         this.emit('released', alias, result)
       }
@@ -147,8 +170,10 @@ export class Investigation {
       throw new Error('Decision unavailable')
     }
     if (result.released) {
-      worker.releases++
-      this.emit('released', alias, result)
+      if (!streamed.has('released')) {
+        worker.releases++
+        this.emit('released', alias, result)
+      }
       const claim = this.example === 'storage' ? result.matchesEast : result.finding
       if (result.inference || typeof claim !== 'boolean') return this.inconclusive(alias, result)
       if (this.mode === 'Qwen') {
@@ -228,7 +253,86 @@ export class Investigation {
     this.terminal(alias, result.state)
   }
 
+  // One immutable grant per alias in an automatic run. A click can cross newer
+  // progress events, but never another approval, version or browser session.
+  interrupt(alias, seq) {
+    if (this.phase !== 'automatic' || this.closing || !Number.isSafeInteger(seq) ||
+        this.events[seq-1]?.phase !== 'automatic' || this.revocations.has(alias) ||
+        !['a','b'].includes(alias)) return false
+    const worker = this.workers[alias]
+    if (worker && !['Active','None'].includes(worker.permission)) return false
+    this.revocations.set(alias, null)
+    this.emit('revoking', alias)
+    if (worker?.permission === 'Active') this.cancelActive(alias)
+    return true
+  }
+
+  cancelActive(alias) {
+    const pending = this.host.interrupt(alias, this.key(alias)).then(result => {
+      if (result.state === 'completed') this.emit('tooLate', alias)
+      this.terminal(alias, result.state)
+    }).catch(() => {
+      if (this.workers[alias].permission === 'Expired') return
+      this.workers[alias].permission = 'Unconfirmed'
+      this.emit('unavailable', alias)
+      this.phase = 'unavailable'
+    })
+    this.revocations.set(alias, pending)
+    return pending
+  }
+
+  async automatic() {
+    this.busy = true
+    this.phase = 'automatic'
+    this.revocations = new Map()
+    this.claims = new Map()
+    const aliases = ['a','b']
+    this.emit('approved')
+    try {
+      this.host ??= await openHost({ example: this.example, preset: this.preset,
+        quantity: this.quantity, postgres: this.provider === 'PostgreSQL' })
+      for (const alias of aliases) {
+        if (this.ending || this.phase !== 'automatic') return
+        await this.launch(alias)
+      }
+      this.emit('scheduled')
+      for (const alias of aliases) {
+        await this.revocations.get(alias)
+        if (this.ending || this.phase !== 'automatic') return
+        if (this.workers[alias].permission === 'Not granted') continue
+        this.emit('checking', alias)
+        await this.read(alias, 'automatic')
+        if (this.claims.has(alias)) this.emit('prepared', alias)
+      }
+      if (this.claims.size && !this.ending && this.phase === 'automatic') {
+        this.emit('review')
+        for (const alias of aliases) {
+          await this.revocations.get(alias)
+          if (this.ending || this.phase !== 'automatic') return
+          await this.publish(alias)
+        }
+      }
+    } catch {
+      if (this.phase === 'automatic') this.emit('failure')
+    } finally {
+      this.closing = true
+      await Promise.all(this.revocations.values())
+      this.emit('retiring')
+      await this.finish()
+      this.busy = false
+      this.emit('checkpoint')
+    }
+  }
+
   act(action, seq) {
+    if (action === 'revokeA' || action === 'revokeB') {
+      return this.interrupt(action === 'revokeA' ? 'a' : 'b', seq)
+    }
+    if (action === 'approveRun' && this.phase === 'proposal' && !this.busy &&
+        !this.ending && seq === this.events.length) {
+      this.pending = this.automatic()
+      return true
+    }
     if (this.ending || this.busy || seq !== this.events.length ||
         !actions[this.phase]?.includes(action)) return false
     this.pending = this.perform(action)

@@ -1,0 +1,416 @@
+import {Gateway,localModels,selectModel} from './gateway.mjs'
+import {DatabaseSync} from 'node:sqlite'
+import {randomBytes,createHash} from 'node:crypto'
+import {spawn,execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+import {fileURLToPath} from 'node:url'
+import {createInterface} from 'node:readline'
+import {mkdirSync,chmodSync} from 'node:fs'
+import {dirname} from 'node:path'
+import {z} from 'zod'
+import {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {machine} from './machine.mjs'
+import {dashboardURL,directory,listMcpTools} from './sources.mjs'
+import {receive} from './telemetry.mjs'
+
+const observer=fileURLToPath(new URL('./observe.py',import.meta.url))
+const digest=value=>createHash('sha256').update(value).digest('hex')
+const key=()=>randomBytes(32).toString('hex')
+const name=z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N} ._:@/-]+$/u)
+const selection=z.strictObject({name,id:z.string().length(64),version:z.string().length(64),confirmed:z.literal(true)})
+const url=z.string().trim().min(1).max(512).refine(value=>{
+  try {dashboardURL(value);return true} catch{return false}
+})
+const property=z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/).refine(v=>!Object.hasOwn(Object.prototype,v))
+const external=z.strictObject({server:z.uuid(),tool:z.string().regex(/^[\w.-]{1,128}$/),
+  fields:z.array(property).min(1).max(12),trusted:z.literal(true),
+  input:z.record(property,z.union([z.string().max(256),z.number(),z.boolean()]))})
+const config=z.discriminatedUnion('type',[
+  z.strictObject({type:z.literal('gateway'),name,route:z.union([external,
+    z.strictObject({local:z.literal(false)}),
+    z.strictObject({task:z.string().trim().min(1).max(500),local:z.literal(true),modelId:z.string().regex(/^[0-9a-f]{64}$/)})])}),
+  z.strictObject({type:z.literal('k8s'),name,context:z.string().max(512),kind:z.string(),
+    namespace:z.string().max(63).regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)}),
+  z.strictObject({type:z.literal('aws'),name,profile:z.string().regex(/^[\w@.+-]{1,128}$/),
+    region:z.string().regex(/^[a-z]{2}(-[a-z]+){1,3}-\d+$/)}),
+  z.strictObject({type:z.literal('mcp'),name,url}),
+  z.strictObject({type:z.literal('a2a'),name,url}),
+  z.strictObject({type:z.enum(['agent','platform']),name}),
+])
+async function contexts(){
+  const {stdout}=await promisify(execFile)('python3',['-B',observer],{timeout:7000})
+  return JSON.parse(stdout)
+}
+const capacity=300
+const managed=new Set(['mcp','a2a','aws'])
+const access=cfg=>cfg.address?cfg.address:cfg.type==='k8s'?cfg.namespace+'/'+cfg.kind:
+  cfg.type==='aws'?cfg.region:managed.has(cfg.type)?new URL(cfg.url).host:'OTLP / HTTP'
+
+// Store connector configuration and observations. Execution keys and grants stay in memory.
+// Browser ownership and exporter keys are independent, revocable capabilities.
+export function feeds(file=':memory:',origin){
+  if(file!==':memory:') mkdirSync(dirname(file),{recursive:true,mode:0o700})
+  const db=new DatabaseSync(file)
+  if(file!==':memory:') chmodSync(file,0o600)
+  db.exec(`PRAGMA secure_delete=ON;
+    CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, owner TEXT, cfg TEXT, token TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, owner TEXT, source TEXT, dedup TEXT, row TEXT,
+      UNIQUE(source,dedup));
+    CREATE INDEX IF NOT EXISTS recent ON events(owner,seq)`)
+  const sources=new Map()
+  const listeners=new Map()
+  const insert=db.prepare('INSERT OR IGNORE INTO events(owner,source,dedup,row) VALUES(?,?,?,?)')
+  const trim=db.prepare('DELETE FROM events WHERE owner=? AND seq < (SELECT seq FROM events WHERE owner=? ORDER BY seq DESC LIMIT 1 OFFSET ?)')
+  const recent=db.prepare('SELECT seq,row FROM events WHERE owner=? ORDER BY seq DESC LIMIT ?')
+  const forOwner=owner=>[...sources.values()].filter(s=>s.owner===owner)
+  function view(owner){
+    return forOwner(owner).map(({id,cfg,state,updated,lastTrace,records,problem,gateway})=>({
+      id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,
+      state:gateway?.state||state,updated,lastTrace,records,problem,
+      ...(cfg.type==='gateway'?{gateway:gateway?.view()||{closed:true,model:cfg.model,target:cfg.target?cfg.target.namespace+'/'+cfg.target.name:cfg.tool||(cfg.dynamic?'Connected sources':'Kubernetes'),scope:[]}}:{}),
+    }))
+  }
+  function snapshot(owner){
+    return {sources:view(owner),events:recent.all(owner,capacity).map(({seq,row})=>({...JSON.parse(row),seq}))}
+  }
+  function send(res,data){
+    if(!res.write('data: '+JSON.stringify(data)+'\n\n')) {
+      // Slow tabs reconnect to a bounded snapshot instead of queuing events.
+      if(res.writableLength>2*1024*1024) res.destroy()
+    }
+  }
+  function publish(owner,source,rows=[]){
+    const delta=[]
+    if(rows.length){
+      const received=Date.now()
+      db.exec('BEGIN')
+      try {
+        for(const row of rows){
+          const event={...row,source,received}
+          const dedup=row.spanId?row.trace+'/'+row.spanId:null
+          const result=insert.run(owner,source,dedup,JSON.stringify(event))
+          if(result.changes) delta.push({...event,seq:Number(result.lastInsertRowid)})
+        }
+        trim.run(owner,owner,capacity-1)
+        db.exec('COMMIT')
+      } catch(e){db.exec('ROLLBACK');throw e}
+    }
+    for(const res of listeners.get(owner)||[]) send(res,{sources:view(owner),delta:delta.slice(-capacity)})
+  }
+  function stream(owner,res){
+    const set=listeners.get(owner)||new Set()
+    listeners.set(owner,set)
+    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Accel-Buffering':'no'})
+    set.add(res)
+    send(res,snapshot(owner))
+    const timer=setInterval(()=>res.write(': heartbeat\n\n'),15000)
+    res.once('close',()=>{
+      clearInterval(timer)
+      set.delete(res)
+      if(!set.size) listeners.delete(owner)
+    })
+  }
+  function active(s){return sources.get(s.id)===s && !s.controller.signal.aborted}
+  function stop(s){
+    clearTimeout(s.timer)
+    s.controller.abort()
+    s.client?.close().catch(()=>{})
+    s.gateway?.dispose()
+    s.child?.kill()
+  }
+  function later(s,delay){
+    if(active(s)) s.timer=setTimeout(()=>start(s),delay).unref()
+  }
+  function fail(s){
+    if(!active(s)) return
+    s.state=s.updated?'Stale':'Failed'
+    s.problem=s.cfg.machine?
+      'Could not list tools. Check the local command or endpoint and required sign-in. Review it under On this machine to reconnect.':
+      s.cfg.type==='k8s'?'Watch interrupted. Check context, list/watch RBAC and the 500 object limit. Retrying with a fresh list.':
+      'Discovery failed. Check the endpoint, profile and permissions. Retrying in 60s.'
+    for(const child of forOwner(s.owner)){
+      if(child.gateway?.uses(s.id)) child.gateway.finish('Unavailable')
+    }
+    publish(s.owner,s.id)
+    if(s.cfg.machine) stop(s)
+    else later(s,60000)
+  }
+  function watch(s){
+    const {context,kind,namespace}=s.cfg
+    const child=spawn('python3',['-B','-u',observer,context,kind,namespace],{stdio:['ignore','pipe','ignore']})
+    s.child=child
+    const lines=createInterface({input:child.stdout})
+    child.on('error',()=>{}) // close also fires for a spawn failure
+    child.once('close',()=>fail(s))
+    lines.on('line',line=>{
+      if(!active(s)) return
+      try {
+        const item=JSON.parse(line)
+        const at=Date.now()
+        s.seen=at
+        if(item.heartbeat && s.state==='Watching') return
+        const event={kind:'Kubernetes',at,actor:context==='lab'?s.cluster:context.slice(5),version:item.version,namespace,resource:kind}
+        if(item.snapshot){
+          s.cluster=item.cluster
+          event.actor=item.cluster
+          s.records=item.snapshot
+          event.operation='LIST'
+          event.target=access(s.cfg)
+          event.count=s.records.length
+          s.state='Listed'
+        }else if(item.heartbeat){
+          s.state='Watching'
+          publish(s.owner,s.id)
+          return
+        }else{
+          event.operation=item.event
+          event.target=namespace+'/'+item.name
+          event.uid=item.uid
+          s.records=s.records.filter(r=>r.uid!==item.uid)
+          if(s.records.length>=500 && item.event!=='DELETED') throw Error()
+          if(item.event!=='DELETED') s.records.push({name:item.name,uid:item.uid,version:item.version})
+          s.state='Watching'
+        }
+        s.updated=at
+        s.problem=undefined
+        const initial=item.snapshot?.map(r=>({kind:'Inventory',at,actor:s.cluster,resource:kind,namespace,
+          uid:r.uid,version:r.version,operation:'Listed',target:namespace+'/'+r.name}))||[]
+        publish(s.owner,s.id,[...initial,event])
+      } catch {child.kill()}
+    })
+  }
+  async function start(s,entry){
+    if(!active(s)) return
+    if(s.cfg.type==='k8s') return watch(s)
+    if(!managed.has(s.cfg.type)) return
+    try{
+      const signal=s.controller.signal
+      if(entry){
+        const client=new Client({name:'Operations directory',version:'1.0.0'})
+        s.client=client
+        s.provider=crypto.randomUUID()
+        client.onclose=()=>fail(s)
+        await client.connect(entry.transport(signal),{signal,timeout:25000})
+        if(!active(s)) return
+      }
+      const data=s.cfg.machine?
+        await listMcpTools(s.client,s.cfg.address,AbortSignal.any([signal,AbortSignal.timeout(12000)])):
+        await directory(s.cfg,signal)
+      if(!active(s)) return
+      const at=Date.now()
+      const operation={mcp:'tools/list',a2a:'Agent card',aws:'ListAgentRuntimes'}[s.cfg.type]
+      const rows=[{kind:'Discovery',actor:data.name,operation,target:data.host,at,count:data.rows.length}]
+      if(!s.records){
+        for(const r of data.rows) rows.push({kind:'Inventory',actor:data.name,operation:'Listed',target:r.name,detail:r.detail,at})
+      }else{
+        const prev=new Map(s.records.map(r=>[r.name,r]))
+        for(const r of data.rows){
+          if(prev.get(r.name)?.detail!==r.detail||prev.get(r.name)?.digest!==r.digest) rows.push({kind:'Inventory',actor:data.name,
+            operation:prev.has(r.name)?'Changed':'Added',target:r.name,detail:r.detail,at})
+          prev.delete(r.name)
+        }
+        for(const target of prev.keys()) rows.push({kind:'Inventory',actor:data.name,operation:'Removed',target,at})
+      }
+      Object.assign(s,{state:'Synced',records:data.rows,updated:at,problem:undefined})
+      publish(s.owner,s.id,rows)
+      later(s,60000)
+    }catch{fail(s)}
+  }
+  function attach(owner,id,cfg,entry){
+    const s={owner,id,cfg,controller:new AbortController(),state:managed.has(cfg.type)||cfg.type==='k8s'?'Connecting':'Awaiting traces'}
+    const last=db.prepare("SELECT row FROM events WHERE source=? AND dedup IS NOT NULL ORDER BY seq DESC LIMIT 1").get(id)
+    if(last){
+      s.lastTrace=JSON.parse(last.row).received
+      if(s.state==='Awaiting traces') s.state='Traces received'
+    }
+    if(cfg.type==='gateway') s.state='Ended'
+    sources.set(id,s)
+    if(cfg.machine&&!entry) s.state='Paused'
+    else start(s,entry)
+    return s
+  }
+  for(const {owner,id,cfg} of db.prepare('SELECT owner,id,cfg FROM sources').all()) attach(owner,id,JSON.parse(cfg))
+  // Discovery reads the same owner-scoped snapshots as the dashboard. No
+  // provider lookup, kubeconfig enumeration or expansion of a watched namespace.
+  function inventory(owner,local){
+    const current=[]
+    for(const s of forOwner(owner)){
+      if(!active(s)||s.problem||!s.records) continue
+      const {type,name,kind,namespace,context,url}=s.cfg
+      if(type==='k8s'&&['Listed','Watching'].includes(s.state)&&Date.now()-s.seen<15000){
+        current.push({id:s.id,type,name,cluster:s.cluster,context,items:s.records.map(
+          ({name,uid})=>({name,uid,kind,namespace}))})
+      }
+      if(type==='mcp'&&s.state==='Synced'&&Date.now()-s.updated<90000){
+        current.push({id:s.id,type,name,url:s.provider||url,address:s.cfg.address,client:s.client,items:s.records})
+      }
+    }
+    const catalog=local?.()
+    if(catalog&&Date.now()-catalog.observedAt<45000){
+      current.push({id:'lab',name:catalog.context,type:'k8s',context:'lab',cluster:catalog.context,items:catalog.items})
+    }
+    return current
+  }
+  async function command(owner,input,reply,local,syncing){
+    if(!input || typeof input!=='object') return reply(400)
+    if(input.action==='models'){
+      try{return reply(200,await localModels())}catch{return reply(503)}
+    }
+    if(input.action==='contexts'){
+      try{return reply(200,await contexts())}catch{return reply(503)}
+    }
+    if(input.action==='machine'){
+      const [m,k]=await Promise.all([
+        machine(owner).catch(()=>({servers:[],issues:['MCP configuration']})),
+        contexts().catch(()=>({contexts:{},kinds:[],issue:'Kubernetes client'})),
+      ])
+      return reply(200,{servers:m.servers,issues:m.issues,...k})
+    }
+    if(input.action==='add'||input.action==='connect'){
+      const connecting=input.action==='connect'
+      const parsed=(connecting?selection:config).safeParse(input.config)
+      if(!parsed.success) return reply(400)
+      let cfg=parsed.data,entry
+      if(connecting){
+        try{entry=(await machine(owner)).select(cfg.id,cfg.version)}catch{return reply(503)}
+        if(!entry) return reply(422)
+        const {app,transport,address}=entry.review
+        cfg={type:'mcp',name:cfg.name,machine:cfg.id,address:[app,transport,address].join(' · ')}
+      }
+      let launch=false
+      if(cfg.type==='gateway'){
+        const {route}=cfg
+        delete cfg.route
+        if('local' in route){
+          cfg.dynamic=true
+          launch=route.local
+          if(launch){
+            let selected
+            try{selected=await selectModel(route.modelId)}catch{return reply(503)}
+            if(!selected) return reply(422)
+            cfg.model=selected.name
+            cfg.modelId=selected.id
+          }
+        }else{
+          const src=sources.get(route.server)
+          if(!src || src.owner!==owner || src.cfg.type!=='mcp'||src.state!=='Synced'||
+            !src.records.some(r=>r.name===route.tool && r.detail==='Read-only hint')) return reply(400)
+          Object.assign(cfg,{url:src.provider||src.cfg.url,address:src.cfg.address,server:src.id,connection:src.cfg.name,
+            fields:route.fields,tool:route.tool,input:route.input,
+            digest:src.records.find(r=>r.name===route.tool).digest})
+        }
+      }
+      if(cfg.type==='k8s'){
+        let choices
+        try{choices=await contexts()}catch{return reply(503)}
+        if(!Object.hasOwn(choices.contexts,cfg.context)||!choices.kinds.includes(cfg.kind)) return reply(400)
+      }
+      const owned=forOwner(owner)
+      const prior=entry&&owned.find(s=>s.cfg.machine===cfg.machine)
+      if(prior?!['Paused','Failed','Stale'].includes(prior.state):owned.length>=16||sources.size>=64) return reply(409)
+      if(owned.some(s=>s!==prior&&s.cfg.name===cfg.name)) return reply(409)
+      const id=prior?.id||crypto.randomUUID()
+      const token=['platform','agent'].includes(cfg.type)?key():null
+      if(prior){
+        stop(prior)
+        db.prepare('UPDATE sources SET cfg=? WHERE id=?').run(JSON.stringify(cfg),id)
+      }else db.prepare('INSERT INTO sources VALUES(?,?,?,?)').run(id,owner,JSON.stringify(cfg),token?digest(token):null)
+      const source=attach(owner,id,cfg,entry)
+      if(cfg.type==='gateway'){
+        const gateway=new Gateway(cfg,row=>publish(owner,id,[row]),()=>inventory(owner,local),syncing)
+        source.gateway=gateway
+        const credential=gateway.issue()
+        if(launch) gateway.launch(origin,credential,input.config.route.task.trim())
+        else gateway.emit('Registered')
+        return reply(201,{id,credential:launch?undefined:credential})
+      }
+      publish(owner,id)
+      return reply(201,{id,token})
+    }
+    const s=sources.get(input.id)
+    if(!s||s.owner!==owner) return reply(404)
+    if(input.action==='decision'){
+      if(!s.gateway || input.execution!==s.gateway.execution) return reply(409)
+      let scope
+      if(input.decision==='approve' && s.gateway.pending?.rule.remote){
+        const parsed=external.safeParse(input.scope)
+        if(!parsed.success) return reply(400)
+        scope=parsed.data
+      }
+      if(!await s.gateway.decide(input.decision,input.request,scope)) return reply(409)
+      return reply(200,{})
+    }
+    if(input.action==='rotate' && !['k8s','gateway'].includes(s.cfg.type)){
+      const token=key()
+      db.prepare('UPDATE sources SET token=? WHERE id=?').run(digest(token),s.id)
+      return reply(200,{id:s.id,token})
+    }
+    if(input.action==='retry' && s.problem && !s.cfg.machine){
+      stop(s)
+      const next=attach(owner,s.id,s.cfg)
+      next.records=s.records
+      next.updated=s.updated
+    }else if(input.action==='remove'){
+      stop(s)
+      await Promise.all(forOwner(owner).filter(child=>child.cfg.server===s.id||child.gateway?.uses(s.id))
+        .map(child=>child.gateway?.finish('Revoked')))
+      sources.delete(s.id)
+      db.exec('BEGIN')
+      try{
+        db.prepare('DELETE FROM sources WHERE id=?').run(s.id)
+        db.prepare('DELETE FROM events WHERE source=?').run(s.id)
+        db.exec('COMMIT')
+      }catch(e){db.exec('ROLLBACK');throw e}
+    }else return reply(400)
+    publish(owner,s.id)
+    return reply(200,{})
+  }
+  function ingest(req,res,reply){
+    const auth=req.headers.authorization
+    if(req.method!=='POST'||!/^Bearer [0-9a-f]{64}$/.test(auth)) return reply(401)
+    const hash=digest(auth.slice(7))
+    const lookup=()=>sources.get(db.prepare('SELECT id FROM sources WHERE token=?').get(hash)?.id)
+    if(!lookup()) return reply(403)
+    return receive(req,res,rows=>{
+      const s=lookup()
+      if(!s) return false
+      if(rows.length){
+        s.lastTrace=Date.now()
+        if(!managed.has(s.cfg.type)) s.state='Traces received'
+        publish(s.owner,s.id,rows)
+      }
+      return true
+    })
+  }
+  async function mcp(req,res,reply){
+    if(req.headers.origin && req.headers.origin!==origin) return reply(403)
+    const key=req.headers.authorization?.match(/^Bearer (ea_mcp_[0-9a-f]{64})$/)?.[1]
+    if(!key) return reply(401)
+    const source=[...sources.values()].find(s=>s.gateway?.matches(key))
+    if(!source) return reply(403)
+    let body
+    if(req.method==='POST'){
+      let text=''
+      req.setEncoding('utf8')
+      for await(const chunk of req){
+        text+=chunk
+        if(text.length>32768) return reply(413)
+      }
+      try{body=JSON.parse(text)}catch{return reply(400)}
+      if(!body||Array.isArray(body)) return reply(400)
+    }
+    if(!active(source)) return reply(403)
+    return source.gateway.http(req,res,body,reply)
+  }
+  return {stream,command,ingest,mcp,snapshot,
+    login(req){
+      const cookie=req.headers.cookie?.match(/(?:^|; )ea_feed=([a-f0-9]{64})(?:;|$)/)?.[1]||key()
+      return {owner:digest(cookie),cookie:'ea_feed='+cookie+'; Path=/ops; HttpOnly; SameSite=Strict; Max-Age=2592000'}
+    },
+    close(){
+      for(const set of listeners.values()) for(const res of set) res.end()
+      for(const s of sources.values()) stop(s)
+      sources.clear()
+      db.close()
+    }}
+}

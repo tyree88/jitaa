@@ -62,7 +62,7 @@ export default function Principles() {
   const shown = list.filter(p => filter === 'All' || p.computed === filter)
   const groups = [...new Set(shown.map(p => p.group))]
   return <main className="principles">
-    <a href="/">← Playground</a>
+    <a href="/playground">← Playground</a>
     <div className="label">Ephemeral Agents · Principles</div>
     <h1>Run every principle.</h1>
     <p className="intro">Each principle’s test is split into clauses. Its status counts the clauses that have a tagged test: implemented when all do, partial when some do, proposed when none do. Each row runs those tests on this machine in the suites it names. Suites marked “not run here” also run the test, but need the Rust binding or Docker, so Run leaves them out. A passing check shows the local evidence still holds.</p>

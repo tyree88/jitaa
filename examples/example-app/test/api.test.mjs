@@ -39,6 +39,21 @@ test('local owner commands stay within one run and replay has no side effects', 
   const login = async () => (await send('session')).headers.get('set-cookie').split(';')[0]
   const first = await login()
   const second = await login()
+  const workload = {run:null, mode:'watch', focus:'both', uid:'unknown'}
+  assert.equal((await send('workloads', '', workload)).status, 403)
+  assert.equal((await send('workloads', first, workload)).status, 409)
+  for (const invalid of [{mode:'other'}, {focus:'c'}, {uid:1}, {namespace:'other'}, {path:'other'}]) {
+    assert.equal((await send('workloads', first, {...workload,...invalid})).status, 400)
+  }
+  assert.equal((await send('research', '', {run:null, question:'Discover'})).status, 403)
+  for (const input of [{question:' '}, {question:123}, {question:'x'.repeat(501)}, {question:'Inspect', path:'README.md'},
+    {question:'Inspect', pod:'other'}, {question:'Inspect', command:'other'}]) {
+    assert.equal((await send('research', first, {run:null, ...input})).status, 400)
+    assert.equal((await send('workloads', first, {run:null, ...input})).status, 400)
+  }
+  const pin = {run:null,question:'Diagnose',uid:'unlisted'}
+  assert.equal((await send('workloads', first, pin)).status, 409)
+  assert.equal((await send('research', first, pin)).status, 400)
   const recovery = (cookie, action) => send('recovery', cookie, { action })
   assert.equal((await recovery('', 'initial')).status, 403)
   assert.equal((await recovery(first, 'fresh')).status, 409)

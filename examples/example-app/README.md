@@ -1,6 +1,268 @@
-# Ephemeral Agents Playground
+# Ephemeral Agents Operations and Playground
 
-A local application owns the agent lifecycle. The [Python authorization core](../../authorization.py) decides which reads are allowed. All inventory is synthetic.
+A local application owns the agent lifecycle. The [Python authorization core](../../authorization.py) decides which reads are allowed. The business examples use synthetic inventory. Workloads and project research use the local cluster.
+
+## Start here
+
+Use Node 26 and Python 3.12 in a virtual environment. From this directory run
+
+```sh
+python3 -m pip install kubernetes==29.0.0
+npm ci
+npm run build
+npm start
+```
+
+| Goal | Start here | What to verify |
+| --- | --- | --- |
+| Connect an existing source | [Connections](http://127.0.0.1:3100/operations?view=connections) | Review a trusted MCP entry or choose a Kubernetes namespace and kind. Confirm that the source syncs or starts watching. |
+| Supervise an agent | [Live graph](http://127.0.0.1:3100/operations?view=live-graph) | Choose **Connect agent**. Use the [Python client](../../sdk/python/README.md) or a [local model](#local-model-selection). Inspect a pending scope, approve it, then revoke while the execution is active. Follow the call to distinguish invocation from release. |
+| Diagnose a workload and verify a change | [Investigations](http://127.0.0.1:3100/operations) | Set up the [dedicated lab](#local-kubernetes-setup) and [repair exercise](#review-a-repair). Review the exact probe change and the rollout evidence. |
+| Try the authorization flow without external services | [Guided Playground](http://127.0.0.1:3100/playground) | Revoke one worker and confirm the other can still read synthetic inventory. |
+
+This is a single-host evaluation. Keep it on loopback and use trusted local settings. The gateway mediates calls routed through it. Other clients need instrumentation to report activity. Only the dedicated lab supports repairs. For a cluster-free check of the connection and approval flow, run `node --test test/machine.test.mjs test/gateway.test.mjs` with temporary MCP providers.
+
+## Investigations
+
+The [home page](http://127.0.0.1:3100/) opens [Investigations](http://127.0.0.1:3100/operations). This dashboard uses the local Kubernetes API, the working tree and the owner event stream. It has a separate session and API from the [guided Playground](http://127.0.0.1:3100/playground). A synthetic run cannot populate the dashboard.
+
+Start with a question or select an inventory row and choose **Use in question**. The host resolves that UID from your discovery snapshot and limits triage to the same object. A replacement requires a new selection. Related pods still require verified ownership and separate approvals. During the investigation, the agent controls stay in reach while you review evidence.
+
+- **Access map** connects each worker to its requested permission and exact target set. Select a worker, permission or resource to filter the same event stream. A pending edge gives no authority. A closed edge can still show earlier releases.
+- **Requests** shows the review queue and prior requests. **Workers** shows the actual pod identity, image and tool counts. **Assignments** lists issued grants and deadlines. **Resources** shows cluster inventory before launch and the discovery trail during a run. The navigation stays fixed across these views. Search, worker, request and resource filters combine without changing permissions. Use ⌘ K or Ctrl K for search. On a phone, open Menu.
+- **Replay** on a closed investigation reconstructs the graph and evidence at each event. Returning to Latest restores the final state. Historical prompts cannot issue commands.
+- **Resource trail** groups pods under the workloads identified by the host. Select a row to see its UID, access history and filtered activity. **Show all** includes identities that were only discovered.
+- **Access requested** shows the exact targets and fields. Click **Needs approval** beside an agent to return to its request. Changing the activity filter never changes the scope of a decision.
+- **Decisions** shows each model choice. Expand a row to see its stated purpose, available actions, prior observations and links to the affected resources. Model interpretations can be wrong. Compare them with the verified measurements.
+- **Activity** streams newest events first. Expand an event to inspect the recorded call or data. **Access history** keeps consecutive scopes separate, including requests from the same agent on the same pod.
+
+This workspace shows one current investigation per browser session. Reloading reconstructs it from the owner stream. Export JSON before starting another run if you want to keep the previous record. The inventory and ownership links reflect discovery at the time of the task. Use **Monitor changes** for live status updates on a selected workload.
+
+## Connections
+
+[Connections](http://127.0.0.1:3100/operations?view=connections) shows where each inventory snapshot came from. Use the [local cluster setup](#local-kubernetes-setup) first. The host resolves its [A2A card](http://127.0.0.1:3100/.well-known/agent-card.json), sends a loopback JSON-RPC `SendMessage` with a single-use host ticket and starts a [stdio MCP server](runtime/inventory-mcp.mjs). The agent lists tools and calls only `list_workloads`. The host queries Kubernetes partial metadata in `kind-ea-824c` and returns names, kinds, namespaces and UIDs. Inspect sync evidence for the message and reply IDs and timings.
+
+While the inventory is visible it refreshes every 15 seconds. The last 12 samples in this tab show changes by UID, including replacements. Short-lived objects can fall between samples. A failed sync marks the prior snapshot stale. Starting an investigation runs fresh discovery. The supervisor handles approvals and pod execution separately and streams events to the owner. Listing a tool or a workload gives no permission to use it.
+
+### Connect a source from the dashboard
+
+**On this machine** scans the dashboard host. Use **Rescan** after editing settings. Kubernetes contexts come from the lab and the host kubeconfig. Choose **Review context** or **Add watch** to select a namespace and kind. MCP entries come from [fixed user-level locations](runtime/machine.py) for Codex, Claude Code, Claude Desktop, Cursor, VS Code, Gemini CLI and Windsurf. The parser requires Python 3.11+ and plain JSON or TOML. The list counts entries per app, including duplicate names and disabled entries. It skips project-specific configuration. A scan starts no MCP command, contacts no endpoint and runs no Kubernetes authentication plugin.
+
+Choose **Review** on a trusted MCP entry. Verify the full command and settings in the original app before confirming. **Start and connect** runs a separate process as your OS user, with the configured arguments, environment and working directory (home by default). Package runners may fetch and execute code. No sandbox is provided. For Streamable HTTP, the normal endpoint restrictions below apply. The dashboard cannot reuse other apps’ sign-in sessions, custom headers or variable substitution. A compatible configuration still needs a working command or reachable server.
+
+The host checks the reviewed settings again, lists tools immediately and refreshes the listing every minute. The connection owns one session shared by its approved gateway calls. **Disconnect** closes it. A host restart leaves imported entries paused until you review them again. The browser and saved connection receive the app, display label or address and opaque identifiers. Command arguments, configured environment values and endpoint paths stay out of the review and saved settings. Treat server names and returned tool metadata as visible to the workspace. A synced listing gives no permission to call a tool. See [machine checks](test/machine.test.mjs) and the [browser flow](test/machine.spec.mjs).
+
+Choose **Connect source**, select a type, give it a unique name and connect. **Live graph** combines those connections with the current investigation and local sync history. The current task's host stream stays separate from external telemetry. Search a UID or trace ID, select an event for its evidence, or follow a trace across services. Select a connection to see its observations and the gateway calls routed through it. Pausing the view keeps the collectors running.
+
+| Source | Configure in the form | What reaches the graph |
+| --- | --- | --- |
+| Kubernetes | Host context, namespace and resource kind | [Partial metadata](runtime/observe.py) from a LIST, then ADDED, MODIFIED and DELETED watch events starting at the returned resource version |
+| Agent or managed platform | Name, then configure the exporter shown once | Completed spans sent by the instrumented process or local collector |
+| A2A | Full public v1 agent card URL | Advertised skills and directory changes |
+| MCP | Streamable HTTP endpoint URL | Tool listings and changes to read-only hints |
+| AWS AgentCore | Host profile name and region | Runtime ID, name and status from ListAgentRuntimes. API charges may apply. |
+
+The Kubernetes menu reads the lab and trusted contexts from the host's KUBECONFIG or ~/.kube/config. Use a verified HTTPS API with list and watch RBAC for the chosen resource in that namespace. A configured authentication plugin may execute on this host. No kubeconfig upload or arbitrary path is accepted. Add a connection per namespace and kind. A collection over 500 objects fails closed. Watch failures mark earlier data stale and retry with a fresh list after 60 seconds. The relist cannot recover every change during an interruption. Object events alone cannot identify the caller. A connection grants no status access. Live graph agents can request a separate guarded status read on a watched identity. Kubernetes must allow that read. The repair supervisor remains lab-only.
+
+The other pull connectors refresh every minute. Use a public HTTPS endpoint or 127.0.0.1, without embedded credentials, queries, fragments or redirects. For a private endpoint, use a trusted local bridge. Configure only URLs safe to store locally. A2A cards, tools and runtime listings describe availability. The gateway records calls it mediates. For other calls, select **Trace key** on that connection and instrument the caller or server.
+
+### Send real activity
+
+The dashboard provides a per-source write-only key and exporter settings. The [receiver](runtime/telemetry.mjs) accepts OTLP/HTTP POSTs on http://127.0.0.1:3100/ops/v1/traces with a Bearer authorization header, Protobuf or JSON and optional gzip. Batches are limited to 1,024 spans and 2 MiB before and after decompression. Configure a local OpenTelemetry SDK or collector. For remote agents, route data through a trusted collector that can reach this loopback listener. The dashboard does not expose a public ingestion service. Issuing a replacement key invalidates the old one.
+
+Filter secrets before export. The receiver projects identifiers, timing, span status and selected service, agent, tool, RPC, model, pod and target attributes. It drops raw span names, prompts, arguments, replies, headers and status messages. Use service.name, gen_ai.agent.name, gen_ai.operation.name and gen_ai.tool.name for the clearest paths. Propagate trace context across services. Exporter reports can be incomplete, delayed or inaccurate. They cannot grant authority. The dashboard does not infer uninstrumented calls or stream an unfinished span.
+
+The [local host](runtime/feeds.mjs) stores connector settings, hashed keys and the latest 300 connector observations per browser workspace in the ignored .scratch/operations/feeds.sqlite file on port 3100. Within that window a source, trace ID and span ID identify a retry. Server-sent events send a current snapshot on reconnect, followed by updates. Host reports and the last 12 local sync samples have separate lifetimes. This is a trusted single-machine workspace with an HTTP-only browser cookie, not enterprise identity or tenant isolation. **Disconnect** stops collection, revokes its key and removes the source's saved observations. Disconnect before clearing browser data. The host may continue collecting after the tab closes.
+
+See [feed checks](test/feeds.test.mjs) for isolation, retention, restart and key rotation. [Browser checks](test/workloads.spec.mjs) exercise Kubernetes watch changes and incoming traces. [Protocol checks](test/sources.test.mjs) use local MCP and A2A endpoints and an offline AWS client.
+
+### Optional host directories
+
+Set these variables on the dashboard host before starting it. Restart after changes, then sync each configured source manually under Connections. Keep credentials out of browser inputs.
+
+| Source | Host setting | Returned inventory |
+| --- | --- | --- |
+| A2A v1 | `EA_A2A_CARD_URL` | Public card and advertised skill IDs and names |
+| MCP | `EA_MCP_URL` | Streamable HTTP tool names and read-only hints |
+| Amazon Bedrock AgentCore | `EA_AGENTCORE_REGION` and `EA_AGENTCORE_PROFILE` | Runtime IDs, names and state via `ListAgentRuntimes` using a named AWS profile |
+
+Use trusted, unauthenticated endpoints for A2A and MCP. Use HTTPS or HTTP on 127.0.0.1, without embedded credentials, queries, fragments or redirects. These [connectors](runtime/sources.mjs) do not send tasks, invoke external tools, read remote execution traces or revoke remote access. AWS paging has [offline test coverage](test/sources.test.mjs). The [browser tests](test/workloads.spec.mjs) compare local discovery to Kubernetes. These optional host settings are independent of the connections saved from the form.
+
+## MCP enforcement gateway
+
+Open [Live graph](http://127.0.0.1:3100/operations?view=live-graph) and select **Connect agent**. **Connect source** is for discovery and telemetry. A trace key cannot call the gateway or approve a request.
+
+### Run the local agent
+
+**Bring my own agent** is the default. Your application supplies the task and model. For a dashboard task, choose **Run locally**, enter a name and task, select a model and press **Start agent**. Both modes default to discovery across current Kubernetes and MCP connections. Neither requires a Deployment at registration. A session can discover identities before requesting protected reads.
+
+The [local agent](runtime/gateway_agent.py) interprets the task and uses the [Python SDK](../../sdk/python/README.md) to select MCP reads from synced tool names and discover workloads from the current dashboard feeds. It can request both in one task. It supports one Kubernetes kind per task, including StatefulSet and DaemonSet readiness and Job completions. It matches literal names and namespaces against the returned identities and stops on an empty result or more than 12 matches. Review each proposed target. A model can misunderstand scope. For “Why is my deployment unhealthy?” the agent requests replica counts for matching Deployments and asks for readiness probe and declared TCP ports only where released counts show a shortfall. A port difference is a clue, not proof of cause. For a monitoring task it requests a separate metadata watch on an unready Deployment. A ready Deployment requires no watch. Pod tasks can request container readiness or cumulative restart counts. Use **Investigations** for deeper diagnosis and repair.
+
+### Local model selection
+
+The local agent, investigations and project research share the [host catalog](runtime/local_models.py). It lists readable files configured for the [planner](#local-investigation-model) and [research](#live-qwen) as well as additional operator-approved models. To register other weights, create the ignored file `.scratch/operations/models.json` at the repository root or set `EA_GATEWAY_MODELS` to a manifest path on the host. Use a JSON array with one object per model. Each object requires a unique `name`, an absolute `path` ending in `.gguf` and a verified lowercase `sha256` digest. Only register trusted weights that work with the local llama-server chat template and the selected task. Monitoring and investigations need constrained JSON responses. A catalog entry alone cannot establish model quality or compatibility.
+
+Reopen the agent dialog or reload the question form after editing the manifest. Each launch resolves the selected digest on the host and verifies the file before inference. Missing or changed weights fail the run. The gateway agent loads the model before its first access request. The graph records the configured model and digest on local gateway events. External agents require no local weights. Each new gateway execution still needs its own access approval.
+
+### Bring your own agent
+
+Select **Bring my own agent**. Connect an existing Streamable HTTP MCP client to the displayed loopback URL with the displayed key as a Bearer credential, or follow the [Python installation and usage guide](../../sdk/python/README.md). Use one client session per execution. The key must be used within five minutes, and each new protected scope waits up to 45 seconds for an owner decision. Denial or timeout ends the session. Set the client timeout above that interval. Use **Revoke access** to end the current execution's access. A fresh execution needs its own name and registration. Remove previous connections only when their local event history is no longer needed.
+
+For Kubernetes, the gateway uses the current workspace’s namespace and kind watches and the existing dashboard inventory sync. Discovery waits for an in-progress initial sync. It does not query another cluster or enumerate host contexts. A watch must have reported within 15 seconds, and local inventory must have synced within 45 seconds. Keep the live graph visible for that local sync. Agent discovery returns identities with a source ID and cluster name. Overlapping watches each return a route. The local agent applies the named connection filter first, then reads each context and UID once. An ambiguous UID requires an explicit source ID. The host pins source, context, namespace, kind, name, UID and tool. For Jobs with no fixed completion target the gateway reports the successful count and a null desired count. After approval, the existing adapter checks metadata against the chosen context before a live read and verifies the returned identity. A trusted host and stable kubeconfig are assumed. A missing context, stale feed or missing RBAC can prevent release. The gateway never grants Kubernetes permissions.
+
+For MCP, `tools/list` offers tools with a read-only hint from the workspace’s synced servers. Each has a connection-specific name, the upstream tool title and the connection label. The owner verifies read-only behavior and supplies fixed non-sensitive scalar arguments and permitted top-level scalar output fields when the agent requests the tool. Advertised fields are hints. An external client can also opt into a fixed tool on one server at registration. This fixes the arguments and projection in the stored local connection settings. The gateway does not forward agent-supplied upstream arguments, credentials, arbitrary response text, nested objects or provider error details. Only use trusted read providers. A synced tool description cannot attest a remote endpoint. The gateway checks the last synced tool digest before dispatch and release. Changes between syncs may go undetected. Raw remote results stay out of the graph.
+
+A session supports up to 10 Kubernetes discovery calls and 24 distinct grants. The local planner considers up to 12 matching workloads and 12 MCP reads. Each approval applies to one tool and source, including the exact workload UID where applicable. Additional grants share the first grant’s deadline. Revoke ends pending requests, active grants and discovery together. Disconnecting a source ends executions with pending or approved routes on it. Optional host directories, traces, A2A cards and AWS listings are not gateway routes.
+
+### Enforcement and evidence
+
+The [MCP server](runtime/gateway.mjs) binds the first client session to an owner-created execution. Each approval creates one [core assignment](runtime/gateway_authority.py) for one route with 20 reads and a maximum five-minute lifetime. The private Python process owns the handles and uses a monotonic clock. A canonical route binds the provider, tool, arguments and response fields. Invocation and release decisions are independent, and cancellation does not queue behind the upstream call. Credentials and assignments are memory-only. A restart ends access. Browser events have the same bounded retention as other connections.
+
+For Kubernetes checks, **Last read** shows the projected measurement and UTC release time from the gateway. The corresponding **Released** event retains the reading, connection, workload UID and call ID for both external and local agents. This is the last authorized sample. An inventory update or a watch alone does not refresh it. Results from external MCP providers stay out of the graph.
+
+Select an event and use **Follow call** to filter by the gateway-generated call ID. Requested means an attempt. Invoked records dispatch after authorization. Released records the gateway's release decision, not a receipt from the agent. Withheld indicates an admitted call lost its release. A provider can still finish a dispatched operation. Revocation cannot recall prior results. Blocked and Failed are separate outcomes. A paused graph leaves live approval and revocation controls available.
+
+This is a single-host prototype. Bearer possession plus the MCP session identifies a connection and does not attest the process. An agent with another provider route or credentials can bypass it. Run the agent without those routes for mandatory mediation. Do not expose the local listener as an enterprise identity service. The event feed is operational history, separate from the authorization audit.
+
+### Gateway checks
+
+Run from this directory. The first command uses an isolated MCP server with a controllable response. The other two require the local unready checkout, the two pinned model files and kind. The last command also uses Chrome and kubectl to compare the checkout and CoreDNS Deployments to the Python result and graph before and after a page reload.
+
+```sh
+node --test test/gateway.test.mjs
+PLAY_GATEWAY=1 node --test test/gateway-live.test.mjs
+npm run build && PLAY_GATEWAY=1 npm run browser:chrome -- gateway.spec.mjs
+```
+
+## Project research
+
+Open [Project research](http://127.0.0.1:3100/operations?research). Enter a question and select a local model. Inspect each agent's file list, then choose **Approve & run**. **Code** and **Docs** start in parallel in two disposable local Kubernetes pods. Each has a separate in-memory authority and grant. There are no timed pauses. The task continues through a reload or a closed tab while the host and session remain alive.
+
+The [host](runtime/research.py) checks the pod UID around startup and uses a dedicated exec stream for each [worker](runtime/research-worker.py). Discovery returns the capability allowed for that worker. The host separately issues a five-minute grant for one search per listed file and up to three context reads. The [scope](runtime/research-scope.json) covers selected working tree files, including uncommitted edits. It does not enumerate the cluster. A question cannot supply paths, commands, credentials or a new scope.
+
+- **Access log** shows host observations. Open a file event to compare search arguments, bytes read, file digest and the lines actually sent. The host reads each file in full. A search returns up to two matching lines. Context reopens an unchanged match and returns up to seven lines. Lines are clipped at 240 characters. An empty delivery counts as a response.
+- **Model request** shows the local instruction and input. Each pod uses the selected local model to expand search terms. It chooses matches by score and requests context, review and an answer. The host limits findings to the released lines, formatting Markdown and test names for readability. The local model selects supporting evidence. It can miss important context. Open each citation to check the original. The host checks permission to publish, with no independent check of relevance.
+- **Revoke** ends one agent's future access when the authority confirms cancellation. A pending lookup or model call may still finish. The host discards a pending result if cancellation wins. Earlier deliveries remain visible. The timeline measures the overlap between grant intervals observed by the host. It does not measure CPU time.
+- **Export JSON** includes the question, excerpts and model inputs from this private owner session. Treat the download as project data. This view is separate from the authorization core's audit records. Use a trusted local checkout and local machine only.
+
+## Discover local workloads
+
+Open [Investigations](http://127.0.0.1:3100/operations) after the [local cluster setup](#local-kubernetes-setup). Enter **Why is my deployment unhealthy?** and press **Investigate**. No selection or refresh is required. The question uses its own live inventory, independent of the manual filters.
+
+1. **Triage** matches workload identity metadata. Review the exact names, namespaces, UIDs and fields before approving a single read per target. A readiness, availability or rollout shortfall makes a handoff eligible. If every controller meets its desired count, the task ends there.
+2. **Pod diagnosis** follows controlling owner UIDs, including the intermediate ReplicaSet for a Deployment. It can ask for restart totals, status or warnings. A warnings-only question can skip replica and container status entirely. The host can see full status and event payloads. The pod gets only the [fixed projections](runtime/health.py). Warning messages, labels, logs and environment variables stay out of the worker transcript. A past warning may be unrelated to a current failure.
+3. Expand the access log to review the actual calls. **Deny** ends a pending request. **Revoke** or **Stop task** stops future releases after cancellation wins at the host. Previous results remain visible. Each approval is tied to one stage, expires within two minutes and cannot unlock the next request. Worker lifetime caps the whole run at five minutes. A fast read may finish before you can press Revoke.
+
+Try **Is the CoreDNS rollout stuck?**, **Are any pods restarting?** or **Why are pods restarting in kube-system?**. Counting restarts needs only cumulative regular-container totals. A question about their cause can lead to separate requests for the pods that restarted.
+
+### Local investigation model
+
+Install `llama-server` from llama.cpp and run these commands from the repository root. The 2.5 GB model stays in the ignored scratch directory. Set `EA_PLANNER_MODEL` to an absolute path to reuse an identical file elsewhere.
+
+```sh
+mkdir -p .scratch
+curl -fLsS --retry 2 --connect-timeout 15 --max-time 500 https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf -o .scratch/planner.gguf.part &&
+echo "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597  .scratch/planner.gguf.part" | shasum -a 256 -c - && mv .scratch/planner.gguf.part .scratch/planner.gguf
+```
+
+The [local planner](runtime/planner.py) verifies the weights before starting a loopback server for one investigation. Missing weights, failed inference and repeated invalid actions stop the run. Manual checks remain available. There is no remote inference or scripted fallback.
+
+The first model call sees only the question and extracts the goal, kind, name and namespace. The host resolves the selector against live metadata. Review every target because the model can misunderstand or omit a constraint. Subsequent turns receive a JSON workspace with short resource IDs, owner links, permitted actions, eligible targets and that agent’s released results. Each turn returns one action, target references and a public purpose. The [pod protocol](runtime/diagnostic.py) executes only host-validated proposals.
+
+| Agent | Available actions | Limits |
+| --- | --- | --- |
+| Triage | Compare replicas or hand matching identities to pod diagnosis | After a replica read only controllers with a measured shortfall can advance. |
+| Pod diagnosis | Count restarts, inspect container state or request warning categories | Only related pods. Each subsequent check stays within the previous set. |
+| Both | Ask for clarification or conclude | A model conclusion is an interpretation of a snapshot. It cannot prove a rollout stalled over time. |
+
+The supervisor accepts up to 12 targets per request and the first 50 matching warning events per UID. Each read requires owner approval for the named fields and targets. A handoff transfers identities and the goal. The trusted supervisor separately correlates approved evidence for repairs. The second agent receives the original question and resolves its own pod catalog. The host renders restart totals from measured counters. The time of a restart cannot be inferred from the count. Cancellation can leave inference running briefly, but the host discards late choices. The export contains the question, identity metadata, projected data and public model decisions. Keep it private.
+
+### Review a repair
+
+The local host can now patch one field on an existing Deployment in `default` or `ea-lab` in `kind-ea-824c`. This assumes a trusted local operator and trusted host. The browser session is scoped to a local profile. Do not expose the server to other users or point this lab at a shared cluster.
+
+To exercise the path from this directory with a clean lab, create the [optional checkout fixture](test/checkout.yaml) once. It uses the same locally loaded Python image as the diagnostic pods. Creation refuses an existing name.
+
+```sh
+kubectl --kubeconfig ../../.scratch/operations/kubeconfig --context kind-ea-824c -n default create -f test/checkout.yaml
+```
+
+Ask **Why is the ea-checkout deployment unhealthy?**. Approve the individual diagnostic requests. The service listens on 8080 and its HTTP readiness probe checks 8081. The agent can request a patch when the following evidence agrees.
+
+1. The approved replica read shows a shortfall. For eligible unready Deployments it can include the generation, container name, probe type and mismatched numeric ports.
+2. Pod status shows an unready controlled pod. A separate warning read for that UID confirms a failed readiness probe.
+3. The [host](runtime/repair.py) has exactly one matching controller, one container and a single declared TCP port. It supports HTTP and TCP readiness probes without a host override. It never accepts a model-supplied command, path or patch body. Unsupported cases stay diagnostic.
+
+**Review repair** shows the exact before and after values, target, evidence, risk and scope. **Deny repair** ends the request without changing the Deployment. **Approve & verify** grants a single write and a separate bounded verification assignment. The host rechecks ownership, pod readiness and the Deployment template during staging. The JSON Patch tests the UID, generation, fresh resource version, container and old value before replacing the port. This initiates a rollout. A declared port is a candidate and the application may still fail.
+
+The supervisor checks status up to 60 times within a 90-second grant. Verification requires the expected generation and port, all desired replicas updated, ready and available, and zero unavailable replicas. This tests Kubernetes rollout health only. Revocation before the commit decision blocks the patch. Stopping after dispatch can leave the change in place. Unknown outcomes and failed checks require review. There is no automatic retry or rollback.
+
+To remove the disposable example after use, first confirm that the Deployment still belongs to this test.
+
+```sh
+kubectl --kubeconfig ../../.scratch/operations/kubeconfig --context kind-ea-824c -n default delete deployment ea-checkout
+```
+
+[Repair tests](test/repair_test.py) exercise the real authority with controlled provider responses, including cancellation before and after dispatch. The [live browser test](test/workloads.spec.mjs) creates a separate temporary checkout, checks the diff, rejects stale and read-only approvals, verifies the changed port and rollout with kubectl and then removes its own test workload.
+
+### Manual checks
+
+Try a Deployment such as `coredns`. Leave **Monitor changes** selected, choose the checks you want and press **Start task**. Each selected role runs in a separate disposable pod and requests its own access.
+
+1. Open **Workloads discovered** in the access log. The console lists identities from Kubernetes partial metadata. Each worker sees the kind, namespace, name and UID of workloads of the selected kind in the selected namespace. Only the chosen UID has a requestable capability for that worker. Discovery never calls the status endpoint.
+2. Approve **Readiness** and leave **Rollout** waiting. The first agent receives ready and desired counts. The other receives no status. **Deny** closes a pending request. Requests expire after two minutes.
+3. Approve **Rollout** to see updated and desired counts alongside readiness. Each monitor reads once and then responds to Kubernetes metadata change notifications. An idle watch does not spend the read budget. When watch history expires, the host checks the UID and resource version using metadata before resuming. A changed version requires a new guarded read. Grants end after two minutes, 60 status reads or earlier revocation. **Check once** ends after a single observation.
+4. Select **Revoke** for one agent. The host confirms revocation independently of a pending read. It can finish an admitted lookup, but withholds the result if revocation wins before release. An idle metadata watch can take a few seconds to unwind. **Stop task** withdraws the remaining requests and grants. Closing a tab leaves the task running. Refreshing the page restores the same session.
+5. **New task** refreshes discovery. The catalog refreshes every 15 seconds while visible. **Refresh** reloads it on demand. Each UID keeps its own check selection and monitoring mode within the draft. A replacement with the same name needs a new request and approval.
+
+| Workload | Agent A | Agent B |
+| --- | --- | --- |
+| Deployment, StatefulSet, DaemonSet | Ready and desired counts | Updated and desired counts |
+| Pod | Ready and total regular containers | Sum of regular container restarts |
+| Job | Successful pods and completion target if set | Failed pods |
+
+These are deterministic checks. They need no model. The [cluster adapter](runtime/cluster.py) lists at most 500 objects outside `ea-research` and rejects truncated catalogs. The trusted host requests partial metadata for discovery and watches, and strips labels, annotations and other metadata from the list before sharing it. A status response can include the full resource on the host. Only the listed numeric aggregates reach the pod. No worker gets a kubeconfig, a service account token, a log reader or permission to change the target. The [supervisor](runtime/workloads.py) checks the target UID again before issuance and on each result. It binds the projection and target to a versioned capability and adapter configuration. Access is enforced in the host using the project core. The cluster trusts the host's local credentials. This lab does not issue Kubernetes RBAC grants or isolate untrusted workloads.
+
+Run `npm test` to exercise the [authorization and projection checks](test/workloads_test.py) and [diagnostic checks](test/diagnosis_test.py) without a cluster. With the 4B model installed, run `PYTHONPATH=../..:runtime python3 test/planner_live.py` from this directory to check scope interpretation and compare healthy and failing fixtures. Run `PLAY_K8S=1 PLAY_WORKLOADS=1 npm run browser:chrome -- workloads.spec.mjs` after building to test against kind. The [browser test](test/workloads.spec.mjs) creates, scales, replaces and deletes its own randomly named Deployment in `default`. It checks that revoking one agent stops its updates while the other sees scaling, and that replacement invalidates a pending request. A second temporary Deployment fails its readiness probe. The test checks automatic discovery, the pod ownership path, approval replay rejection, warning filtering and cancellation.
+
+
+### Local Kubernetes setup
+
+Use Docker, kind, kubectl and Python 3.12. For Investigations, install the Kubernetes Python client in the same environment as the server with `python3 -m pip install kubernetes==29.0.0`. Plain-English investigations and project research use the [local model catalog](#local-model-selection). From the repository root, create a dedicated cluster once. The host uses only this kubeconfig and context. Keep the file private.
+
+```sh
+export LAB="$PWD/.scratch/operations"
+mkdir -p "$LAB"
+chmod 700 "$LAB"
+export KUBECONFIG="$LAB/kubeconfig"
+kind create cluster --name ea-824c --wait 120s --kubeconfig "$KUBECONFIG"
+kubectl --context kind-ea-824c create namespace ea-research
+kubectl --context kind-ea-824c label namespace ea-research pod-security.kubernetes.io/enforce=restricted
+docker pull python:3.12-slim
+kind load docker-image python:3.12-slim --name ea-824c
+```
+
+If Docker Desktop cannot load a multi-platform image into kind on Apple silicon, load the local platform directly.
+
+```sh
+docker image save --platform linux/arm64 python:3.12-slim | docker exec -i ea-824c-control-plane ctr -n k8s.io images import --platform linux/arm64 -
+```
+
+From `examples/example-app` run `npm ci`, `npm run build` and `npm start`. Use `EA_MODEL` to point to the pinned GGUF file if it lives outside this checkout. The host needs kubectl on PATH. Only the trusted local host gets Kubernetes credentials. The pods use a read-only root filesystem, no repository mount and no service account token. This setup does not isolate network egress or attest a workload. Normal completion deletes each worker pod with its original UID as a precondition and verifies that instance is gone. A crash can leave stopped pods behind. To remove this dedicated lab after use, run `kind delete cluster --name ea-824c --kubeconfig "$LAB/kubeconfig"` from the setup shell.
+
+### Watch a run in Operations
+
+Open the separate [Playground monitor](http://127.0.0.1:3100/playground/monitor) for synthetic inventory, order or release scenarios. Choose **Start investigation** then **Approve & run**. These workers share one host and take turns without pauses. To test the precise boundary between a lookup and delivery, approve from the [Playground](http://127.0.0.1:3100/playground) and select **Try revoking A during the lookup**.
+
+| When the host commits cancellation | What you can observe |
+| --- | --- |
+| Before grant or invocation | No provider read for that worker. |
+| After lookup and before release | One provider read and zero releases for that request. |
+| After release and before publication | A release remains visible. The host withholds the finding. |
+| After publication | Completion already won. Published findings stay visible. |
+
+Run `npm test` for the local tests, including [revocation during a file read](test/research_test.py). After a build, run `PLAY_K8S=1 npm run browser:chrome -- operations.spec.mjs` to include both real pod tests. Add `PLAY_LIVE=1` and `PLAY_DB=1` to exercise the additional Qwen and PostgreSQL examples.
+
 
 ## Explore SQLite recovery
 
@@ -23,6 +285,7 @@ The browser sends only a principle ID. The host maps that ID to a fixed command.
 Use macOS or Linux, Node 26, npm and Python 3.12. From this directory run
 
 ```sh
+python3 -m pip install kubernetes==29.0.0
 npm ci
 npm run guided
 npm test
@@ -41,7 +304,7 @@ The local demo trusts the OS, operator, supervisor, example code and installed d
 
 ## Explore the browser
 
-Run `npm run dev` and open [the Playground](http://127.0.0.1:3100). Choose **In memory** first. Start the investigation and approve both agents. Select either worker to inspect its identity, assignment and release count. Expand an event to see sanitized JSON.
+Run `npm run dev` and open [the Playground](http://127.0.0.1:3100/playground). Choose **In memory** first. Start the investigation and approve both agents. Select either worker to inspect its identity, assignment and release count. Expand an event to see sanitized JSON.
 
 Choose an **Example** before starting. Once the workers exit, **Next example** controls the next run. The map and history still show the completed run until you start another.
 
@@ -58,7 +321,7 @@ These are read-only exercises with synthetic data. Guided workers run determinis
 3. Retry both checks. A is denied and B delivers its finding. Reapprove A, run it again, then stop both workers.
 4. In a fresh run, try revoking during the lookup. Compare the number of reads with the number of releases. A read can happen without a result leaving the tool.
 
-The UI uses a local, random, HTTP-only owner session per browser profile. Keep the server on loopback. Anyone with access to the local server can start their own disposable lab. The session protects one run from another. It does not authenticate a human to a production account. A refresh recovers the same journal. A run times out after ten minutes. Confirm shutdown before quitting the server.
+The UI uses a local, random, HTTP-only owner session per browser profile. Keep the server on loopback. Anyone with access to the local server can start their own disposable lab. The session protects one run from another. It does not authenticate a human to a production account. A refresh recovers the same journal. An example run times out after ten minutes. Project research runs time out after five. Confirm shutdown before quitting the server.
 
 ### Optional PostgreSQL
 
@@ -68,7 +331,7 @@ The operator creates a NOLOGIN role per request. Each marker binds the worker al
 
 ### Developer verification
 
-Run the commands in this directory. Install Chromium with `npx playwright install chromium` or set `CHROME_CHANNEL=chrome` for installed Chrome.
+Use the dependencies in [Start here](#start-here) and run the commands in this directory. Install Chromium with `npx playwright install chromium` or set `CHROME_CHANNEL=chrome` for installed Chrome.
 
 ```sh
 npm test
@@ -77,7 +340,7 @@ npm run build
 PLAY_DB=1 npm run browser
 ```
 
-The last command starts the production build locally on ports 3111–3117 with separate test listeners for expiry, authority failure, unconfirmed shutdown and injected release assessments. Run `npm run browser` without PLAY_DB or PLAY_LIVE for offline cases only. The recovery page can trigger a fixed conflict on its own temporary copy. The browser cannot supply a fault, clock value or database path. Use `npm start` after a build to serve the application on port 3100.
+The last command starts the production build locally on ports 3111–3118 and 3122 with separate test listeners for expiry, authority failure, unconfirmed shutdown and injected release assessments. Run `npm run browser` without PLAY_DB or PLAY_LIVE for offline cases only. The recovery page can trigger a fixed conflict on its own temporary copy. The browser cannot supply a fault, clock value or database path. Use `npm start` after a build to serve the application on port 3100.
 
 ## Live Qwen
 

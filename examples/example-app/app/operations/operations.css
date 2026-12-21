@@ -1,0 +1,271 @@
+.ops {
+  --rule:1px solid var(--gold-a22);
+  --gutter:clamp(24px,3.2vw,60px);
+  --edge:clamp(16px,1.8vw,32px);
+  display:grid; grid-template-columns:225px minmax(0,1fr); min-height:100dvh;
+  color-scheme:dark; font-size:15px; font-weight:400;
+}
+.ops :is(code,time),.opDrawer pre { font:400 12px/1.5 var(--font-data); color:var(--ink-dim) }
+.ops :is(button,a,select,input) { touch-action:manipulation }
+.ops input:focus-visible { outline:2px solid var(--gold-hi); outline-offset:3px }
+.ops button:disabled { cursor:default }
+.opRail { position:sticky; top:0; height:100dvh; padding:0 15px 20px; background:var(--black-a22); border-right:var(--rule); overflow:auto }
+.opBrand,.opRail :is(button,a),.opBar,.opRow,.opStatus,.opSummary,.opButtons,.opFilters,.opCommands,.opGate,.opRelated { display:flex; align-items:center }
+.opBrand { gap:11px; padding:24px 5px; line-height:1.15; font-size:16px; font-weight:750; letter-spacing:-.02em }
+.opBrand svg { width:31px; color:var(--gold-hi) }
+.opBrand small { display:block; margin-top:5px; color:var(--akaroa); text-transform:uppercase; font-weight:600; font-stretch:85%; font-size:11px; letter-spacing:.1em }
+.opRail h3 { padding:30px 12px 14px; font-size:12px }
+.opRail :is(button,a) { width:100%; justify-content:flex-start; gap:13px; padding:11px 13px; font-size:15px; font-weight:500; border:none; color:var(--ink-dim); border-radius:6px }
+.opRail button { margin-bottom:4px }
+.opRail :is(button,a):hover { background:var(--black-a26) }
+.opRail button[aria-current] { color:var(--gold-hi); background:var(--gold-hi-a08); box-shadow:inset 2px 0 var(--gold-hi) }
+.opLinks { margin-top:auto; border-top:var(--rule); padding-top:12px }
+.opLinks a { justify-content:space-between }
+.opBar { gap:12px; height:64px; padding:0 var(--gutter); border-bottom:var(--rule); color:var(--ink-dim); font-size:14px }
+.opBar b { color:var(--ink); font-weight:550 }
+.opStatus { margin-left:auto; gap:9px; font:400 12px var(--font-data); margin-right:8px }
+.opStatus:before { content:""; width:7px; height:7px; border-radius:50%; background:var(--ink-dim) }
+.opStatus[data-live=true]:before { background:var(--gold-hi); box-shadow:0 0 0 4px var(--gold-hi-a08) }
+.opBar button,.opButtons button,.opScrub button,[role=alert] button {
+  border-radius:999px; border:1px solid var(--gold-a38); color:var(--ink); font-weight:550; padding:6px 15px;
+}
+.opBody main { padding:0 var(--gutter) 60px; max-width:1550px }
+.opRow,.opCommands { justify-content:space-between; gap:14px; flex-wrap:wrap }
+.opTitle { margin:30px 0 22px }
+.opTitle h1 { font-size:clamp(29px,3vw,42px) }
+.ops h2 { font-size:21px }
+.ops [role=alert] { color:var(--ink); display:flex; gap:16px; align-items:center }
+.opControl,.opFlow,.opTable { border:var(--rule); border-radius:8px; background:var(--black-a22) }
+.opSetup { display:grid; grid-template-columns:repeat(3,1fr); padding:16px var(--edge); gap:20px; border-bottom:var(--rule) }
+.opSetup .source { display:grid; min-width:0; gap:4px; margin:0; justify-content:stretch; grid-template-columns:minmax(0,1fr) }
+.opSetup select { max-width:none; width:100%; padding:8px 5px }
+.opCommands { padding:19px var(--edge); gap:20px }
+.opCommands [role=status] { flex:1 1 330px }
+.opCommands p { margin:5px 0 0; max-width:80ch; line-height:1.4 }
+.opCommands strong { display:block; margin-top:6px; color:var(--gold-hi) }
+.opButtons { flex-wrap:wrap; gap:9px }
+.opButtons button { padding:10px 17px; font-size:14px }
+.opButtons .opPrimary { color:var(--bg); background:var(--gold-hi); font-weight:650; border-color:var(--gold-hi) }
+.opButtons .opPrimary:hover:not(:disabled) { color:var(--bg); background:var(--ink); border-color:var(--ink) }
+
+.opFlow { margin-top:18px; overflow:hidden }
+.opSummary { padding:14px var(--edge); gap:22px; border-bottom:var(--rule) }
+.opSummary h3 { margin-right:auto }
+.opSummary span { font:400 12px var(--font-data); color:var(--ink-dim) }
+.opSummary b { color:var(--ink); font-weight:400; margin-left:3px }
+.opCanvas {
+  --in:30%; --out:24%; position:relative; display:grid; padding:24px var(--edge); gap:32px;
+  background:radial-gradient(circle,var(--gold-hi-a08) 1px, transparent 1.25px) center / 16px 16px,var(--black-a26);
+}
+.opLane { display:grid; grid-template-columns:var(--in) minmax(0,1fr) var(--out); align-items:center }
+.opNode,.opResult {
+  text-align:left; justify-content:flex-start; gap:12px; padding:13px 15px; min-height:78px;
+  border:1px solid var(--gold-a32); border-radius:7px; background:var(--bg);
+}
+.opNode:disabled,.opResult:disabled { opacity:1; border-color:var(--gold-a22) }
+.opLane small { display:block; font:400 12px/1.5 var(--font-data); color:var(--ink-dim); margin-top:3px }
+.opPermission { margin-left:auto; color:var(--akaroa); font-weight:550; font-size:13px }
+.opNode:enabled .opPermission { color:var(--gold-hi) }
+.opNode:has([data-blocked=true]) { border:1px dashed var(--bone-dim) }
+.opResult { display:block; line-height:1.25 }
+.opThread { width:100%; height:96px; fill:none; stroke:var(--gold); stroke-width:1; stroke-opacity:.4 }
+.opThread[data-state=active] { stroke:var(--gold-hi); stroke-opacity:.7 }
+.opThread[data-state=blocked] { stroke:var(--bone-dim); stroke-dasharray:3 6; stroke-opacity:.55 }
+.opThread .opSignal { stroke-dasharray:14 586; stroke-width:2; stroke-opacity:1; animation:trace 3s linear infinite }
+@keyframes trace { to { stroke-dashoffset:-600 } }
+.opGate {
+  position:absolute; top:50%; left:53%; transform:translate(-50%,-50%); gap:8px; padding:7px 12px;
+  color:var(--gold-hi); border-radius:6px; background:var(--panel); border:1px solid var(--gold-a45)
+}
+.opGate code { color:var(--akaroa) }
+.opGate:before,.opGate:after { content:""; position:absolute; height:60px; left:50%; border-left:1px dashed var(--gold-a55) }
+.opGate:before { bottom:100% }
+.opGate:after { top:100% }
+
+.opJournal { margin-top:29px }
+.opJournal h2 code { color:var(--akaroa); vertical-align:middle; margin-left:4px }
+.opFilters { gap:10px }
+.opFilters :is(input,select) { font:400 14px var(--font-display); background:var(--black-a22); color:var(--ink); border:1px solid var(--gold-a28); border-radius:6px; padding:9px 12px; height:37px }
+.opFilters input { width:192px }
+.opFilters input::placeholder { color:var(--bone-dim) }
+.opTable { margin-top:14px }
+.opEntry,.opRecord {
+  width:100%; display:grid; grid-template-columns:1.15fr 1fr 2.3fr 1fr 1fr 16px; text-align:left;
+  font-size:14px; gap:12px; padding:12px var(--edge); align-items:center; border-bottom:var(--rule);
+}
+.opEntry:last-child { border-bottom:0 }
+.opEntry span { display:flex; align-items:center; gap:9px }
+.opEntry .marker { flex:none }
+.opEntry svg,.opRecord svg { color:var(--bone-dim) }
+.opLabels { font-size:12px; font-weight:600; font-stretch:82%; letter-spacing:.06em; color:var(--akaroa); text-transform:uppercase }
+.opEmpty { margin:0; text-align:center; padding:28px 15px }
+.opRecord { grid-template-columns:36px 1.5fr 1fr 1fr 1fr 16px; padding-block:18px }
+.ops :is(.opRecord,button.opEntry):hover { background:var(--gold-hi-a08); border-color:var(--gold-a32) }
+.opScrub { padding-block:12px }
+.opScrub input { flex:1; accent-color:var(--gold-hi) }
+.opScrub button { padding:10px }
+.opMoment { flex-wrap:wrap; justify-content:flex-start; font-size:17px; gap:12px }
+.opDrawer { position:fixed; margin:0 0 0 auto; height:100dvh; max-height:none; width:min(490px,100vw); max-width:100vw; border-radius:0; padding:28px; animation:reveal .24s var(--ease-door) }
+@keyframes reveal { from { transform:translateX(30px); opacity:0 } }
+.opDrawer h2 { margin:0 80px 0 0 }
+.opDrawer h3 { margin:24px 0 8px }
+.opDrawer summary { display:flex; padding:15px 0; color:var(--gold-hi) }
+.opDrawer pre { overflow-wrap:anywhere; white-space:pre-wrap }
+.opRelated { border-bottom:var(--rule); padding:10px 0; gap:14px; font-size:14px }
+
+@media(max-width:1260px) {
+  .ops { grid-template-columns:204px minmax(0,1fr); --gutter:24px }
+  .opBrand { font-size:14px; gap:8px }
+  .opCanvas { --in:33%; --out:27% }
+  .opNode,.opResult { gap:8px; padding:12px }
+  .opEntry { grid-template-columns:104px 1fr 2fr 88px 94px 15px }
+}
+@media(max-width:1040px) {
+  .ops { display:block }
+  .opRail { position:static; height:auto; border-right:0; border-bottom:var(--rule); display:grid; grid-template-columns:1fr auto; padding:0 var(--gutter) }
+  .opRail h3 { display:none }
+  .opRail nav { grid-row:2; grid-column:1/-1; display:flex; overflow:auto; padding:4px 0 }
+  .opRail button { gap:7px; font-size:14px; padding:10px 12px; margin:0 }
+  .opRail button[aria-current] { box-shadow:inset 0 -2px var(--gold-hi) }
+  .opBrand { padding:15px 0 }
+  .opLinks { margin:auto 0; border:0; padding:0; display:flex }
+  .opLinks a { font-size:14px; gap:4px }
+  .opBar { height:53px }
+  .opTitle { margin:16px 0 }
+}
+@media(max-width:800px) {
+  .ops { --gutter:16px; --edge:14px }
+  .opEntry { grid-template-columns:96px 1fr 2fr 15px }
+  .opEntry>:is(:nth-child(4),:nth-child(5)) { display:none }
+  .opNode { display:grid; grid-template-columns:auto 1fr; gap:3px 10px }
+  .opPermission { grid-column:2; margin:0; width:max-content }
+  .opNode .agent { grid-row:span 2 }
+  .opNode small,.opResult small { font-size:11px }
+  .opCanvas { --in:35%; --out:29%; gap:38px }
+  .opSetup { gap:10px }
+  .opCommands { gap:14px }
+  .opSummary { gap:12px }
+}
+@media(max-width:640px) {
+  .opBar>:is(span:first-child,svg,b),.opLinks a:last-child { display:none }
+  .opStatus { margin-left:0; margin-right:auto }
+  .opRail nav button { flex-direction:column; font-size:12px; gap:5px; padding:8px 4px }
+  .opRail nav { margin:0 -10px }
+  .opTitle { gap:6px }
+  .opTitle h1 { font-size:26px }
+  .opSetup { display:flex; flex-direction:column; padding:10px var(--edge) }
+  .opSetup .source { grid-template-columns:30% minmax(0,1fr) }
+  .opSetup select { padding:7px 2px; font-size:14px }
+  .opCommands { padding:15px var(--edge); font-size:14px }
+  .ops h2 { font-size:19px }
+  .opButtons { width:100% }
+  .opButtons button { flex:1 0 auto; padding:9px 12px }
+  .opSummary { flex-wrap:wrap; gap:8px 14px }
+  .opSummary h3 { width:100% }
+  .opCanvas { --in:43%; --out:43%; gap:52px; padding:14px 8px }
+  .opGate { left:50%; padding:5px 9px }
+  .opGate:before,.opGate:after { height:58px }
+  .opGate svg { width:16px; height:16px }
+  .opThread { height:72px }
+  .opLane { align-items:stretch }
+  .opNode .agent { display:none }
+  .opNode,.opResult { display:block; font-size:14px; padding:9px; min-height:84px }
+  .opPermission { font-size:12px }
+  .opFilters { width:100% }
+  .opFilters input { min-width:0; flex:1 }
+  .opEntry { grid-template-columns:1fr auto 14px; gap:4px 10px }
+  .opEntry span:nth-child(3) { grid-row:2; grid-column:1/3 }
+  .opEntry svg { grid-row:1/3; grid-column:3 }
+  .opLabels { display:none }
+  .opRecord { grid-template-columns:32px 1fr auto; padding-inline:0 }
+  .opRecord span:nth-child(4) { grid-column:2 }
+  .opRecord svg { display:none }
+  .opDrawer { padding:20px }
+}
+.opSummary time { margin-right:6px }
+.opPermission small { text-align:right; font-size:11px }
+@media(max-width:800px) {
+  .opSummary time { display:none }
+  .opPermission small { display:inline; margin-left:6px }
+}
+@media(max-width:640px) {
+  .opPermission small { display:block; text-align:left; margin:0 }
+}
+
+/* The same letter, task name and accent follow each agent into the event log. */
+.ops [data-agent=a] { --accent:#5ddaca; --tint:rgba(54,209,190,.075) }
+.ops [data-agent=b] { --accent:#b7a0ff; --tint:rgba(158,119,255,.09) }
+.opCanvas { --in:34%; --out:25%; gap:42px }
+.opLane .opNode,.opRecord .agent,.opLane .agent,.opLetter,.opCuts button {
+  background:linear-gradient(var(--tint),var(--tint)),var(--bg);
+  border-color:color-mix(in srgb,var(--accent) 38%,transparent)
+}
+.opLane .opNode strong,.opEntry[data-agent] span:nth-child(2),.ops [data-agent] .agent,.opLetter { color:var(--accent) }
+.opLane .opNode { min-height:98px; font-size:16px; line-height:1.3 }
+.opLane .agent { font-size:16px; width:36px; height:36px }
+.opTask { display:block; font-size:14px; margin:4px 0; color:var(--ink) }
+.opLane .opThread { stroke:var(--accent); stroke-opacity:.45 }
+.opLane .opThread[data-state=active] { stroke-opacity:.8 }
+.opLane[data-moving=true] .opResult { border-color:var(--accent); background:var(--tint) }
+.opLane[data-moving=true] .opSignal { stroke:var(--ink); animation-duration:1.55s }
+.opLane[data-stopped=true] .opThread { stroke:#f79082; stroke-opacity:.47 }
+.opLane[data-stopped=true] .opNode small,.opLane[data-stopped=true] .opResult strong,
+.opEntry:is([data-event=revoked],[data-event=blockedRelease],[data-event=denied],[data-event=withheld]) span:nth-child(3) { color:#ffa293 }
+.opEntry[data-event=published] span:nth-child(3) { color:#94dda2 }
+.opLane .opPermission small { color:var(--accent); white-space:nowrap }
+.opGate:before,.opGate:after { height:54px }
+.opLive { position:sticky; z-index:4; top:6px; background:var(--panel); border:1px solid var(--gold-a38); border-radius:8px; overflow:hidden; box-shadow:0 6px 22px var(--black-a26) }
+.opLive .opCommands { flex-wrap:nowrap; min-height:134px }
+.opBrief { flex:1; min-width:0 }
+.opClock { display:block; margin-top:6px; font:400 12px/1.4 var(--font-data); color:var(--gold-hi) }
+.opCountdown { height:3px; position:absolute; bottom:0; left:0; width:100%; background:var(--gold-hi-a08) }
+.opCountdown span { display:block; height:100%; background:var(--gold-hi); transition:width .1s linear }
+.opCuts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; width: min(40%,390px); flex-shrink:0 }
+.opCuts button { text-align:left; font-size:15px; font-weight:600; padding:11px 14px; gap:12px; border:1px solid color-mix(in srgb,var(--accent) 47%,transparent); border-radius:7px; justify-content:flex-start; color:var(--accent) }
+.opCuts button b { display:block; font-size:14px; font-weight:550; color:var(--ink); text-decoration:underline; text-underline-offset:3px }
+.opCuts button:hover:not(:disabled) { border-color:#ff9583; background:#382523 }
+.opCuts button:disabled { opacity:.72; border-style:dashed }
+.opCuts button:disabled b { text-decoration:none }
+.opLetter { border:1px solid; display:grid; place-items:center; width:33px; height:33px; border-radius:6px; font:400 15px var(--font-data) }
+.opDrawer .opLive .opCommands { display:block; padding:14px }
+.opDrawer .opCuts { width:100%; margin-top:10px }
+@media(max-width:1230px) {
+  .opCanvas { --in:36%; --out:27% }
+  .opLane .opNode { gap:8px }
+  .opCuts button { gap:8px; padding:10px }
+  .opTask { font-size:13px }
+}
+@media(max-width:920px) {
+  .opCanvas { --in:37%; --out:28% }
+  .opLane .opNode { display:grid; grid-template-columns:auto 1fr; gap:0 8px }
+  .opLane .opPermission { grid-column:2; margin:0 }
+  .opLane .agent { grid-row:1/3; width:28px; height:32px }
+  .opLane .opPermission small { margin-left:0 }
+}
+@media(max-width:800px) {
+  .opLive .opCommands { display:block; padding:14px }
+  .opCuts { width:100%; margin-top:10px }
+  .opCuts button { justify-content:center; line-height:1.35 }
+  .opCuts button b { margin-left:8px; display:inline }
+  .opCuts .opLetter { height:25px; width:25px; flex-shrink:0 }
+  .opCanvas { --in:40%; --out:31% }
+  .opGate { left:54% }
+}
+@media(max-width:640px) {
+  .opCanvas { --in:45%; --out:42%; padding-block:12px }
+  .opLane .opNode { display:block; padding:9px; font-size:14px }
+  .opLane .opNode strong:before { content:attr(data-id) }
+  .opLane .opResult { min-width:0; padding:8px }
+  .opGate { left:51.5% }
+  .opCuts { gap:8px }
+  .opCuts button { padding:7px 8px; font-size:14px; justify-content:flex-start }
+  .opCuts button b { display:block; margin:1px 0 }
+  .opCuts .opLetter { width:23px }
+  .opLive .opCommands { min-height:181px; padding:12px }
+  .opLive .opCommands p { font-size:13px; min-height:37px }
+  .opDrawer .opLive .opCommands { min-height:0 }
+}
+.modelPicker { min-width:0; max-width:100% }
+.rsComposer .modelPicker label { display:grid; gap:5px; color:var(--ink-dim); font:500 12px var(--font-display); letter-spacing:normal; text-transform:none }
+.rsComposer .modelPicker select { background:#101215; color:var(--ink); border:var(--rule); padding:10px; border-radius:7px; font:14px var(--font-display); max-width:100%; min-width:0 }
+.modelPicker button { color:var(--gold-hi); text-decoration:underline }

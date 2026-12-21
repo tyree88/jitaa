@@ -170,3 +170,9 @@ button.race { color:var(--ink); border-bottom:1px solid var(--gold-a55); font-we
   .log { min-height:0 }
 }
 @media(prefers-reduced-motion:reduce) { * { animation:none!important; transition:none!important } }
+.bar .opsLink + a { margin-left:8px }
+@media(max-width:640px) {
+  .bar:has(.opsLink) { flex-wrap:wrap; height:auto; padding-block:10px }
+  .bar .opsLink + a { margin-left:3px }
+  .bar:has(.opsLink) .sub,.bar:has(.opsLink) .slash { display:none }
+}

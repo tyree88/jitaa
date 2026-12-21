@@ -1,0 +1,214 @@
+import {useLocalModel} from './model'
+import {useEffect,useRef,useState} from 'react'
+import './gateway.css'
+
+function Key({credential,dynamic,done}){
+  const [status,setStatus]=useState('')
+  const endpoint=location.origin+'/ops/mcp'
+  const env='export EA_MCP_GATEWAY='+endpoint+'\nexport EA_MCP_KEY='+credential
+  return <>
+    <h2>Connect your agent</h2>
+    <p>Use the Python SDK or any MCP client with Streamable HTTP and a Bearer header. This key opens one session. Connect within 5 minutes. Each new access request waits up to 45 seconds for your approval. Denial or timeout ends the session.</p>
+    <code>{endpoint}</code>
+    <details><summary>Show one-time connection key</summary><pre>{credential}</pre></details>
+    <p>Install from the repository root and provide the environment to your agent process only. Keep the key out of code, prompts and shell history.</p>
+    <pre>python3 -m pip install ./sdk/python</pre>
+    {dynamic&&<p>Give your agent the task in your app. Use tools/list for connected MCP reads. For Kubernetes, call discover_workloads and pass the returned source and UID to the read tool.</p>}
+    <pre>{'from ephemeral_agents import Agent\n\nwith Agent() as agent:\n    tools = agent.list_tools()'+
+      (dynamic?'\n    # Register these tools in your agent loop.\n    for tool in tools:\n        print(tool["name"], tool["inputSchema"])':'\n    result = agent.call_tool(tools[0]["name"])')}</pre>
+    <div className="opButtons">
+      <button onClick={async()=>{
+        try{await navigator.clipboard.writeText(env);setStatus('Copied EA_MCP_GATEWAY and EA_MCP_KEY')}
+        catch{setStatus('Set EA_MCP_GATEWAY and EA_MCP_KEY with the endpoint and key above.')}
+      }}>Copy environment</button>
+      <button className="opPrimary" onClick={done}>Open live graph</button>
+    </div>
+    <p role="status">{status}</p>
+  </>
+}
+
+function ReadScope({remote}){
+  return <>
+    {remote?.inputs?.length>0&&<code>Advertised inputs · {remote.inputs.join(', ')}</code>}
+    {remote?.outputs?.length>0&&<code>Advertised outputs · {remote.outputs.join(', ')}</code>}
+        <label>Fixed tool arguments · JSON object<input name="args" required defaultValue="{}" maxLength={1024}/></label>
+        <label>Allowed output fields · comma separated<input name="fields" required maxLength={512}/></label>
+        <p>Use public, flat scalar arguments only. Only approve values safe to share with this server. Only the listed scalar fields from structuredContent can reach the agent.</p>
+        <label className="gwTrust"><input type="checkbox" name="trusted" required/>I verified that this server and tool are trusted and read-only. A tool hint alone cannot guarantee that.</label>
+  </>
+}
+
+function Register({session,inventory,feeds,close,created,discover}){
+  const dialog=useRef()
+  const [mode,setMode]=useState('external')
+  const local=mode==='local'
+  const model=useLocalModel(session,local)
+  const [provider,setProvider]=useState('connected')
+  const [credential,show]=useState()
+  const [error,fail]=useState('')
+  const [busy,wait]=useState(false)
+  const [configured,setConfigured]=useState()
+  useEffect(()=>{
+    let current=true
+    session.send('feeds',{action:'machine'}).then(data=>{
+      if(current) setConfigured({count:data.servers.length,partial:data.issues.length>0})
+    }).catch(()=>{if(current)setConfigured({partial:true})})
+    return ()=>{current=false}
+  },[session.send])
+  const servers=feeds.sources.filter(s=>s.type==='mcp'&&s.state==='Synced')
+  const watches=feeds.sources.filter(s=>s.type==='k8s'&&['Watching','Listed'].includes(s.state))
+  const clusters=new Set(watches.map(s=>s.context))
+  if(inventory.catalog&&!inventory.error) clusters.add('lab')
+  const tools=servers.find(s=>s.id===provider)?.records?.filter(t=>t.detail==='Read-only hint')||[]
+  useEffect(()=>{dialog.current.showModal()},[])
+  async function submit(e){
+    e.preventDefault()
+    const form=Object.fromEntries(new FormData(e.currentTarget))
+    fail('')
+    wait(true)
+    try{
+      const route=provider==='connected'?{local,...(local&&{modelId:model.id,task:form.task})}:{
+        server:provider,tool:form.tool,input:JSON.parse(form.args),
+        fields:form.fields.split(',').map(v=>v.trim()),trusted:form.trusted==='on',
+      }
+      const result=await session.send('feeds',{action:'add',config:{type:'gateway',name:form.name,route}})
+      if(result.credential) show(result.credential)
+      else created()
+    }catch(err){
+      fail(err.status===422?'This model is unavailable. Reopen the dialog to refresh the model list.':
+        err.status===409?'Use a unique name or remove an old connection.':
+        err.status===400||err instanceof SyntaxError?'Check the agent name, task and tool settings.':
+        'Could not confirm registration. Check Connections before retrying.')
+    }finally{wait(false)}
+  }
+  return <dialog ref={dialog} className="netDialog gwDialog" aria-label="Connect agent"
+    onCancel={e=>{e.preventDefault();if(!busy) close()}}>
+    {credential?<Key dynamic={provider==='connected'} credential={credential} done={created}/>:<form onSubmit={submit}>
+      <code>MCP enforcement gateway</code>
+      <h2>Connect an agent</h2>
+      <div role="group" aria-label="Agent runtime" className="gwModes">
+        <button type="button" aria-pressed={!local} disabled={busy} onClick={()=>{setMode('external');fail('')}}>Bring my own agent</button>
+        <button type="button" aria-pressed={local} disabled={busy} onClick={()=>{setMode('local');setProvider('connected');fail('')}}>Run locally</button>
+      </div>
+      <p>{local?'Describe the task. The agent can request workload checks and read-only MCP tools from your connected sources.':
+        'Keep your agent and model in your application. Route calls through this gateway with the Python SDK or an MCP client.'}</p>
+      <label>Agent name<input name="name" autoComplete="off" required maxLength={64}/></label>
+      {local && <label>Task<textarea name="task" rows={3} maxLength={500} required placeholder="What should the agent investigate?"/></label>}
+      {local && model.picker}
+      {!local && servers.length>0 && <label>Discovery scope<select value={provider} onChange={e=>setProvider(e.target.value)}>
+        <option value="connected">All connected Kubernetes and MCP sources</option>
+        {servers.map(s=><option key={s.id} value={s.id}>Fixed tool · {s.name} · {s.address}</option>)}
+      </select></label>}
+      {provider==='connected'?<>
+        <code>{clusters.size} Kubernetes {clusters.size===1?'context':'contexts'} · {servers.length} synced MCP {servers.length===1?'server':'servers'}</code>
+        {configured&&<p>{configured.count!==undefined&&<>{configured.count} MCP {configured.count===1?'entry':'entries'} configured on this machine. </>}
+          {configured.partial&&'Some settings could not be read. '}Only synced servers are available to this agent.</p>}
+        <div className="opButtons"><button type="button" disabled={busy} onClick={discover}>Find configured servers and contexts ↗</button></div>
+        <p>{!local&&'Give the agent its task in your application. '}Discovery uses synced workload identities and tool listings. You approve each new read scope before a live call.</p>
+      </>:<>
+        <label>Read tool<select name="tool" required>{tools.map(t=><option key={t.name}>{t.name}</option>)}</select></label>
+        {!tools.length&&<p>No tools with a read-only hint. Choose another provider.</p>}
+        <ReadScope/>
+      </>}
+      {provider!=='connected'&&<p>Approve the fixed read when requested. Access lasts up to 5 minutes or 20 calls.</p>}
+      {error && <p role="alert">{error}</p>}
+      <div className="opButtons">
+        <button className="opPrimary" disabled={busy||(local&&!model.id)||(provider!=='connected'&&!tools.length)}>
+          {local?'Start agent':'Create connection key'}</button>
+        <button type="button" onClick={close} disabled={busy}>Cancel</button>
+      </div>
+    </form>}
+  </dialog>
+}
+
+export function ConnectAgent({session,feeds,inventory,focus}){
+  const [open,set]=useState(false)
+  return <>
+    <button className="opPrimary" disabled={feeds.state!=='Connected'} onClick={()=>set(true)}>Connect agent</button>
+    {open && <Register {...{session,feeds,inventory}} close={()=>set(false)} discover={()=>{
+      set(false)
+      focus('Connections')
+      requestAnimationFrame(()=>document.getElementById('machine')?.scrollIntoView({block:'start'}))
+    }} created={()=>{set(false);focus('Live graph')}}/>}
+  </>
+}
+
+function Countdown({deadline}){
+  const [now,set]=useState(Date.now)
+  useEffect(()=>{
+    const timer=setInterval(()=>set(Date.now()),1000)
+    return ()=>clearInterval(timer)
+  },[])
+  const remaining=Math.max(0,Math.ceil((deadline-now)/1000))
+  return <code>{Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')} left</code>
+}
+
+function Access({session,source,connected}){
+  const [error,fail]=useState('')
+  const [busy,wait]=useState('')
+  const {name,gateway:g,state}=source
+  const pending=state==='Needs approval'
+  async function decide(decision,form){
+    fail('')
+    wait(decision)
+    try{
+      const scope=form?{server:g.remote.server,tool:g.remote.tool,input:JSON.parse(form.get('args')),
+        fields:form.get('fields').split(',').map(s=>s.trim()),trusted:form.get('trusted')==='on'}:undefined
+      await session.send('feeds',{action:'decision',decision,id:source.id,execution:g.execution,request:g.request,scope})
+    }catch(err){fail(err.status===400||err instanceof SyntaxError?'Check the inputs and allowed fields.':'Decision unconfirmed. Check the latest gateway state.')}
+    finally{wait('')}
+  }
+  return <article className="gwAccess" data-state={state} aria-label={name+' gateway'}>
+    <div className="opRow">
+      <div className="gwName">
+        <b>{name}</b><span>{state}</span>
+        <code>{g.model?'Local · '+g.model:'External agent'}</code>
+        {g.deadline&&<Countdown deadline={g.deadline}/>}
+      </div>
+      <div className="opButtons">
+        <code>{g.calls} {g.calls===1?'call':'calls'} · {g.inFlight} {pending?'waiting':'in flight'}</code>
+        {pending && <>
+          {!g.remote&&<button className="opPrimary" onClick={()=>decide('approve')} disabled={!connected||!!busy}>Approve access</button>}
+          <button onClick={()=>decide('deny')} disabled={!!busy}>Deny &amp; end</button>
+        </>}
+        {!g.closed && <button className="gwRevoke" disabled={busy==='revoke'} onClick={()=>decide('revoke')}>
+          {busy==='revoke'?'Revoking…':'Revoke access'}</button>}
+      </div>
+    </div>
+    {g.task&&<p className="gwTask">{g.task}</p>}
+    <div className="gwTarget"><strong>{g.connection&&!g.uid&&!g.remote&&g.connection+' · '}{g.target}</strong>{g.sample&&<span>
+      Last read · {g.sampleTarget} · {g.sample} · {new Date(g.sampleAt).toISOString().slice(11,19)} UTC
+    </span>}
+      {g.grants?.map(r=><code key={[r.source,r.tool,r.uid].join(':')}>Allowed · {r.connection} · {r.tool} · {r.target}</code>)}
+      {state==='Active' && <code>{g.invoked} invoked · {g.released} released</code>}</div>
+    {(pending||state==='Approving') && <div className="gwScope">
+      <b>Requested {g.requestedTool}</b>
+      <span>Only this tool and target · Up to 20 calls · 5 minutes from first approval</span>
+      {g.uid&&<code>{g.connection!==g.context&&g.connection+' · '}{g.context} · {g.target} · UID {g.uid}</code>}
+      {g.remote&&pending?<form className="gwReview" key={g.request} onSubmit={e=>{e.preventDefault();decide('approve',new FormData(e.currentTarget))}}>
+        <strong>{g.connection} · {g.target}</strong>
+        <ReadScope remote={g.remote}/>
+        <button className="opPrimary" disabled={!connected||!!busy}>Approve access</button>
+      </form>:g.scope.map(r=><code key={r.tool}>{r.tool} {r.input&&JSON.stringify(r.input)} → {r.projection.join(', ')}</code>)}
+    </div>}
+    {error&&<p role="alert">{error}</p>}
+  </article>
+}
+
+export function GatewayAccess({session,feeds}){
+  const agents=feeds.sources.filter(s=>s.gateway?.execution)
+  if(!agents.length) return null
+  return <section className="gwAgents" aria-label="Gateway access">
+    {agents.filter(s=>s.gateway.problem).map(s=>
+      <p key={s.id} role="alert">{s.name} · {s.gateway.problem}</p>)}
+    {agents.filter(s=>!s.gateway.closed).map(s=>
+      <Access key={s.id} source={s} session={session} connected={feeds.state==='Connected'}/>)}
+    {agents.filter(s=>s.gateway.closed&&s.gateway.model&&s.gateway.sample).map(s=>
+      <details className="gwResult" key={s.id}>
+        <summary>{s.name} · {s.state} · Last read · {s.gateway.sampleTarget} · {s.gateway.sample}</summary>
+        <p>{s.gateway.task}</p>
+        {feeds.events.filter(e=>e.execution===s.gateway.execution&&e.measurement).reverse().map(e=>
+          <div key={e.seq}><code>{e.target} · {e.tool}</code> {e.measurement}</div>)}
+      </details>)}
+  </section>
+}

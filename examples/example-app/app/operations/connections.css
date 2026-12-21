@@ -1,0 +1,40 @@
+.cx { padding-bottom:16px }
+.cx .ivBox { margin-bottom:var(--gap) }
+.cx .cxPipeline { background:radial-gradient(#c5b99618 .85px,transparent 1px) 0 0 / 14px 14px,#101215 }
+.cxFlow { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:44px; margin:24px 0 10px }
+.cxFlow>div { position:relative; --source:#d6b8ff; display:grid; gap:8px; padding:18px; border:1px solid color-mix(in srgb,var(--source) 38%,transparent); border-radius:8px; background:color-mix(in srgb,var(--source) 6%,#101113) }
+.cxFlow>div:nth-child(2) { --source:#7ebcff }
+.cxFlow>div:nth-child(3) { --source:#70dac0 }
+.cxFlow small { color:var(--source); font:500 12px var(--font-data) }
+.cxFlow b { font-size:18px }
+.cxFlow span,.cxSource small { font-size:13px; color:var(--ink-dim) }
+.cxFlow>div+div:before { content:""; position:absolute; height:1px; top:50%; left:-45px; width:44px; background:var(--source) }
+.cxFlow>div+div:after { content:""; position:absolute; width:7px; height:7px; top:calc(50% - 3px); left:-12px; border:solid var(--source); border-width:1px 1px 0 0; transform:rotate(45deg) }
+.cx details { margin-top:14px }
+.cx summary,.cx a { display:inline-flex; color:var(--gold-hi); font-size:14px; padding:4px 0; border:none; cursor:pointer }
+.cx dl>div,.cxRecord { display:flex; justify-content:space-between; gap:8px; padding-block:9px; border-bottom:var(--line); font-size:14px }
+.cx dd { margin:0 }
+.cxSource { margin-top:18px; border-top:var(--line); padding:18px 0 0; display:grid; grid-template-columns:1.3fr 1fr auto; gap:10px; align-items:center }
+.cxSource small { display:block; margin-top:6px }
+.cxSource span { font:400 12px var(--font-data); color:var(--ink-dim) }
+.cxSource [data-state=Synced] { color:var(--live) }
+.cxSource :is([data-state=Stale],[data-state="Sync failed"]) { color:var(--coral) }
+.cxSource details { grid-column:1/-1; margin:0 }
+@media(max-width:850px) {
+  .cxFlow { grid-template-columns:1fr; gap:18px }
+  .cxFlow>div+div:before { height:18px; width:1px; top:-19px; left:30px }
+  .cxFlow>div+div:after { display:none }
+  .cx dl>div,.cxRecord { flex-wrap:wrap }
+  .cxSource { grid-template-columns:1fr auto }
+  .cxSource .opButtons { grid-column:1/-1 }
+  .cxSource .opButtons:empty { display:none }
+}
+
+.cxHistory { max-height:300px; overflow:auto }
+.cxHistory details { border-top:var(--line); margin-top:9px }
+.cxHistory summary { display:grid; grid-template-columns:1.2fr 1fr 1.5fr auto; padding-top:12px; gap:6px; color:var(--ink) }
+.cxHistory summary span { color:var(--ink-dim) }
+.cxHistory summary code { color:var(--gold-hi) }
+@media(max-width:750px) {
+  .cxHistory summary { grid-template-columns:1fr auto }
+}

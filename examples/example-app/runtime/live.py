@@ -10,7 +10,8 @@ from examples.delegation.planner import propose
 from examples.delegation.reasoning import ModelError, Session
 from examples.postgres.inference import model
 
-WEIGHTS = "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
+from local_models import WEIGHTS
+
 
 
 def start_model(cleanup):
