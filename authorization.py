@@ -165,7 +165,7 @@ class Authority:
 
     def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=(),
                  organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None,
-                 projection="region"):
+                 projection=None):
         if engine == "rust":
             from _ephemeral_authorization import evaluate
 
@@ -188,7 +188,9 @@ class Authority:
         self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
         self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
         self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
-        self.projection = projection
+        self._projection = None
+        if projection is not None:
+            self.projection = projection
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -318,7 +320,7 @@ class Authority:
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
-                                    definition=definition, requester=asked, projection=self._projection)
+                                    definition=definition, requester=asked, projection=self.projection)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
             self._assignments[handle] = assignment
             self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
@@ -706,7 +708,7 @@ class Authority:
 
     @property
     def projection(self):
-        return self._projection
+        return self._projection or "region"
 
     @projection.setter
     def projection(self, field):
@@ -1197,10 +1199,14 @@ class Authority:
 
 class MetadataTool:
     def __init__(self, authority, verify, provider, *, field=None, adapter=None, configuration=None, store=None):
-        # A tool can assert the expected default, never change another tool's approvals.
-        if field is not None and (type(field) is not str or field != authority.projection):
-            raise ValueError("Set the matching projection on Authority before wiring the tool")
-        self.field = authority.projection
+        # Legacy hosts configure the first tool instead of Authority. Bind once,
+        # including an omitted field. Later tools can only assert the same default.
+        with authority._lock:
+            if authority._projection is None:
+                authority.projection = "region" if field is None else field
+            elif field is not None and (type(field) is not str or field != authority.projection):
+                raise ValueError("Tool field conflicts with Authority projection")
+            self.field = authority.projection
         self.adapter = adapter  # The implementation the host approved for pinned capabilities
         # What the provider runs with. Each check names the adapter by it, so a change needs a new approval (P46.5).
         self.configuration = {} if configuration is None else configuration

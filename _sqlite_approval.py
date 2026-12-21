@@ -344,7 +344,7 @@ class _SQLiteApprovals(Authority):
                 if not math.isfinite(deadline) or deadline <= now:
                     raise ValueError("Invalid deadline")
                 assignment = Assignment(owner, request, secrets.token_hex(12), deadline, definition=definition,
-                                        requester=asked, projection=self._projection)
+                                        requester=asked, projection=self.projection)
                 self._insert(db, assignment, digest, now)
 
             for ended in lapsed:

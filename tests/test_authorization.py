@@ -3287,7 +3287,6 @@ class ExistingAgentTests(unittest.TestCase):
         def provider(resource, request_id):
             return {**lab.metadata(resource, request_id), "credential": secret, "status": "private"}
 
-        auth.projection = "status"
         tool = MetadataTool(auth, lambda channel: "worker-a" if worker.proves(channel) else None,
                             provider, field="status")
         # Capture both actual inputs to the process, including the filtered response.
@@ -3298,6 +3297,10 @@ class ExistingAgentTests(unittest.TestCase):
             frames = [json.loads(call.args[0]) for pipe in (commands, replies) for call in pipe.call_args_list]
             self.assertEqual(frames, [message, {"region": "east"}])
             self.assertNotIn(secret, json.dumps([frames, auth.events]))
+        fresh = auth.approve(lab.owner, **dict(EXAMPLE, request_key="status"))
+        with self.assertRaises(ValueError):
+            MetadataTool(auth, tool.verify, provider, field="region")
+        self.assertEqual(worker.invoke(tool, dict(message, handle=fresh)), {"status": "private"})
 
     # principle P25.1 P28
     def test_receipt_alone_cannot_reissue_a_handle(self):
