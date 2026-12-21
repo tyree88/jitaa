@@ -469,6 +469,10 @@ class _SQLiteApprovals(Authority):
         assignment.unreviewed = phase == "failed"
         return assignment, now
 
+    def _receivable(self, assignment, now):
+        # A fenced host, stopped ones included, cannot place a returned commit against anything it may have missed.
+        return not self._fenced and super()._receivable(assignment, now)
+
     def fail(self, handle, request_id):
         with self._lock:
             bound = self._failed(handle, request_id)
@@ -517,7 +521,7 @@ class _SQLiteApprovals(Authority):
             bound = self._assignments.get(handle)
             if not self._live() or self._fenced or not bound or bound.owner != owner:
                 raise PermissionError("Closure denied")
-            self._drain({bound.reference})
+            self._drain(lambda: {bound.reference})
             # The host may have stopped or fenced while the lock was released.
             if not self._live() or self._fenced:
                 raise PermissionError("Closure denied")
@@ -548,7 +552,7 @@ class _SQLiteApprovals(Authority):
             if not self._live() or self._fenced:
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                 raise PermissionError("Restriction denied")
-            self._drain(self._on(resource))
+            self._drain(lambda: self._on(resource))
             if not self._live() or self._fenced:
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                 raise PermissionError("Restriction denied")

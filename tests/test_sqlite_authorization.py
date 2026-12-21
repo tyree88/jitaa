@@ -88,7 +88,9 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
                 self.auth.shutdown()
             finally:
                 resume.set()
-            self.assertEqual(write.result(timeout=5), {"committed": True})
+            # A stopped host cannot place the returned commit, so its receipt is quarantined (P20.3).
+            with self.assertRaises(PermissionError):
+                write.result(timeout=5)
             with self.assertRaises(PermissionError):
                 ending.result(timeout=5)
 
@@ -294,6 +296,25 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.approval(request_key="after-edit", resource="beta")
         self.assertEqual(len(self.auth.history("reviewer")), 1)
+
+    # principle P20.3
+    def test_a_commit_that_returns_to_a_stopped_host_is_quarantined(self):
+        handle = self.writer()
+        reply, request_id = self.late_commit(handle, "alpha", self.auth.shutdown)
+        self.assertIsInstance(reply, PermissionError)
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("commit", "quarantined"))
+
+    # principle P20.3
+    def test_a_commit_that_returns_to_a_fenced_host_is_quarantined(self):
+        handle = self.writer()
+
+        def fence():
+            self.auth._fenced = True  # As a failed journal write leaves it.
+
+        reply, request_id = self.late_commit(handle, "alpha", fence)
+        self.assertIsInstance(reply, PermissionError)
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("commit", "quarantined"))
+        self.assertEqual(self.lab.statuses["alpha"], "held")
 
     # principle P38
     def test_a_fenced_or_stopped_host_lists_nothing(self):
