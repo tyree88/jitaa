@@ -1,0 +1,28 @@
+# Issue [#1](https://github.com/tyree88/ephemeral-agents/issues/1) acceptance
+
+Baseline 544e364. Methods are in [authorization.py](../authorization.py) on MetadataTool (invoke) or Authority. Run each named check with `PYTHONPATH=tests python3 -B -m unittest test_authorization.AuthorizationTests.test_NAME`, substituting the suffix below. Row 1 uses ExistingAgentTests. Row 22 also requires the Docker suite. [Shared cases](../tests/test_authorization.py) use trusted channels, synthetic metadata and controlled time. Limits apply throughout. These tests cover host mediation only, exclude alternate provider access, and do not establish external identity, trace safety outside the host, or timing indistinguishability. Row 8 also relies on inspection of [worker messages](../workers.py). Row 19 includes SQLite provider failure checks in full discovery.
+
+| Exact story | Method | Test suffix | Expected | Before | After |
+|---|---|---|---|---|---|
+| 1. As an integrator, I want to protect an existing tool, so that I can keep my agent framework. | invoke | `existing_worker_requires_approval` | Existing process works after approval | Pass | Pending |
+| 2. As an owner, I want to approve a named worker, so that other workers cannot inherit its assignment. | approve | `approval_requires_owner_scope` | Only authorized tuples issue | Pass | Pending |
+| 3. As an owner, I want to specify one operation and resource, so that approval for metadata cannot authorize content reads or writes. | invoke | `scope_and_filter` | Other targets and actions add zero calls | Pass | Pending |
+| 4. As an owner, I want to select the recipient, so that findings reach only the approved party. | invoke | `recipient_is_reverified` | Recipient change withholds release | Pass | Pending |
+| 5. As an owner, I want a server-enforced deadline, so that a worker cannot extend its own access. | authorize | `completion_and_expiry_are_terminal` | Deadline equality denies | Pass | Pending |
+| 6. As an operator, I want safe retries of approval requests, so that delivery retries cannot create extra authority. | approve | `simultaneous_retries_issue_one_handle` | Concurrent retries share one handle | Pass | Pending |
+| 7. As an integrator, I want changed requests under a reused key rejected, so that approval cannot silently change. | approve | `owner_scoped_retries` | Changed terms conflict | Pass | Pending |
+| 8. As a worker, I want to reference my assignment without receiving storage credentials, so that provider secrets stay outside my context. | invoke | `redacted_trace` | Opaque reference only at worker input | Pass | Pending |
+| 9. As a tool developer, I want to verify the caller separately from the handle, so that copying a handle confers no access. | invoke | `channel_identity_is_independent_of_handle` | Copied handle and missing proof deny | Pass | Pending |
+| 10. As a tool developer, I want to authorize the actual resource arguments, so that a different target cannot be substituted. | invoke | `scope_and_filter` | Only exact alpha reaches storage | Pass | Pending |
+| 11. As an owner, I want to cancel one active assignment, so that an authenticated worker loses access before its session expires. | close | `cancel_only_one_assignment` | Cancelled retry adds zero calls | Pass | Pending |
+| 12. As a second reviewer, I want my independent assignment to continue, so that another worker's cancellation cannot disrupt my review. | close | `cancel_only_one_assignment` | Peer and same-worker sibling each add one | Pass | Pending |
+| 13. As an operator, I want completion to close access, so that jobs cannot continue using a finished assignment. | close | `completion_and_expiry_are_terminal` | Completion survives retry | Pass | Pending |
+| 14. As an owner, I want repeated cancellation to be safe, so that retries cannot reopen access. | close | `cancel_only_one_assignment` | Both closures return cancelled | Pass | Pending |
+| 15. As an operator, I want closure requests authenticated, so that unrelated users cannot interrupt work. | close | `cancel_only_one_assignment` | Backup owner cannot close | Pass | Pending |
+| 16. As a recipient, I want a filtered finding, so that I receive only authorized fields. | invoke | `scope_and_filter` | Only region released | Pass | Pending |
+| 17. As an owner, I want release checked after a slow read, so that a cancelled assignment cannot release a newly evaluated result. | invoke | `cancellation_during_read_withholds_result` | One admitted read and no finding | Pass | Pending |
+| 18. As an operator, I want unavailable state to deny access, so that stale permissions never substitute for a decision. | authorize | `outage_recovery_and_restart` | Outages deny and old handles fail on restart | Pass | Pending |
+| 19. As an auditor, I want correlated decision and provider records, so that I can distinguish a blocked read from a failed provider call. | authorize | `redacted_trace` | Match decision to provider request | Pass | Pending |
+| 20. As an operator, I want sensitive data excluded from traces, so that debugging does not disclose credentials or payloads. | authorize | `redacted_trace` | No raw payload or credential in events | Pass | Pending |
+| 21. As a contributor, I want an offline comparison against permissions frozen at issuance, so that I can see what live checks change. | authorize | `frozen_permissions_admit_the_stale_read` | Frozen retry adds one versus live zero | Pass | Pending |
+| 22. As a maintainer, I want the same behavioral suite across runtimes, so that compatibility claims have reproducible evidence. | invoke | `cancel_only_one_assignment` | Same assertions on separate launchers | Python only | Pending |
