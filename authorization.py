@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import secrets
+from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
@@ -247,7 +248,10 @@ class Authority:
         }
 
     def record_denial(self, phase, reason, request_id, actor=None, target=None, *, now=None):
-        self._record(None, actor, phase, reason, request_id, target, now=now)
+        with self._lock:
+            if phase == "release":
+                self._invoked.pop(request_id, None)
+            self._record(None, actor, phase, reason, request_id, target, now=now)
 
     def _sample(self):
         """One clock reading, or None when the clock fails or returns something no comparison can use.
@@ -1196,6 +1200,43 @@ class Authority:
                 raise PermissionError("Access denied")
             return self._released(assignment)
 
+    @contextmanager
+    def reading(self, verify, handle, resource):
+        """Trusted host only. Use a dedicated authority for one existing read contract.
+
+        Resolve the channel twice. Keep provider data inside the block until exit
+        succeeds. The host owns validation and filtering. Pinned adapters use MetadataTool.
+        """
+        request_id = secrets.token_hex(12)
+        if type(handle) is not str or type(resource) is not str or not IDENTIFIER.fullmatch(resource):
+            self.record_denial("invoke", "malformed_request", request_id)
+            raise PermissionError("Access denied")
+
+        def check(phase):
+            _decide(self, verify, phase, request_id, lambda worker: self.authorize(
+                worker, handle, "metadata.read", resource, request_id, phase), resource)
+
+        check("invoke")
+        try:
+            yield request_id
+        except BaseException:
+            self.fail(handle, request_id)
+            raise
+        check("release")
+
+
+def _decide(authority, verify, phase, request_id, decide, target=None):
+    try:
+        worker = verify()
+    except Exception:
+        authority.record_denial(phase, "verifier_unavailable", request_id)
+        raise PermissionError("Access denied") from None
+    try:
+        return decide(worker)
+    except (ConnectionError, TimeoutError):
+        authority.record_denial(phase, "authority_unavailable", request_id, worker, target)
+        raise PermissionError("Access denied") from None
+
 
 class MetadataTool:
     def __init__(self, authority, verify, provider, *, field=None, adapter=None, configuration=None, store=None):
@@ -1227,16 +1268,7 @@ class MetadataTool:
             raise PermissionError("Access denied")
 
     def _decide(self, channel, phase, request_id, decide, target=None):
-        try:
-            worker = self.verify(channel)
-        except OSError:
-            self.authority.record_denial(phase, "verifier_unavailable", request_id)
-            raise PermissionError("Access denied") from None
-        try:
-            return decide(worker)
-        except (ConnectionError, TimeoutError):
-            self.authority.record_denial(phase, "authority_unavailable", request_id, worker, target)
-            raise PermissionError("Access denied") from None
+        return _decide(self.authority, lambda: self.verify(channel), phase, request_id, decide, target)
 
     def discover(self, channel, message):
         """The verified worker lists the capabilities policy lets it discover for one resource."""
@@ -1307,7 +1339,7 @@ class MetadataTool:
             self.authority.fail(handle, request_id)
             raise
         # A pinned definition fixes the fields. The adapter's extra output never passes.
-        fields = check("release") or self.authority._projection_for(handle)
+        check("release")
         return {field: metadata[field] for field in fields}
 
     def write(self, channel, message):

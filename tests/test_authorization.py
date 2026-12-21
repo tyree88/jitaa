@@ -8,7 +8,7 @@ from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from threading import Barrier, Event, Thread, Timer
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from authorization import UNDATED, Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from workers import Host
@@ -120,6 +120,50 @@ class AuthorizationCases:
         with self.assertRaises(PermissionError):
             self.read(*args, **kwargs)
         self.assertEqual(len(self.lab.calls), before)
+
+    def test_host_read_checks_both_boundaries_and_recovers(self):
+        handle = self.approval(duration=10)
+        channel = self.host.worker(self.a).channel
+
+        def verify():
+            return self.host.verify(channel)
+
+        for proof, target in ((lambda: self.b, "alpha"), (verify, "beta"), (verify, {}),
+                              (lambda: None, "alpha")):
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                with self.auth.reading(proof, handle, target):
+                    self.fail("provider reached")
+
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            with self.auth.reading(Mock(side_effect=[self.a, OSError()]), handle, "alpha"):
+                pass
+        self.assertEqual(self.auth.events[-1]["reason"], "verifier_unavailable")
+        self.assertFalse(self.auth._invoked)
+        with self.assertRaises(ZeroDivisionError):
+            with self.auth.reading(verify, handle, "alpha") as request:
+                1 / 0
+        self.assertEqual(self.auth.events[-1]["request_id"], request)
+        self.auth.recovery = {"alpha": "review"}
+        with self.assertRaises(PermissionError):
+            with self.auth.reading(verify, handle, "alpha"):
+                self.fail("review required")
+        self.auth.recovery = {"alpha": "retry"}
+        with self.assertRaises(PermissionError):
+            with self.auth.reading(verify, handle, "alpha"):
+                self.lab.now = 10
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+
+    def test_host_read_refuses_clock_fault_and_pinned_or_write_grants(self):
+        self.wire(self.REGION)
+        for handle in (self.approval(capability="metadata-region@1"), self.writer()):
+            with self.assertRaises(PermissionError):
+                with self.auth.reading(lambda: self.a, handle, "alpha"):
+                    self.fail("wrong adapter")
+        handle = self.approval(request_key="plain")
+        with self.assertRaises(PermissionError):
+            with self.auth.reading(lambda: self.a, handle, "alpha"):
+                self.lab.now = float("nan")
+        self.assertFalse(self.auth._invoked)
 
     # principle P17.1 P21.1
     def test_shared_read_contract(self):
