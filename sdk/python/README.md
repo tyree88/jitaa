@@ -7,7 +7,7 @@ This package connects one Python execution to the local [MCP gateway](../../exam
 3. Choose **Create connection key**. Pass `EA_MCP_GATEWAY` and `EA_MCP_KEY` to the agent through its private environment or use the constructor below. The endpoint defaults to the value shown in the dashboard. The connection must originate on the dashboard host.
 4. Start the agent within five minutes. Each new tool and UID pair waits up to 45 seconds for **Approve access**. Keep the graph open during approval.
 
-This standalone check discovers the connected Deployment inventory and requests readiness for each match. To limit the task, filter the returned identities in your agent before calling the read tool.
+This standalone check discovers the connected Deployment inventory and requests readiness for each match. Overlapping watches can return several routes to the same workload. Filter by source before calling the read tool if you intend to use only one connection.
 
 ```python
 from getpass import getpass
