@@ -426,8 +426,8 @@ test('the principles page runs a real check and names a missing implementation',
   await expect(page.locator('.principle')).toHaveCount(47)
   const implemented = page.locator('.principle', { hasText: 'Recheck authority at invocation and release' })
   await implemented.getByRole('button', { name: 'Run P06' }).click()
-  // P06's seven tagged tests run on memory, SQLite and signed SQLite wherever they are shared, so 14 run (PFL-138).
-  await expect(implemented.locator('.result')).toContainText('14 tests passed', { timeout: 30000 })
+  // P06's eight tagged tests run on memory, SQLite and signed SQLite wherever they are shared, so 17 run (PFL-138).
+  await expect(implemented.locator('.result')).toContainText('17 tests passed', { timeout: 30000 })
   const proposed = page.locator('.principle', { hasText: 'Offline authority is explicit' })
   await expect(proposed.locator('.result')).toHaveText('Check required')
   await expect(proposed.getByRole('button')).toHaveCount(0)

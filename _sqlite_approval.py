@@ -546,19 +546,21 @@ class _SQLiteApprovals(Authority):
                 with closing(self._connect()) as db, db:
                     self._begin(db)
                     assignment = self._refresh(db, handle)
-                    if assignment.state not in OPEN:
-                        return assignment.state
-                    now = self.clock()
-                    state = "expired" if now >= assignment.deadline else outcome
-                    self._transition(db, assignment, state, now)
+                    state = assignment.state
+                    if state in OPEN:
+                        now = self.clock()
+                        state = "expired" if now >= assignment.deadline else outcome
+                        self._transition(db, assignment, state, now)
             except (_InvalidTime, _ClockUnavailable):
                 # An owner's change that cannot be dated is refused without fencing, as in memory (PFL-054).
                 raise ValueError("Invalid authority time") from None
             except (sqlite3.Error, ValueError, OSError):
                 self._fenced = True
                 raise
-            assignment.state = state
-            self._record(assignment, owner, state, "approved", secrets.token_hex(12), now=now)
+            if assignment.state != state:
+                assignment.state = state
+                self._record(assignment, owner, state, "approved", secrets.token_hex(12), now=now)
+            self._confirm({assignment.reference})
             return state
 
     def _registered(self):
@@ -641,7 +643,7 @@ class _SQLiteApprovals(Authority):
             if not self._live() or (self._fenced and not emergency):
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                 raise PermissionError("Restriction denied")
-            if not self._fenced:
+            if phase != "lift":  # A lift ends nothing, so it must not refuse a write.
                 self._drain(lambda: self._on(resource))
             if not self._live() or (self._fenced and not emergency):
                 self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
@@ -671,6 +673,8 @@ class _SQLiteApprovals(Authority):
             for assignment, state in ended:
                 self._apply(assignment, state)
                 self._record(assignment, actor, state, "approved", secrets.token_hex(12), now=now)
+            if phase != "lift":
+                self._confirm(self._on(resource))
 
     def _journal_restriction(self, db, action, level, resource, actor, now):
         values = restriction_values({"action": action, "level": level, "resource": resource,

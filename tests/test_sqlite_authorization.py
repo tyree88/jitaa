@@ -238,6 +238,41 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()
         self.auth.stewards = self.STEWARDS
 
+    # principle P07 P24
+    def test_a_write_denied_for_an_undecided_one_replays_after_restart(self):
+        handle = self.writer()
+        with unittest.mock.patch.object(self.lab, "revoke", side_effect=TimeoutError("unreachable"), create=True), \
+                unittest.mock.patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")):
+            with self.assertRaises(TimeoutError):
+                self.write(handle)
+            self.denied_write(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "outcome_unknown")
+        self.restart_authority()  # Verifies the journal before it opens.
+        self.assertTrue(self.approval(request_key="after"))
+
+    # principle P07 P24
+    def test_a_read_denied_for_an_undecided_write_is_disputed(self):
+        handle = self.approval()
+        self.denied(handle, resource="beta")
+        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.reason', 'outcome_unknown') WHERE phase='invoke'")
+        self.assert_disputed()
+
+    # principle P22 P07.2
+    def test_a_fenced_host_still_asks_the_store_to_refuse_a_write(self):
+        self.use_registry()
+        self.auth.stewards = self.STEWARDS
+        handle, asked = self.writer(), []
+
+        def during():
+            self.auth._fenced = True
+            self.auth.restrict("organization", "organization", "alpha")
+
+        with unittest.mock.patch.object(self.lab, "revoke", lambda request_id: asked.append(request_id) or "revoked",
+                                        create=True):
+            reply, request_id = self.late_commit(handle, "alpha", during)
+        self.assertIsInstance(reply, PermissionError)
+        self.assertEqual(asked, [request_id])
+
     # principle P22.1 P31.7
     def test_a_restriction_is_confirmed_by_the_registry_while_the_journal_fails(self):
         # PFL-153: a restriction whose journal write failed raised and fenced the host in memory only, so a restart
