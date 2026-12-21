@@ -620,6 +620,43 @@ class AuthorizationCases:
                         self.auth.lift("beta-owner", "owner", "beta")
 
     # principle P07 P30
+    def test_a_write_the_store_refused_leaves_nothing_to_review(self):
+        self.auth.recovery = {"alpha": "review"}
+        self.auth.stewards = self.STEWARDS
+        handle, committing, refused = self.writer(), Event(), Event()
+
+        def commit(staged):
+            committing.set()
+            self.assertTrue(refused.wait(5))
+            raise ZeroDivisionError("refused by the store")
+
+        def suspend():
+            self.assertTrue(committing.wait(5))
+            self.auth.suspend("organization", "organization", "alpha")
+            refused.set()
+
+        with patch.object(self.lab, "revoke", lambda request_id: "revoked", create=True):
+            with patch.object(self.lab, "commit", commit), ThreadPoolExecutor(1) as executor:
+                suspension = executor.submit(suspend)
+                with self.assertRaises(ZeroDivisionError):
+                    self.write(handle)
+                suspension.result(timeout=5)
+            self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
+            self.auth.lift("organization", "organization", "alpha")
+            self.auth.resume(self.owner, handle)
+            self.assertEqual(self.write(handle), {"committed": True})
+            # A write denied at its commit check never reached the store, so there is nothing to refuse later.
+            prepare = self.lab.prepare
+
+            def cancelled(*args):
+                self.auth.close(self.owner, handle, "cancelled")
+                return prepare(*args)
+
+            with patch.object(self.lab, "prepare", cancelled):
+                self.denied_write(handle, staged=1)
+        self.assertEqual((self.auth._fences, self.auth._late), ({}, {}))
+
+    # principle P07 P30
     def test_a_failed_commit_keeps_its_ending_unconfirmed_until_the_store_answers(self):
         handle = self.writer()
 
