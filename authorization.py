@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import secrets
+from contextlib import suppress
 from dataclasses import dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
@@ -495,10 +496,11 @@ class Authority:
         def settled():
             references = covered()
             for request_id in self._unknown(references) - asked:
-                asked.add(request_id)
                 if request_id in self._committing:
                     self._ending.add(request_id)
-                self._ask(request_id)
+                if request_id not in self._asking:  # An older question may still fail. Then this ending asks its own.
+                    asked.add(request_id)
+                    self._ask(request_id)
             return references.isdisjoint(self._committing.values()) and not self._unknown(references)
 
         if not self._commits_done.wait_for(settled, COMMIT_WAIT):
@@ -511,6 +513,15 @@ class Authority:
         """Request ids of fenced writes under these assignments whose outcome the store has not confirmed."""
         return {request_id for writes in (self._committing, self._late) for request_id, reference in writes.items()
                 if reference in references and request_id in self._fences}
+
+    def _undecided(self, assignment):
+        """Whether an earlier write of this assignment may still land. Asks its store again, so an outage does not
+        lock the worker out for good. Unknown writes, and questions about them, stay bounded by the writes one
+        assignment had running at once."""
+        unknown = self._unknown({assignment.reference}) & self._late.keys()
+        for request_id in unknown:
+            self._ask(request_id)
+        return bool(unknown)
 
     def _ask(self, request_id):
         """Caller holds the lock. One question per write at a time, so a worker cannot pile up threads."""
@@ -526,7 +537,7 @@ class Authority:
         """Ask the store to refuse one write for good. It answers which came first, or raises if it cannot tell."""
         try:
             outcome = revoke(request_id)
-        except Exception:
+        except BaseException:  # Even SystemExit: a question that never ends would block every later one.
             outcome = None  # Still unknown, so an ending stays unconfirmed.
         with self._lock:
             self._asking.discard(request_id)
@@ -557,15 +568,24 @@ class Authority:
                 self._fences[request_id] = revoke
 
     def commit_failed(self, handle, request_id):
-        """Keep a failed commit, and ask its store what became of it. True if an ending had already taken it over."""
+        """Ask the store what became of a failed commit, and keep the failure unless it was refused in time.
+
+        True if the assignment ended first, so the worker gets the same denial as for any ended write (P14)."""
         with self._lock:
-            # An ending's question may be about to show that nothing landed, which leaves nothing to review.
-            self._commits_done.wait_for(lambda: request_id not in self._asking, COMMIT_WAIT)
-            ended = request_id not in self._committing or request_id in self._ending
+            taken = request_id not in self._committing
+
+            def answered():
+                return request_id not in self._asking
+
+            # An ending may have asked already. Ask again if that answer was lost. A refusal leaves nothing to review.
+            if self._commits_done.wait_for(answered, COMMIT_WAIT) and request_id in self._fences:
+                self._ask(request_id)
+                self._commits_done.wait_for(answered, COMMIT_WAIT)
+            assignment = self._assignments.get(handle)
+            ended = (taken or request_id in self._ending or assignment is None
+                     or not self._receivable(assignment, self._sample()))
             self._ending.discard(request_id)
             self.fail(handle, request_id)
-            if request_id in self._late:
-                self._ask(request_id)  # Without this, only a later ending would settle it.
             return ended
 
     def _on(self, resource):
@@ -872,13 +892,15 @@ class Authority:
         elif phase == "release":
             before = self._invoked.pop(request_id, None)
             # A suspension since the invoke outranks any later policy denial, as replay expects.
-            if (reason in ("approved", "capability_unverified", "adapter_unapproved", "narrower_required")
+            if (reason in ("approved", "capability_unverified", "adapter_unapproved", "narrower_required",
+                           "outcome_unknown")
                     and before is not None and before[0] != assignment.suspensions):
                 return "suspended"
             if reason == "approved" and before is not None and assignment.request.action == "metadata.write":
                 # A commit follows. Keep the invoke until `committed` or `fail` reports the outcome (P30).
                 self._invoked[request_id] = before
                 self._committing[request_id] = assignment.reference
+                self._commits_done.notify_all()  # An ending already waiting must ask about this one too.
         return reason
 
     def _receivable(self, assignment, now):
@@ -1113,6 +1135,9 @@ class Authority:
                 assignment.owner, assignment.request.resource):
             # P29: before any read is charged, and again before release (P06).
             reason = "narrower_required"
+        if reason == "approved" and phase in ("invoke", "release") and self._undecided(assignment):
+            # P07: one unknown outcome at a time, checked again for a write staged meanwhile (P06).
+            reason = "outcome_unknown"
         if reason == "approved" and phase == "invoke" and self._mandatory_review(assignment):
             # A mandatory review blocks the retry before any read is charged or provider called.
             reason = "review_required"
@@ -1280,7 +1305,8 @@ class MetadataTool:
             check("release")
         except BaseException:
             self.authority.fence(request_id, None)
-            self.store.abort(staged)
+            with suppress(Exception):  # The denial stands, and never shows the worker the store's error (P14).
+                self.store.abort(staged)
             raise
         try:
             self.store.commit(staged)

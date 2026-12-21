@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from threading import Barrier, Event, Thread
+from threading import Barrier, Event, Thread, Timer
 from unittest.mock import patch
 
 from authorization import UNDATED, Authority, Capability, MetadataTool, Request, Unconfirmed, binding
@@ -668,6 +668,7 @@ class AuthorizationCases:
             self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
             self.assertIsInstance(write.exception(timeout=5), PermissionError)
         self.assertEqual(self.auth._ending, set())
+        self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
 
     # principle P07.2 P22
     def test_an_ending_applies_when_the_store_cannot_be_asked(self):
@@ -779,6 +780,182 @@ class AuthorizationCases:
         self.auth._fences.update(dict.fromkeys(self.auth._fences, lambda request_id: "revoked"))  # It recovers.
         self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
         self.assertEqual((self.auth._fences, self.auth._late), ({}, {}))
+
+    # principle P07 P30
+    def test_a_refused_write_needs_no_review_even_without_an_ending(self):
+        handle = self.writer()
+        with patch.object(self.lab, "revoke", lambda request_id: "revoked", create=True):
+            self.auth.recovery = {"alpha": "review"}
+            with patch.object(self.lab, "commit", side_effect=TimeoutError("refused by the store")):
+                with self.assertRaises(TimeoutError):
+                    self.write(handle)
+            self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
+            self.assertEqual(self.write(handle), {"committed": True})
+            # An earlier failure that nothing settled still needs its review.
+            self.auth.recovery = {}
+            with patch.object(self.lab, "prepare", side_effect=TimeoutError("staging failed")):
+                with self.assertRaises(TimeoutError):
+                    self.write(handle)
+            with patch.object(self.lab, "commit", side_effect=TimeoutError("refused by the store")):
+                with self.assertRaises(TimeoutError):
+                    self.write(handle)
+            self.auth.recovery = {"alpha": "review"}
+            self.denied_write(handle)
+            self.assertEqual(self.auth.events[-1]["reason"], "review_required")
+
+    # principle P07 P14
+    def test_an_undecided_write_blocks_the_next_one_until_the_store_answers(self):
+        handle, asked, answer = self.writer(), [], []
+
+        def revoke(request_id):
+            asked.append(request_id)
+            if not answer:
+                raise TimeoutError("store unreachable")
+            return answer[0]
+
+        def settled(check):
+            with self.auth._lock:
+                self.assertTrue(self.auth._commits_done.wait_for(check, 5))
+
+        with patch.object(self.lab, "revoke", revoke, create=True):
+            with patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")):
+                with self.assertRaises(TimeoutError):
+                    self.write(handle)
+                for _ in range(5):
+                    self.denied_write(handle)
+                    self.assertEqual(self.auth.events[-1]["reason"], "outcome_unknown")
+                    settled(lambda: not self.auth._asking)
+            self.assertEqual((len(self.auth._late), len(set(asked))), (1, 1))
+            # The denied write asks again, so an outage does not lock the worker out for good.
+            answer.append("revoked")
+            self.denied_write(handle)
+            settled(lambda: not self.auth._late)
+            self.assertEqual(self.write(handle), {"committed": True})
+
+    # principle P07 P06
+    def test_a_write_already_staged_does_not_commit_past_an_undecided_one(self):
+        handle, prepare = self.writer(), self.lab.prepare
+
+        def silent(request_id):
+            raise TimeoutError("store unreachable")
+
+        def overtaken(*args):
+            with patch.object(self.lab, "prepare", prepare), \
+                    patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")):
+                with self.assertRaises(TimeoutError):
+                    self.tool.write(self.host.worker(self.a).channel,
+                                    {"handle": handle, "resource": "alpha", "value": "first"})
+            return prepare(*args)
+
+        with patch.object(self.lab, "revoke", silent, create=True), patch.object(self.lab, "prepare", overtaken):
+            with self.assertRaises(PermissionError):
+                self.write(handle)
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]),
+                         ("release", "outcome_unknown"))
+        self.assertEqual(self.lab.writes[-1][0], "abort")
+
+    # principle P07 P28
+    def test_a_suspension_outranks_an_undecided_write_at_the_commit_check(self):
+        # Replay expects `suspended` for any release whose invoke came before a suspension (PFL-120).
+        self.auth.stewards = self.STEWARDS
+        handle, prepare = self.writer(), self.lab.prepare
+
+        def overtaken(*args):
+            with patch.object(self.lab, "prepare", prepare), \
+                    patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")):
+                with self.assertRaises(TimeoutError):
+                    self.tool.write(self.host.worker(self.a).channel,
+                                    {"handle": handle, "resource": "alpha", "value": "first"})
+            with self.assertRaises(Unconfirmed):
+                self.auth.suspend("organization", "organization", "alpha")
+            self.auth.lift("organization", "organization", "alpha")
+            self.auth.resume(self.owner, handle)
+            return prepare(*args)
+
+        with patch("authorization.COMMIT_WAIT", 0.2), patch.object(self.lab, "prepare", overtaken), \
+                patch.object(self.lab, "revoke", side_effect=TimeoutError("unreachable"), create=True):
+            with self.assertRaises(PermissionError):
+                self.write(handle)
+        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]), ("release", "suspended"))
+
+    # principle P07 P22
+    def test_an_ending_asks_again_when_an_older_question_fails(self):
+        handle, first, asked = self.writer(), Event(), []
+
+        def revoke(request_id):
+            asked.append(request_id)
+            if len(asked) > 1:
+                return "revoked"
+            self.assertTrue(first.wait(5))
+            raise TimeoutError("reply lost")
+
+        def during():
+            with self.auth._lock:
+                self.auth._ask(next(iter(self.auth._committing)))  # An older question is still running.
+            Timer(0.05, first.set).start()
+            self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+
+        with patch.object(self.lab, "revoke", revoke, create=True):
+            self.assertIsInstance(self.late_commit(handle, "alpha", during)[0], PermissionError)
+        self.assertEqual(len(asked), 2)
+
+    # principle P07 P22
+    def test_a_write_that_starts_during_an_ending_is_asked_about_at_once(self):
+        self.auth.stewards = self.STEWARDS
+        handle, asked, started = self.writer(), [], []
+        other = self.approval(action="metadata.write", worker=self.b, recipient=self.b, request_key="write-2")
+
+        def revoke(request_id):
+            asked.append(time.monotonic())
+            if len(asked) == 1:
+                started.append(executor.submit(self.write, other, caller=self.b))  # Starts while the ending waits.
+                time.sleep(1)
+            return "revoked"
+
+        paused, entered, resume = self.paused_commit()
+        with patch.object(self.lab, "revoke", revoke, create=True), paused, ThreadPoolExecutor(2) as executor:
+            started.append(executor.submit(self.write, handle))
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.restrict("organization", "organization", "alpha")
+            finally:
+                resume.set()
+            for write in started:
+                self.assertIsInstance(write.exception(timeout=5), PermissionError)
+        self.assertEqual(len(asked), 2)
+        self.assertLess(asked[1] - asked[0], 1)
+
+    # principle P07
+    def test_a_question_that_exits_does_not_block_the_next_one(self):
+        handle = self.writer()
+        with patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")), \
+                patch.object(self.lab, "revoke", side_effect=SystemExit, create=True), \
+                patch("authorization.COMMIT_WAIT", 0.2):
+            with self.assertRaises(TimeoutError):
+                self.write(handle)
+        self.assertEqual(self.auth._asking, set())
+
+    # principle P07 P14
+    def test_an_ended_write_never_shows_the_worker_the_stores_error(self):
+        handle = self.writer()
+
+        def late(staged):
+            self.lab.now = EXAMPLE["duration"]
+            raise TimeoutError("store detail")
+
+        with patch.object(self.lab, "commit", late), self.assertRaises(PermissionError):
+            self.write(handle)
+        self.lab.now = 0
+        handle, prepare = self.approval(action="metadata.write", request_key="write-2"), self.lab.prepare
+
+        def cancelled(*args):
+            self.auth.close(self.owner, handle, "cancelled")
+            return prepare(*args)
+
+        with patch.object(self.lab, "prepare", cancelled), \
+                patch.object(self.lab, "abort", side_effect=TimeoutError("store detail")):
+            with self.assertRaises(PermissionError):
+                self.write(handle)
 
     # principle P20.3 P07
     def test_a_write_started_while_an_ending_waits_is_waited_for_or_quarantined(self):

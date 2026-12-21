@@ -25,7 +25,9 @@ SCHEMA = """
         $$ SELECT number FROM public.host $$;
 
     -- Waits for commits already past their host check, so once it returns no earlier host's write can land. Later
-    -- commits queue behind the table lock. A takeover that arrives late finds another number and changes nothing.
+    -- commits queue behind the table lock. A takeover that arrives after another host's finds another number and changes
+    -- nothing. One left by a host killed at startup, with no other host since, still replaces the live host: its writes
+    -- are refused until a host opens the store again.
     CREATE FUNCTION take_over(expected bigint) RETURNS bigint
         LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
         LOCK TABLE public.host IN EXCLUSIVE MODE;

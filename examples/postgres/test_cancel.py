@@ -168,6 +168,16 @@ class CancelTests(unittest.TestCase):
         # It landed before the owner was told, so the row holds still from here on.
         self.assertEqual(self.status("alpha"), "new")
 
+    def test_a_write_the_server_timed_out_leaves_nothing_to_review(self):
+        """No cancellation. PostgreSQL ends the write and the ledger refuses it, so the next one needs no review."""
+        self.limit(self.shipped)
+        self.authority.recovery = {"alpha": "review"}
+        with self.stalled(STALLS["at the row"]) as (handle, write):
+            self.assertIsInstance(write.exception(timeout=30), Unavailable)
+        self.assertEqual(self.status("alpha"), "old")
+        self.assertNotIn("failed", [event["phase"] for event in self.authority.events])
+        self.assertEqual(self.write(self.a, handle, "alpha"), {"committed": True})
+
     def test_a_cancellation_during_a_database_outage_is_unconfirmed(self):
         with self.stalled(STALLS["at the row"]) as (handle, write):
             docker("pause", self.lab.db)

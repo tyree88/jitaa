@@ -238,6 +238,18 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()
         self.auth.stewards = self.STEWARDS
 
+    # principle P07 P24
+    def test_a_write_denied_for_an_undecided_one_replays_after_restart(self):
+        handle = self.writer()
+        with unittest.mock.patch.object(self.lab, "revoke", side_effect=TimeoutError("unreachable"), create=True), \
+                unittest.mock.patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")):
+            with self.assertRaises(TimeoutError):
+                self.write(handle)
+            self.denied_write(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "outcome_unknown")
+        self.restart_authority()  # Verifies the journal before it opens.
+        self.assertTrue(self.approval(request_key="after"))
+
     # principle P22 P07.2
     def test_a_fenced_host_still_asks_the_store_to_refuse_a_write(self):
         self.use_registry()
