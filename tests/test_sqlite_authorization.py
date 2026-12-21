@@ -546,6 +546,20 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.change("UPDATE events SET snapshot=json_set(snapshot, '$.restrictions', 3) WHERE phase='active'")
         self.assert_disputed()
 
+    def test_legacy_resumption_at_restart(self):
+        # Data rows exported from 544e364 after suspend, lift and resume at time zero.
+        fixture = "legacy-signed.sql" if self.keyring else "legacy.sql"
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript(Path(__file__).with_name(fixture).read_text())
+        self.restart_authority()
+        if self.keyring:
+            self.assertEqual(self.read(self.approval()), {"region": "east"})
+        else:
+            self.assert_disputed()
+            with closing(sqlite3.connect(self.path)) as db:
+                self.assertIn("unsigned resumption lacks restriction revision",
+                              db.execute("SELECT evidence FROM disputes").fetchone()[0])
+
     def assert_disputed(self):
         with self.assertRaises(PermissionError):
             self.approval(request_key="after-edit", resource="beta")

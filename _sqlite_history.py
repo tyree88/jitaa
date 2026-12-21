@@ -242,6 +242,8 @@ def replay(db, keys=None, store=None):
                     before = bisect_right(links, event["link"])
                     require(position is None or position == before)
                     position = before
+                if position is None:
+                    raise ValueError("unverifiable: unsigned resumption lacks restriction revision")
                 require(type(position) is int and cursor <= position <= count)
                 resource = assignment["resource"]
                 starts = causes[resource, suspended_at.pop(ref), "suspend"]
