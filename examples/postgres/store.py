@@ -1,4 +1,8 @@
-"""The tool's write path. It holds the writer credential; workers have no network."""
+"""The tool's write path. It holds the writer credential; workers have no network.
+
+PostgreSQL, not the host, decides whether a write or its cancellation came first. Committing and revoking a write
+both insert its request ID into `writes`, in the same transaction as their effect. The primary key lets one of them
+win, and makes the other wait until the first has finished. Needs PostgreSQL 17 for transaction_timeout."""
 
 import re
 import secrets
@@ -7,40 +11,72 @@ import subprocess
 from examples.postgres.fixture import docker
 from examples.postgres.provider import Unavailable
 
+SCHEMA = """
+    ALTER TABLE records ADD status text NOT NULL DEFAULT 'old';
+    CREATE TABLE writes (request_id text PRIMARY KEY, outcome text NOT NULL CHECK (outcome IN ('committed', 'revoked')),
+                         decided_at timestamptz NOT NULL DEFAULT clock_timestamp());
+
+    -- The ledger entry comes last, so a write stuck on its row can still be revoked at once.
+    CREATE FUNCTION commit_write(id text, target text, value text) RETURNS text
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    BEGIN
+        UPDATE public.records SET status = value WHERE resource = target;
+        IF NOT FOUND THEN RAISE EXCEPTION 'unknown resource'; END IF;
+        INSERT INTO public.writes VALUES (id, 'committed');  -- Fails, undoing the update, if already revoked.
+        RETURN 'committed';
+    END $$;
+
+    CREATE FUNCTION revoke_write(id text) RETURNS text
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    BEGIN
+        INSERT INTO public.writes VALUES (id, 'revoked') ON CONFLICT DO NOTHING;
+        RETURN (SELECT outcome FROM public.writes WHERE request_id = id);
+    END $$;
+
+    REVOKE EXECUTE ON FUNCTION commit_write, revoke_write FROM PUBLIC;
+    CREATE ROLE writer LOGIN PASSWORD '{password}';
+    GRANT EXECUTE ON FUNCTION commit_write, revoke_write TO writer;
+    -- The server ends a stalled write by itself, even if the host is gone. Shorter than the host's COMMIT_WAIT.
+    ALTER ROLE writer SET transaction_timeout = '1s';
+"""
+
 
 class Writes:
-    """The store MetadataTool.write expects, over one PostgreSQL column.
-
-    shortcut: commit trusts the host's last check, so a cancellation during it cannot stop the write (PFL-127);
-    check the assignment inside this transaction to close that."""
+    """The store MetadataTool.write expects: prepare, commit, abort and revoke."""
 
     def __init__(self, lab):
         self.client = lab.reader  # Any container on the database network with psql
         self.password = secrets.token_hex(24)
-        lab.admin(f"""
-            ALTER TABLE records ADD status text NOT NULL DEFAULT 'old';
-            CREATE ROLE writer LOGIN PASSWORD '{self.password}';
-            GRANT SELECT (resource), UPDATE (status) ON records TO writer;
-        """)
+        lab.admin(SCHEMA.replace("{password}", self.password))
+
+    def _call(self, function, *values):
+        # psql parses backslash commands before binding. Only accept canonical identifiers.
+        if not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value) for value in values):
+            raise ValueError("Invalid write")
+        places = ", ".join(f"${place}" for place in range(1, len(values) + 1))
+        bound = " ".join(f"'{value}'" for value in values)
+        try:
+            return docker("exec", "-i", "-e", "PGUSER=writer", "-e", "PGPASSWORD", "-e", "PGCONNECT_TIMEOUT=3",
+                          self.client, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-d", "postgres", timeout=5,
+                          env={"PGPASSWORD": self.password},
+                          stdin=f"SELECT public.{function}({places})\n\\bind {bound}\n\\g\n")
+        except (subprocess.SubprocessError, OSError):
+            raise Unavailable("Write unavailable") from None
 
     def prepare(self, resource, value, request_id):
-        # psql parses backslash commands before binding. Only accept canonical identifiers.
-        if not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", text) for text in (resource, value)):
-            raise ValueError("Invalid write")
-        return resource, value  # Staged in host memory, so nothing reaches the database before commit
+        return request_id, resource, value  # Staged in host memory: nothing reaches the database before commit
 
     def abort(self, staged):
         pass
 
     def commit(self, staged):
-        resource, value = staged
         try:
-            changed = docker(
-                "exec", "-i", "-e", "PGUSER=writer", "-e", "PGPASSWORD", self.client,
-                "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-d", "postgres", env={"PGPASSWORD": self.password},
-                stdin=f"UPDATE public.records SET status = $1 WHERE resource = $2 RETURNING resource\n"
-                      f"\\bind '{value}' '{resource}'\n\\g\n")
-        except subprocess.SubprocessError:
-            raise Unavailable("Write unavailable") from None
-        if changed != resource:
-            raise Unavailable("Write unavailable")
+            self._call("commit_write", *staged)
+        except Unavailable:
+            # A lost reply does not show whether it landed. The ledger does, and refuses it from here on if not.
+            if self.revoke(staged[0]) != "committed":
+                raise
+
+    def revoke(self, request_id):
+        """Refuse this write for good. Return "revoked", or "committed" if it landed first."""
+        return self._call("revoke_write", request_id)

@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Barrier, Event, Thread
 from unittest.mock import patch
 
-from authorization import UNDATED, Authority, Capability, MetadataTool, Request, binding
+from authorization import UNDATED, Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from workers import Host
 from scenario import IssuanceSnapshot, LocalWorker, Scenario
 
@@ -568,6 +568,77 @@ class AuthorizationCases:
         self.assertIsInstance(reply, PermissionError)
         self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"], self.auth.events[-1]["time"]),
                          ("commit", "quarantined", None))
+
+    # principle P07.2 P22
+    def test_an_ending_is_acknowledged_only_once_the_store_has_decided_its_writes(self):
+        self.auth.stewards = self.STEWARDS
+        enders = {
+            "cancel": lambda handle: self.auth.close(self.owner, handle, "cancelled"),
+            "suspend": lambda handle: self.auth.suspend("beta-owner", "owner", "beta"),
+            "restrict": lambda handle: self.auth.restrict("beta-owner", "owner", "beta"),
+        }
+
+        def silent(request_id):
+            raise TimeoutError("store unreachable")
+
+        for name, end in enders.items():
+            for answer in ("revoked", "committed", "unsure", silent):
+                label = answer if type(answer) is str else "silent"
+                with self.subTest(ender=name, answer=label):
+                    handle = self.approval(action="metadata.write", resource="beta", request_key=f"{name}-{label}")
+                    asked = []
+
+                    def revoke(request_id):
+                        asked.append(request_id)
+                        return answer(request_id) if callable(answer) else answer
+
+                    known = answer in ("revoked", "committed")
+
+                    def during():
+                        if known:
+                            end(handle)
+                            return
+                        with self.assertRaises(Unconfirmed):
+                            end(handle)
+                        # The host stopped this worker anyway, and asking again gets the same honest answer.
+                        with self.assertRaises(PermissionError):
+                            self.tool.write(self.host.worker(self.a).channel,
+                                            {"handle": handle, "resource": "beta", "value": "again"})
+                        with self.assertRaises(Unconfirmed):
+                            self.auth.close(self.owner, handle, "cancelled")
+
+                    with patch.object(self.lab, "revoke", revoke, create=True):
+                        reply, request_id = self.late_commit(handle, "beta", during)
+                        self.assertIsInstance(reply, PermissionError)
+                        self.assertEqual(set(asked), {request_id})
+                        # The commit has since returned, so nothing is unknown and the ending is confirmed.
+                        self.auth.close(self.owner, handle, "cancelled")
+                    failed = [e["phase"] for e in self.auth.events if e["request_id"] == request_id].count("failed")
+                    self.assertEqual(failed, 0 if answer == "revoked" else 1)
+                    self.assertEqual((self.auth._fences, self.auth._late, self.auth._committing), ({}, {}, {}))
+                    if name != "cancel":
+                        self.auth.lift("beta-owner", "owner", "beta")
+
+    # principle P07 P30
+    def test_a_failed_commit_keeps_its_ending_unconfirmed_until_the_store_answers(self):
+        handle = self.writer()
+
+        def lost(staged):
+            raise TimeoutError("reply lost")
+
+        def silent(request_id):
+            raise TimeoutError("store unreachable")
+
+        with patch.object(self.lab, "revoke", silent, create=True), patch.object(self.lab, "commit", lost), \
+                patch("authorization.COMMIT_WAIT", 0.2):
+            with self.assertRaises(TimeoutError):
+                self.write(handle)
+            # The write is over for the host, yet the store may still land it.
+            with self.assertRaises(Unconfirmed):
+                self.auth.close(self.owner, handle, "cancelled")
+        self.auth._fences.update(dict.fromkeys(self.auth._fences, lambda request_id: "revoked"))  # It recovers.
+        self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+        self.assertEqual((self.auth._fences, self.auth._late), ({}, {}))
 
     # principle P20.3 P07
     def test_a_write_started_while_an_ending_waits_is_waited_for_or_quarantined(self):

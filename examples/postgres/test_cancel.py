@@ -3,14 +3,18 @@
 PostgreSQL's own locks stall the commit, and a separate admin connection reads the rows. Neither the tool's reply
 nor the host's audit log decides a result."""
 
+import random
 import subprocess
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from unittest.mock import patch
 
-from authorization import Authority, MetadataTool
-from examples.postgres.fixture import fixture
+from authorization import Authority, MetadataTool, Unconfirmed
+from examples.postgres import store
+from examples.postgres.fixture import docker, fixture, sql
+from examples.postgres.provider import Unavailable
 from examples.postgres.store import Writes
 from workers import DockerWorker, Host
 
@@ -28,6 +32,7 @@ class CancelTests(unittest.TestCase):
         cls.addClassCleanup(stack.close)
         cls.lab = stack.enter_context(fixture())
         cls.store = Writes(cls.lab)
+        cls.shipped = cls.lab.admin("SELECT split_part(rolconfig[1], '=', 2) FROM pg_roles WHERE rolname = 'writer'")
         cls.lab.admin("""
             CREATE FUNCTION hold() RETURNS trigger LANGUAGE plpgsql AS
                 $$ BEGIN PERFORM pg_advisory_xact_lock(1); RETURN NULL; END $$;
@@ -37,6 +42,7 @@ class CancelTests(unittest.TestCase):
 
     def setUp(self):
         self.lab.admin("UPDATE records SET status = 'old'")
+        self.limit("30s")
         host = Host(lambda alias: DockerWorker())
         self.addCleanup(host.close)
         self.a, self.b = host.start("a"), host.start("b")
@@ -75,19 +81,62 @@ class CancelTests(unittest.TestCase):
             finally:
                 blocker.stdin.close()  # Ends the session, which rolls back and frees the write.
 
+    def limit(self, timeout):
+        """How long PostgreSQL lets a write run. 30 seconds outlasts a test, so only the ledger can stop the write."""
+        self.lab.admin(f"ALTER ROLE writer SET transaction_timeout = '{timeout}'")
+
+    def cancel(self, handle):
+        return self.authority.close("owner", handle, "cancelled")
+
     def test_cancelled_write_never_lands(self):
-        for place, lock in STALLS.items():
-            with self.subTest(place):
-                self.setUp()
-                with self.stalled(lock) as (handle, write):
-                    self.assertEqual(self.authority.close("owner", handle, "cancelled"), "cancelled")
-                    acknowledged = self.status("alpha")
-                    self.assertEqual(self.write(self.b, self.approve("b", "beta"), "beta"), {"committed": True})
-                    self.assertEqual(self.status("beta"), "new")
-                    self.assertFalse(write.done(), "The write was not held across the cancellation")
-                self.assertIsInstance(write.exception(), PermissionError)
-                self.assertEqual((acknowledged, self.status("alpha")), ("old", "old"),
-                                 "The row changed after the owner was told cancelled")
+        with patch("authorization.COMMIT_WAIT", 5), self.stalled(STALLS["at the row"]) as (handle, write):
+            self.assertEqual(self.cancel(handle), "cancelled")
+            acknowledged = self.status("alpha")
+            self.assertEqual(self.write(self.b, self.approve("b", "beta"), "beta"), {"committed": True})
+            self.assertEqual(self.status("beta"), "new")
+            self.assertFalse(write.done(), "The write was not held across the cancellation")
+        self.assertIsInstance(write.exception(), Unavailable)
+        self.assertEqual((acknowledged, self.status("alpha")), ("old", "old"),
+                         "The row changed after the owner was told cancelled")
+        with self.assertRaises(PermissionError):
+            self.write(self.a, handle, "alpha")
+
+    def test_the_server_ends_a_write_stuck_inside_commit(self):
+        """A commit past its ledger entry makes the cancellation wait. PostgreSQL ends the commit, not the host."""
+        self.limit(self.shipped)
+        with patch("authorization.COMMIT_WAIT", 5), self.stalled(STALLS["inside COMMIT"]) as (handle, write):
+            self.assertEqual(self.cancel(handle), "cancelled")
+            self.assertEqual(self.status("alpha"), "old")
+        self.assertIsInstance(write.exception(), Unavailable)
+        self.assertEqual(self.status("alpha"), "old")
+
+    def test_an_undecided_write_is_never_reported_as_cancelled(self):
+        with self.stalled(STALLS["inside COMMIT"]) as (handle, write):
+            with self.assertRaises(Unconfirmed):
+                self.cancel(handle)
+            with self.assertRaises(PermissionError):  # Access has ended even so.
+                self.write(self.a, handle, "alpha")
+        write.exception()
+        with patch("authorization.COMMIT_WAIT", 5):
+            self.assertEqual(self.cancel(handle), "cancelled")
+        # It landed before the owner was told, so the row holds still from here on.
+        self.assertEqual(self.status("alpha"), "new")
+
+    def test_a_cancellation_during_a_database_outage_is_unconfirmed(self):
+        with self.stalled(STALLS["at the row"]) as (handle, write):
+            docker("pause", self.lab.db)
+            try:
+                with self.assertRaises(Unconfirmed):
+                    self.cancel(handle)
+                with self.assertRaises(PermissionError):
+                    self.write(self.a, handle, "alpha")
+            finally:
+                docker("unpause", self.lab.db)
+            with patch("authorization.COMMIT_WAIT", 5):
+                self.assertEqual(self.cancel(handle), "cancelled")
+            self.assertEqual(self.status("alpha"), "old")
+        self.assertIsNotNone(write.exception())
+        self.assertEqual(self.status("alpha"), "old")
 
     def test_uncancelled_write_lands(self):
         """Control: the stall alone stops nothing, so an unchanged row above can only come from the cancellation."""
@@ -98,6 +147,89 @@ class CancelTests(unittest.TestCase):
                     self.assertEqual(self.status("alpha"), "old")
                 self.assertEqual(write.result(), {"committed": True})
                 self.assertEqual(self.status("alpha"), "new")
+
+    def test_a_lost_reply_is_settled_by_the_ledger(self):
+        """The client fails around the commit. Only PostgreSQL knows whether the write landed."""
+        for landed in (True, False):
+            with self.subTest(landed=landed):
+                self.setUp()
+
+                def lost(*args, **options):
+                    if "commit_write" not in options["stdin"]:
+                        return docker(*args, **options)
+                    if landed:
+                        docker(*args, **options)
+                    raise subprocess.TimeoutExpired("psql", 5)
+
+                with patch.object(store, "docker", lost):
+                    if landed:
+                        self.assertEqual(self.write(self.a, self.approve("a", "alpha"), "alpha"), {"committed": True})
+                    else:
+                        with self.assertRaises(Unavailable):
+                            self.write(self.a, self.approve("a", "alpha"), "alpha")
+                self.assertEqual(self.status("alpha"), "new" if landed else "old")
+
+    def test_no_way_around_the_ledger(self):
+        # The tool's own credential can only commit or revoke by request ID.
+        for statement in ("UPDATE records SET status = 'x'", "SELECT * FROM records", "SELECT * FROM writes",
+                          "DELETE FROM writes", "INSERT INTO writes VALUES ('x', 'committed')"):
+            with self.subTest(statement), self.assertRaises(subprocess.CalledProcessError) as failure:
+                docker("exec", "-i", "-e", "PGUSER=writer", "-e", "PGPASSWORD", self.lab.reader, "psql", "-XqAt",
+                       "-v", "ON_ERROR_STOP=1", "-d", "postgres", stdin=statement,
+                       env={"PGPASSWORD": self.store.password})
+            self.assertIn("permission denied", failure.exception.stderr)
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            sql(self.lab.reader, "SELECT commit_write('x', 'alpha', 'x')")
+        self.assertIn("permission denied", failure.exception.stderr)
+        # The worker has no route to the database that the tool's client reaches at the same address.
+        ip = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", self.lab.db)
+        docker("exec", self.lab.reader, "nc", "-z", "-w", "2", ip, "5432")
+        with self.assertRaises(subprocess.CalledProcessError):
+            docker("exec", self.a.instance_id, "nc", "-z", "-w", "2", ip, "5432")
+
+    def test_random_races_never_change_an_acknowledged_row(self):
+        """Cancel at random moments around the commit, in parallel lanes with one row each."""
+        lanes, rounds, seed = 8, 30, random.randrange(10**6)
+        self.lab.admin("".join(f"INSERT INTO records VALUES ('lane{lane}', 'east', 'x', 'old') "
+                               "ON CONFLICT DO NOTHING;" for lane in range(lanes)))
+
+        def race(lane):
+            row, rng, landed = f"lane{lane}", random.Random(seed + lane), 0
+            jitter = random.Random(seed - lane - 1)
+
+            class Slow:
+                """The real store, reached over a client that is late by a random moment."""
+                prepare, abort, revoke = self.store.prepare, self.store.abort, self.store.revoke
+
+                def commit(_, staged):
+                    time.sleep(jitter.uniform(0, 0.3))
+                    self.store.commit(staged)
+
+            authority = Authority({("owner", "a", row)}, time.monotonic)
+            tool = MetadataTool(authority, lambda channel: channel, None, store=Slow())
+            with ThreadPoolExecutor(1) as pool:
+                for turn in range(rounds):
+                    before, value = self.status(row), f"v{turn}"
+                    handle = authority.approve("owner", worker="a", recipient="a", action="metadata.write",
+                                               resource=row, duration=300, request_key=value)
+                    write = pool.submit(tool.write, "a", {"handle": handle, "resource": row, "value": value})
+                    time.sleep(rng.uniform(0, 0.3))
+                    self.assertEqual(authority.close("owner", handle, "cancelled"), "cancelled")
+                    acknowledged = self.status(row)
+                    failed = write.exception() is not None
+                    self.assertEqual(self.status(row), acknowledged, f"seed {seed}, {row}, round {turn}")
+                    self.assertIn(acknowledged, (before, value))
+                    if not failed:
+                        self.assertEqual(acknowledged, value, "A receipt for a write that did not land")
+                    landed += acknowledged == value
+            revoked = sum(event["reason"] == "revoked" and event["phase"] == "commit" for event in authority.events)
+            return landed, revoked
+
+        with patch("authorization.COMMIT_WAIT", 20), ThreadPoolExecutor(lanes) as pool:
+            landed, revoked = map(sum, zip(*pool.map(race, range(lanes))))
+        print(f"races: {lanes * rounds}, landed {landed}, revoked in PostgreSQL {revoked}, seed {seed}")
+        self.assertGreater(landed, 20, "Too few writes won for the race to test anything")
+        self.assertGreater(revoked, 20, "Too few cancellations won in PostgreSQL for the race to test anything")
 
 
 if __name__ == "__main__":
