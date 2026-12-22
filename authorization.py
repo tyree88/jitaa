@@ -368,6 +368,9 @@ class Authority:
                     raise PermissionError("Approval denied")
                 return handle
 
+            if self._engine == "rust":
+                # Nothing is registered here, so Rust may only hold an attempt that never finished. Forget it.
+                self._native_host.withdraw(owner, request.request_key)
             definition = self._definition(request)
             now = self._decision_time()
             if not usable(now + request.duration) or now + request.duration <= now:
@@ -393,7 +396,7 @@ class Authority:
             except BaseException:  # No record, no approval, and nothing for a retry to duplicate (EA-REV-010).
                 del self._assignments[handle], self._handles[assignment.reference], self._requests[key]
                 if self._engine == "rust":
-                    self._native_host.withdraw(owner, request.request_key, handle)
+                    self._native_host.withdraw(owner, request.request_key)
                 raise
             return handle
 

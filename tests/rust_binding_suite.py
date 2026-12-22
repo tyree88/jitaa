@@ -326,6 +326,8 @@ class RustApprovalTests(unittest.TestCase):
         with patch.object(self.auth, "events", Mock(append=Mock(side_effect=OSError))), \
                 self.assertLogs("authorization", "ERROR"), self.assertRaises(PermissionError):
             self.auth.approve(self.owner, **EXAMPLE)
+        with self.assertRaises(ValueError):  # Without a reading, Rust can only repeat an approval it still holds.
+            trace.native.approve(self.owner, None, astuple(Request(**EXAMPLE)), None)
         self.lab.now = 5
         handle = self.auth.approve(self.owner, **EXAMPLE)
         self.assertTrue(handle == self.auth.approve(self.owner, **EXAMPLE), "retry changed handle")
@@ -334,17 +336,44 @@ class RustApprovalTests(unittest.TestCase):
         self.assertEqual({h: a.deadline for h, a in self.auth._assignments.items()}, {handle: 5 + EXAMPLE["duration"]})
         self.assertEqual([e["phase"] for e in self.auth.events], ["approve"])
 
-    def test_only_the_exact_approval_can_be_withdrawn(self):
-        host = _ephemeral_authorization.Host(self.permissions)
-        request = astuple(Request(**EXAMPLE))
-        first = host.approve(self.owner, None, request, 0)
-        for owner, key, handle in (("Alice Example", EXAMPLE["request_key"], first[0]), (self.owner, "other", first[0]),
-                                   (self.owner, EXAMPLE["request_key"], "stale")):
-            host.withdraw(owner, key, handle)
-        self.assertTrue(host.approve(self.owner, None, request, None) == first, "another approval was withdrawn")
-        host.withdraw(self.owner, EXAMPLE["request_key"], first[0])
-        with self.assertRaises(ValueError):
-            host.approve(self.owner, None, request, None)
+    def test_a_retry_after_any_unfinished_approval_is_a_new_decision(self):
+        # Rust may hold an approval that Python never registered. It must not block the key for good.
+        native = self.auth._native_host
+
+        def interrupted(*args):
+            native.approve(*args)
+            raise KeyboardInterrupt
+
+        self.lab.now = 2**53 + 1  # Rust loses the last second, so the two disagree.
+        with self.assertRaises(PermissionError):
+            self.auth.approve(self.owner, **EXAMPLE)
+        self.lab.now = 5
+        first = self.auth.approve(self.owner, **EXAMPLE)
+        with patch.object(self.auth, "_native_host") as host, self.assertRaises(KeyboardInterrupt):
+            host.approve.side_effect = interrupted
+            self.auth.approve(self.owner, **dict(EXAMPLE, request_key="second"))
+        self.lab.now = 6
+        second = self.auth.approve(self.owner, **dict(EXAMPLE, request_key="second"))
+        self.assertEqual([a.deadline for a in self.auth._assignments.values()],
+                         [5 + EXAMPLE["duration"], 6 + EXAMPLE["duration"]])
+        self.assertTrue(first == self.auth.approve(self.owner, **EXAMPLE), "retry changed handle")
+        self.assertTrue(second == self.auth.approve(self.owner, **dict(EXAMPLE, request_key="second")),
+                        "retry changed handle")
+        self.assertEqual(len(self.auth.events), 2)
+
+    def test_a_clock_that_approves_the_same_key_leaves_one_assignment(self):
+        clock, inner = self.auth.clock, []
+
+        def reentrant():
+            self.auth.clock = clock
+            inner.append(self.auth.approve(self.owner, **EXAMPLE))
+            return clock()
+
+        self.auth.clock = reentrant
+        with self.assertRaises(PermissionError):
+            self.auth.approve(self.owner, **EXAMPLE)
+        self.assertTrue(list(self.auth._assignments) == inner, "a second assignment was issued")
+        self.assertTrue(self.auth.approve(self.owner, **EXAMPLE) == inner[0], "retry changed handle")
 
     def test_a_faulty_or_disagreeing_host_leaves_no_usable_approval(self):
         native = self.auth._native_host

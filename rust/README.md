@@ -74,11 +74,11 @@ cargo test --manifest-path rust/host/Cargo.toml --locked
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustApproval -v
 ```
 
-A receipt is kept for the life of the host, so a retry can never issue a second approval. Memory grows with the number of approvals, as in the Python host.
+A receipt is kept for the life of the host, so a retry of a finished approval can never issue a second one. Memory grows with the number of approvals, as in the Python host.
 
-If the audit log refuses the approval's record, both Python and Rust forget the approval. A retry is a new decision with its own handle and deadline. Until #128, Python writes the record and tells Rust to withdraw the approval.
+If the audit log refuses the approval's record, both Python and Rust forget the approval. A retry is a new decision with its own handle and deadline. The same holds when Python and Rust disagree or an approval is interrupted: before Rust decides a request that Python has not registered, it forgets any unfinished attempt under that key. Until #128, Python writes the record and tells Rust to withdraw the approval.
 
-One result differs from the Python engine, and it refuses. The host keeps time as a 64-bit float in seconds. An integer clock above 2^53 that loses precision is refused.
+One result differs from the Python engine, and it refuses. The host keeps time as a 64-bit float in seconds. An integer clock above 2^53 that loses precision is refused, and the same request works once the clock gives a usable time.
 
 ## Decision contract
 

@@ -146,17 +146,10 @@ impl Host {
         Ok(receipt)
     }
 
-    /// Forget an approval whose record the log refused, before its handle reaches anyone, so a retry
-    /// is a new decision. Only the exact handle removes it.
-    pub fn withdraw(&mut self, owner: &str, request_key: &str, handle: &str) {
-        let key = (owner.into(), request_key.into());
-        if self
-            .approvals
-            .get(&key)
-            .is_some_and(|held| held.receipt.handle == handle)
-        {
-            self.approvals.remove(&key);
-        }
+    /// Forget the approval under this key, so its next request is a new decision. The caller must have
+    /// no live assignment for the key: it uses this when the log refused the record or an attempt never finished.
+    pub fn withdraw(&mut self, owner: &str, request_key: &str) {
+        self.approvals.remove(&(owner.into(), request_key.into()));
     }
 }
 
