@@ -48,7 +48,9 @@ pub struct Receipt {
     pub definition: Option<String>,
 }
 
-/// Restricted reasons for the host. Only `Unconfirmed` and `MayLand` leave a change behind.
+/// Restricted reasons for the host. `Unconfirmed` and `MayLand` say that access has ended. Two more can leave a
+/// change behind: a `settle` that is `Unrecorded` stays settled, and an `approve` under a read pool makes every due
+/// expiry final, also when it is then refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Malformed,
