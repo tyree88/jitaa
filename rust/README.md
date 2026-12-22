@@ -293,6 +293,8 @@ cargo build --manifest-path rust/service/Cargo.toml --locked
 python3 -B -m unittest discover -s tests -p rust_service_suite.py -v
 ```
 
+The [suite](../tests/rust_service_suite.py) runs the compiled service, the host inside it, real socket pairs and real worker processes. Its provider is a [fixture process](../tests/rust_service.py): it writes a random record to its own file, and a test can order it to hold, change or break its reply. So the suite proves the protocol and the gate. It is not an end-to-end run against a data source.
+
 All three channels carry one JSON object per line, with a fixed set of fields. A longer line is refused before it is decoded.
 
 | Channel | Limit | Request | Reply |
@@ -304,17 +306,24 @@ All three channels carry one JSON object per line, with a fixed set of fields. A
 
 A worker can only ask for a read. It has no way to name itself, an owner or a release.
 
-- **Undecodable lines.** A repeated or unknown field, a wrong type or text that is not strict JSON gets the generic error with a null serial. It is recorded as `malformed_request` without a principal and reaches no provider. The worker may go on.
+- **Undecodable lines.** A repeated or unknown field, a wrong type or text that is not strict JSON gets the generic error with a null serial. It is recorded as `malformed_request` without a principal and reaches no provider. The worker may go on, but the 32nd such line ends the channel: these records name nobody, so one worker cannot add them without end.
 - **Broken framing.** A line that is too long or cut off, a second request before the first is answered, or no version in common gets the same error and ends the channel. Its alias is never used again.
 - **Host loss.** The channel closes without a reply. Handles, bindings and the log live only in the process, so a new host knows none of them.
 
-The supervisor first sends `open` with the versions it speaks, the permissions, stewards, reviewed resources, the one releasable field and the provider's descriptor. It then has `bind`, `retire`, `approve`, `cancel`, `restrict`, `review`, `publish` and `log`. `approve` needs a live channel for the worker. It returns the time that is left, because the host's clock means nothing in another process.
+The supervisor first sends `open` with the versions it speaks, the permissions, stewards, reviewed resources, the one releasable field and the provider's descriptor. It then has `bind`, `retire`, `approve`, `cancel`, `restrict`, `review`, `publish` and `log`. `bind` takes an alias only in the form that an approval accepts. `approve` needs a live channel for the worker and approves only `metadata.read`. It returns the time that is left, because the host's clock means nothing in another process.
 
-The host's [gate](host/src/gate.rs) runs each read: it checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` compares it with the claim and the request ID, uses it up and completes the assignment, unless an ending came first.
+The host's [gate](host/src/gate.rs) runs each read: it checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` compares it with the claim and the request ID, uses it up and completes the assignment, unless an ending came first. Only the last released request of a live worker has such a finding: a later request replaces it, also a denied one, and a record that the host withheld leaves none. Another owner's `publish` is refused and uses nothing up.
 
 The JSON decoder is [our own](service/src/json.rs), about 200 lines, because the locked offline dependencies have none. Its tests feed it malformed input.
 
-The service does not serve writes, a worker's own `status`, `surrender` or discovery, capabilities, narrower requests, read pools, `suspend`, `lift`, `resume`, delegation, conversations or a durable store. It refuses the command, frame or field instead of ignoring the rule. It holds no second copy of a host check: the gate proves the channel and decides each read, and writes the record of a frame it cannot read.
+The service does not serve writes, a worker's own `status`, `surrender` or discovery, capabilities, narrower requests, read pools, `suspend`, `lift`, `resume`, delegation, conversations or a durable store. It refuses the command, frame or field instead of ignoring the rule, and `approve` refuses a write. It holds no second copy of a host check: the gate proves the channel and decides each read, and writes the record of a frame it cannot read.
+
+Open in the service:
+
+- **Supervisor refusals leave no record.** `malformed`, `not_open`, `unknown_channel`, `alias_used`, `unbound` and `unsupported` are answered and not recorded, and neither are `bind` and `retire`. The Playground's Python host does the same for `publish`. So the log shows every refusal a worker got, and not when its channel began or ended ([PFL-221](../PITFALLS.md)).
+- **The log has no size limit.** It lives in memory. A worker's denied requests are each recorded under its alias.
+- **A version mismatch looks like noise.** A client with no version in common is recorded as `malformed_request`, like any other frame outside the protocol. The provider channel has no version.
+- **Linux.** The half-close case of `retire` was reproduced on Darwin only ([PFL-215](../PITFALLS.md)). Its test also runs on Linux in CI.
 
 ## Decision contract
 

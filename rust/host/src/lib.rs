@@ -15,8 +15,8 @@ mod writes;
 
 use audit::{Audit, APPROVED};
 pub use audit::{Event, Log};
-use ephemeral_authorization::{evaluate, valid_alias, Decision, Input, MetadataAssignment};
-pub use ephemeral_authorization::{Denial, State};
+use ephemeral_authorization::{evaluate, Decision, Input, MetadataAssignment};
+pub use ephemeral_authorization::{valid_alias, Denial, State};
 pub use gate::{Clock, Failed, Gate, Store};
 use std::collections::{BTreeMap, HashMap, HashSet};
 pub use workers::{Unavailable, Worker, Workers};
