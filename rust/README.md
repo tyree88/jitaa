@@ -1,8 +1,17 @@
 # Portable metadata authorization
 
-[Rust M1](https://github.com/tyree88/ephemeral-agents/milestone/8) compares one decision at a time with [Authority.authorize](../authorization.py). The library uses only Rust core. The default Python tool remains independent of Rust.
+This directory holds three crates and one benchmark.
 
-See the [M4 results and reproduction steps](../docs/rust-m4-results.md) for isolated decision timings, protected reads, cancellation under contention and clean installation. Run `python3 -B rust/bench/report.py < rust/bench/m4-v1.jsonl` from the repository root to check the published comparison without a Rust installation.
+| Path | What it is |
+| --- | --- |
+| [`src`](src/lib.rs) | The decision library from [Rust M1](https://github.com/tyree88/ephemeral-agents/milestone/8). It decides one read from facts it is given and keeps no state. It uses only Rust core. |
+| [`host`](host/src/lib.rs) | The host. It keeps approvals and their state in memory, decides every call, writes each record and runs a whole protected read or write ([#126](https://github.com/tyree88/ephemeral-agents/issues/126) to [#129](https://github.com/tyree88/ephemeral-agents/issues/129)). |
+| [`python`](python/src/lib.rs) | A private [PyO3](https://pyo3.rs) extension that puts the host behind the Python API. |
+| [`bench`](bench/run.py) | The M4 comparison and its archived results. |
+
+The default Python engine does not use Rust. With `engine="rust"` the Rust host decides every call and Python decides none ([below](#run-the-protected-tool-with-rust)). Some calls are [refused until #131](#what-rust-refuses-until-131).
+
+See the [M4 results and reproduction steps](../docs/rust-m4-results.md) for the archived timings. They were measured at an older revision, when Python decided each call beside Rust, so they do not describe this host. [Decision timing on this branch](#decision-timing-on-this-branch) has one new run. Run `python3 -B rust/bench/report.py < rust/bench/m4-v1.jsonl` from the repository root to check the archived comparison without a Rust installation.
 
 ## Reproduce from the repository root
 
@@ -30,9 +39,11 @@ Check each coverage guard in a fresh disposable copy and rerun the parity test.
 - Replace the target `"alpha "` with `"alpha"` in the Python generator. The 2,304 rows now contain only 1,536 distinct scenarios. The test must reject a duplicate reference input.
 - In the Rust test's `Input` construction, replace `resource: target,` with `resource: if assignment.is_none() { "alpha" } else { target },`. All reference rows remain distinct and all decisions still agree. The test must detect only 24 distinct missing-assignment inputs where it expects 72.
 
+This comparison covers the decision library only. The host is compared with the Python engine [call by call](#how-the-host-is-checked).
+
 ## Run the protected tool with Rust
 
-[M2](https://github.com/tyree88/ephemeral-agents/milestone/9) adds a private [PyO3 extension](python/src/lib.rs) for the trusted Python host. From the repository root, use Python 3.12 and stable Rust. The first build downloads maturin and the locked Cargo dependencies. Reinstall after changing either Rust crate.
+From the repository root, use Python 3.12 and stable Rust. The first build downloads maturin and the locked Cargo dependencies. Reinstall after changing any Rust crate.
 
 ```sh
 python3 -m venv .venv
@@ -48,13 +59,41 @@ authority = Authority(permissions, clock, engine="rust")
 tool = MetadataTool(authority, host.verify, provider)
 ```
 
-The [binding suite](../tests/rust_binding_suite.py) runs the shared authorization cases with two local worker processes and a synthetic provider. It also records what the compiled host was asked and what it answered. A successful read must reach Rust twice and return only the selected field. In the paused read, Rust sees an active assignment on invocation and a cancelled assignment on release. The provider runs once and the worker gets a generic denial.
+**One engine decides each call** ([#129](https://github.com/tyree88/ephemeral-agents/issues/129)). `Authority(..., engine="rust")` returns a [`RustAuthority`](../_rust_authority.py). It holds no assignment, no state and no count, so no Python check can stand in for one that Rust lacks. The Python engine in [`authorization.py`](../authorization.py) stays the default and is the reference in the tests. No call is decided by both.
 
-For each phase Python passes only the request: the phase, the verified alias or `None`, the handle, the requested action and resource, the request ID, the adapter's name and the current time. Rust answers with one restricted reason, [from its own state](#reads-in-the-rust-host). It never receives credentials or provider output.
+A green suite is not the coverage. [`tests/rust_coverage.py`](../tests/rust_coverage.py) runs each shared case alone and counts the compiled decisions in it. A case without one is uncovered, never passing. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table, the cases Rust refuses and the rules it still lacks.
 
-The suite fails if a case in the local Python authorization or broken SDK class is missing from its Rust counterpart. It compares names, so a case that never asks for a protected read decision passes without calling Rust. Rust also checks each approval, for reads and writes ([below](#approvals-in-the-rust-host)). Decisions on the use of a write assignment and discovery stay on Python under either engine. The [decision packet](../docs/rust-m4-decision.md) counts which cases reached the evaluator before Rust issued approvals. SQLite and Docker have separate suites and use the Python authority.
+```sh
+PYTHONPATH=.:tests .venv/bin/python -B tests/rust_coverage.py
+```
 
-A missing extension prevents Rust startup. A binding error, or any answer other than the one Python reached, denies that phase and records `authority_unavailable`. Both engines reject nonfinite time on an active read and record an unavailable timestamp as `null`. Specialist `launch` and `bind` continue to use Python.
+The engine is fixed at construction and never falls back:
+
+- Without the extension, `engine="rust"` raises `ImportError`.
+- Any other engine name raises `ValueError("Unknown authorization engine")`.
+- A subclass of `Authority` that is not a `RustAuthority` raises `ValueError("This authority has no Rust engine")`, so its own checks are never skipped. The SQLite store is one such class.
+
+What the Rust host decides:
+
+| Call | Decided in |
+| --- | --- |
+| `approve` | [Approvals](#approvals-in-the-rust-host) |
+| `close`, `surrender`, `status`, `resume`, `restrict`, `suspend`, `lift` | [Assignment state](#assignment-state-in-the-rust-host) |
+| `tool.invoke` and `tool.write`, `authorize` for `invoke`, `release`, `launch` and `bind`, `discover`, `settle`, `fail`, `review` | [Reads, writes and other uses](#reads-in-the-rust-host) |
+| Which worker a channel proves, when the host is built with the compiled `Workers` | [Worker binding](#worker-binding-in-the-rust-host) |
+| Every audit record | [Records](#records-in-the-rust-host) |
+
+What the Python facade still does. None of it can allow a call.
+
+- It checks the shape of what a developer passes: the fields of an approval, the name of a requester, and each policy value before Rust gets it. A policy that Rust refuses changes neither side.
+- It keeps the policy it was given, for reading back.
+- For `discover`, `surrender` and `status`, `MetadataTool` checks the shape of the worker's message and asks the verifier, then hands the call to Rust. A malformed message, a discovery without a proven worker and a verifier that fails are refused there, and Rust writes the denial. For `invoke` and `write` Rust does these steps too.
+- It gives the worker's `status` reply a reason only for a state that the host listed in `disclosed`.
+- It appends each record that Rust writes to `authority.events`, and turns the two "access ended" errors into `Unconfirmed`.
+
+`reading`, and `bind_read` which is built on it, work on this engine. There Python calls the verifier and runs the block, and Rust decides both phases through `authorize`.
+
+`Conversations`, `Declassifier` and the SQLite store have no Rust engine. Nothing outside the binding suite and the benchmark selects `engine="rust"`: the examples, Docker, SPIRE, PostgreSQL and the Playground run the Python engine.
 
 ## Approvals in the Rust host
 
@@ -65,22 +104,16 @@ The [host crate](host/src/lib.rs) keeps live approvals in memory for one host ge
 - issues the handle, the public reference and the deadline from one clock reading
 - returns the first receipt for an identical retry, without a clock reading, and refuses a changed one
 
-Rust also refuses an approval that does not fit a [read pool](#reads-in-the-rust-host), one whose owner must use a narrower operation, and a preapproved one that would step around a failure waiting for review.
+Rust also refuses an approval on a restricted or suspended resource, one that does not fit a [read pool](#reads-in-the-rust-host), one whose owner must use a narrower operation, and a preapproved one that would step around a failure waiting for review.
 
-Python still runs its own checks first. If the two disagree, the approval is refused. The Python duplicates go when Rust covers every rule. Writes are still in Python, `Authority` still writes [the one log](#records-in-the-rust-host), and SQLite does not use the Rust host.
+The record is written before the approval is stored. If the log refuses it, there is no approval and nothing to withdraw, and a retry is a new decision with its own handle and deadline. An approval that Rust refuses writes no record.
 
-The binding suite sends the same requests to a Python authority and, separately, to the compiled host without any Python check. Both must give the same outcome, deadline and pinned definition for every row.
+A receipt is kept for the life of the host, so a retry of a finished approval can never issue a second one. Memory grows with the number of approvals, as in the Python engine.
 
 ```sh
 cargo test --manifest-path rust/host/Cargo.toml --locked
-.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustApproval -v
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustHostTests -v
 ```
-
-A receipt is kept for the life of the host, so a retry of a finished approval can never issue a second one. Memory grows with the number of approvals, as in the Python host.
-
-If the audit log refuses the approval's record, both Python and Rust forget the approval. A retry is a new decision with its own handle and deadline. The same holds when Python and Rust disagree or an approval is interrupted: before Rust decides a request that Python has not registered, it forgets any unfinished attempt under that key. `Authority` writes the record itself until #130, so it tells Rust to withdraw the approval.
-
-One result differs from the Python engine. The host keeps time as a 64-bit float in seconds. An approval on an integer clock above 2^53 that loses precision is refused, and the same request works once the clock gives a usable time. At a later check, such a reading can round either way. Rounded up to the deadline, Rust ends the assignment one reading early. Rounded down, Rust alone would allow one reading too many, and only Python's exact check denies it. #130 must settle this before that check goes.
 
 ## Assignment state in the Rust host
 
@@ -88,49 +121,167 @@ The same host keeps the state of each assignment, the restrictions in force and 
 
 - The owner cancels, completes or resumes. The assigned worker surrenders or asks for status. A steward restricts, suspends or lifts.
 - The first ending stays. Time ends an open assignment before any other act can, and a clock that steps back revives nothing.
-- A restricted or suspended resource refuses new approvals, retries and resumption. Lifting revives nothing.
+- A restricted or suspended resource refuses new approvals, retries and resumption. Lifting revives nothing. Only a suspended assignment resumes.
 - A new host knows no earlier handle.
 
-Python decides each change too, and tells Rust at the same time. An ending therefore holds even if Rust fails, and an assignment resumes only when both agree. A failed audit record undoes a resumption or a lift in both. Before a write, a specialist launch or a bind, which Python still decides, `authorize` compares the two states and denies when they differ.
-
-```sh
-.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustLifecycle -v
-```
+There is one copy of this state. A use that finds the deadline makes the expiry final in the same call, whatever the phase and although the call is denied (PFL-183).
 
 ## Reads in the Rust host
 
-The host decides both phases of a metadata read from what it holds, in this order. Each step gives one restricted reason.
+The host runs the whole protected read ([`Gate::read`](host/src/gate.rs)). It asks which worker the channel proves and which adapter is configured, decides, calls the provider, asks both again, decides again and releases only the approved fields. The approved fields are those of the pinned definition, or the one field chosen for unpinned approvals. A result that lacks one of them releases nothing.
 
-1. The [decision contract](#decision-contract): identity, state, time and scope. An expiry that the assigned worker's call finds is final, even though the call is denied. A write approval never reads, and the host refuses every write until [#129](https://github.com/tyree88/ephemeral-agents/issues/129).
+Each decision checks the following from what the host holds, in this order. Each step gives one restricted reason.
+
+1. The [decision contract](#decision-contract): identity, state, time and scope. The asked operation must be the approved one, so a write approval never reads and a read approval never writes.
 2. No suspension since this request's invoke, even if the owner has resumed since. The request ID pairs the two phases.
 3. A pinned definition is still registered, and the named adapter is approved for it.
 4. Policy does not require the narrower operation for this owner's settled commission.
-5. At invoke, no provider failure waits for a mandatory review.
-6. At invoke, a read is left. It is charged before the provider call, so a failed or withheld read still spends it.
+5. No earlier write of this assignment has an unknown outcome. The host asks its store again each time.
+6. At invoke, no provider failure waits for a mandatory review.
+7. At invoke, a read is left. It is charged before the provider call. A failed read, a withheld read and an allowed invoke whose record the log refuses all spend it.
 
-A pool caps the reads that one owner, or the whole organization, may hold. An approval reserves its whole limit, and only its unspent reads come back when it ends. A new approval first makes every due expiry final, so a clock that steps back cannot free the same reads twice. The host refuses a pool while an open assignment has no read limit, because it could not count it.
+**Writes.** [`Gate::write`](host/src/gate.rs) decides a write in the same order, and a write spends from the same limit. The store stages the value, the host decides again, and only then the store commits. A denied second decision aborts the staged value. An ending waits for a write that was already allowed to commit, for two seconds at most behind the Python API, and asks a store that can refuse it. The worker gets its receipt only when the commit returns to an assignment that is still active before its deadline. Any other commit gets `Access denied` and is kept for review (PFL-152).
 
-A failure is kept only for an invoke that Rust allowed. Its owner's review clears it and returns no read, deadline or access.
+**Launch and bind.** `authorize` with the phase `launch` or `bind` checks step 1 only and charges nothing. Any other phase name raises `ValueError("Invalid metadata phase")` before a decision.
 
-Python makes the same decisions and both must agree, so either one can deny. Python also keeps an expiry that it sees while Rust fails (PFL-183). The binding suite gives a Python authority and a bare compiled host the same random calls, about 240,000 in each run, and requires the same answers and states. Neither sees the other.
+**Discovery.** `discover` lists the registered definitions that policy lets this worker discover for a resource. It grants nothing. A list that is not empty needs its record.
 
-```sh
-.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustUse -v
+**Pools.** A pool caps the reads that one owner, or the whole organization, may hold. An approval reserves its whole limit, and only its unspent reads come back when it ends. A new approval first makes every due expiry final, so a clock that steps back cannot free the same reads twice. The host refuses a pool while an open assignment has no read limit, because it could not count it. That includes one past its deadline whose expiry no call has found yet, as in the Python engine.
+
+**Failures.** A failure is kept only for an invoke that Rust allowed. Its owner's review clears it and returns no read, deadline or access.
+
+## Worker binding in the Rust host
+
+[`Workers`](host/src/workers.rs) decides which worker a channel proves. It is separate from the engine: the trusted host passes it when it starts.
+
+```python
+host = workers.Host(launch, bindings=_ephemeral_authorization.Workers())
 ```
+
+An alias names one live instance and is never used again, not even after its worker is gone. A channel that proves no worker, or more than one, names nobody. A worker that is unbound during a read finishes without its result. Without `bindings`, the Python `workers.Host` makes this decision under either engine.
 
 ## Records in the Rust host
 
 The host writes a restricted [record](host/src/audit.rs) of each decision in the same call that makes it ([#128](https://github.com/tyree88/ephemeral-agents/issues/128)). An approval or a closure that it refuses writes none, as in Python. A record has the fields of a Python event: the time, the request ID, the public reference, the requested and approved aliases, the reason, the pinned definition, the adapter and the requester. It never holds a handle, a request key, message text, a resource name that policy does not know, or an error from the log. One clock reading decides and dates a change. A denial without a usable reading has no time.
 
-- **What grants access waits for its record.** If the log refuses it, there is no approval, read, release, resumption, lift or review. A refused invoke still spends its read. A settled commission stays settled, because it only narrows, but the caller is told that the record failed.
-- **What ends access never waits.** The change is applied first, for every assignment it covers. A refused record is owed and written before any later one. Until then `close`, `restrict` and `suspend` raise an error that says access ended without its record. Repeating the call writes it. A surrender, a kept failure and an expiry that another call finds do not: they answer as usual while their record is owed.
-- **An interrupt** while the log writes counts as a refusal, and then reaches the caller. If the log had already taken the record, an approval can have a record but no assignment, and an ending can be recorded twice. No allow and no ending goes unrecorded.
+- **What grants access waits for its record.** If the log refuses it, there is no approval, read, release, resumption, lift or review. A settled commission stays settled, because it only narrows, but the caller is told that the record failed.
+- **What ends access never waits.** The change is applied first, for every assignment it covers. A refused record is owed and written before any later one. Until then `close`, `restrict` and `suspend` raise `Unconfirmed`. Repeating the call writes it. A surrender, a kept failure and an expiry that another call finds do not raise: they answer as usual while their record is owed.
+- **An interrupt** while the log writes counts as a refusal, and then reaches the caller. If the log had already stored the record, an approval can have a record but no assignment, and an ending can be recorded twice.
 
-The log is a callable that raises to refuse a record. The host is deciding while it runs, so a log that calls the same host gets an error, and its record counts as refused. Keep it short: nothing waits for a slow log. A call from another thread while the log runs is refused with `RuntimeError`, as the log's own call is, so a caller that shares the host needs its own lock. The log and what is owed live in memory, so a restart loses both, with every handle.
+With `engine="rust"` the log is `authority.events`. The facade appends each record to it. Replace it with any object whose `append` raises to refuse a record. When `append` raises an ordinary error, the facade writes one line to the `authorization` logger with the phase, the reason and the request ID, and never the error's text. The bare compiled host takes a callable as its log and gives no such signal.
 
-With `engine="rust"`, `Authority` gives the host no log and keeps writing its own, because it still decides beside Rust. #130 switches it to the host's records. The binding suite compares every record of a bare host with Python's in the same 240,000 calls, with refused records and broken clocks mixed in.
+The log and what is owed live in memory, so a restart loses both, with every handle.
 
-Not in Rust yet: writes and their failures, specialist launch and bind, the choice of who is preapproved, discovery and the fields a definition releases. A release whose request ID has no recorded invoke is allowed, as in Python. The protected tool never makes one.
+## What Rust refuses until #131
+
+Requests under a preapproval and cases for broader authority are not in Rust yet ([#131](https://github.com/tyree88/ephemeral-agents/issues/131)).
+
+- `request`, `escalate`, `escalations`, `offer`, `decline` and `take` raise `PermissionError("The Rust engine does not decide this yet")`.
+- A `preapproved` policy passed to the constructor raises the same error. Assigning `authority.preapproved` later fails with an `AttributeError`, because the facade keeps no state for it. Nothing is granted either way.
+- The SQLite store refuses `engine="rust"`.
+
+Twenty-three shared cases need these calls and do not run on Rust. They are listed in `REFUSED` in the [binding suite](../tests/rust_binding_suite.py). Among them are both shared discovery cases, both cases for the narrower operation and the case that names a requester, so those rules are checked on Rust only by the [random comparison](#how-the-host-is-checked).
+
+## Errors a developer sees
+
+All of these are raised to trusted host code. Only `Access denied` is meant for a worker.
+
+| Error | When |
+| --- | --- |
+| `ImportError` | `engine="rust"` without the extension. |
+| `ValueError("Unknown authorization engine")`, `ValueError("This authority has no Rust engine")` | The engine choice, above. |
+| `PermissionError("The Rust engine does not decide this yet")` | A call that waits for #131. |
+| A `ValueError` of the Python API, such as `Expected 1 to 300 seconds` | The facade checks the shape of an approval and of each policy value first. |
+| `ValueError("Invalid request")` | A request that Rust finds malformed, or a pool that Rust refuses: a negative limit, a limit of 2^63 or more, or a pool while an open assignment has no read limit. |
+| `ValueError("Request key already used with different inputs")`, `ValueError("Unknown capability")`, `ValueError("Capability definitions are immutable")` | An approval or a registry change. |
+| `ValueError("Invalid authority time")` | An approval without a usable clock reading, or with a deadline that is not after it. |
+| `PermissionError("Approval denied")`, `("Closure denied")`, `("Resumption denied")`, `("Restriction denied")`, `("Review denied")` | Policy does not allow that owner or steward act. A bad clock gives a steward or a resuming owner the same denial. |
+| `PermissionError("Access denied")` | A use, a surrender, a status call or a discovery is denied, or the log refused the record of something that grants. |
+| `Unconfirmed("Access ended, but its record is not written yet")`, `Unconfirmed("Access ended, but a write may still land")` | `close`, `restrict` or `suspend` ended access, but the record is owed or a store has not said what became of a write. Repeat the call. `Unconfirmed` is a `RuntimeError`. |
+| `ConnectionError("The host cannot decide")` | The log or the clock called the host back, or an earlier decision was cut short. Through the protected tool the worker gets `Access denied`. |
+| `ValueError("Invalid metadata phase")`, `ValueError("Invalid outcome")`, `ValueError("Unknown record name")` | A phase, a closing outcome or a record name outside the fixed lists. |
+| `ValueError("Malformed provider result")` | The provider's result lacks an approved field. The failure is kept for review. |
+| The provider's or the store's own error | Raised to the code that called the tool, with the failure kept. Do not relay it to the worker. |
+| `OSError("Worker verification unavailable")` | The compiled `Workers` could not ask a worker for its instance or its proof. |
+
+## The clock, locks and interrupts
+
+**The clock.** The host reads the clock itself while it decides. A reading is usable only if it is an exact `float`, or an exact `int` no larger than 2^53 in size. Beyond that a float skips integers, so a deadline could move. A larger integer, a `bool`, text or any other type is unreadable. An approval without a usable reading raises `Invalid authority time`. A use is denied, with the reason `clock_unavailable` for an unreadable clock and `invalid_time` for NaN or infinity, and changes no state. This differs from the Python engine, which accepts any integer that a float can hold.
+
+**No lock during provider or store I/O.** The host is locked only while it decides. The verifier, the adapter's name, the provider and the store's `prepare`, `commit` and `abort` run with the host unlocked, so a slow provider or a hung store holds up no other assignment. Behind the Python API a question to a store about a write runs on its own thread. Only the clock and the log run while the host is locked. Keep both short: every other decision waits for them.
+
+**A log or clock that calls the host back is refused.** The host is deciding and cannot answer its own caller, so that call raises `ConnectionError("The host cannot decide")`. It neither waits for itself nor changes anything under the decision. If the log lets that error escape, its record counts as refused.
+
+**A decision that is cut short poisons the host.** After a panic inside a decision the host allows nothing: a read is denied and an ending answers that the host cannot decide. An ending that was already waiting for a write still completes. The state is in memory, so the only way on is a new host, which knows no earlier handle. A Rust test covers the denial. No Python test does.
+
+**The interpreter lock.** The binding releases Python's interpreter lock for every call into the host. The host may wait for another thread, such as a commit that an ending waits for, and that thread needs the lock to finish.
+
+**Interrupts.** An interrupt such as Ctrl-C in Python code that the host calls is taken as a failure of that code: a refused record, an unreadable clock, a missing proof or a failed provider. The host finishes its decision first. The caller then gets the interrupt from the same call.
+
+## How the host is checked
+
+```sh
+cargo test --manifest-path rust/host/Cargo.toml --locked
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -v
+```
+
+- **The shared cases run on Rust alone.** `RustAuthorizationTests` runs the cases of [`tests/test_authorization.py`](../tests/test_authorization.py) with two local worker processes and a synthetic provider. Each case counts the calls that the compiled host decides, and a case that passes without one fails. The count shows that Rust decided something in the case. It does not show that Rust decided every rule the case names.
+- **Not every shared case runs.** Twelve cases and two broken-client cases steer the Python engine from inside. They are listed in `NOT_SHARED`, each with the Rust test of the same rule. Twenty-three are [refused until #131](#what-rust-refuses-until-131). Seven end before any decision and are listed in `UNDECIDED`. A check fails if a Python case is missing from Rust and not in one of the first two lists.
+- **Python's decisions are switched off.** Two real client processes complete a read, two scoped denials, a write and an unbinding while every decision method of the Python engine is replaced by one that fails the test.
+- **A random comparison.** A Python authority and a bare compiled host get the same 240,000 calls: 8,000 rounds of 30, from one fixed seed, with broken clocks and a log that refuses records. They must give the same answers, states, unsettled writes and questions to a store, and the same records. Neither sees the other. Generated request IDs are not compared: the test only requires that each Rust record has one and that it is not a handle. The times are whole numbers up to 11, NaN, infinity and an unreadable clock.
+
+## Decision timing on this branch
+
+One run on 2026-12-22, on a machine that was busy with other work: 10 cores, load averages 11.9, 24.0 and 36.9. One trial for each line, 1,000 warm-up and 10,000 timed decisions, CPython 3.12.3, a release build of the extension. This is not the paired M4 method, and a single trial under this load shows the order of magnitude only.
+
+```sh
+.venv/bin/python -B rust/bench/run.py <threads> 1 decision <python|rust>
+```
+
+| Engine | Threads | p50 | p95 | p99 | Decisions per second |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Python | 1 | 750 ns | 834 ns | 958 ns | 1,448,445 |
+| Rust | 1 | 1,750 ns | 2,875 ns | 3,750 ns | 486,803 |
+| Python | 10 | 750 ns | 1,625 ns | 2,583 ns | 1,072,180 |
+| Rust | 10 | 4,417 ns | 247,958 ns | 442,375 ns | 180,187 |
+| Python | 100 | 709 ns | 875 ns | 1,917 ns | 1,150,075 |
+| Rust | 100 | 5,167 ns | 4,757,709 ns | 9,486,625 ns | 110,458 |
+
+All six runs made 10,000 decisions with no error, and each run checks every answer and state.
+
+**The two lines do not time the same work.** The Python line times one check that is given the time and writes nothing. The Rust line times a whole decision of the host: it releases and takes back the interpreter lock, reads the Python clock, decides and writes its record through the Python log. The Rust decision alone is not measured here. With several threads the Rust tail is the wait for the interpreter lock and the host. The standalone Rust example (`native`) was not run.
+
+## Review findings and this branch
+
+Two independent reviews found claims that went further than the code: [PR 231](https://github.com/tyree88/ephemeral-agents/pull/231#issuecomment-7969101964) and [PR 232](https://github.com/tyree88/ephemeral-agents/pull/232#issuecomment-7969515253). Each line below was checked against the code on this branch.
+
+Resolved:
+
+| Finding | How |
+| --- | --- |
+| 231.1 An expiry was lost for launch, bind and a write's invoke. | One copy of the state. Any use that finds the deadline ends the assignment in that call. Tested for invoke and release. For launch, bind and a write's invoke it was checked by hand only. |
+| 231.2 A leftover Rust approval blocked a pool. | The record comes before the approval is stored, there is no second copy to drop it, and an integer clock beyond 2^53 is unreadable. |
+| 231.3 An unknown phase was allowed. | On Rust it raises `Invalid metadata phase`. No test covers it. |
+| 231.4 The SQLite store accepted `engine="rust"`. | It is refused, with a test. |
+| 231.5 A Rust fault spent a read without a provider call. | That mode is gone. An allowed invoke whose record is refused still spends its read, by design. |
+| 231.7 Write charges never reached the Rust pools. | Rust charges every allowed invoke, writes included. The random comparison has writes and pools. |
+| 231.8 and 231.9 `committed` and `forget` left Rust behind. | Both lists are Rust's own now. `forget` is gone, and the random comparison compares the lists after every call. |
+| 232.1 An interrupt inside a restriction lost the records of the endings already made (Python engine). | Each record is owed before the next change, with a test. Rust ends every assignment of a restriction in one call. |
+| 232.4 The wording about surrender, refused approvals and a slow log. | [Records](#records-in-the-rust-host) and [locks](#the-clock-locks-and-interrupts) above. On this branch another thread waits for a slow log. It is no longer refused. |
+| 232.5 `withdraw` and `undo_resume` changed state without a record. | Both are gone. The facade tells the operator when the log refuses a record. |
+
+Open:
+
+| Finding | What is left |
+| --- | --- |
+| 231.3 on the Python engine | `authorize` with an unknown phase is still allowed and recorded under that name. The protected tool sends only `invoke` and `release`. |
+| 231.6 and 232.3 An interrupt inside `fail` | `fail` keeps the failure and owes its record in one call, and raises a kept interrupt from that call. No test interrupts it. |
+| 231.10 A code comment | [`host/src/lib.rs`](host/src/lib.rs) still says that only `Unconfirmed` and `MayLand` leave a change behind. A refused approval can make due expiries final, a refused invoke record spends its read and a refused settlement record leaves the settlement. |
+| 231.11 Interface differences | A pool of 2^63 or more raises `ValueError`. Changing a pool mapping in place does not reach Rust: assign a new mapping. |
+| 232.2 Generated request IDs are not compared | Python's `settle` record has no request ID and Rust's has a generated one. The comparison does not see it. |
+| 232.3 Four weakened guards on request IDs | The comparison now requires a request ID that is not empty and not a handle. The four changes were not run again. |
+| The 2^53 limit | No test reads a clock between 2^53 and 2^63. Reproduce it with a clock that returns `2**53 + 1`. |
+| `authority.preapproved` assigned after construction | It fails with `AttributeError`, not with the error for #131. |
 
 ## Retirement in the Rust host
 
@@ -142,6 +293,8 @@ It returns `Ok` only when nothing that the host admitted can still happen or is 
 
 ## Decision contract
 
+This is the contract of the decision library in [`src`](src/lib.rs). The Rust host is its caller for the Rust engine.
+
 The trusted host verifies the channel and supplies the caller, phase, requested action and exact resource. It resolves the handle to a current metadata read assignment or supplies `None` for an unknown handle. The host supplies finite seconds on the same clock for both time values. Verification or state outages must block access at the host.
 
 1. Reject an unknown assignment. At release, check the recipient before the worker. Both phases check the worker before considering expiry.
@@ -152,9 +305,16 @@ The Rust tests separately check invalid host inputs that fall outside the refere
 
 ## Where the host is still required
 
-Serialize lookup, evaluation, transition and decision recording with cancellation. Release the lock for provider I/O. Verify identity again and load current state for release. A read admitted at 15 seconds and cancelled at 20 must see `Cancelled` at 25. Reusing the original active facts at 25 would still yield `Allow`. The [native test](src/tests.rs) demonstrates both outcomes.
+The decision library keeps no state. Its caller must serialize lookup, evaluation, transition and decision recording with cancellation, release the lock for provider I/O, verify identity again and load current state for release. A read admitted at 15 seconds and cancelled at 20 must see `Cancelled` at 25. Reusing the original active facts at 25 would still yield `Allow`. The [native test](src/tests.rs) demonstrates both outcomes. With `engine="rust"` the Rust host does all of this.
 
-The [shared Python suite](../tests/test_authorization.py) covers approval retries, audit redaction, channel binding, cancellation, late release and outages (PFL-008 through PFL-013). Separate CI jobs check decision parity and the optional binding. Python still enforces access to the provider.
+The trusted Python process still supplies what the Rust host cannot know:
+
+- an honest clock and a log, both short
+- the verifier, or the workers for the compiled `Workers`
+- the provider and the store, which no worker may reach by another route
+- a transport that gives a worker only an approved result or a denial
+
+The host keeps everything in memory. A restart forgets every handle, every restriction and every owed record. The [shared Python suite](../tests/test_authorization.py) covers approval retries, audit redaction, channel binding, cancellation, late release and outages (PFL-008 through PFL-013). Separate CI jobs check decision parity, the host crate and the optional binding.
 
 ## Try the broken SDK
 
@@ -172,8 +332,16 @@ python3 -B -m unittest discover -s tests -p test_broken_sdk.py -v
 | Test-only control trusts the cached approval at release | 1 | The fresh marker |
 | Protected tool checks live authority at release | 1 | Only `Access denied` |
 
-The tests inspect the bytes before checking the restricted audit reason. An independently approved peer still reads successfully. A copied handle, changed resource, attempted override or cancelled retry adds zero reads. Losing identity or authority after admission withholds the result. The Rust test also observes the compiled host hold the assignment active, then cancelled.
+The tests inspect the bytes before checking the restricted audit reason. An independently approved peer still reads successfully. A copied handle, changed resource, attempted override or cancelled retry adds zero reads. Losing identity or authority after admission withholds the result.
+
+The control in the first row replaces a decision of the Python engine, so it runs on the Python engine only. So does the case for an outage after admission. On Rust the same control is a change to the host itself, below.
 
 The synthetic provider uses a temporary file on macOS or Linux. The host opens it after the clients start, removes its directory entry and retains the open descriptors. The client tries the original pathname and a readable decoy. This checks the fixture's file access boundary. Production deployments still need independent controls over credentials, other routes and host privileges. These tests use in-memory authority. [Persistent Authorization and Recovery](https://github.com/tyree88/ephemeral-agents/milestone/7) tracks SQLite verification separately.
 
-To challenge the tests in a disposable copy, remove `check("release")` from [MetadataTool.invoke](../authorization.py) and rerun the two commands. The protected client test must fail on disclosed bytes. In a fresh copy, remove `self.path.unlink()` from the test fixture. The direct access test must detect the exposed file. Neither control is available through the application API.
+To challenge the tests, work in a disposable copy.
+
+- **Python engine.** Remove `check("release")` from [MetadataTool.invoke](../authorization.py) and rerun the first command. The protected client test must fail on disclosed bytes.
+- **Rust engine.** Remove `check(Phase::Release)?;` from `Gate::read` in [`host/src/gate.rs`](host/src/gate.rs), reinstall the binding and rerun the second command. On this branch all five cases failed, three of them on disclosed bytes. Removing `py.detach` from `run` in the [binding](python/src/lib.rs) was tried the same way: the shared case for an ending that waits for a commit failed. No other Rust guard was removed on this branch.
+- **Fixture.** In a fresh copy, remove `self.path.unlink()` from the test fixture. The direct access test must detect the exposed file.
+
+None of these controls is available through the application API.
