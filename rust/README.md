@@ -130,7 +130,37 @@ The log is a callable that raises to refuse a record. The host is deciding while
 
 With `engine="rust"`, `Authority` gives the host no log and keeps writing its own, because it still decides beside Rust. #130 switches it to the host's records. The binding suite compares every record of a bare host with Python's in the same 240,000 calls, with refused records and broken clocks mixed in.
 
-Not in Rust yet: writes and their failures, specialist launch and bind, the choice of who is preapproved, discovery and the fields a definition releases. A release whose request ID has no recorded invoke is allowed, as in Python. The protected tool never makes one.
+Not in Rust yet: writes and their failures, discovery and the fields a definition releases. A release whose request ID has no recorded invoke is allowed, as in Python. The protected tool never makes one.
+
+## Requests, cases and offers in the Rust host
+
+A worker can ask for access itself ([#131](https://github.com/tyree88/ephemeral-agents/issues/131)). The [host](host/src/requests.rs) decides each step and sends every grant through its own approval, so permissions, restrictions, read pools and a mandatory review apply as usual.
+
+- **A preapproval issues one assignment.** Only the request key that got it gets the same handle again. Another key cannot chain deadlines or drain a pool. Withdrawal stops every later issue, and a new grant allows one more.
+- **A case grants nothing.** Every ask returns a fresh reference, and asking again joins the open case. A worker holds at most 32 references. One more reads the same to the worker and names no case.
+- **An offer issues one assignment.** Only an owner who could grant the case sees or answers it. Taking the offer is a new approval under current policy.
+- **A worker never learns why.** A pending, declined, withdrawn, unknown or taken case gives the same reply.
+
+A worker's request key never becomes a key of the approval, so it cannot reach an approval that its owner made.
+
+## Specialists in the Rust host
+
+The [host](host/src/commission.rs) also decides how a commissioned specialist starts:
+
+1. An owner answers a proposal once per request key. Whoever proposes or does the work cannot approve it. A denial is final for its key.
+2. The approval mints one worker alias and reserves one launch. Time runs from the approval, so a slow start spends it.
+3. The started worker's private channel goes to that run. A channel serves one run ever.
+4. The identity that the channel proves is bound. Until then the host refuses every read and release of that run.
+
+A refusal in step 3 or 4 ends the assignment. Without a usable time nothing can date that ending, so the assignment stays open until its deadline, but it never binds or reads. The caller starts and stops the process and must close it after any refusal.
+
+The binding suite gives a Python authority and a bare compiled host the same random requests, cases, offers and starts. Replies, records, open cases and states must match. Rust alone records a denied proposal, a second launch, a reused channel and a start by someone other than the owner.
+
+```sh
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -v
+```
+
+`Authority(engine="rust")` does not call these methods yet. [_rust_requests.py](../_rust_requests.py) holds its wiring for requests, cases and offers.
 
 ## Decision contract
 

@@ -1,7 +1,9 @@
 //! Private adapter for the trusted Python host. Approvals stay in memory. No provider access.
 
 use ephemeral_authorization::{Phase, State};
-use ephemeral_host::{name, Denied, Ending, Event, Narrowing, Refusal, Request, Use};
+use ephemeral_host::{
+    name, Denied, Ending, Event, Narrowing, Proposal, Refusal, Request, Terms, Use,
+};
 use pyo3::exceptions::{PyException, PyPermissionError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt};
@@ -46,6 +48,9 @@ type Fields<'py> = (
     Option<Bound<'py, PyAny>>,
     Option<String>,
 );
+
+/// The owner, seconds and reads of a preapproval.
+type Preapproval<'py> = (String, Bound<'py, PyAny>, Bound<'py, PyAny>);
 
 /// The first interrupt the log raised, such as Ctrl-C. The decision takes it as a refusal, then the caller gets it.
 type Interrupt = Arc<Mutex<Option<PyErr>>>;
@@ -103,6 +108,17 @@ impl Host {
 
     fn changed<T>(&self, answer: Result<T, Refusal>) -> PyResult<T> {
         self.decided(answer)?.map_err(refused)
+    }
+
+    /// What a worker is told of a refusal, whatever the reason.
+    fn given<T>(&self, answer: Result<T, Refusal>) -> PyResult<T> {
+        let denied = |_| PyPermissionError::new_err("Access denied");
+        self.decided(answer)?.map_err(denied)
+    }
+
+    /// The restricted reason for the host, or "approved".
+    fn reason(&self, answer: Result<(), Denied>) -> PyResult<&'static str> {
+        self.decided(answer.map_or_else(Denied::reason, |()| "approved"))
     }
 
     fn told(&self, answer: Result<State, Denied>) -> PyResult<&'static str> {
@@ -182,6 +198,8 @@ impl Host {
             phase: match phase {
                 "invoke" => Phase::Invoke,
                 "release" => Phase::Release,
+                "launch" => Phase::Launch,
+                "bind" => Phase::Bind,
                 _ => return Err(PyValueError::new_err("Invalid metadata phase")),
             },
             // A missing proof cannot match any valid worker or recipient alias.
@@ -192,7 +210,7 @@ impl Host {
             adapter,
         };
         let answer = self.host.authorize(handle, ask, now);
-        self.decided(answer.map_or_else(Denied::reason, |()| "approved"))
+        self.reason(answer)
     }
 
     fn forget(&mut self, request_id: &str) {
@@ -288,6 +306,156 @@ impl Host {
     fn lift(&mut self, actor: &str, level: &str, resource: &str, now: Option<f64>) -> PyResult<()> {
         let lifted = self.host.lift(actor, level, resource, now);
         self.changed(lifted)
+    }
+
+    /// Replace the preapprovals, given as {(worker, resource): (owner, seconds, reads)}.
+    fn preapprove(&mut self, policy: HashMap<(String, String), Preapproval<'_>>) -> PyResult<()> {
+        let policy = policy
+            .into_iter()
+            .map(|(pair, (owner, duration, reads))| {
+                let terms = Terms {
+                    owner,
+                    duration: count(&duration)?,
+                    reads: Some(count(&reads)?),
+                };
+                Ok((pair, terms))
+            })
+            .collect::<PyResult<_>>()?;
+        self.host.preapprove(policy).map_err(refused)
+    }
+
+    /// Returns the handle of the one assignment under this preapproval.
+    fn request(
+        &mut self,
+        worker: Option<&str>,
+        resource: &str,
+        request_key: &str,
+        request_id: &str,
+        now: Option<f64>,
+    ) -> PyResult<String> {
+        let worker = worker.unwrap_or_default();
+        let given = self
+            .host
+            .request(worker, resource, request_key, request_id, now);
+        self.given(given)
+    }
+
+    /// Returns a fresh reference, whatever becomes of the case.
+    fn escalate(
+        &mut self,
+        worker: Option<&str>,
+        resource: &str,
+        question: &str,
+        request_id: &str,
+        now: Option<f64>,
+    ) -> PyResult<String> {
+        let worker = worker.unwrap_or_default();
+        let given = self
+            .host
+            .escalate(worker, resource, question, request_id, now);
+        self.given(given)
+    }
+
+    /// Returns (reference, worker, resource, question) of each open case, oldest first.
+    fn escalations(&self, owner: &str) -> Vec<(String, String, String, String)> {
+        let cases = self.host.escalations(owner).into_iter();
+        cases
+            .map(|case| (case.reference, case.worker, case.resource, case.question))
+            .collect()
+    }
+
+    fn offer(
+        &mut self,
+        owner: String,
+        reference: &str,
+        duration: Bound<'_, PyAny>,
+        reads: Option<Bound<'_, PyAny>>,
+        now: Option<f64>,
+    ) -> PyResult<()> {
+        let terms = Terms {
+            owner,
+            duration: count(&duration)?,
+            reads: reads.as_ref().map(count).transpose()?,
+        };
+        let offered = self.host.offer(reference, terms, now);
+        self.changed(offered)
+    }
+
+    fn decline(&mut self, owner: &str, reference: &str, now: Option<f64>) -> PyResult<()> {
+        let declined = self.host.decline(owner, reference, now);
+        self.changed(declined)
+    }
+
+    /// Returns the handle of the one assignment under this offer.
+    fn take(
+        &mut self,
+        worker: Option<&str>,
+        reference: &str,
+        request_key: &str,
+        request_id: &str,
+        now: Option<f64>,
+    ) -> PyResult<String> {
+        let worker = worker.unwrap_or_default();
+        let given = self
+            .host
+            .take(worker, reference, request_key, request_id, now);
+        self.given(given)
+    }
+
+    /// The owner answers a proposal, given as (requester, specialist, resource, recipient). Returns (worker, handle,
+    /// reference, deadline) of the approved run, or None when the owner said no.
+    fn commission(
+        &mut self,
+        owner: &str,
+        request_key: &str,
+        proposal: (String, String, String, String),
+        allow: bool,
+        seconds: Bound<'_, PyAny>,
+        now: Option<f64>,
+    ) -> PyResult<Option<(String, String, String, f64)>> {
+        let (requester, specialist, resource, recipient) = proposal;
+        let proposal = Proposal {
+            requester,
+            specialist,
+            resource,
+            recipient,
+        };
+        let seconds = count(&seconds)?;
+        let answered = self
+            .host
+            .commission(owner, request_key, proposal, allow, seconds, now);
+        let run = self.changed(answered)?;
+        Ok(run.map(|run| {
+            let receipt = run.receipt;
+            (
+                run.worker,
+                receipt.handle,
+                receipt.reference,
+                receipt.deadline,
+            )
+        }))
+    }
+
+    /// Reserves the one launch of an approval. Returns the restricted reason, or "approved", as `authorize` does.
+    fn launch(&mut self, owner: &str, handle: &str, now: Option<f64>) -> PyResult<&'static str> {
+        let launched = self.host.launch(owner, handle, now);
+        self.reason(launched)
+    }
+
+    /// `channel` is the caller's own name for one private channel, never used for another.
+    fn claim(&mut self, handle: &str, channel: &str, now: Option<f64>) -> PyResult<&'static str> {
+        let claimed = self.host.claim(handle, channel, now);
+        self.reason(claimed)
+    }
+
+    fn bind(
+        &mut self,
+        handle: &str,
+        worker: Option<&str>,
+        now: Option<f64>,
+    ) -> PyResult<&'static str> {
+        let bound = self.host.bind(handle, worker.unwrap_or_default(), now);
+        self.reason(bound)
     }
 
     fn withdraw(&mut self, owner: &str, request_key: &str) {

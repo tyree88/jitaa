@@ -5,14 +5,22 @@
 #![forbid(unsafe_code)]
 
 mod audit;
+mod commission;
+#[cfg(test)]
+mod commission_tests;
+mod requests;
+#[cfg(test)]
+mod requests_tests;
 #[cfg(test)]
 mod tests;
 
 use audit::{Audit, APPROVED};
 pub use audit::{Event, Log};
+pub use commission::{Commission, Proposal};
 use ephemeral_authorization::{
     evaluate, valid_alias, Decision, Denial, Input, MetadataAssignment, Phase, State,
 };
+pub use requests::{Case, Terms};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What an owner asks the host to approve. Nothing here is trusted until `Host::approve` checks it.
@@ -94,6 +102,8 @@ pub enum Denied {
     ReviewRequired,
     BudgetExhausted,
     ClockUnavailable,
+    /// A step of a commissioned run that came out of turn.
+    Refused(&'static str),
     /// The log did not take the record of an allow, so nothing was allowed.
     Unrecorded,
 }
@@ -121,6 +131,7 @@ impl Denied {
             Denied::ReviewRequired => "review_required",
             Denied::BudgetExhausted => "budget_exhausted",
             Denied::ClockUnavailable => "clock_unavailable",
+            Denied::Refused(reason) => reason,
             Denied::Unrecorded => "unrecorded",
         }
     }
@@ -185,6 +196,9 @@ pub struct Host {
     owner_reads: HashMap<String, i64>,
     /// Request ID of an allowed invoke, its approval and how often that was suspended by then.
     invoked: HashMap<String, (u64, u32)>,
+    /// Preapprovals, cases and offers.
+    asked: requests::Requests,
+    commissions: commission::Commissions,
 }
 
 impl Host {
@@ -209,6 +223,8 @@ impl Host {
             organization_reads: None,
             owner_reads: HashMap::new(),
             invoked: HashMap::new(),
+            asked: Default::default(),
+            commissions: Default::default(),
         }
     }
 
@@ -400,6 +416,8 @@ impl Host {
         let (phase, invoked) = match ask.phase {
             Phase::Invoke => ("invoke", None),
             Phase::Release => ("release", self.invoked.remove(ask.request_id)),
+            Phase::Launch => ("launch", None),
+            Phase::Bind => ("bind", None),
         };
         let before = self.state(handle);
         let answer = match now {
@@ -462,6 +480,13 @@ impl Host {
         // The evaluator decides reads and is not told which operation was approved.
         if held.request.action != ask.action {
             return Err(Denied::Decision(Denial::OutsideAssignment));
+        }
+        // Starting a worker reads nothing. The rules for a read come with its own check.
+        if matches!(ask.phase, Phase::Launch | Phase::Bind) {
+            return Ok(());
+        }
+        if self.unbound(serial) {
+            return Err(Denied::Refused("unbound"));
         }
         // Resuming never releases a read that was in flight when it was suspended.
         if invoked.is_some_and(|(_, suspensions)| suspensions != held.suspensions) {

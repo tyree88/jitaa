@@ -17,6 +17,8 @@ import _ephemeral_authorization
 import test_authorization
 import test_broken_sdk
 from authorization import Authority, Capability, MetadataTool, Request, binding
+from rust_commission_suite import RustCommissionTests  # noqa: F401 (collected here)
+from rust_requests_suite import RustRequestTests  # noqa: F401 (collected here)
 from scenario import Scenario
 from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases
 from test_broken_sdk import BrokenSDKCases
