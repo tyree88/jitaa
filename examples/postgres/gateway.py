@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from authorization import Authority, MetadataTool
-from workers import DockerWorker, Host
+from workers import DockerWorker, ENGINE, Host
 from examples.postgres.provider import Postgres
 
 IMAGE = "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
@@ -20,7 +20,7 @@ class Gateway:
         self.host = Host(launch)
         permissions = {("owner", worker, key)
                        for worker in ("a", "b", "replacement") for key in ("alpha", "beta")}
-        self.authority = Authority(permissions, clock)
+        self.authority = Authority(permissions, clock, engine=ENGINE)
         self.provider = Postgres(reader)
         self.tool = MetadataTool(self.authority, self.host.verify, self.provider)
 

@@ -4,6 +4,7 @@ import sys
 import time
 
 from authorization import Authority, Capability, binding
+from workers import ENGINE
 
 
 def serve(lines):
@@ -16,7 +17,7 @@ def serve(lines):
         if not adapter:
             raise ValueError("Invalid adapter")
         rules[route["tool"]] = (adapter.split(":")[-1], adapter, Capability(f"read-{i}", 1, ("status",)))
-    auth = Authority({("owner", worker, resource) for resource, _, _ in rules.values()}, time.monotonic,
+    auth = Authority({("owner", worker, resource) for resource, _, _ in rules.values()}, time.monotonic, engine=ENGINE,
                      capabilities=[cap for _, _, cap in rules.values()],
                      adapters={adapter: {cap.digest} for _, adapter, cap in rules.values()})
     handles = {}

@@ -16,6 +16,7 @@ from authorization import Authority, MetadataTool
 from examples.postgres.agent import unique_fields
 from examples.postgres.fixture import fixture
 from storage import MeasuredStorage
+from workers import ENGINE
 import live
 import release
 
@@ -34,6 +35,12 @@ def peer(channel):
 
 class LabAuthority(Authority):
     unavailable = False
+    compiled = 0  # Checks that the Rust engine approved
+
+    def _rust(self, call, *args):
+        answer = super()._rust(call, *args)
+        self.compiled += (call, answer) == ("authorize", "approved")
+        return answer
 
     def authorize(self, *args, **kwargs):
         if self.unavailable:
@@ -83,10 +90,12 @@ class Host:
         if self.tasks:
             self.permissions = {("owner", alias, task[0]) for alias, task in self.tasks.items()}
         self.clock = lambda: time.monotonic() if self.frozen is None else self.frozen
-        self.authority = LabAuthority(self.permissions, self.clock, projection=self.field)
+        self.authority = LabAuthority(self.permissions, self.clock, engine=ENGINE, projection=self.field)
         self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
 
     def open_recovery(self, path, conflict):
+        if ENGINE != "python":
+            raise ValueError("The SQLite store decides in Python only")
         from _sqlite_approval import _SQLiteApprovals
 
         if conflict:
@@ -330,9 +339,12 @@ class Host:
         if op == "restart":
             self.evidence.clear()
             self.findings.clear()
-            self.authority = LabAuthority(self.permissions, self.clock, projection=self.field)
+            self.authority = LabAuthority(self.permissions, self.clock, engine=ENGINE, projection=self.field)
             self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
             return {}
+        if op == "engine":
+            allowed = sum(e["phase"] in ("invoke", "release") and e["decision"] == "allow" for e in self.authority.events)
+            return {"engine": ENGINE, "allowed": allowed, "compiled": self.authority.compiled}
         if op == "receipt" and hasattr(self.authority, "path"):
             return self.receipt()
         if op == "counts" and self.storage:

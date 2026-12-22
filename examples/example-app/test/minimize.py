@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 
-from host import Host
+from host import ENGINE, Host
 import release
 
 
@@ -218,6 +218,7 @@ class MemoryOrderTests(OrderCases, unittest.TestCase):
     pass
 
 
+@unittest.skipIf(ENGINE != "python", "The SQLite store decides in Python only")
 class SQLiteOrderTests(OrderCases, unittest.TestCase):
     sqlite = True
 

@@ -6,6 +6,7 @@ from authorization import Authority, Capability, MetadataTool, binding
 from cluster import TargetChanged, collection, identity, number, status_object
 from health import related, ports, mismatch
 from pod import CONTEXT
+from workers import ENGINE
 
 SAMPLES = 60
 DURATION = 90
@@ -124,7 +125,7 @@ def apply_and_verify(agent, change):
     config = dict(context=CONTEXT, change=change, samples=SAMPLES, seconds=DURATION)
     write = Capability("k8s-repair-probe", 1, ("status",))
     read = Capability("k8s-rollout", 1, ("status",))
-    auth = Authority({("owner",alias,uid)}, time.monotonic, capabilities=[write,read],
+    auth = Authority({("owner",alias,uid)}, time.monotonic, engine=ENGINE, capabilities=[write,read],
                      adapters={binding("probe",config):{write.digest}, binding("rollout",config):{read.digest}})
     store = ProbeStore(agent.api, change, agent.emit)
     writer = MetadataTool(auth, agent.verify, None, field="status", adapter="probe",

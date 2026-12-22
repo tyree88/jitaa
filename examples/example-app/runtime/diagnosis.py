@@ -11,6 +11,7 @@ from diagnostic import session
 from planner import LIMIT, LocalModel, PlanningError, Workspace, resolve
 from health import FIELDS, confirm, health, related
 from pod import local_api, CONTEXT, PodAgent, Stopped, supervise
+from workers import ENGINE
 from workloads import SECONDS
 from repair import apply_and_verify, proposal, SAMPLES, DURATION
 
@@ -119,7 +120,7 @@ class Investigator(PodAgent):
         config = dict(context=CONTEXT, targets=targets, check=self.operation, fields=fields)
         cap = Capability("k8s-"+self.operation, 1, ("status",))
         permissions = {("owner", self.alias, t["uid"]) for t in targets}
-        self.auth = Authority(permissions, time.monotonic, capabilities=[cap],
+        self.auth = Authority(permissions, time.monotonic, engine=ENGINE, capabilities=[cap],
                               adapters={binding("k8s", config): {cap.digest}})
         self.tool = MetadataTool(self.auth, self.verify, self.lookup,
                                  field="status", adapter="k8s", configuration=config)

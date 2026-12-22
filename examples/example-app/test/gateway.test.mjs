@@ -118,6 +118,23 @@ test('revoke during upstream I/O withholds that result, blocks retries and leave
   assert.equal(requests.length,3)
 })
 
+test('an unknown engine ends the gateway session before the provider',async t=>{
+  const engine=process.env.EPHEMERAL_ENGINE
+  process.env.EPHEMERAL_ENGINE='unknown'
+  t.after(()=>{
+    if(engine===undefined) delete process.env.EPHEMERAL_ENGINE
+    else process.env.EPHEMERAL_ENGINE=engine
+  })
+  const {open,requests,source}=await setup(t)
+  const a=await open('A')
+  const first=a.call()
+  await until(()=>source(a.id).state==='Needs approval')
+  await a.decide('approve')
+  assert.equal((await first).isError,true)
+  assert.equal(source(a.id).state,'Unavailable')
+  assert.equal(requests.length,0)
+})
+
 test('owner denial before approval never reaches the provider',async t=>{
   const {open,requests,source}=await setup(t)
   const a=await open('A')

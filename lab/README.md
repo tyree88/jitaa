@@ -1,6 +1,6 @@
 # Disposable SPIRE lab
 
-From the repository root, run `./lab/run.sh health` with Docker configured for Linux containers. The image build downloads pinned public layers. The running container has no network beyond loopback, a read-only filesystem and temporary storage in memory. Docker removes it on exit, including after failed startup. Interrupt with Ctrl-C. The build cache stays local.
+From the repository root, run `./lab/run.sh health` with Docker configured for Linux containers. The image build downloads pinned public layers. The running container has no network beyond loopback, a read-only filesystem and temporary storage in memory. Docker removes it on exit, including after failed startup. Interrupt with Ctrl-C. The build cache stays local. To use the compiled engine, run `EPHEMERAL_ENGINE=rust ./lab/run.sh`. The image then also builds the [Rust extension](../rust/README.md#run-the-integration-suites-on-rust), which downloads Debian's Cargo and the locked crates.
 
 The container runs SPIRE Server, Agent and the trusted tool as root. Root is required here to launch distinct Unix users. No host PID namespace, privileged mode, host Docker socket or published port is needed. The agent joins via a one-use token and a pinned local bundle. Only the public Workload API socket is intended for workers. The server admin socket, token and runtime state stay inside the container.
 

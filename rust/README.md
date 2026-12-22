@@ -52,9 +52,30 @@ The [binding suite](../tests/rust_binding_suite.py) runs the shared authorizatio
 
 For each phase Python passes only the request: the phase, the verified alias or `None`, the handle, the requested action and resource, the request ID, the adapter's name and the current time. Rust answers with one restricted reason, [from its own state](#reads-in-the-rust-host). It never receives credentials or provider output.
 
-The suite fails if a case in the local Python authorization or broken SDK class is missing from its Rust counterpart. It compares names, so a case that never asks for a protected read decision passes without calling Rust. Rust also checks each approval, for reads and writes ([below](#approvals-in-the-rust-host)). Decisions on the use of a write assignment and discovery stay on Python under either engine. The [decision packet](../docs/rust-m4-decision.md) counts which cases reached the evaluator before Rust issued approvals. SQLite and Docker have separate suites and use the Python authority.
+The suite fails if a case in the local Python authorization or broken SDK class is missing from its Rust counterpart. It compares names, so a case that never asks for a protected read decision passes without calling Rust. Rust also checks each approval, for reads and writes ([below](#approvals-in-the-rust-host)). Decisions on the use of a write assignment and discovery stay on Python under either engine. The [decision packet](../docs/rust-m4-decision.md) counts which cases reached the evaluator before Rust issued approvals. The SQLite suite uses the Python authority. The [integration suites](#run-the-integration-suites-on-rust) take either engine.
 
 A missing extension prevents Rust startup. A binding error, or any answer other than the one Python reached, denies that phase and records `authority_unavailable`. Both engines reject nonfinite time on an active read and record an unavailable timestamp as `null`. Specialist `launch` and `bind` continue to use Python.
+
+## Run the integration suites on Rust
+
+Set `EPHEMERAL_ENGINE=rust` in the shell that starts the trusted host. The Docker and SPIRE worker suites, the PostgreSQL example and the Playground read it in one place, [workers.py](../workers.py), and pass it to `Authority`. The default is `python`. Any other value stops the host, and so does `rust` without the extension. Nothing falls back to Python. `Authority` never reads the variable: your own host passes `engine=`.
+
+From the repository root, with the extension installed as above:
+
+```sh
+. .venv/bin/activate
+export EPHEMERAL_ENGINE=rust
+python3 -B -m unittest discover -s tests -p docker_suite.py -v
+./lab/run.sh
+examples/postgres/run.sh
+cd examples/example-app && npm ci && npm test && npm run postgres && npm run build && PLAY_DB=1 npm run browser
+```
+
+`lab/run.sh` builds the extension inside the lab image. That build downloads Debian's Cargo, maturin and the locked crates.
+
+Each suite proves which engine ran. [The proof](../tests/engine.py) passes every call through to the compiled host and keeps its answers. Each approval and read decision in the log must be one of them, and fixed cases list the exact answers. With Python selected, the extension must not be loaded. The Playground host counts the checks that Rust approved. Its Node and browser tests compare that count with the log.
+
+The Playground's SQLite recovery page has no Rust engine. A Rust host refuses to open that store, and the suites skip its cases.
 
 ## Approvals in the Rust host
 

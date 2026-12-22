@@ -198,7 +198,7 @@ python3 -m unittest discover -s tests -v
 
 To read the core implementation, start with [the example approval](tests/approval.example.json), then [the tool](authorization.py) and [the acceptance tests](tests/test_authorization.py).
 
-The host uses Python by default. With the [optional Rust binding](rust/README.md#run-the-protected-tool-with-rust), the host can select `engine="rust"`. Rust then decides approvals and every metadata read from its own memory: state, restrictions, read limits and shared pools, adapters, failure reviews and required narrower operations. Python repeats each check, and a read is denied when the two disagree. Python still owns provider access, writes and audit events, and the SQLite store does not use the Rust host.
+The host uses Python by default. With the [optional Rust binding](rust/README.md#run-the-protected-tool-with-rust), the host can select `engine="rust"`. Rust then decides approvals and every metadata read from its own memory: state, restrictions, read limits and shared pools, adapters, failure reviews and required narrower operations. Python repeats each check, and a read is denied when the two disagree. Python still owns provider access, writes and audit events, and the SQLite store does not use the Rust host. The Docker, SPIRE, PostgreSQL and Playground suites [run on either engine](rust/README.md#run-the-integration-suites-on-rust).
 
 Try the [broken SDK example](rust/README.md#try-the-broken-sdk) to see what a client receives when it keeps trusting a cancelled approval. The test-only control leaks a synthetic marker. The protected tool withholds it while a second worker continues reading.
 

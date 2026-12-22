@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from unittest.mock import patch
 
-from host import Host
+from host import ENGINE, Host
 import evaluate
 import release
 from live import ModelError
@@ -47,6 +47,15 @@ class EvaluationTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
+    @unittest.skipIf(ENGINE == "python", "Python opens the store")
+    def test_a_rust_host_refuses_the_python_store(self):
+        with TemporaryDirectory() as directory, ExitStack() as cleanup:
+            path = Path(directory) / "fixture.db"
+            with self.assertRaisesRegex(ValueError, "Python only"):
+                Host(None, cleanup).open_recovery(path, False)
+            self.assertFalse(path.exists())
+
+    @unittest.skipIf(ENGINE != "python", "The SQLite store decides in Python only")
     # principle P14.2 P28
     def test_replacement_receives_only_generic_denial(self):
         with TemporaryDirectory() as directory:

@@ -11,7 +11,7 @@ from threading import Lock
 from weakref import WeakSet
 
 from authorization import Authority, MetadataTool
-from workers import Host, StreamWorker
+from workers import ENGINE, Host, StreamWorker
 
 MAX_REPLY = 128  # Fixed protocol messages fit inside this byte limit, including newline.
 PROGRAM = Path(__file__).with_name("specialist.py")
@@ -106,7 +106,7 @@ class Review:
         self.recipient = proposal.recipient
         self.alias = secrets.token_hex(12)
         # Start the clock at approval. The reserved alias has no channel yet.
-        self.authority = Authority({("owner", self.alias, self.resource)}, commissioner.clock)
+        self.authority = Authority({("owner", self.alias, self.resource)}, commissioner.clock, engine=ENGINE)
         self._handle = self.authority.approve(
             "owner", worker=self.alias, recipient=self.alias, resource=self.resource,
             action=proposal.action, duration=seconds, request_key=key, requester=proposal.requester,

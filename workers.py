@@ -1,6 +1,7 @@
 """Host-owned worker bindings and optional Docker transport."""
 
 import json
+import os
 import select
 import subprocess
 from contextlib import ExitStack, suppress
@@ -9,6 +10,8 @@ from types import MappingProxyType
 from authorization import METHODS
 
 
+# The suites and examples read this in the trusted host only. Authority refuses a name it does not know.
+ENGINE = os.environ.get("EPHEMERAL_ENGINE", "python")
 IMAGE = "busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 
 

@@ -62,7 +62,7 @@ jobs:
 
   postgres:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,10 +71,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: examples/postgres/run.sh
+      # The same tests again, decided by the compiled host.
+      - run: python3 -m pip install --no-deps ./rust/python
+      - run: EPHEMERAL_ENGINE=rust examples/postgres/run.sh
 
   playground:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: examples/example-app
@@ -97,3 +100,7 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run browser
+      # The same tests again, decided by the compiled host.
+      - run: python3 -m pip install --no-deps ../../rust/python
+      - run: EPHEMERAL_ENGINE=rust npm test
+      - run: EPHEMERAL_ENGINE=rust npm run browser
