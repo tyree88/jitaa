@@ -115,7 +115,7 @@ The extension's bytes depend on the build path, because Rust and the wheel's bil
 
 The extension fits one Python version and platform. pip refuses another. Both packages keep one version number until a release, so pip also keeps an older extension that is already installed ([PFL-198](../PITFALLS.md)). Use a new environment or `--force-reinstall`.
 
-Rehearsed on 2026-12-22 with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, rustc and Cargo 1.97.0 and maturin 1.16.0. Extensions built from commits `ae302bd`, `18e5c1a`, `7ba97e7`, `d77cc39` and `2bd4c35` do not fit this package, and a Rust host with any of them did not start.
+Rehearsed on 2026-12-22 with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, rustc and Cargo 1.97.0 and maturin 1.16.0. Extensions built from commits `ae302bd`, `18e5c1a`, `7ba97e7`, `d77cc39`, `2bd4c35` and `f60526e` do not fit this package, and a Rust host with any of them did not start.
 
 ## Approvals in the Rust host
 
