@@ -302,6 +302,164 @@ class AuthorizationCases:
         self.denied(active)
         self.denied(cancelled)
 
+    def retiring(self):
+        """The authority that a case retires. A host on a store overrides this until its store records retirement."""
+        return self.auth
+
+    def held_read(self):
+        """Hold the next read inside the provider, after it was called, until the returned event is set."""
+        entered, resume = Event(), Event()
+        self.addCleanup(resume.set)
+        provider = self.tool.provider
+
+        def paused(resource, request_id):
+            result = provider(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused
+        return entered, resume
+
+    def told(self, authority, request_id):
+        return [(e["phase"], e["reason"]) for e in authority.events if e["request_id"] == request_id]
+
+    # principle P22 P25.4
+    def test_a_retired_authority_admits_nothing_and_no_handle_revives(self):
+        # 142: stop admission, invalidate every handle, and require a fresh approval on the next authority.
+        old = self.retiring()
+        reader, writer, lapsed = self.approval(), self.writer(), self.approval(request_key="short", duration=1)
+        with patch.object(self.lab, "now", float("nan")), self.assertRaises(ValueError):
+            old.retire()  # A retirement that cannot be dated changes nothing.
+        self.assertEqual(self.read(reader), {"region": "east"})
+        before, self.lab.now = len(old.events), 5
+        self.assertIsNone(old.retire())
+        # One reading ends them all, in the order they were issued. A lapsed one expires, so no clock revives it.
+        self.assertEqual([(e["phase"], e["reason"], e["time"], e["principal"]) for e in old.events[before:]],
+                         [(phase, "approved", 5, None) for phase in ("retire", "revoked", "revoked", "expired")])
+        self.assertEqual([e["assignment"] for e in old.events[before + 1:]], [e["assignment"] for e in old.events[:3]])
+        for refused in (self.approval, lambda: self.approval(request_key="later"),
+                        lambda: old.resume(self.owner, reader)):
+            with self.assertRaises(PermissionError):
+                refused()
+        self.denied(reader)
+        self.assertEqual((old.events[-1]["phase"], old.events[-1]["reason"]), ("invoke", "revoked"))
+        self.denied(lapsed)
+        self.denied_write(writer)
+        self.assertEqual(old.status(self.a, reader, "host"), {"active": False})
+        self.assertEqual(old.close(self.owner, reader, "cancelled"), "revoked")
+        count = len(old.events)
+        self.assertIsNone(old.retire())  # Retiring again changes and records nothing.
+        self.assertEqual((len(old.events), set(map(len, old.unsettled().values()))), (count, {0}))
+        self.restart_authority()
+        self.denied(reader)
+        self.assertEqual(self.auth.events[-1]["reason"], "unknown_assignment")
+        self.assertEqual(self.read(self.approval()), {"region": "east"})
+        self.assertEqual(len(self.lab.calls), 2)
+
+    # principle P06.2 P21.1
+    def test_a_read_in_flight_when_its_authority_retires_blocks_it_and_no_other_authority_decides_it(self):
+        old, handle = self.retiring(), self.approval()
+        entered, resume = self.held_read()
+        with ThreadPoolExecutor(1) as executor:
+            read = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                request_id = self.lab.calls[0][1]
+                with self.assertRaisesRegex(Unconfirmed, "^Access ended, but a call is still in flight$"):
+                    old.retire()
+                self.assertEqual(old.unsettled()["invoked"], [request_id])
+                # Even a tool that is moved too early leaves the request with the authority that admitted it.
+                self.restart_authority()
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                read.result(timeout=5)
+        self.assertEqual(self.told(old, request_id), [("invoke", "approved"), ("release", "revoked")])
+        self.assertEqual((self.told(self.auth, request_id), len(self.lab.calls)), ([], 1))
+        self.assertIsNone(old.retire())
+        self.assertEqual(self.read(self.approval()), {"region": "east"})
+
+    # principle P20.3 P22.2
+    def test_a_commit_in_flight_when_its_authority_retires_blocks_it_until_the_store_reports(self):
+        old, handle = self.retiring(), self.writer()
+        paused, entered, resume = self.paused_commit()
+        self.addCleanup(resume.set)
+        with paused, ThreadPoolExecutor(1) as executor:
+            write = executor.submit(self.write, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                request_id = self.lab.writes[0][2]
+                for abandon in ((), [request_id]):  # A decided commit is never abandoned: its store must report.
+                    with self.assertRaisesRegex(Unconfirmed, "^Access ended, but a write may still land$"):
+                        old.retire(abandon)
+                self.assertEqual(old.unsettled()["committing"], [request_id])
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):  # It landed after the end, so its receipt is withheld.
+                write.result(timeout=5)
+        self.assertEqual(self.lab.statuses["alpha"], "held")
+        self.assertEqual(self.told(old, request_id), [("invoke", "approved"), ("release", "approved"),
+                                                      ("failed", "retry_permitted"), ("commit", "quarantined")])
+        self.assertIsNone(old.retire())
+
+    # principle P07 P22
+    def test_a_retirement_asks_the_store_to_refuse_a_write_that_has_not_reported(self):
+        old, handle, asked = self.retiring(), self.writer(), []
+
+        def revoke(request_id):
+            asked.append(request_id)
+            if len(asked) == 1:
+                raise TimeoutError("unreachable")
+            return "revoked"
+
+        def during():
+            # The store cannot say yet whether the write landed. Each retirement asks it again.
+            with self.assertRaisesRegex(Unconfirmed, "^Access ended, but a write may still land$"):
+                old.retire()
+            end = time.monotonic() + 5
+            while True:
+                try:
+                    return old.retire()
+                except Unconfirmed:
+                    self.assertLess(time.monotonic(), end)
+                    time.sleep(0.01)
+
+        with patch.object(self.lab, "revoke", revoke, create=True):
+            reply, request_id = self.late_commit(handle, "alpha", during)
+        # The store refused the write, so the retirement was confirmed while the call itself still ran.
+        self.assertIsInstance(reply, PermissionError)
+        self.assertEqual(asked, [request_id] * 2)
+        self.assertIn(("commit", "revoked"), self.told(old, request_id))
+        self.assertIsNone(old.retire())
+
+    # principle P21 P22.2
+    def test_a_retirement_waits_for_its_records_and_keeps_an_abandoned_call_as_a_failure(self):
+        old, handle = self.retiring(), self.approval()
+        entered, resume = self.held_read()
+        with ThreadPoolExecutor(1) as executor:
+            read = executor.submit(self.read, handle)
+            try:
+                self.assertTrue(entered.wait(5))
+                request_id, before = self.lab.calls[0][1], len(old.events)
+                with self.refusing():
+                    with self.assertRaisesRegex(Unconfirmed, "in flight"):
+                        old.retire()
+                    # This call will not return. Naming it keeps it as a failure, and the records are still owed.
+                    with self.assertRaisesRegex(Unconfirmed, "^Access ended, but its record is not written yet$"):
+                        old.retire(["unknown", request_id])
+                    self.assertEqual(old.unsettled()["owed"], ["retire", "revoked", "failed"])
+                self.assertEqual((len(old.events), old.unsettled()["invoked"]), (before, []))
+                self.assertIsNone(old.retire())
+                self.assertEqual([(e["phase"], e["reason"]) for e in old.events[before:]],
+                                 [("retire", "approved"), ("revoked", "approved"), ("failed", "retry_permitted")])
+            finally:
+                resume.set()
+            with self.assertRaises(PermissionError):
+                read.result(timeout=5)
+        self.assertEqual(self.told(old, request_id)[-1], ("release", "revoked"))  # A late result is still withheld.
+        self.assertEqual(len(self.lab.calls), 1)
+
     # principle P14.1 P21.1
     def test_redacted_trace(self):
         handle = self.approval(request_key="sensitive-input")

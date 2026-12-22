@@ -51,6 +51,15 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.host.start(alias)
         self.tool.verify = self.host.verify
 
+    def retiring(self):
+        self.skipTest("SQLite retirement API required (#139)")
+
+    def test_retirement_is_refused_until_the_store_records_it(self):
+        handle = self.approval()
+        with self.assertRaisesRegex(NotImplementedError, "^SQLite retirement API required$"):
+            self.auth.retire()
+        self.assertEqual(self.read(handle), {"region": "east"})  # Nothing ended, so nothing pretends to be retired.
+
     def assert_history(self, state, phases):
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT state FROM assignments").fetchall(), [(state,)])

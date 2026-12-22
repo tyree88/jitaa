@@ -222,6 +222,7 @@ class Authority:
         self._restrictions = set()  # (level, resource)
         self.events = []
         self._owed = []  # Records of changes that stand but that the log has not taken yet, oldest first
+        self._retired = False  # Set for good by `retire`. Nothing is approved here again.
 
     def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None, adapter=None,
                 stands=False):
@@ -346,8 +347,8 @@ class Authority:
             raise PermissionError("Approval denied")
         key = (owner, request.request_key)
         with self._lock:
-            # A restricted resource refuses new approvals and retries alike.
-            if any(resource == request.resource for _, resource in self._restrictions):
+            # A retired authority and a restricted resource refuse new approvals and retries alike.
+            if self._retired or any(resource == request.resource for _, resource in self._restrictions):
                 raise PermissionError("Approval denied")
             # P29: a required narrower operation refuses new approvals and retries alike.
             if self._narrower_required(owner, request.resource):
@@ -415,6 +416,54 @@ class Authority:
                 self._record(assignment, owner, assignment.state, "approved", secrets.token_hex(12), now=now)
             self._confirm({assignment.reference})
             return assignment.state
+
+    def retire(self, abandon=()):
+        """Stop this authority for good, before another one takes its place (#142). One reading ends every open
+        assignment, and nothing is approved, read, released or committed here again. Start no other authority until
+        this returns.
+
+        It raises Unconfirmed while a call that this authority admitted is still in flight, a write may still land or
+        a record is owed. Retire again to ask the stores, and write the records, again. `abandon` names the request
+        IDs of calls that will never return: each is kept as a failure. A commit that was already allowed is never
+        abandoned, because only its store knows whether it landed."""
+        with self._lock:
+            if not self._retired:
+                now = self._decision_time()
+                self._retired = True
+                # Every change comes before the first record, as for a restriction (PFL-184).
+                events = [self._event(None, None, "retire", "approved", secrets.token_hex(12), None, now)]
+                for assignment in self._assignments.values():
+                    state = self._narrowed(assignment, now, "revoked")
+                    if state:
+                        self._apply(assignment, state)
+                        events.append(
+                            self._event(assignment, None, state, "approved", secrets.token_hex(12), None, now))
+                self._owed += events[:-1]
+                self._audit(events[-1], stands=True)
+            for request_id in abandon:
+                reference = self._invoked.get(request_id, (None, None))[1]
+                if reference is not None and request_id not in self._committing:
+                    self.fail(self._handles.get(reference), request_id)
+            for request_id in self._unknown(set(self._handles)):
+                if request_id in self._committing:
+                    self._ending.add(request_id)
+                self._ask(request_id)
+            settled = self._settled_log()
+            if self._committing or self._late or self._failing:
+                raise Unconfirmed("Access ended, but a write may still land")
+            if self._invoked:
+                raise Unconfirmed("Access ended, but a call is still in flight")
+            if not settled:
+                raise Unconfirmed("Access ended, but its record is not written yet")
+
+    def unsettled(self):
+        """What is not settled yet: the request IDs of calls and writes by what each waits for, the phases of the
+        records that are owed, and the restrictions in force as level/resource. It holds no handle."""
+        with self._lock:
+            waiting = {name: list(getattr(self, f"_{name}"))
+                       for name in ("invoked", "committing", "late", "failing", "fences", "asking", "ending")}
+            return {**waiting, "owed": [event["phase"] for event in self._owed],
+                    "restrictions": [f"{level}/{resource}" for level, resource in self._restrictions]}
 
     @property
     def disclosed(self):
@@ -1407,23 +1456,25 @@ class MetadataTool:
                             lambda worker: self.authority.status(worker, message["handle"], request_id))
 
     def invoke(self, channel, message):
-        if mediate := getattr(self.authority, "mediate_read", None):
+        # One authority decides the whole request, even if the tool moves to another meanwhile (#142, PFL-185).
+        authority = self.authority
+        if mediate := getattr(authority, "mediate_read", None):
             return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle", "action", "resource"}, "invoke", request_id)
         handle, action, resource = message["handle"], message["action"], message["resource"]
         if action == "metadata.write":
             # The method fixes the operation. A write assignment never reads through invoke.
-            self._decide(channel, "invoke", request_id, lambda worker: self.authority.record_denial(
-                "invoke", "outside_assignment", request_id, worker, resource))
+            _decide(authority, lambda: self.verify(channel), "invoke", request_id, lambda worker:
+                    authority.record_denial("invoke", "outside_assignment", request_id, worker, resource))
             raise PermissionError("Access denied")
 
         def check(phase):
-            return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
-                worker, handle, action, resource, request_id, phase, binding(self.adapter, self.configuration)),
-                resource)
+            return _decide(authority, lambda: self.verify(channel), phase, request_id,
+                           lambda worker: authority.authorize(worker, handle, action, resource, request_id, phase,
+                                                              binding(self.adapter, self.configuration)), resource)
 
-        fields = check("invoke") or self.authority._projection_for(handle, self.field)
+        fields = check("invoke") or authority._projection_for(handle, self.field)
         # Never hold the authority lock across I/O. Cancellation may win before release.
         try:
             metadata = self.provider(resource, request_id)
@@ -1431,7 +1482,7 @@ class MetadataTool:
                 raise ValueError("Malformed provider result")
         except BaseException:
             # The read's outcome is uncertain. The host keeps the failure; policy decides the retry.
-            self.authority.fail(handle, request_id)
+            authority.fail(handle, request_id)
             raise
         # A pinned definition fixes the fields. The adapter's extra output never passes.
         check("release")
@@ -1439,46 +1490,48 @@ class MetadataTool:
 
     def write(self, channel, message):
         """P07: stage one status value, then commit it only if the assignment is still live."""
-        if mediate := getattr(self.authority, "mediate_write", None):
+        authority = self.authority  # As for a read: one authority decides the whole request.
+        if mediate := getattr(authority, "mediate_write", None):
             return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle", "resource", "value"}, "invoke", request_id)
         handle, resource, value = message["handle"], message["resource"], message["value"]
         if self.store is None or not IDENTIFIER.fullmatch(value):
-            self.authority.record_denial("invoke", "malformed_request", request_id)
+            authority.record_denial("invoke", "malformed_request", request_id)
             raise PermissionError("Access denied")
 
         def check(phase):
-            return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
-                worker, handle, "metadata.write", resource, request_id, phase,
-                binding(self.adapter, self.configuration)), resource)
+            return _decide(authority, lambda: self.verify(channel), phase, request_id,
+                           lambda worker: authority.authorize(worker, handle, "metadata.write", resource, request_id,
+                                                              phase, binding(self.adapter, self.configuration)),
+                           resource)
 
         check("invoke")
         try:
             staged = self.store.prepare(resource, value, request_id)
         except BaseException:
-            self.authority.fail(handle, request_id)
+            authority.fail(handle, request_id)
             raise
         # For a write, release is the commit decision. Nothing is visible before it passes.
         # A store with `revoke` can still refuse the write after it, so an ending need not trust this check.
-        self.authority.fence(request_id, getattr(self.store, "revoke", None))
+        authority.fence(request_id, getattr(self.store, "revoke", None))
         try:
             check("release")
         except BaseException:
-            self.authority.fence(request_id, None)
+            authority.fence(request_id, None)
             try:
                 self.store.abort(staged)
             except Exception:  # The denial stands, and never shows the worker the store's error (P14).
-                self.authority.record_denial("abort", "abort_failed", request_id, target=resource)
+                authority.record_denial("abort", "abort_failed", request_id, target=resource)
             raise
         try:
             self.store.commit(staged)
         except BaseException as error:
             # Whether the effect landed is uncertain. The host keeps the failure for review.
-            if self.authority.commit_failed(handle, request_id) and isinstance(error, Exception):
+            if authority.commit_failed(handle, request_id) and isinstance(error, Exception):
                 raise PermissionError("Access denied") from None  # As for any write that ended (P14).
             raise
-        if not self.authority.committed(request_id):
+        if not authority.committed(request_id):
             raise PermissionError("Access denied")
         return {"committed": True}
 

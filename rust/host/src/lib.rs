@@ -8,6 +8,7 @@ mod audit;
 mod gate;
 #[cfg(test)]
 mod gate_tests;
+mod retire;
 #[cfg(test)]
 mod tests;
 mod workers;
@@ -64,6 +65,8 @@ pub enum Refusal {
     Unconfirmed,
     /// Access has ended, but a write it covers may still land. End it again to ask its store again.
     MayLand,
+    /// The host is retired, but a call that it admitted has not returned.
+    InFlight,
     /// The host could not decide: its own log or clock called it back, or an earlier decision was cut short.
     Unavailable,
 }
@@ -242,6 +245,8 @@ pub struct Host {
     projection: Option<String>,
     /// (worker, resource, reference) policy lets a worker discover.
     discoverable: HashSet<(String, String, String)>,
+    /// Set for good by `retire`.
+    retired: bool,
 }
 
 impl Host {
@@ -269,6 +274,7 @@ impl Host {
             writes: Writes::default(),
             projection: None,
             discoverable: HashSet::new(),
+            retired: false,
         }
     }
 

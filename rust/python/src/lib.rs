@@ -35,6 +35,7 @@ fn refused(refusal: Refusal, denial: &'static str) -> PyErr {
             PyRuntimeError::new_err("Access ended, but its record is not written yet")
         }
         Refusal::MayLand => PyRuntimeError::new_err("Access ended, but a write may still land"),
+        Refusal::InFlight => PyRuntimeError::new_err("Access ended, but a call is still in flight"),
         Refusal::Unavailable => PyConnectionError::new_err("The host cannot decide"),
     }
 }
@@ -491,6 +492,11 @@ impl Host {
     /// What is not settled yet. For the trusted host only.
     fn pending(&self, py: Python<'_>) -> PyResult<HashMap<&'static str, Vec<String>>> {
         self.set(py, |host| host.pending().into_iter().collect())
+    }
+
+    /// Stop this host for good, before another one takes its place. `abandon` names calls that will never return.
+    fn retire(&self, py: Python<'_>, abandon: Vec<String>) -> PyResult<()> {
+        self.timed(py, "", |host, now| host.retire(&abandon, now))
     }
 
     /// Returns the state it is left in.

@@ -1,0 +1,181 @@
+# Rust M10 · Controlled cutover and rollback
+
+[Issue #142](https://github.com/tyree88/ephemeral-agents/issues/142) · [Build plan, M10](../BUILD_PLAN.md#m10--switch-the-default-and-retire-duplicate-enforcement) · [Architecture decision](adr/0001-trusted-runtime.md) · [Rehearsal](../tests/cutover_rehearsal.py)
+
+A trusted host switches between the Python engine, which is the previous compatible build, and the Rust candidate. The switch goes in both directions with one rule: **the active authority is retired, and confirms it, before the other one starts.** A request never changes engines. The engine that admitted it decides its release, and a retired engine releases nothing.
+
+This page covers the in-memory host on synthetic work. [What is not covered](#what-is-not-covered) lists the rest.
+
+## The contract
+
+Both engines have the same two calls. Python has them on `Authority`. Rust has them on the [host](../rust/host/src/retire.rs), and `Authority(..., engine="rust")` passes them through.
+
+| Call | What it does |
+| --- | --- |
+| `authority.retire(abandon=())` | Stops the authority for good. One clock reading ends every open assignment: it is `revoked`, or `expired` if it had lapsed. No approval and no retry of an approval is accepted again. Returns `None` only when nothing that this authority admitted can still happen or is still unrecorded. Otherwise it raises `Unconfirmed`, and it is safe to call again. |
+| `authority.unsettled()` | Returns what is not settled, as lists of request IDs under `invoked`, `committing`, `late`, `failing`, `fences`, `asking` and `ending`, the phases of the records under `owed`, and the `restrictions` in force. It holds no handle. |
+
+The records of a retirement are `retire`, then one `revoked` or `expired` for each assignment in the order of issue, all with the same time and with no principal. Every existing rule then applies to the ended assignments: a read or a write with an old handle is denied with `revoked` before the provider or the store is called, a held result is withheld at release, and a commit that returns after the end has its receipt quarantined.
+
+`retire` raises `Unconfirmed` with one of three messages, and changes nothing back:
+
+| Message | Meaning |
+| --- | --- |
+| `Access ended, but a write may still land` | A commit was allowed before the end and its store has not reported. |
+| `Access ended, but a call is still in flight` | A call that this authority admitted has not returned. |
+| `Access ended, but its record is not written yet` | The log refused a record of the retirement or of a kept failure. |
+
+`abandon` names the request IDs of calls that will never return, for example because their client process is gone. Each is kept as a failure with a `failed` record. A commit that was already allowed is never abandoned, because only its store knows whether it landed.
+
+A clock without a usable reading raises `ValueError("Invalid authority time")` on the first call, and nothing changes: the authority is still live.
+
+## Procedure
+
+The steps are the same in both directions. Only the engine names change.
+
+1. **Build the candidate.**
+
+   <!-- PACKAGING (#141) API REQUIRED: the clean-install commands of the Rust candidate replace the build block below. -->
+
+   **Packaging (#141) required.** The clean-install commands of the candidate come from [#141](https://github.com/tyree88/ephemeral-agents/issues/141) and are not written yet. Until then, build the binding from the checkout as the [Rust guide](../rust/README.md#run-the-protected-tool-with-rust) does:
+
+   ```sh
+   python3 -m venv .venv
+   .venv/bin/python -m pip install --no-deps ./rust/python
+   ```
+
+2. **Retire the active authority. Stop if it does not confirm.**
+
+   ```python
+   active.authority.retire()  # Raises Unconfirmed while anything is uncertain. See "When retirement is uncertain".
+   ```
+
+3. **Close the old client registry**, only after step 2 returned. Its clients go with it.
+
+   ```python
+   active.host.close()
+   ```
+
+4. **Start the other engine** with a new client registry and a new protected tool. Use `engine="rust"` for the cutover and `engine="python"` for the rollback. With Rust, the compiled host also decides which worker a channel proves.
+
+   ```python
+   from _ephemeral_authorization import Workers
+
+   authority = Authority(permissions, clock, engine="rust")
+   host = Host(launch, bindings=Workers())  # For Python: Host(launch)
+   tool = MetadataTool(authority, host.verify, provider, store=store)
+   ```
+
+5. **Bind each client again and approve again.** No handle of the retired authority works: the new one denies it with `unknown_assignment` and calls neither the provider nor the store.
+
+6. **Keep both logs.** The retired authority's `events` and the new one's together hold every decision. In memory both are lost when the process exits.
+
+Run the rehearsal of these steps from the repository root, with the binding installed:
+
+```sh
+.venv/bin/python -B -m unittest discover -s tests -p cutover_rehearsal.py -v
+```
+
+The contract itself runs in the shared cases, on Python and through the binding suite on Rust, and in the Rust host's own tests:
+
+```sh
+python3 -B -m unittest discover -s tests -p test_authorization.py -k retire -v
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k retire -v
+cargo test --manifest-path rust/host/Cargo.toml --locked retire
+```
+
+## When retirement is uncertain
+
+Do not start the other engine while `retire` raises. Access has already ended on the active one, so waiting costs availability and never safety. Read `unsettled()`, act as below, and call `retire` again.
+
+| `retire` raised | `unsettled()` shows | What to do |
+| --- | --- | --- |
+| `a call is still in flight` | The request IDs under `invoked` | Wait for the calls to return, then retire again. Their results are withheld. If a call will never return, retire with `abandon=[request_id]`. It is kept as a failure, and a result that still arrives late is withheld. |
+| `a write may still land` | The request IDs under `committing`, `late` or `failing` | Retire again. Each call asks a store that offers `revoke` to refuse the write, one question at a time for each write. It confirms when the store answers that it refused the write, which adds a `commit` record with reason `revoked`, or when the commit itself returns, which quarantines its receipt. `abandon` never clears a write. |
+| `a write may still land`, the store offers no `revoke` and the call never returns | The same request ID on every call | No call confirms this case. Stop the host process, so nothing in it can still deliver the commit. Check the store for the effect of that request ID and record what you find. Then start the other engine. This step is manual and has no test. |
+| `its record is not written yet` | The phases under `owed` | Restore the log, then retire again. The owed records are written oldest first, before any later one. |
+| `ValueError: Invalid authority time` | Nothing | Nothing has ended. Repair the clock, then retire. |
+| `NotImplementedError: SQLite retirement API required` | Not applicable | The SQLite authority refuses retirement. See [What is not covered](#what-is-not-covered). |
+
+## Recorded runs
+
+Revision: base `c85a5b2` plus the change that adds this page. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. The extension was built from this change in release mode. The machine ran other work throughout: the one-minute load average was between 34 and 53. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
+
+### Both directions
+
+`cutover_rehearsal.py` ran 6 tests, 3 in each direction, and all passed. The table gives what each direction observed. The two columns are equal.
+
+| Observation | Python → Rust | Rust → Python |
+| --- | --- | --- |
+| Switch tried with a read held in the provider and a write held in the store's commit | Refused: `a write may still land`. No second authority was built. `unsettled()` named both calls under `invoked` and the write under `committing`. | The same |
+| Held commit released | It landed in the store before the next engine existed. The client got a denial. The switch was refused again: `a call is still in flight`. | The same |
+| Held read released | The client got a denial. The switch then confirmed. | The same |
+| Old read handle on the new engine | Denied, 0 provider reads | The same |
+| Old write handle on the new engine | Denied, 0 store steps | The same |
+| Fresh approvals on the new engine | Read returned `{"region": "east"}`. Write returned `{"committed": true}` and the store held the new value. | The same |
+| Provider reads (M3): before the end, old handle, fresh approval, peer | `1, 0, 1, 1` | `1, 0, 1, 1` |
+| Store steps | `prepare, commit, prepare, commit` | The same |
+| In-flight read interrupted during the switch | The switch was refused while it ran. The interrupt reached the host, the client got a denial, and the admitting engine kept a `failed` record. The switch then confirmed, and a fresh approval on the new engine read once. | The same |
+| M7 on the engine that took over: provider reads, releases, findings when cancelled before invocation, during provider I/O, after release and never | `(0,0,0) (1,0,0) (1,1,0) (1,1,1)` | The same |
+
+**Audit of the retired engine**, as phase and reason, in the held read and commit run. It is the same list for Python and for Rust:
+
+```text
+approve approved · approve approved · invoke approved · release approved      (the first read)
+invoke approved · invoke approved · release approved                          (the held read; the write and its commit check)
+retire approved · revoked approved · revoked approved
+failed retry_permitted · commit quarantined                                    (the commit landed after the end)
+release revoked                                                                (the held read is withheld)
+```
+
+**Audit of the engine that took over**, the same list for Rust and for Python:
+
+```text
+invoke unknown_assignment · invoke unknown_assignment                          (the two old handles)
+approve approved · invoke approved · release approved                          (three times: read, peer read, write)
+```
+
+**Correlation.** The rehearsal asserts, for both logs of each run: every allowed invoke has an outcome record (`release`, `failed` or `commit`) with the same request ID in the same log; no request ID is in both logs; every provider read and store step belongs to one admitted call, and those of the retired engine all come first; the retired engine allows nothing after its `retire` record; the new engine has no record dated before it; and no record holds a handle.
+
+The M7 run selects the engine by replacing the `Authority` name that the [delegation example](../examples/delegation/review.py) imports with the same class bound to `engine=...`. The example has no engine switch of its own until [#131](https://github.com/tyree88/ephemeral-agents/issues/131). Nothing else is replaced.
+
+### M4 workload in both orders
+
+The [M4 benchmark](rust-m4-comparison.md) ran unchanged: `rust/bench/run.py 1 <pair> <mode> <engine>`, with one worker, 1,000 warm-up attempts and 10,000 measured ones in each trial, and each trial in a fresh process. Pair 1 runs Python then Rust, which is the cutover order. Pair 2 runs Rust then Python, which is the rollback order. One trial ran at a time. The one-minute load average was between 41 and 53 on 10 cores.
+
+Every trial passed the benchmark's own validation, with equal work on both engines: the mixed run made 6,500 provider reads, delivered 6,000, refused 3,500 early and withheld 500; the cancellation run made 10,000 reads and withheld them all. Rust decided 16,500 and 20,000 calls in the compiled host, and Python none.
+
+Rust divided by Python:
+
+| Metric | Budget | Pair 1 · Python then Rust | Pair 2 · Rust then Python | Rerun of the misses, alone |
+| --- | ---: | ---: | ---: | ---: |
+| Read p95 | ≤ 1.10 | 0.5713 | 1.3418 | 0.6198 (pair 2) |
+| Cancel p99 | ≤ 1.10 | 1.6727 | 0.9952 | 0.7567 (pair 1) |
+| Attempts/s | ≥ 0.90 | 1.9283 | 0.8745 | 1.5400 (pair 2) |
+| Peak RSS | ≤ 1.20 | 1.9985 | 1.7253 | 1.6743 (pair 2) |
+
+| Trial | Read p50 / p95 / p99 (µs) | Cancel p50 / p95 / p99 (µs) | Attempts/s | Peak RSS (MB) |
+| --- | ---: | ---: | ---: | ---: |
+| Pair 1 mixed, Python | 205 / 2,691 / 14,956 | 50 / 568 / 2,127 | 1,082 | 56.4 |
+| Pair 1 mixed, Rust | 178 / 1,537 / 4,673 | 51 / 398 / 1,339 | 2,086 | 112.8 |
+| Pair 1 cancellation, Python | — | 44 / 335 / 1,005 | 1,642 | 72.6 |
+| Pair 1 cancellation, Rust | — | 41 / 418 / 1,681 | 1,270 | 120.8 |
+| Pair 2 mixed, Rust | 197 / 2,043 / 6,324 | 57 / 620 / 2,121 | 1,797 | 114.3 |
+| Pair 2 mixed, Python | 201 / 1,523 / 4,907 | 56 / 394 / 1,249 | 2,055 | 66.3 |
+| Pair 2 cancellation, Rust | — | 48 / 391 / 1,200 | 1,431 | 140.6 |
+| Pair 2 cancellation, Python | — | 32 / 310 / 1,206 | 1,264 | 67.6 |
+
+**No budget verdict follows from these runs.** The M4 rule needs the median of five paired ratios at 1, 10 and 100 workers. This is one pair in each order at one worker, on a loaded machine.
+
+- **Timing.** Three timing ratios missed their budget once. Each was rerun once, alone, and none missed again. Python's own read p95 moved from 1.05 ms to 2.69 ms between trials. Treat every timing ratio here as noise.
+- **Memory.** Peak resident memory of the Rust host was 1.67 to 2.00 times Python's in all three mixed pairs, above the 1.20 ceiling. It does not come from retirement: the base revision `c85a5b2` with its own extension, without this change, measured 108.3 MB in the same mixed trial. The [M4 decision](rust-m4-decision.md) recorded 1.02 for the earlier binding at one worker. This needs the full five-pair run and a cause before M10 can claim the performance budget.
+
+## What is not covered
+
+- **Persistence.** The SQLite authority refuses `retire` with `NotImplementedError("SQLite retirement API required")` and ends nothing, because a retirement there must be recorded in the store for every generation that opens it. That is [#139](https://github.com/tyree88/ephemeral-agents/issues/139). The shared retirement cases are skipped on SQLite, and one SQLite test checks the refusal.
+- **Clean install.** The commands of step 1 wait for [#141](https://github.com/tyree88/ephemeral-agents/issues/141). The rehearsal used a build from the checkout.
+- **One live writer is a procedure, not a lock.** Two in-memory authorities do not know each other. The rule holds because the switch calls `retire` first and builds the next authority only after it returns, as `cutover()` in the rehearsal does. A host that builds a second authority without retiring the first is not stopped.
+- **A store that cannot refuse a write and a call that never returns.** The manual step in the table above has no code and no test.
+- **The performance budget.** Only the trials above ran. The five-pair rule at 1, 10 and 100 workers did not.
+- **What Rust refuses.** Requests under a preapproval and cases for broader authority are refused on the Rust engine until #131, as before this change. The rehearsal uses owner approvals, protected reads and protected writes.
+- **Other launchers.** The Docker and SPIRE suites inherit the shared cases. They were not run for this change.

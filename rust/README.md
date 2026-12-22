@@ -132,6 +132,14 @@ With `engine="rust"`, `Authority` gives the host no log and keeps writing its ow
 
 Not in Rust yet: writes and their failures, specialist launch and bind, the choice of who is preapproved, discovery and the fields a definition releases. A release whose request ID has no recorded invoke is allowed, as in Python. The protected tool never makes one.
 
+## Retirement in the Rust host
+
+A host that hands over to another authority retires this one first ([#142](https://github.com/tyree88/ephemeral-agents/issues/142)). [`retire`](host/src/retire.rs) reads the clock once, ends every open assignment and removes every permission, so nothing is approved, read, released or committed here again. Its records are `retire`, then `revoked` or `expired` for each assignment, and they are owed like those of any ending.
+
+It returns `Ok` only when nothing that the host admitted can still happen or is still unrecorded. `InFlight` means that an admitted call has not returned, `MayLand` that an allowed commit has not reported, and `Unconfirmed` that a record is owed. Each call asks the store of an unknown write again. The caller names the calls that will never return, and each is kept as a failure. An allowed commit is never given up, because only its store knows whether it landed. `retire` does not wait, so the caller repeats it.
+
+`Authority(..., engine="rust").retire()` and `.unsettled()` pass through to the host, and the Python authority has the same two calls with the same answers. The [shared cases](../tests/test_authorization.py) run them on both engines. The [cutover page](../docs/rust-m10-cutover.md) has the procedure, the recovery steps and the recorded rehearsal in both directions.
+
 ## Decision contract
 
 The trusted host verifies the channel and supplies the caller, phase, requested action and exact resource. It resolves the handle to a current metadata read assignment or supplies `None` for an unknown handle. The host supplies finite seconds on the same clock for both time values. Verification or state outages must block access at the host.

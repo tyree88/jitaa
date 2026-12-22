@@ -99,6 +99,13 @@ class RustAuthority(Authority):
         with _ending():
             return self._host.close(owner, handle, outcome, authorization.COMMIT_WAIT)
 
+    def retire(self, abandon=()):
+        with _ending():
+            self._host.retire(list(abandon))
+
+    def unsettled(self):
+        return self._host.pending()
+
     def restrict(self, actor, level, resource):
         with _ending():
             self._host.restrict(actor, level, resource, authorization.COMMIT_WAIT)

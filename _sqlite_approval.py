@@ -540,6 +540,10 @@ class _SQLiteApprovals(Authority):
             snapshot["restrictions"] = db.execute("SELECT MAX(revision) FROM restriction_events").fetchone()[0]
         self._append(db, assignment, state, now, snapshot)
 
+    def retire(self, abandon=()):
+        # SQLITE API REQUIRED: a retirement that the store records, for every generation that opens it (#139, #142).
+        raise NotImplementedError("SQLite retirement API required")
+
     def close(self, owner, handle, outcome):
         if outcome not in ("cancelled", "completed"):
             raise ValueError("Invalid outcome")
