@@ -2,7 +2,13 @@
 
 **Task-scoped authorization for AI agents.** Give an agent access to one resource for one task, and revoke it while the agent keeps running.
 
-Ephemeral Agents is a **local reference implementation and interactive lab** with an installable Python core. It is not a hosted service. It enforces live task permissions at the **tool**—the gatekeeper between an AI agent and a database or storage bucket.
+Ephemeral Agents is an authorization layer that you run beside your agents. It is not a hosted service. It checks the live assignment at the **tool**, the gatekeeper between an AI agent and a database or storage bucket: once before the call, and again before a result leaves or a write commits. It has three parts:
+
+- **Authorization layer.** The [host](authorization.py) approves, checks and revokes access. Decisions run in Python by default, or in the [Rust core](rust/README.md#run-the-protected-tool-with-rust) when the host selects it.
+- **Python SDK.** Install the [core](docs/python.md) to guard your own reads, or the [gateway client](sdk/python/README.md) to connect an agent to the local dashboard.
+- **UI.** The [Operations dashboard and Playground](examples/example-app/README.md) show each approval, call and revocation as it happens.
+
+Experiments on the product, such as the live red team, are in [ephemeral-agents-lab](https://github.com/tyree88/ephemeral-agents-lab), a separate repository that is private for now.
 
 [Product requirements](PRD.md) · [Principles](docs/architecture-principles.md) · [Architecture](ARD.md) · [Implementation spec](SPEC.md) · [Build plan](BUILD_PLAN.md)
 

@@ -465,7 +465,7 @@ def violations(s):
             # Compare in the record's own escaping, so quotes and non-ASCII text are still found.
             found.extend(f"I3: {event['phase']} event holds a handle or message text"
                          for secret in s.secrets if json.dumps(secret)[1:-1] in recorded)
-    # Present on harness states; a red-team run has neither.
+    # Present on harness states; a red-team run in ephemeral-agents-lab, which imports violations, has neither.
     return found + getattr(s, "leaks", []) + getattr(s, "oracle", [])
 
 
