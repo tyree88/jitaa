@@ -24,3 +24,28 @@ For a framework integration, open `with Agent() as agent:` outside the model loo
 For MCP servers, match the returned tool title and connection label in `annotations.title`. Invoke the descriptor’s exact `name` with an empty argument object. A connection-specific name prevents collisions. The owner supplies the upstream inputs and allowed structured result fields during approval. The method returns the allowed structured fields. Run blocking calls off your async event loop.
 
 Keep the key out of prompts, logs, source files and command-line arguments. A key initializes one MCP session. Closing the context ends the execution. A new run requires a new registration. Do not retry denials, timeouts or transport failures automatically. The provider may already have read the resource. The SDK does not intercept independent calls your process makes outside the gateway.
+
+## Read through the Rust host
+
+`ephemeral_agents.host` connects one worker process to the [Rust host](../../rust/README.md#the-rust-host-as-a-process). The supervisor that starts the worker passes down one connected socket and the handle of an approved assignment. The socket is the worker's identity, so the client has no name, key or provider credential to give.
+
+```python
+from ephemeral_agents.host import Worker
+
+with Worker(channel) as worker:  # The inherited socket or its descriptor
+    assignment = worker.assignment(handle)
+    direct = assignment.invoke("metadata.read", "alpha")
+    storage = assignment.storage("alpha")
+    bound = storage.read()
+```
+
+`read` is `invoke` with the operation and resource filled in. Both send the same request, and the host decides on each of them twice, before the provider is asked and before anything is released. The client has no call to release a result.
+
+| What you see | What it means |
+| --- | --- |
+| `PermissionError("Access denied")` | The host refused. It never says why. Do not retry. |
+| `ConnectionError("Host unavailable")` | No clear answer: the host has gone, stayed silent for `timeout` seconds or sent something unexpected. The channel is closed for good. The provider may have been asked already. |
+
+An object stays bound to the handle it was made with. After a cancellation it keeps failing, even when the owner approves the same work again. Make a new one from the new handle. A worker sends one request at a time, and threads that share a `Worker` wait for each other.
+
+The [client suite](../../tests/rust_client_suite.py) runs the broken client and publication cases with this client in its own process against the compiled host.

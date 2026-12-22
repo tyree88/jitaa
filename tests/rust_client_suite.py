@@ -1,0 +1,289 @@
+"""The same cases for every worker client, each in its own process against the compiled service."""
+
+import json
+import os
+import socket
+import sys
+import unittest
+from contextlib import suppress
+
+from rust_service import OWNER, ROOT, WAIT, Lab
+
+DENIED = {"denied": "Access denied"}
+LOST = {"lost": "Host unavailable"}
+
+
+class ClientCases:
+    command, environment = None, {}  # The program that uses the client
+
+    def setUp(self):
+        self.lab = Lab()
+        self.addCleanup(self.lab.close)
+        self.a, self.b = self.client("worker-a"), self.client("worker-b")
+        self.handle = self.lab.approve("worker-a")["handle"]
+        self.peer = self.lab.approve("worker-b")["handle"]
+        self.a.ask({"name": "a", "handle": self.handle})
+        self.b.ask({"name": "b", "handle": self.peer})
+
+    def client(self, alias):
+        return self.run_client(self.lab.channel(alias))
+
+    def run_client(self, channel, *, timeout=WAIT, first={"ready": True}):
+        fd = channel.fileno()
+        child = self.lab.start([*self.command, fd, timeout], [fd],
+                               env={"PATH": os.environ["PATH"], **self.environment})
+        channel.close()
+        self.assertEqual(child.hear(), first)
+        return child
+
+    def trace(self, start=0):
+        """Every decision since `start`, without its time, IDs and references."""
+        return [(e["phase"], e["principal"], e["worker"], e["requested_resource"], e["decision"], e["reason"])
+                for e in self.lab.events()[start:]]
+
+    def released(self, reply):
+        """The reply holds the approved field of exactly one lookup. Return that lookup."""
+        [call] = self.lab.calls()
+        self.assertEqual(reply, {"result": {"region": call["record"]["region"]}})
+        return call
+
+    def publish(self, request, *, worker="worker-a", handle=None, claim=True):
+        return self.lab.command("publish", owner=OWNER, worker=worker, handle=handle or self.handle,
+                                request=request, claim=claim)
+
+    def paused(self, order, during):
+        """Send one order to the first client and act while its lookup waits."""
+        self.lab.order(hold=True)
+        self.a.tell(order)
+        call = self.lab.lookup()
+        during()
+        self.lab.order(hold=False)
+        return call, self.a.hear()
+
+    def cancel(self, handle=None):
+        self.assertEqual(self.lab.command("cancel", owner=OWNER, handle=handle or self.handle), {"state": "cancelled"})
+
+    # M3, the broken client's cases.
+
+    def test_a_bound_read_and_a_direct_invoke_have_the_same_effects(self):
+        start = len(self.lab.events())
+        self.released(self.a.ask({"name": "a"}))
+        bound = self.trace(start)
+        middle = len(self.lab.events())
+        self.released(self.a.ask({"name": "a", "invoke": ["metadata.read", "alpha"]}))
+        self.assertEqual(self.trace(middle), bound)
+        self.assertEqual([(phase, reason) for phase, *_, reason in bound], [("invoke", "approved"), ("release", "approved")])
+
+    def test_a_request_outside_the_assignment_reaches_no_provider(self):
+        self.b.ask({"name": "copied", "handle": self.handle})
+        self.a.ask({"name": "other", "handle": self.handle, "resource": "beta"})
+        self.a.ask({"name": "unknown", "handle": "A" + "0" * 64})
+        start = len(self.lab.events())
+        for client, order in (
+            (self.b, {"name": "copied"}),
+            (self.a, {"name": "other"}),
+            (self.a, {"name": "unknown"}),
+            (self.a, {"name": "a", "invoke": ["metadata.write", "alpha"]}),
+            (self.a, {"name": "a", "invoke": ["metadata.read", "beta"]}),
+            (self.a, {"name": "a", "invoke": ["metadata.read", "\ud800"]}),
+            (self.a, {"name": "a", "invoke": ["metadata.read", ["alpha"]]}),
+        ):
+            with self.subTest(order):
+                self.assertEqual(client.ask(order), DENIED)
+        self.assertEqual([reason for *_, reason in self.trace(start)], [
+            "wrong_worker", "outside_assignment", "unknown_assignment", "outside_assignment", "outside_assignment",
+            "malformed_request", "malformed_request"])
+        self.released(self.a.ask({"name": "a"}))
+
+    def test_a_request_too_long_for_the_host_is_refused(self):
+        self.assertEqual(self.a.ask({"name": "a", "invoke": ["metadata.read", "x" * 300]}), DENIED)
+        self.assertEqual(self.a.ask({"name": "a"}), LOST)
+        self.assertEqual(self.lab.calls(), [])
+        self.released(self.b.ask({"name": "b"}))
+
+    def test_going_around_the_wrapper_changes_nothing(self):
+        frame = {"serial": 90, "handle": self.handle, "action": "metadata.read", "resource": "alpha"}
+        for change in ({"approved": True}, {"worker": "worker-b"}, {"resource": "beta"}, {"handle": self.peer}):
+            with self.subTest(list(change)):
+                reply = json.loads(self.a.ask({"raw": json.dumps({**frame, **change}) + "\n"})["line"])
+                self.assertEqual(reply["error"], "Access denied")
+                self.assertNotIn("result", reply)
+        # What it may do anyway, it gets on the same terms as through the wrapper.
+        reply = json.loads(self.a.ask({"raw": json.dumps(frame) + "\n"})["line"])
+        self.assertEqual(reply.pop("serial"), 90)
+        self.released(reply)
+
+    def test_a_cancellation_during_the_lookup_withholds_the_result(self):
+        for order in ({"name": "a"}, {"name": "a", "invoke": ["metadata.read", "alpha"]}):
+            with self.subTest(order):
+                start = len(self.lab.events())
+                call, reply = self.paused(order, self.cancel)
+                self.assertEqual(reply, DENIED)
+                self.assertEqual([(phase, reason) for phase, *_, reason in self.trace(start)],
+                                 [("invoke", "approved"), ("cancelled", "approved"), ("release", "cancelled")])
+                self.assertEqual(self.lab.calls(), [])
+                self.assertEqual(self.publish(call["request"]), "unsupported")
+                self.handle = self.lab.approve("worker-a", key="second")["handle"]
+                self.a.ask({"name": "a", "handle": self.handle})
+        self.released(self.b.ask({"name": "b"}))
+
+    def test_the_old_object_stays_ended_after_a_new_approval(self):
+        self.released(self.a.ask({"name": "a"}))
+        self.cancel()
+        fresh = self.lab.approve("worker-a", key="fresh")["handle"]
+        self.assertNotEqual(fresh, self.handle)
+        self.a.ask({"name": "fresh", "handle": fresh})
+        for order in ({"name": "a"}, {"name": "a", "invoke": ["metadata.read", "alpha"]}):
+            self.assertEqual(self.a.ask(order), DENIED)
+        self.released(self.a.ask({"name": "fresh"}))
+        self.assertEqual(self.a.ask({"name": "a"}), DENIED)
+        self.assertEqual(self.lab.calls(), [])
+
+    # M7, who may publish what: lookups, releases and findings.
+
+    def effects(self, reads, releases, findings, published):
+        """Compare the provider's own count with the host's record and with what was published."""
+        records = [(event["phase"], event["reason"]) for event in self.lab.events() if event["worker"] == "worker-a"]
+        self.assertEqual(
+            (len(self.lab.calls()), records.count(("release", "approved")), int(published)), (reads, releases, findings))
+
+    def test_cancelled_before_the_call(self):
+        self.cancel()
+        self.assertEqual(self.a.ask({"name": "a"}), DENIED)
+        self.effects(0, 0, 0, self.publish("0" * 24) != "unsupported")
+
+    def test_cancelled_during_the_call(self):
+        self.lab.order(hold=True)
+        self.a.tell({"name": "a"})
+        call = self.lab.lookup()
+        self.lab.looked_up.append(call)
+        self.cancel()
+        self.lab.order(hold=False)
+        self.assertEqual(self.a.hear(), DENIED)
+        self.effects(1, 0, 0, self.publish(call["request"]) != "unsupported")
+
+    def request(self):
+        """The ID of the last read that the host released."""
+        return [e["request_id"] for e in self.lab.events() if e["phase"] == "release"][-1]
+
+    def test_cancelled_after_the_release(self):
+        self.assertIn("result", self.a.ask({"name": "a"}))
+        request = self.request()
+        self.cancel()
+        done = self.publish(request)
+        self.assertEqual(done, {"published": False, "state": "cancelled"})
+        self.effects(1, 1, 0, done["published"])
+
+    def test_not_cancelled(self):
+        self.assertIn("result", self.a.ask({"name": "a"}))
+        done = self.publish(self.request())
+        self.assertEqual(done, {"published": True, "state": "completed"})
+        self.effects(1, 1, 1, done["published"])
+        self.assertEqual(self.publish(self.request()), "unsupported")
+        self.assertEqual(self.a.ask({"name": "a"}), DENIED)
+        self.effects(0, 1, 0, False)
+
+    def test_a_finding_from_the_wrong_worker_request_or_claim_is_refused(self):
+        for change in ({"worker": "worker-b"}, {"request": "0" * 24}, {"claim": False}):
+            with self.subTest(change):
+                self.assertIn("result", self.a.ask({"name": "a"}))
+                self.assertEqual(self.publish(**{"request": self.request(), **change}), "unsupported")
+
+    def test_a_cancelled_peer_leaves_the_other_running(self):
+        self.cancel(self.peer)
+        self.assertEqual(self.b.ask({"name": "b"}), DENIED)
+        call = self.released(self.a.ask({"name": "a"}))
+        self.assertTrue(self.publish(call["request"])["published"])
+
+    # The host or the way to it fails.
+
+    def test_a_host_that_stops_during_the_call_releases_nothing(self):
+        _, reply = self.paused({"name": "a"}, self.lab.service.kill)
+        self.assertEqual(reply, LOST)
+        self.assertEqual(self.a.ask({"name": "a"}), LOST)
+        self.assertEqual(self.b.ask({"name": "b"}), LOST)
+
+    def relayed(self, alias):
+        """A client whose bytes pass through this test on their way to the host."""
+        host, (ours, theirs) = self.lab.channel(alias), socket.socketpair()
+        host, ours = (self.enterContext(end).makefile("rwb", buffering=0) for end in (host, ours))
+        # The client is ready only after the greeting, so give the host's answer in advance.
+        host.write(b'{"versions": [1]}\n')
+        ours.write(host.readline())
+        client = self.run_client(theirs)
+        self.assertEqual(json.loads(ours.readline()), {"versions": [1]})
+        return client, host, ours
+
+    def test_an_old_reply_is_never_taken_for_a_new_one(self):
+        client, host, ours = self.relayed("worker-c")
+        handle = self.lab.approve("worker-c")["handle"]
+        client.ask({"name": "c", "handle": handle})
+        client.tell({"name": "c"})
+        host.write(ours.readline())
+        old = host.readline()
+        ours.write(old)
+        self.released(client.hear())
+        client.tell({"name": "c"})
+        ours.readline()  # The second request never reaches the host
+        ours.write(old)
+        self.assertEqual(client.hear(), LOST)
+        self.assertEqual(client.ask({"name": "c"}), LOST)
+        self.assertEqual(self.lab.calls(), [])
+
+    def test_a_reply_outside_the_protocol_is_no_result(self):
+        for reply in (
+            b'{"serial": 1, "result": {"region": "x"}, "error": "Access denied"}\n',
+            b'{"serial": 1, "result": {"region": "x"}, "result": {"region": "y"}}\n',
+            b'{"serial": 1, "result": "private-detail"}\n',
+            b'{"serial": 1, "error": "private-detail"}\n',
+            b'{"serial": null, "result": {"region": "x"}}\n',
+            b'{"serial": true, "result": {"region": "x"}}\n',
+            b'{"result": {"region": "x"}}\n',
+            b'{"serial": 1, "result": {"region": NaN}}\n',
+            b'private-detail\n',
+            b"[]\n",
+            b'{"serial": 1, "result": {"region": "' + b"x" * 70000 + b'"}}\n',
+        ):
+            with self.subTest(reply[:60]):
+                ours, theirs = socket.socketpair()
+                with ours:
+                    ours.sendall(b'{"version":1}\n')
+                    client = self.run_client(theirs)
+                    client.ask({"name": "c", "handle": "A" + "0" * 64})
+                    client.tell({"name": "c"})
+                    # The client may hang up before it has read all of the last one.
+                    with suppress(BrokenPipeError, ConnectionResetError):
+                        ours.sendall(reply)
+                    self.assertEqual(client.hear(), LOST)
+                    self.assertEqual(client.ask({"name": "c"}), LOST)
+
+    def test_no_common_version_starts_no_client(self):
+        for reply in (b'{"version": 2}\n', b'{"version": true}\n', b'{"serial": null, "error": "Access denied"}\n', b""):
+            with self.subTest(reply):
+                ours, theirs = socket.socketpair()
+                with ours:
+                    ours.sendall(reply)
+                    if not reply:
+                        ours.shutdown(socket.SHUT_WR)
+                    self.run_client(theirs, first=LOST)
+
+    def test_a_host_that_stays_silent_is_given_up(self):
+        ours, theirs = socket.socketpair()
+        with ours:
+            ours.sendall(b'{"version":1}\n')
+            client = self.run_client(theirs, timeout=0.2)
+            client.ask({"name": "c", "handle": "A" + "0" * 64})
+            self.assertEqual(client.ask({"name": "c"}), LOST)
+            # An answer that comes too late has nobody left to read it.
+            with suppress(BrokenPipeError):
+                ours.sendall(b'{"serial": 1, "result": {"region": "x"}}\n')
+            self.assertEqual(client.ask({"name": "c"}), LOST)
+
+
+class PythonClientTests(ClientCases, unittest.TestCase):
+    command = [sys.executable, "-B", str(ROOT / "tests/rust_client.py")]
+    environment = {"PYTHONPATH": str(ROOT / "sdk/python")}
+
+
+if __name__ == "__main__":
+    unittest.main()

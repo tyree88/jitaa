@@ -160,6 +160,8 @@ The supervisor first sends `open` with the versions it speaks, the permissions, 
 
 A read checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` compares it with the claim and the request ID, uses it up and completes the assignment, unless an ending came first.
 
+The [Python client](../sdk/python/README.md#read-through-the-rust-host) wraps the worker's side of this protocol. Its [suite](../tests/rust_client_suite.py) needs the same binary.
+
 The JSON decoder is [our own](service/src/json.rs), about 200 lines, because the locked offline dependencies have none. Its tests feed it malformed input.
 
 The service does not serve writes, capabilities, narrower requests, read pools, `suspend`, `lift`, `resume`, delegation, conversations or a durable store. It refuses the command or field instead of ignoring the rule.
