@@ -365,7 +365,6 @@ class BrokenClientReplay(RustOnly, BrokenSDKCases, unittest.TestCase):
         self.assertTrue(self.proofs.decided["verify"], "the compiled bindings proved no worker")
         super().tearDown()
 
-    # principle P16.3
     def test_outage_after_admission_and_stale_retry(self):
         """The shared case breaks `Authority.authorize`. Here each thing this engine needs from outside breaks."""
         starting, down = set(), set()
