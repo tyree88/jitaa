@@ -9,8 +9,11 @@ import { judged, openHost } from '../runtime/bridge.mjs'
 import { Investigation } from '../runtime/run.mjs'
 import { binary } from '../runtime/rust-bridge.mjs'
 
-// No other command here needs Rust, so a missing binary is reported as a skip and never as a pass.
-const options = { skip: !existsSync(binary) && 'Build rust/service first' }
+// These tests need the compiled service, and a missing one fails them. Only EA_SKIP_RUST=1 skips them, for a
+// machine without Rust. CI ignores it.
+const skip = process.env.EA_SKIP_RUST === '1' && !process.env.CI && 'EA_SKIP_RUST=1'
+assert.ok(skip || existsSync(binary), 'Build rust/service first, or set EA_SKIP_RUST=1 on a machine without Rust')
+const options = { skip }
 
 // The commands that only the Python host has: a fake clock, injected faults and a model.
 const unserved = 'expiry|outage|missing weights'
@@ -109,4 +112,12 @@ test('what the Rust host does not serve is refused by name', options, async t =>
   for (const op of ['freeze', 'fault', 'restart']) {
     await assert.rejects(host.command(op, {}), /Not served by the Rust host/)
   }
+})
+
+test('a missing service fails these tests, except in a local run that opts out', options, async () => {
+  const file = fileURLToPath(import.meta.url)
+  const run = extra => promisify(execFile)(process.execPath, ['--test', file],
+    { env: { EA_RUST_SERVICE: file + '.absent', ...extra } }).then(() => 'ran', () => 'failed')
+  assert.deepEqual(await Promise.all([run({}), run({ EA_SKIP_RUST: '1' }), run({ EA_SKIP_RUST: '1', CI: 'true' })]),
+    ['failed', 'ran', 'failed'])
 })
