@@ -33,6 +33,16 @@ def _pushed(name, push):
     return checked.setter(change)
 
 
+def _status(answer):
+    """The reply to a worker in the shape of the Python engine. Rust chose what it holds."""
+    active, ended = answer
+    return {"active": active, **({"reason": ended} if ended else {})}
+
+
+def _listing(found):
+    return {"capabilities": [{"capability": reference, "fields": fields} for reference, fields in found]}
+
+
 @contextmanager
 def _ending():
     try:
@@ -44,14 +54,24 @@ def _ending():
 class RustAuthority(Authority):
     _assignments = _issued = MappingProxyType({})  # Rust holds every assignment. The checked setters find none here.
 
+    def __init_subclass__(cls, **options):
+        super().__init_subclass__(**options)
+        # Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently.
+        for name in ("authorize", "status", "surrender", "discover"):
+            if getattr(cls, name) is not getattr(RustAuthority, name):
+                raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
+
     def __init__(self, permissions, clock, *, engine="rust", disclosed=(), stewards=(), organization_reads=None,
                  owner_reads=None, preapproved=None, capabilities=(), adapters=None, projection=None):
+        if engine != "rust":
+            raise ValueError("This authority has only the Rust engine")
         me = ref(self)  # The garbage collector cannot see into the host, so it must not keep this object alive.
         self.permissions = frozenset(permissions)
         self._host = Host(self.permissions, lambda event: me()._write(event), lambda: me().clock())
         self.resources = {resource for _, _, resource in self.permissions}
-        self.clock, self.events, self.disclosed = clock, [], disclosed
+        self.clock, self.events = clock, []
         self._lock = RLock()  # Guards the policy kept here for reading back. Rust has its own.
+        self.disclosed = disclosed
         self._defined, self._owner_reads, self._projection = {}, {}, None
         self.stewards = stewards
         self.organization_reads, self.owner_reads = organization_reads, owner_reads
@@ -69,6 +89,7 @@ class RustAuthority(Authority):
                                                      event["phase"], event["reason"], event["request_id"])
             raise
 
+    disclosed = _pushed("disclosed", lambda self, endings: self._host.reveal(endings))
     stewards = _pushed("stewards", lambda self, entries: self._host.govern(entries))
     organization_reads = _pushed("organization_reads", lambda self, _: self._pool())
     owner_reads = _pushed("owner_reads", lambda self, _: self._pool())
@@ -86,6 +107,9 @@ class RustAuthority(Authority):
 
     def _pool(self):
         self._host.pool(self._organization_reads, self._owner_reads)
+
+    def _no_unbudgeted_assignments(self):
+        """Rust refuses a pool while an unbudgeted assignment is live. Python holds none to look at."""
 
     def record_denial(self, phase, reason, request_id, actor=None, target=None):
         self._host.refuse(phase, reason, request_id, actor, target)
@@ -118,8 +142,7 @@ class RustAuthority(Authority):
         self._host.surrender(worker, handle, request_id, authorization.COMMIT_WAIT)
 
     def status(self, worker, handle, request_id):
-        state = self._host.status(worker, handle, request_id)
-        return {"active": state == "active", **({"reason": state} if state in self.disclosed else {})}
+        return _status(self._host.status(worker, handle, request_id))
 
     def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
         """Decide one use. An approved one returns the fields it may release."""
@@ -139,11 +162,7 @@ class RustAuthority(Authority):
         self._host.fail(handle, request_id)
 
     def discover(self, worker, resource, request_id):
-        if worker is None:
-            self.record_denial("discover", "unverified", request_id)
-            raise PermissionError("Access denied")
-        found = self._host.discover(worker, resource, request_id)
-        return {"capabilities": [{"capability": reference, "fields": fields} for reference, fields in found]}
+        return _listing(self._host.discover(worker, resource, request_id))
 
     def fence(self, request_id, revoke):
         self._host.fence(request_id, revoke and self._asks(revoke))
@@ -179,6 +198,17 @@ class RustAuthority(Authority):
         self._configure(tool)
         return self._host.read(lambda: tool.verify(channel), lambda: binding(tool.adapter, tool.configuration),
                                message, tool.provider)
+
+    # A worker's own requests. Rust reads the message, proves the worker and decides.
+    def mediate_status(self, tool, channel, message):
+        return _status(self._host.worker_status(lambda: tool.verify(channel), message))
+
+    def mediate_surrender(self, tool, channel, message):
+        self._host.worker_surrender(lambda: tool.verify(channel), message, authorization.COMMIT_WAIT)
+        return {"active": False}
+
+    def mediate_discover(self, tool, channel, message):
+        return _listing(self._host.worker_discover(lambda: tool.verify(channel), message))
 
     def mediate_write(self, tool, channel, message):
         self._configure(tool)

@@ -16,16 +16,24 @@ from authorization import Declassifier
 FAULTS = float("nan"), float("inf"), None
 
 
+# What the gate runs with Rust selected: construction, the helper of the policy setters, the checks of a message's
+# shape, the release check and the calls that pass a message on. Every other function of the class is a Python rule,
+# record or clock reading, so one added later is off without a change here.
+KEPT = {"__init__", "_log", "_adopt", "_rust", "_refuse", "_admit", "_releasable", "_delivery", "_finding",
+        "record", "forget", "propose", "collect", "recall"}
+
+
 class Compiled:
     """Run every shared case with Rust. No Python rule, record or clock reading may run beside it."""
 
     engine = "rust"
 
     def setUp(self):
-        for rule in ("_pins", "_learn", "_record", "_now"):
-            stopped = patch.object(Declassifier, rule, side_effect=AssertionError(f"Python ran {rule}"))
-            stopped.start()
-            self.addCleanup(stopped.stop)
+        from rust_binding_suite import off  # That suite collects this one.
+
+        stopped = patch.multiple(Declassifier, **off(Declassifier, KEPT))
+        stopped.start()
+        self.addCleanup(stopped.stop)
         super().setUp()
         self.assertIs(type(self.gate._native), _ephemeral_authorization.Declassifier)
         self.assertTrue(isbuiltin(self.gate._native.propose))

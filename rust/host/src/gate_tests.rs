@@ -180,8 +180,14 @@ struct Peer {
 
 impl Worker for Peer {
     type Channel = u8;
+    type Instance = String;
+
     fn instance(&self) -> Result<String, Unavailable> {
         self.instance.lock().unwrap().clone()
+    }
+
+    fn is(&self, instance: &String) -> Result<bool, Unavailable> {
+        Ok(self.instance()? == *instance)
     }
     fn proves(&self, channel: &u8) -> Result<bool, Unavailable> {
         Ok(self.channel == *channel)
@@ -426,6 +432,51 @@ fn a_write_whose_assignment_ends_before_the_commit_check_is_aborted() {
         ("invoke", APPROVED),
         ("release", "expired"),
         ("abort", "abort_failed"),
+    ];
+    assert_eq!(lab.told(), told);
+}
+
+#[test]
+fn a_worker_asks_about_its_own_access_only_through_a_proof() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.read");
+    lab.gate
+        .with(|host| host.reveal(vec![State::Cancelled]))
+        .unwrap();
+    let status = |worker: &str, id: &str| {
+        let asked = lab.gate.timed(|host, now| {
+            let state = host.status(worker, &handle, id, now)?;
+            Ok::<_, Denied>(host.told(state))
+        });
+        asked.unwrap()
+    };
+    // The proof names the worker, and each request gets its own ID.
+    let (worker, id) = lab.gate.caller("status", proven).unwrap();
+    assert_eq!((worker.as_str(), id.len()), ("worker-a", 24));
+    assert_ne!(lab.gate.caller("status", proven).unwrap().1, id);
+    assert_eq!(status(&worker, &id), Ok((true, None)));
+    // A proof that cannot be had is recorded and answers nothing. A channel that proves nobody is nobody.
+    assert_eq!(lab.gate.caller("status", || Err(Unavailable)), None);
+    let (nobody, id) = lab.gate.caller("status", || Ok(None)).unwrap();
+    assert!(nobody.is_empty() && status(&nobody, &id).is_err());
+    let unlisted = |host: &mut Host| host.discover("", "alpha", "discovery", Some(0.0));
+    assert_eq!(lab.gate.with(unlisted).unwrap(), Err(Denied::Unverified));
+    // The worker hears how its assignment ended only where policy shows that ending.
+    lab.cancel(&handle, SHORT).unwrap();
+    assert_eq!(
+        status("worker-a", "after"),
+        Ok((false, Some(State::Cancelled)))
+    );
+    lab.gate.with(|host| host.reveal(Vec::new())).unwrap();
+    assert_eq!(status("worker-a", "hidden"), Ok((false, None)));
+    let told = [
+        ("status", "approved"),
+        ("status", "verifier_unavailable"),
+        ("status", "wrong_worker"),
+        ("discover", "unverified"),
+        ("cancelled", "approved"),
+        ("status", "cancelled"),
+        ("status", "cancelled"),
     ];
     assert_eq!(lab.told(), told);
 }
