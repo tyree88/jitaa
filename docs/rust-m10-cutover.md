@@ -95,11 +95,12 @@ Do not start the other engine while `retire` raises. Access has already ended on
 | `a write may still land`, the store offers no `revoke` and the call never returns | The same request ID on every call | No call confirms this case. Stop the host process, so nothing in it can still deliver the commit. Check the store for the effect of that request ID and record what you find. Then start the other engine. This step is manual and has no test. |
 | `its record is not written yet` | The phases under `owed` | Restore the log, then retire again. The owed records are written oldest first, before any later one. |
 | `ValueError: Invalid authority time` | Nothing | Nothing has ended. Repair the clock, then retire. |
+| An interrupt, such as Ctrl-C, reached the caller | Whatever is left | Retire again. On the Python engine an interrupt between two endings leaves the later assignments open until then, and the repeat ends them before it confirms. The Rust host ends them all in one call. |
 | `NotImplementedError: SQLite retirement API required` | Not applicable | The SQLite authority refuses retirement. See [What is not covered](#what-is-not-covered). |
 
 ## Recorded runs
 
-Revision: base `c85a5b2` plus the change that adds this page. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. The extension was built from this change in release mode. The machine ran other work throughout: the one-minute load average was between 34 and 53. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
+Revision: this change on base `f60526e` for the rehearsal, and on base `c85a5b2` for the M4 trials, which ran before that base was merged. Between the two the Rust code differs by one comment. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. The extension was built from this change in release mode. The machine ran other work throughout: the one-minute load average was between 34 and 53. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
 
 ### Both directions
 

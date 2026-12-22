@@ -427,19 +427,22 @@ class Authority:
         IDs of calls that will never return: each is kept as a failure. A commit that was already allowed is never
         abandoned, because only its store knows whether it landed."""
         with self._lock:
-            if not self._retired:
+            if not self._retired or any(held.state in OPEN for held in self._assignments.values()):
                 now = self._decision_time()
+                # Every change comes before the first record, and each record is owed before the next change, as for
+                # a restriction. An interrupt in this loop leaves the rest open, so retiring again ends them (PFL-184).
+                event = None if self._retired else self._event(
+                    None, None, "retire", "approved", secrets.token_hex(12), None, now)
                 self._retired = True
-                # Every change comes before the first record, as for a restriction (PFL-184).
-                events = [self._event(None, None, "retire", "approved", secrets.token_hex(12), None, now)]
                 for assignment in self._assignments.values():
                     state = self._narrowed(assignment, now, "revoked")
                     if state:
+                        if event:
+                            self._owed.append(event)
+                        event = self._event(assignment, None, state, "approved", secrets.token_hex(12), None, now)
                         self._apply(assignment, state)
-                        events.append(
-                            self._event(assignment, None, state, "approved", secrets.token_hex(12), None, now))
-                self._owed += events[:-1]
-                self._audit(events[-1], stands=True)
+                if event:
+                    self._audit(event, stands=True)
             for request_id in abandon:
                 reference = self._invoked.get(request_id, (None, None))[1]
                 if reference is not None and request_id not in self._committing:

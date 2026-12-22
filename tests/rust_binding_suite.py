@@ -122,8 +122,9 @@ class RustAuthorizationTests(LocalWorkerCases, MemoryClockCases, AuthorizationCa
             "tests.rs: a_version_never_changes_meaning_and_a_removed_one_is_refused",
         **dict.fromkeys((
             "test_an_interrupt_anywhere_in_an_approval_leaves_no_live_assignment_without_its_record",
-            # Rust ends every assignment of a restriction in one call, which no interrupt can split.
+            # Rust ends every assignment of a restriction or a retirement in one call, which no interrupt can split.
             "test_an_interrupt_between_the_endings_of_a_restriction_loses_no_record",
+            "test_an_interrupt_between_the_endings_of_a_retirement_loses_no_record",
         ), "test_an_interrupt_reaches_the_caller_after_the_decision"),
         "test_an_interrupt_while_the_store_is_asked_still_keeps_the_failure":
             "gate_tests.rs: an_unknown_outcome_blocks_the_next_use_of_that_assignment_only",

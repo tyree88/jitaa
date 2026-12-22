@@ -3674,6 +3674,25 @@ class MemoryClockCases:
                     (call, None), *((state, assignment.reference) for assignment in live[:3]),
                     (call, None), (state, live[3].reference)])
 
+    # principle P22.1
+    def test_an_interrupt_between_the_endings_of_a_retirement_loses_no_record(self):
+        live = [self.auth._assignments[self.approval(request_key=str(key))] for key in range(4)]
+
+        def interrupted(assignment, state, apply=self.auth._apply):
+            if assignment is live[3]:
+                raise KeyboardInterrupt
+            apply(assignment, state)
+
+        with patch.object(self.auth, "_apply", interrupted), self.assertRaises(KeyboardInterrupt):
+            self.auth.retire()
+        self.assertEqual([assignment.state for assignment in live], ["revoked"] * 3 + ["active"])
+        with self.assertRaises(PermissionError):  # It is retired already, so it approves nothing meanwhile.
+            self.approval(request_key="later")
+        self.assertIsNone(self.auth.retire())  # Retiring again ends the rest, and only then confirms.
+        self.assertEqual([assignment.state for assignment in live], ["revoked"] * 4)
+        self.assertEqual([(e["phase"], e["assignment"]) for e in self.auth.events[4:]],
+                         [("retire", None), *(("revoked", assignment.reference) for assignment in live)])
+
     # principle P20.2
     def test_a_change_that_restores_access_needs_its_record_first(self):
         self.auth.stewards = self.STEWARDS
