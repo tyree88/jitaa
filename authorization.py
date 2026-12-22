@@ -1120,15 +1120,16 @@ class Authority:
             self._restrictions.add((level, resource))
             self._rust(phase, actor, level, resource, now)
             # Every change comes before the first record. The log can call back into this host as it takes one, and
-            # an interrupt there must not leave the rest active (PFL-184).
-            events = [self._event(None, actor, phase, "approved", secrets.token_hex(12), resource, now)]
+            # an interrupt there must not leave the rest active. Each record is owed before the next change, so an
+            # interrupt in this loop loses at most the record of the last ending it made (PFL-184).
+            event = self._event(None, actor, phase, "approved", secrets.token_hex(12), resource, now)
             for assignment in self._assignments.values():
                 state = assignment.request.resource == resource and self._narrowed(assignment, now, ending)
                 if state:
+                    self._owed.append(event)
+                    event = self._event(assignment, actor, state, "approved", secrets.token_hex(12), None, now)
                     self._apply(assignment, state)
-                    events.append(self._event(assignment, actor, state, "approved", secrets.token_hex(12), None, now))
-            self._owed += events[:-1]
-            self._audit(events[-1], stands=True)
+            self._audit(event, stands=True)
             self._confirm(self._on(resource))
 
     def resume(self, owner, handle):

@@ -113,8 +113,9 @@ impl Host {
 
 #[pymethods]
 impl Host {
-    /// `log` is called with each record while the host decides, so it cannot call the host back. It refuses a
-    /// record by raising. `None` is for a caller that writes every record itself, as `Authority` does until #130.
+    /// `log` is called with each record while the host decides, so it cannot call the host back, and a call from
+    /// another thread is refused, not queued. It refuses a record by raising. `None` is for a caller that writes
+    /// every record itself, as `Authority` does until #130.
     #[new]
     fn new(permissions: HashSet<(String, String, String)>, log: Option<Py<PyAny>>) -> Self {
         let interrupt = Interrupt::default();

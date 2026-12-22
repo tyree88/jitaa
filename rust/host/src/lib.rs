@@ -576,7 +576,8 @@ impl Host {
         self.confirmed().map(|()| state)
     }
 
-    /// The assigned worker ends its own assignment early and gets the state it is left in.
+    /// The assigned worker ends its own assignment early and gets the state it is left in, even while its
+    /// record is owed.
     pub fn surrender(
         &mut self,
         worker: &str,
