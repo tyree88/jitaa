@@ -1,12 +1,13 @@
 # Portable metadata authorization
 
-This directory holds three crates and one benchmark.
+This directory holds four crates and one benchmark.
 
 | Path | What it is |
 | --- | --- |
 | [`src`](src/lib.rs) | The decision library from [Rust M1](https://github.com/tyree88/ephemeral-agents/milestone/8). It decides one read from facts it is given and keeps no state. It uses only Rust core. |
 | [`host`](host/src/lib.rs) | The host. It keeps approvals and their state in memory, decides every call, writes each record and runs a whole protected read or write ([#126](https://github.com/tyree88/ephemeral-agents/issues/126) to [#129](https://github.com/tyree88/ephemeral-agents/issues/129)). |
 | [`python`](python/src/lib.rs) | A private [PyO3](https://pyo3.rs) extension that puts the host behind the Python API. |
+| [`service`](service/src/main.rs) | The host as [its own process](#the-rust-host-as-a-process), with no Python in it. Workers reach it over a versioned protocol ([#133](https://github.com/tyree88/ephemeral-agents/issues/133)). |
 | [`bench`](bench/run.py) | The M4 comparison and its archived results. |
 
 The default Python engine does not use Rust. With `engine="rust"` the Rust host decides every call and Python decides none ([below](#run-the-protected-tool-with-rust)). Some calls are [refused until #131](#what-rust-refuses-until-131).
@@ -313,7 +314,7 @@ The host's [gate](host/src/gate.rs) runs each read: it checks the channel and de
 
 The JSON decoder is [our own](service/src/json.rs), about 200 lines, because the locked offline dependencies have none. Its tests feed it malformed input.
 
-The service does not serve writes, capabilities, narrower requests, read pools, `suspend`, `lift`, `resume`, delegation, conversations or a durable store. It refuses the command or field instead of ignoring the rule.
+The service does not serve writes, a worker's own `status`, `surrender` or discovery, capabilities, narrower requests, read pools, `suspend`, `lift`, `resume`, delegation, conversations or a durable store. It refuses the command, frame or field instead of ignoring the rule. It holds no second copy of a host check: the gate proves the channel and decides each read, and writes the record of a frame it cannot read.
 
 ## Decision contract
 
