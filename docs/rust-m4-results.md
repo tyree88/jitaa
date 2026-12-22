@@ -6,6 +6,8 @@
 
 Both paths use the Python host for live identity, assignment state, cancellation, provider calls, audit and release. Only the decision engine changes. Standalone Rust completed more isolated decisions per second at every load. Calling it through the validated Python binding lost that advantage. The experiment cannot predict the cost or trust properties of a separate Rust process.
 
+**Since #129** the Rust engine keeps the state and decides every call alone, so these figures do not describe it, and the commands under [Reproduce](#reproduce) time that newer host unless you check out the timed revision. One run on the newer host is in the [Rust README](../rust/README.md#decision-timing-on-this-branch).
+
 ## Where the decision is uncertain
 
 - **One worker, successful read p95.** The paired median was 1.1357× against a 1.10× ceiling. Only two pairs met the limit. Pairs 2, 3 and 4 missed, with roughly 4.8–9.4 µs of added latency per p95 observation.

@@ -87,7 +87,7 @@ The [principles register](docs/architecture-principles.md) distinguishes verifie
 | Principle | Evidence and remaining limit |
 | --- | --- |
 | P03 execution identity, P06 fresh decisions and P20 trusted time | [Shared tests](tests/test_authorization.py) check invocation, recipient and exact expiry. The host authenticates the replacement. Old deadlines never authorize a new generation. |
-| P17 portability | [T1–T9](SPEC.md#persistent-authorization-and-recovery) run with two local stores on Python. Rust decision tests do not establish equivalent storage or enforcement. |
+| P17 portability | [T1–T9](SPEC.md#persistent-authorization-and-recovery) run with two local stores on Python. The Rust host is compared with the Python engine in memory only. Its tests use the local launcher and do not establish equivalent storage. |
 | P22 revocation precedence and P32 finality | [Failure and restart tests](tests/test_sqlite_authorization.py) show that uncertain withdrawal blocks the running host. An optional SQLite revocation registry confirms a restriction or suspension when the journal fails, for one host. Automatic resumption is not implemented. |
 | P37 surrender | [Shared tests](tests/test_authorization.py) and the [SQLite replay](tests/test_sqlite_authorization.py) show that only the assigned worker can end its own assignment and that a pending release is withheld. Access requests under preapproved policy remain proposed. |
 | P27 history verification | [Local replay](docs/sqlite-recovery.md#reconcile-a-dispute) detects conflicting records. Coordinated rollback and independent checkpoints remain outside the experiment. |
