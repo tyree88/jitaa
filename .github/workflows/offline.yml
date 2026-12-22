@@ -59,6 +59,8 @@ jobs:
       - run: cargo clippy --manifest-path rust/python/Cargo.toml --locked --all-targets -- -D warnings
       - run: python3 -m pip install --no-deps ./rust/python
       - run: python3 -B -m unittest discover -s tests -p rust_binding_suite.py -v
+      # Both wheels, built twice and installed in new environments. Nothing is published.
+      - run: rust/package.sh "$RUNNER_TEMP/packages"
 
   postgres:
     runs-on: ubuntu-latest

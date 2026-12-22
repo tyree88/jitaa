@@ -56,6 +56,28 @@ The suite fails if a case in the local Python authorization or broken SDK class 
 
 A missing extension prevents Rust startup. A binding error, or any answer other than the one Python reached, denies that phase and records `authority_unavailable`. Both engines reject nonfinite time on an active read and record an unavailable timestamp as `null`. Specialist `launch` and `bind` continue to use Python.
 
+## Build and rehearse both packages
+
+[package.sh](package.sh) builds two wheels from the current commit: the Python package and the Rust extension. Commit first, because it reads nothing else. Give it a directory that does not exist yet.
+
+```sh
+rust/package.sh /tmp/ephemeral-packages
+```
+
+It needs Python 3.12, stable Rust and Git. The first build downloads maturin, setuptools and the locked crates. The script builds twice and stops if the two pairs of wheels differ. It then installs them in new, empty environments without a package index and [rehearses them](rehearse.py) outside the checkout:
+
+- a read, a cancellation during the next read, and a denial with no provider call after it
+- a restart in a new process, where an old handle is denied with no provider call even after the same request is approved again
+- a Rust host without the extension, which does not start
+
+The wheels stay on your machine. No registry has them.
+
+The extension's bytes depend on the build path, because Rust and the wheel's bill of materials both record it. Compare hashes only for the same commit, path, Rust version and platform. The wheel holds paths from your machine, such as your Cargo directory, so do not share it.
+
+The extension fits one Python version and platform. pip refuses another. Both packages keep one version number until a release, so pip also keeps an older extension that is already installed ([PFL-198](../PITFALLS.md)). Use a new environment or `--force-reinstall`.
+
+Rehearsed on 2026-12-22 with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, rustc and Cargo 1.97.0 and maturin 1.16.0. Extensions built from commits `ae302bd`, `18e5c1a`, `7ba97e7` and `d77cc39` do not fit this package, and a Rust host with any of them did not start.
+
 ## Approvals in the Rust host
 
 The [host crate](host/src/lib.rs) keeps live approvals in memory for one host generation ([#126](https://github.com/tyree88/ephemeral-agents/issues/126)). With `engine="rust"`, `Authority.approve` keeps its interface and Rust does the following:
