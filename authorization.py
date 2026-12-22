@@ -269,10 +269,10 @@ class Authority:
         """Write the records still owed, in order. False while the log refuses one."""
         while self._owed:
             event = self._owed.pop(0)  # Taken out first: a log may call back into this host while it appends.
-            logged = False
+            logged = False  # An interrupt before the `try` below loses this one record (PFL-184).
             try:
                 logged = self._logged(event)
-            finally:  # Even when interrupted, the record is still owed.
+            finally:  # An interrupt inside the log leaves the record owed.
                 if not logged:
                     self._owed.insert(0, event)
             if not logged:
@@ -1062,7 +1062,8 @@ class Authority:
             self._restrictions.add((level, resource))
             # Every change comes before the first record. The log can call back into this host as it takes one, and
             # an interrupt there must not leave the rest active. Each record is owed before the next change, so an
-            # interrupt in this loop loses at most the record of the last ending it made (PFL-184).
+            # interrupt loses at most one record: in this loop that of the last ending it made, in `_settled_log` the
+            # one it had just taken out (PFL-184).
             event = self._event(None, actor, phase, "approved", secrets.token_hex(12), resource, now)
             for assignment in self._assignments.values():
                 state = assignment.request.resource == resource and self._narrowed(assignment, now, ending)
