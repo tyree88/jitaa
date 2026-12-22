@@ -42,16 +42,22 @@ def broken_sdk(control, channel):
 class BrokenSDKCases:
     engine = "python"
 
+    def open_authority(self, permissions):
+        return Authority(permissions, self.lab.clock, engine=self.engine)
+
+    def bindings(self):
+        """Engines override this to decide which worker a channel proves."""
+
     def setUp(self):
         self.lab = Scenario()
         self.a, self.b = self.lab.workers
         permissions = {(self.lab.owner, alias, "alpha") for alias in self.lab.workers}
-        self.auth = Authority(permissions, self.lab.clock, engine=self.engine)
+        self.auth = self.open_authority(permissions)
 
         def launch(alias):
             return LocalWorker(target=broken_sdk) if alias == self.a else LocalWorker()
 
-        self.host = Host(launch)
+        self.host = Host(launch, bindings=self.bindings())
         self.addCleanup(self.host.close)
         self.client = self.host.start(self.a)
         self.peer = self.host.start(self.b)

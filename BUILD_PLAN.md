@@ -217,7 +217,7 @@ The [M4 results](docs/rust-m4-results.md) show matching observed behavior, ten p
 
 [GitHub milestone 12](https://github.com/tyree88/ephemeral-agents/milestone/12) · [RUST11 · #126](https://github.com/tyree88/ephemeral-agents/issues/126) · [RUST12 · #127](https://github.com/tyree88/ephemeral-agents/issues/127) · [RUST13 · #128](https://github.com/tyree88/ephemeral-agents/issues/128)
 
-**In progress.** The [Rust host](rust/README.md#approvals-in-the-rust-host) issues approvals (#126) and keeps assignment state (#127, first part) when Rust is selected. Shared read pools, failure review and audit ordering follow.
+**In progress.** When Rust is selected, the [Rust host](rust/README.md#run-the-protected-tool-with-rust) issues approvals (#126), keeps assignment state, shared read pools and failure reviews (#127) and writes each record (#128).
 
 **After M4 approval to proceed.** Move approval validation, owner permissions, retry keys, secure handles, deadlines, terminal transitions and correlated redacted audit events into one in-memory Rust authority. Use one writer per assignment. Compare independent runs against Python rather than issuing two live approvals. Preserve the existing Python owner interface as an adapter.
 
@@ -229,6 +229,8 @@ Repeat the [M4 protected workload](docs/rust-m4-comparison.md) across the indepe
 
 [GitHub milestone 13](https://github.com/tyree88/ephemeral-agents/milestone/13) · [RUST14 · #129](https://github.com/tyree88/ephemeral-agents/issues/129) · [RUST15 · #130](https://github.com/tyree88/ephemeral-agents/issues/130)
 
+**In progress.** When Rust is selected, the [Rust host](rust/README.md#reads-in-the-rust-host) runs every guarded read and write in the same process, and Python decides none of them (#129). It can also decide which worker a channel proves. It is not a separate process yet. T1–T9 with Rust deciding alone are #130.
+
 **After M5.** Move the enforcement sequence from [Host](workers.py#L97) and [MetadataTool](https://github.com/tyree88/ephemeral-agents/blob/580897427b910ac33ffe647afb93268afeb40f95/authorization.py#L132) to Rust. Bind authenticated channel evidence to one execution. Validate the actual request, mediate the provider, filter its result and recheck live proof, recipient and authority at release. Never hold an authority lock across provider I/O. Keep identity and provider integrations behind trusted adapters.
 
 **Pass when** a Rust-hosted tool runs [T1–T9](SPEC.md#testing-decisions) with two real local clients and the M3 controls without Python making a decision. Test replacement, unbinding mid-read, disconnect, stale handle replay and independent peers. Confirm the live read deltas `1,0,1,1` against the frozen control `1,1,1,1`. Recheck revocation latency under load. See PFL-001–002, PFL-016–018 and PFL-022–023.
@@ -237,7 +239,7 @@ Repeat the [M4 protected workload](docs/rust-m4-comparison.md) across the indepe
 
 [GitHub milestone 14](https://github.com/tyree88/ephemeral-agents/milestone/14) · [RUST16 · #131](https://github.com/tyree88/ephemeral-agents/issues/131) · [RUST17 · #132](https://github.com/tyree88/ephemeral-agents/issues/132)
 
-**After M6.** Port the permission checks in [specialist commissioning](examples/delegation/review.py#L125) and [Playground publication](examples/example-app/runtime/host.py#L342). Distinguish permission to launch from proof of a bound worker. Preserve owner approval, one launch per approval, the original deadline, one-use evidence, intended recipient, claim verification and completion ordered against cancellation. Domain checks can stay in trusted adapters.
+**After M6.** Port the permission checks in [specialist commissioning](examples/delegation/review.py#L125) and [Playground publication](examples/example-app/runtime/host.py#L340). Distinguish permission to launch from proof of a bound worker. Preserve owner approval, one launch per approval, the original deadline, one-use evidence, intended recipient, claim verification and completion ordered against cancellation. Domain checks can stay in trusted adapters.
 
 **Pass when** the four cases below reproduce under Rust, duplicate launch and publication retries fail, a cancelled peer leaves its sibling running, and a wrong worker, changed request ID or contradictory claim yields no finding. Run `python3 -B -m examples.delegation.demo` and the [delegation cases](tests/test_delegation.py) against both hosts. See PFL-024–029, PFL-031 and PFL-047.
 

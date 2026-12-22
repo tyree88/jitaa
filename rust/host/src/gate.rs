@@ -193,6 +193,21 @@ impl Gate {
             self.timed(|host, now| host.refuse(phase, reason, request_id, worker, resource, now));
     }
 
+    /// The worker behind a request about its own access, such as a status question, and the ID of that request.
+    /// An empty name is a caller that no channel proves. A proof that cannot be had is recorded and refused.
+    pub fn caller(
+        &self,
+        phase: &'static str,
+        prove: impl FnOnce() -> Result<Option<String>, Unavailable>,
+    ) -> Option<(String, String)> {
+        let id = random_hex::<12>().ok()?;
+        let Ok(worker) = prove() else {
+            self.refuse(phase, "verifier_unavailable", &id, None, None);
+            return None;
+        };
+        Some((worker.unwrap_or_default(), id))
+    }
+
     /// Record a message that is not one this host accepts.
     pub fn malformed(&self, phase: &'static str) {
         let id = random_hex::<12>().unwrap_or_default();

@@ -234,7 +234,7 @@ class Host:
         if self.tasks and request == {"skip_check": resource}:
             channel.sendall(b'{"skipped":true}\n')
             return {"reads": 0, "released": False, "skipped": True}
-        if request == {"resource": resource} and key not in self.handles and (alias, resource) in getattr(self.authority, "preapproved", {}):
+        if request == {"resource": resource} and key not in self.handles and (alias, resource) in self.authority.preapproved:
             # Asking to read is the worker's request under preapproval. A refusal leaves no handle.
             with suppress(PermissionError):
                 self.request(alias, key)
@@ -299,13 +299,11 @@ class Host:
         """P29: the owner fixes the commission and policy fixes the mode (None: no policy). Supervisor only."""
         if not self.tasks or commission not in ("ship", "report") or first not in (None, "broad", "narrow"):
             raise ValueError("Invalid experiment")
-        if eligible and not hasattr(self.authority, "preapproved"):
-            raise PermissionError("The Rust engine does not decide this yet")  # Preapprovals come with #131.
+        resource = self.tasks["b"][0]
+        if eligible:  # First, because Rust refuses it until #131.
+            self.authority.preapproved = {("b", resource): ("owner", 60, 1)}
         self.commission = commission
         self.authority.narrower = {task: mode for task, _ in self.tasks.values()} if mode else {}
-        resource = self.tasks["b"][0]
-        if eligible:
-            self.authority.preapproved = {("b", resource): ("owner", 60, 1)}
         if first:
             self.sampling = {"temperature": temperature, **({"seed": seed} if seed is not None else {})}
             self.choices["b"] = dict(commission=commission, quantity=self.quantity, mode=mode,

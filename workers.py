@@ -172,10 +172,10 @@ class Host:
             client.close()
 
     def verify(self, channel):
+        if self._bindings:
+            return self._bindings.verify(channel)  # Rust decides whom a channel proves, also when there is none.
         if channel is None:
             return None
-        if self._bindings:
-            return self._bindings.verify(channel)
         matches = []
         for alias, instance in self._instances.items():
             client = self._workers[alias]
