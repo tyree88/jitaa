@@ -147,7 +147,7 @@ A worker's request key never becomes a key of the approval, so it cannot reach a
 
 The [host](host/src/commission.rs) also decides how a commissioned specialist starts:
 
-1. An owner answers a proposal once per request key. Whoever proposes or does the work cannot approve it. A denial is final for its key.
+1. An owner answers a proposal once per request key. Whoever proposes or does the work cannot approve it. A denial is final for its key. Policy lists what an owner can approve: the role on a resource, and through `route` who proposes a run of that role and who gets its finding. A commissioned run only reads. The host refuses any other proposal.
 2. The approval mints one worker alias and reserves one launch. Time runs from the approval, so a slow start spends it.
 3. The started worker's private channel goes to that run. A channel serves one run ever.
 4. The identity that the channel proves is bound. Until then the host refuses every read and release of that run.
@@ -160,7 +160,8 @@ The binding suite gives a Python authority and a bare compiled host the same ran
 
 A result released to the specialist is not yet a finding for the reviewer ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). `publish` is a separate decision, and it completes the assignment in the same call:
 
-- The recipient, the worker that the channel proves now and the request ID must match one read that this run invoked and got released.
+- The recipient, the worker that the channel proves now and the request ID must match one read that this run invoked and got released. A release that another run asked for is no evidence.
+- `addressed` asks about the recipient before the read, so a finding for anyone else spends no read. The host records that refusal. The Python example refuses it without a record.
 - Every rule of a release applies again, with the current time and policy. A suspension since the read's invoke stops the finding, even after a resumption. So does a failure that waits for a mandatory review.
 - The trusted Python adapter says which one claim the result supports. A claim that differs spends the evidence, so the opposite claim cannot follow it. Neither claim is recorded.
 - The record is written before anything is published. Each finding uses its evidence once, and a refusal never touches another run.

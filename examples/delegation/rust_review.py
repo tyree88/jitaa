@@ -22,14 +22,14 @@ class RustCommissioner(Commissioner):
         # Approving a role lets its runs exist. Each run gets an alias of its own, which nothing else may use.
         permissions = {("owner", "region-check", resource) for resource in ("alpha", "beta")}
         self.authority = Authority(permissions, clock, engine="rust")
+        self.authority.route({"region-check": ("discovery", "reviewer")})  # Who proposes a run, and who it is for
         self._reviews = {}
         self._names = WeakKeyDictionary()  # Private channel -> the one name Rust knows it by
 
     def decide(self, actor, key, proposal, *, allow, seconds=60):
-        self._check(proposal, allow, seconds)
-        run = self.authority.commission(
-            actor, key, (proposal.requester, proposal.specialist, proposal.resource, proposal.recipient),
-            allow=allow, seconds=seconds)
+        # Rust refuses a proposal that policy does not list. No Python check stands before it.
+        scope = (proposal.requester, proposal.specialist, proposal.resource, proposal.recipient, proposal.action)
+        run = self.authority.commission(actor, key, scope, allow=allow, seconds=seconds)
         if run is None:
             return None
         with self._lock:
@@ -60,8 +60,9 @@ class RustReview(Review):
         return Host(lambda alias: self._claim(launch(alias)), bindings=Workers())
 
     def _claim(self, worker):
-        name, new = self._commissioner.name(worker.channel)
+        new = True  # Until the channel has a name, no other run can own it.
         try:
+            name, new = self._commissioner.name(worker.channel)
             self.authority.claim(self._handle, name)
         except BaseException:
             if new:  # Another run owns a known channel and still needs its worker.
@@ -92,13 +93,13 @@ class RustExecution(Execution):
         return finding
 
     def deliver(self, recipient):
-        if recipient != self.review.recipient:
-            raise PermissionError("Wrong recipient")  # Spares a read. Rust checks it again at publication.
+        authority, handle = self.review.authority, self.review._handle
+        authority.addressed(handle, recipient)  # Rust refuses anyone else before a read is spent.
         with self._delivery:
             finding = self._assess()
             try:
-                self.review.authority.publish(self.review._handle, self.tool.verify(self.worker.channel), recipient,
-                                              self._request, str(finding), str(self._computed))
+                authority.publish(handle, self.tool.verify(self.worker.channel), recipient, self._request,
+                                  str(finding), str(self._computed))
             except PermissionError:
                 raise PublicationDenied("Publication denied") from None
             return finding

@@ -68,7 +68,11 @@ class Commissioner:
         with self._lock:
             if worker.channel in self._channels:
                 raise PermissionError("Channel already bound")
-            self._channels.add(worker.channel)
+            try:
+                self._channels.add(worker.channel)
+            except BaseException:
+                worker.close()  # No run owns a channel that cannot be kept, so its worker must not stay.
+                raise
         return worker
 
     @staticmethod
@@ -137,8 +141,11 @@ class Review:
             before, reason = assignment.state, "clock_unavailable"
             if now is not None:
                 reason = authority._evaluate(assignment, self.alias, "metadata.read", self.resource, "release", now)
-            if reason == "approved" and assignment.suspensions != suspensions:
-                reason = "suspended"  # Resuming does not bring back what was released before it.
+            # Resuming does not bring back what was released before it. As at a release (`Authority._since_invoke`),
+            # the suspension outranks a later policy denial, so both engines record the same reason.
+            if assignment.suspensions != suspensions and reason in (
+                    "approved", "capability_unverified", "adapter_unapproved", "narrower_required", "outcome_unknown"):
+                reason = "suspended"
             elif reason == "approved" and authority._mandatory_review(assignment):
                 reason = "review_required"
             authority._audit(authority._event(assignment, self.alias, "publish", reason, secrets.token_hex(12),

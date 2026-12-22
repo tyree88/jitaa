@@ -3,17 +3,19 @@
 import contextlib
 import random
 import unittest
+from inspect import isfunction
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import _ephemeral_authorization
 import test_delegation
 from authorization import Authority
-from examples.delegation.review import Commissioner, Finding, Proposal
+from examples.delegation.review import Commissioner, Execution, Finding, Proposal, Review
 from examples.delegation.rust_review import RustCommissioner
 from scenario import Scenario
 
 ROLE = "region-check"
+LISTED = ("discovery", ROLE, "alpha", "reviewer", "metadata.read")  # The proposal that policy lets an owner approve.
 
 
 class Channel:
@@ -53,6 +55,7 @@ class RustCommissionTests(unittest.TestCase):
     def pair(self):
         records = []
         rust = _ephemeral_authorization.Host({("owner", ROLE, name) for name in ("alpha", "beta")}, records.append, self.clock)
+        rust.route({ROLE: ("discovery", "reviewer")})
         return Commissioner(self.clock), rust, records
 
     def start(self, rust, run, actor, mode, name):
@@ -91,7 +94,7 @@ class RustCommissionTests(unittest.TestCase):
             key, resource, allow, seconds = pick(("k0", "k1", "k2")), pick(("alpha", "alpha", "beta")), pick(
                 (True,) * 5 + (False,)), pick((10, 10, 10, 11, 0, 301))
             ours = lambda: python.decide(actor, key, Proposal(resource), allow=allow, seconds=seconds)
-            theirs = lambda: rust.commission(actor or "", key, ("discovery", ROLE, resource, "reviewer"), allow, seconds)
+            theirs = lambda: rust.commission(actor or "", key, LISTED[:2] + (resource,) + LISTED[3:], allow, seconds)
             both, act = (ours, theirs), "decide"
         elif act == "start":
             actor, mode = pick(("owner",) * 9 + ("discovery",)), pick(
@@ -131,7 +134,21 @@ class RustCommissionTests(unittest.TestCase):
     def test_a_bool_is_no_number_of_seconds(self):
         _, rust, _ = self.pair()
         with self.assertRaises(ValueError):
-            rust.commission("owner", "k", ("discovery", ROLE, "alpha", "reviewer"), True, True)
+            rust.commission("owner", "k", LISTED, True, True)
+
+    def test_the_compiled_host_refuses_a_proposal_that_policy_does_not_list(self):
+        # The Python example refuses these in `Commissioner._check`. Here nothing stands before the compiled host.
+        self.now = 0
+        _, rust, records = self.pair()
+        for at, other in enumerate(("worker", "shell", "other", "peer", "metadata.write")):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "^Invalid request$"):
+                rust.commission("owner", "k", LISTED[:at] + (other,) + LISTED[at + 1:], True, 10)
+        rust.route({})
+        with self.assertRaisesRegex(ValueError, "^Invalid request$"):
+            rust.commission("owner", "k", LISTED, True, 10)
+        rust.route({ROLE: ("discovery", "reviewer")})
+        self.assertEqual(len(rust.commission("owner", "k", LISTED, True, 10)), 4)
+        self.assertEqual([(event["phase"], event["reason"]) for event in records], [("approve", "approved")])
 
     def told(self, events, alias):
         """Records with this run's random names replaced."""
@@ -149,8 +166,7 @@ class RustCommissionTests(unittest.TestCase):
             for key in ("one", "peer"):
                 review = python.decide("owner", key, Proposal("alpha"), allow=True, seconds=10)
                 review.authority.stewards = {steward}
-                worker, handle, reference, _ = rust.commission(
-                    "owner", key, ("discovery", ROLE, "alpha", "reviewer"), True, 10)
+                worker, handle, reference, _ = rust.commission("owner", key, LISTED, True, 10)
                 run = SimpleNamespace(review=review, worker=worker, handle=handle, reference=reference,
                                       resource="alpha", context=None, since=0, held=None, read=None)
                 context = review.start("owner", None, lambda alias, c=Channel(): Worker(c, True, "ready"))
@@ -290,16 +306,39 @@ class RustCommissionTests(unittest.TestCase):
         }.items() for reason in reasons} - seen, set())
 
 
+def off(owner, *kept):
+    """Every function the Python class defines but the kept ones, each replaced by a failure."""
+    def decided(name):
+        def fail(*_, **__):
+            raise AssertionError(f"Python decided: {owner.__name__}.{name}")
+        return fail
+
+    names = sorted(name for name, value in vars(owner).items() if name not in kept
+                   and (isfunction(value) or isinstance(value, (staticmethod, classmethod))))
+    return owner, {name: decided(name) for name in names}
+
+
+# Kept: construction, and what only starts a process, relays a message and checks its shape, or asks the host. Every
+# other function of these classes decides something or is a step of a decision, so one added later is off without a
+# change here.
+PYTHON = (
+    off(Authority, "__new__", "__init__"),
+    off(Commissioner, "__init__"),
+    off(Review, "start", "cancel"),
+    off(Execution, "__init__", "_read", "_assess"),
+)
+
+
 class RustDelegationTests:
     """The shared cases with real worker processes. Rust decides, and Python makes no decision behind it."""
 
     commissioner = RustCommissioner
 
-    def setUp(self):
-        super().setUp()
-        python = patch.multiple(Authority, authorize=None, _evaluate=None, _event=None, _live_state=None)
-        python.start()
-        self.addCleanup(python.stop)
+    def run(self, result=None):  # Here, not in setUp: the shared setUp approves a run.
+        with contextlib.ExitStack() as python:
+            for owner, decisions in PYTHON:
+                python.enter_context(patch.multiple(owner, **decisions))
+            return super().run(result)
 
 
 class RustApprovalTests(RustDelegationTests, test_delegation.ApprovalTests):
@@ -358,6 +397,17 @@ class RustLaunchTests(RustDelegationTests, test_delegation.LaunchTests):
         with self.assertRaises(PermissionError):
             authority.authorize(self.review.alias, handle, "metadata.read", "alpha", "early", "invoke")
         self.assertEqual(authority.events[-1]["reason"], "unbound")
+
+    def test_rust_refuses_a_wrong_recipient_before_the_read(self):
+        with self.review.start("owner", self.lab.metadata) as run:
+            for recipient in ("discovery", "owner", None):
+                with self.subTest(recipient=recipient), self.assertRaises(PermissionError):
+                    run.deliver(recipient)
+                last = self.review.authority.events[-1]
+                self.assertEqual([last[key] for key in ("phase", "reason", "decision")],
+                                 ["publish", "wrong_recipient", "deny"])
+            self.assertEqual((self.lab.calls, self.review.releases()), ([], []))
+            self.assertEqual(run.deliver("reviewer"), Finding(True))  # A refusal spends nothing.
 
     def test_a_host_that_cannot_answer_leaves_no_started_process(self):
         started = []

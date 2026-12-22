@@ -689,23 +689,29 @@ impl Host {
         })
     }
 
-    /// The owner answers a proposal, given as (requester, specialist, resource, recipient). Returns (worker, handle,
-    /// reference, deadline) of the approved run, or `None` when the owner said no.
+    /// Who may propose a run of each role and who its finding is for, as {role: (requester, recipient)}.
+    fn route(&self, py: Python<'_>, roles: HashMap<String, (String, String)>) -> PyResult<()> {
+        self.set(py, |host| host.route(roles))
+    }
+
+    /// The owner answers a proposal, given as (requester, specialist, resource, recipient, action). Returns (worker,
+    /// handle, reference, deadline) of the approved run, or `None` when the owner said no.
     fn commission(
         &self,
         py: Python<'_>,
         owner: &str,
         request_key: &str,
-        proposal: (String, String, String, String),
+        proposal: (String, String, String, String, String),
         allow: bool,
         seconds: Bound<'_, PyAny>,
     ) -> PyResult<Option<(String, String, String, f64)>> {
-        let (requester, specialist, resource, recipient) = proposal;
+        let (requester, specialist, resource, recipient, action) = proposal;
         let proposal = Proposal {
             requester,
             specialist,
             resource,
             recipient,
+            action,
         };
         let seconds = count(&seconds)?;
         let run = self.timed(py, "Approval denied", |host, now| {
@@ -738,6 +744,20 @@ impl Host {
         let worker = worker.unwrap_or_default();
         self.timed(py, "", |host, now| Ok(host.bind(handle, worker, now)))
             .map(reason)
+    }
+
+    /// Whether a finding of this run may go to `recipient`, asked before the read that would support it.
+    fn addressed(
+        &self,
+        py: Python<'_>,
+        handle: &str,
+        recipient: Option<&str>,
+    ) -> PyResult<&'static str> {
+        let recipient = recipient.unwrap_or_default();
+        self.timed(py, "", |host, now| {
+            Ok(host.addressed(handle, recipient, now))
+        })
+        .map(reason)
     }
 
     /// Releases one finding and completes its assignment. `computed` is the one claim the result supports, as the
