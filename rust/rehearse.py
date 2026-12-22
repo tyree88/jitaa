@@ -5,6 +5,7 @@ import unittest
 from time import monotonic
 
 import _ephemeral_authorization
+import _rust_authority
 import authorization
 
 STALE = "--stale"
@@ -30,17 +31,17 @@ class Host:
             return "denied"
 
     def compiled(self, handle):
-        return self.authority._native_host.state(handle)
+        return self.authority._host.state(handle)
 
 
 class InstalledTests(unittest.TestCase):
     def test_both_packages_come_from_this_environment(self):
-        for package in (authorization, _ephemeral_authorization):
+        for package in (authorization, _rust_authority, _ephemeral_authorization):
             self.assertTrue(package.__file__.startswith(sys.prefix), package.__file__)
 
     def test_read_cancel_restart_and_approve_again(self):
         host = Host()
-        self.assertIs(type(host.authority._native_host), _ephemeral_authorization.Host)
+        self.assertIs(type(host.authority._host), _ephemeral_authorization.Host)
         handle = host.approve("first")
         self.assertEqual((host.read(handle), host.calls), ("east", 1))
 
