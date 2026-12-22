@@ -20,7 +20,8 @@ class RustCommissioner(Commissioner):
     def __init__(self, clock=time.monotonic):
         super().__init__(clock)
         # Approving a role lets its runs exist. Each run gets an alias of its own, which nothing else may use.
-        self.authority = Authority({("owner", "region-check", name) for name in ("alpha", "beta")}, clock, engine="rust")
+        permissions = {("owner", "region-check", resource) for resource in ("alpha", "beta")}
+        self.authority = Authority(permissions, clock, engine="rust")
         self._reviews = {}
         self._names = WeakKeyDictionary()  # Private channel -> the one name Rust knows it by
 
