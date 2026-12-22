@@ -20,33 +20,27 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-class Counted:
-    """The compiled host with its read decision wrapped. A native object takes no attribute."""
-
-    def __init__(self, native):
-        self.native, self.authorize = native, native.authorize
-
-    def __getattr__(self, call):
-        return getattr(self.native, call)
-
-
 def track_engine(auth, engine):
-    """One counting wrapper on each host path, outside the decision library."""
-    require(auth._engine == engine, "wrong engine")
-    if engine == "python":
-        require(not hasattr(auth, "_native_host"), "unexpected extension")
-        host, method, phase = auth, "_evaluate", 4
-    else:
-        require(isbuiltin(auth._native_host.authorize), "expected the compiled host")
-        host = auth._native_host = Counted(auth._native_host)
-        method, phase = "authorize", 0
-    evaluate = getattr(host, method)
+    """One counter on each host path, outside the decision library."""
+    native = getattr(auth, "_host", None)
+    require((native is None) == (engine == "python"), "wrong engine")
     calls = {"invoke": count(), "release": count()}
+    if native is None:
+        method, evaluate = "_evaluate", auth._evaluate
 
-    def measured(*args):
-        answer = evaluate(*args)
-        next(calls[args[phase]])
-        return answer
+        def measured(*args):
+            answer = evaluate(*args)
+            next(calls[args[4]])
+            return answer
+    else:
+        # The compiled host makes both decisions of a read in one call, and records each as it makes it.
+        require(isbuiltin(native.authorize), "expected the compiled host")
+        method, write = "_write", auth._write
+
+        def measured(event):
+            write(event)
+            if event["phase"] in calls:
+                next(calls[event["phase"]])
 
     def check(invokes, releases):
         actual = next(calls["invoke"]), next(calls["release"])
@@ -54,7 +48,7 @@ def track_engine(auth, engine):
         require(actual == (invokes, releases), "engine call count mismatch")
         return sum(actual) if engine == "rust" else 0
 
-    setattr(host, method, measured)
+    setattr(auth, method, measured)
     return check
 
 

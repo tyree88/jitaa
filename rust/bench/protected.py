@@ -38,6 +38,7 @@ def cancel_requests(queue, auth, owner):
 
 
 def verify(auth, lab, waves):
+    native, approvals = getattr(auth, "_host", None), (e for e in auth.events if e["phase"] == "approve")
     events = defaultdict(list)
     for event in auth.events:
         events[event["assignment"]].append(event)
@@ -45,12 +46,14 @@ def verify(auth, lab, waves):
     for work, samples in waves:
         requests = (item for row in work for item in row)
         for (alias, k, message), (_, reply, cancel) in zip(requests, samples, strict=True):
-            grant = auth._assignments[message["handle"]]
-            history = events.pop(grant.reference)
+            # Approvals are recorded in the order they were issued, which is this order.
+            history = events.pop(next(approvals)["assignment"])
             # V1 issues at zero and reads at one. Check the observations
             # independently of prepare() and the eventual decision.
             duration = 1 if k == EXPIRE else 300
-            require(grant.request.duration == duration and grant.deadline == duration,
+            grant = None if native else auth._assignments[message["handle"]]
+            # The compiled host shows no deadline. Its approval time is checked below, and the read at one decides.
+            require(native or grant.request.duration == duration and grant.deadline == duration,
                     "unexpected assignment duration or deadline")
             admitted = k in (ALLOW, PENDING)
             phases = ["approve"]
@@ -80,14 +83,18 @@ def verify(auth, lab, waves):
                             e["operation"] == "metadata.read" and e["worker"] == alias and
                             e["reason"] == reason and e["decision"] == decision, "decision mismatch")
             state = "expired" if k == EXPIRE else "cancelled" if k >= CANCELLED else "active"
-            require(grant.state == state, "state mismatch")
+            require((native.state(message["handle"]) if native else grant.state) == state, "state mismatch")
             require(reply == ({"region": "east"} if k == ALLOW else None), "reply mismatch")
             require((cancel is not None) == (k == PENDING), "missing or extra cancellation")
     require(not events and Counter(lab.calls) == Counter(expected_calls), "unequal work")
 
 
 def measure(engine, lanes, dedicated):
-    lab, host = Scenario(), Host(lambda _: LocalWorker())
+    bindings = None
+    if engine == "rust":
+        from _ephemeral_authorization import Workers
+        bindings = Workers()  # The compiled host also decides which worker a channel proves.
+    lab, host = Scenario(), Host(lambda _: LocalWorker(), bindings=bindings)
     aliases = [f"worker-{j}" for j in range(lanes)]
     permissions = {(lab.owner, alias, "alpha") for alias in aliases}
     # Register beta for audit attribution without granting it to any lane.

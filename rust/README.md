@@ -158,7 +158,7 @@ A worker can only ask for a read. It has no way to name itself, an owner or a re
 
 The supervisor first sends `open` with the versions it speaks, the permissions, stewards, reviewed resources, the one releasable field and the provider's descriptor. It then has `bind`, `retire`, `approve`, `cancel`, `restrict`, `review`, `publish` and `log`. `approve` needs a live channel for the worker. It returns the time that is left, because the host's clock means nothing in another process.
 
-A read checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` compares it with the claim and the request ID, uses it up and completes the assignment, unless an ending came first.
+The host's [gate](host/src/gate.rs) runs each read: it checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` compares it with the claim and the request ID, uses it up and completes the assignment, unless an ending came first.
 
 The JSON decoder is [our own](service/src/json.rs), about 200 lines, because the locked offline dependencies have none. Its tests feed it malformed input.
 

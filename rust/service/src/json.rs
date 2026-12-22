@@ -1,6 +1,7 @@
 //! The JSON this protocol needs, decoded strictly. No JSON crate is in the locked offline set. A duplicate
 //! field, an unpaired surrogate, a lenient number or trailing bytes make the whole frame invalid.
 
+use std::collections::HashMap;
 use std::fmt::{self, Display, Formatter};
 
 const DEPTH: usize = 8;
@@ -65,6 +66,11 @@ impl Fields {
             Json::List(items) => Some(items),
             _ => None,
         }
+    }
+
+    /// Every field by name, for a reader that picks the ones it may pass on.
+    pub fn all(self) -> HashMap<String, Json> {
+        self.0.into_iter().collect()
     }
 
     pub fn finish(&self) -> Option<()> {
