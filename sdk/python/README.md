@@ -1,0 +1,26 @@
+# Ephemeral Agents Python SDK
+
+This package connects one Python execution to the local [MCP gateway](../../examples/example-app/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
+
+1. From the repository root install into your agent's environment with `python3 -m pip install ./sdk/python`.
+2. Open the [live graph](http://127.0.0.1:3100/operations?view=live-graph). Choose **Connect agent → Bring my own agent**, give this execution a name and keep the default discovery scope across connected Kubernetes and MCP sources. No workload selection is required.
+3. Choose **Create connection key**. Pass `EA_MCP_GATEWAY` and `EA_MCP_KEY` to the agent through its private environment or use the constructor below. The endpoint defaults to the value shown in the dashboard. The connection must originate on the dashboard host.
+4. Start the agent within five minutes. Each new tool and UID pair waits up to 45 seconds for **Approve access**. Keep the graph open during approval.
+
+This standalone check discovers the connected Deployment inventory and requests readiness for each match. Overlapping watches can return several routes to the same workload. Filter by source before calling the read tool if you intend to use only one connection.
+
+```python
+from getpass import getpass
+from ephemeral_agents import Agent
+
+with Agent("http://127.0.0.1:3100/ops/mcp", getpass("Connection key: ")) as agent:
+    for item in agent.discover_workloads("Deployment"):
+        status = agent.call_tool("deployment_readiness", {"source": item["source"], "uid": item["uid"]})
+        print(item["cluster"], item["namespace"], item["name"], status, flush=True)
+```
+
+For a framework integration, open `with Agent() as agent:` outside the model loop. Register the returned descriptors from `agent.list_tools()` with your framework and execute each selection through `agent.call_tool(name, arguments)`. Give your agent its task in your application. The MCP tool `discover_workloads` takes a kind and returns identities from the dashboard's current inventory and saved watches. Supported kinds are Deployment, Pod, StatefulSet, DaemonSet and Job. Select a read from the advertised tools and supply both `source` and `uid`. Each new source, tool or UID needs a separate decision.
+
+For MCP servers, match the returned tool title and connection label in `annotations.title`. Invoke the descriptor’s exact `name` with an empty argument object. A connection-specific name prevents collisions. The owner supplies the upstream inputs and allowed structured result fields during approval. The method returns the allowed structured fields. Run blocking calls off your async event loop.
+
+Keep the key out of prompts, logs, source files and command-line arguments. A key initializes one MCP session. Closing the context ends the execution. A new run requires a new registration. Do not retry denials, timeouts or transport failures automatically. The provider may already have read the resource. The SDK does not intercept independent calls your process makes outside the gateway.

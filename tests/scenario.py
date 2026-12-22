@@ -122,3 +122,4 @@ class IssuanceSnapshot:
             request.worker, request.action, request.resource
         ):
             raise PermissionError("Access denied")
+        return ("region",)

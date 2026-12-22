@@ -12,7 +12,7 @@ from threading import Barrier, Event, Timer
 import unittest.mock
 from unittest.mock import Mock
 
-from _sqlite_history import ALGORITHM, signature
+from _sqlite_history import ALGORITHM, replay, signature
 from _sqlite_approval import _SQLiteApprovals
 from scenario import LocalWorker
 from workers import Host
@@ -238,6 +238,41 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.restart_authority()
         self.auth.stewards = self.STEWARDS
 
+    # principle P07 P24
+    def test_a_write_denied_for_an_undecided_one_replays_after_restart(self):
+        handle = self.writer()
+        with unittest.mock.patch.object(self.lab, "revoke", side_effect=TimeoutError("unreachable"), create=True), \
+                unittest.mock.patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")):
+            with self.assertRaises(TimeoutError):
+                self.write(handle)
+            self.denied_write(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "outcome_unknown")
+        self.restart_authority()  # Verifies the journal before it opens.
+        self.assertTrue(self.approval(request_key="after"))
+
+    # principle P07 P24
+    def test_a_read_denied_for_an_undecided_write_is_disputed(self):
+        handle = self.approval()
+        self.denied(handle, resource="beta")
+        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.reason', 'outcome_unknown') WHERE phase='invoke'")
+        self.assert_disputed()
+
+    # principle P22 P07.2
+    def test_a_fenced_host_still_asks_the_store_to_refuse_a_write(self):
+        self.use_registry()
+        self.auth.stewards = self.STEWARDS
+        handle, asked = self.writer(), []
+
+        def during():
+            self.auth._fenced = True
+            self.auth.restrict("organization", "organization", "alpha")
+
+        with unittest.mock.patch.object(self.lab, "revoke", lambda request_id: asked.append(request_id) or "revoked",
+                                        create=True):
+            reply, request_id = self.late_commit(handle, "alpha", during)
+        self.assertIsInstance(reply, PermissionError)
+        self.assertEqual(asked, [request_id])
+
     # principle P22.1 P31.7
     def test_a_restriction_is_confirmed_by_the_registry_while_the_journal_fails(self):
         # PFL-153: a restriction whose journal write failed raised and fenced the host in memory only, so a restart
@@ -415,6 +450,24 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.approval(request_key="over", reads=1)
 
+    # principle P24.4 P26.1
+    def test_a_consistent_rewrite_is_disputed_only_when_signed(self):
+        # Stop after admission, before any result or failure record exists.
+        self.auth.organization_reads = 1
+        handle = self.approval(reads=1)
+        self.auth.authorize(self.a, handle, "metadata.read", "alpha", "a" * 24, "invoke")
+        self.auth.close(self.owner, handle, "cancelled")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="next", reads=1)
+        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.reason', 'outside_assignment', "
+                    "'$.decision', 'deny') WHERE phase='invoke'")
+        if self.keyring:
+            with self.assertRaises(PermissionError):
+                self.approval(request_key="next", reads=1)
+            self.assertIn("invalid signature", self.dispute())
+        else:
+            self.assertEqual(self.read(self.approval(request_key="next", reads=1)), {"region": "east"})
+
     def tamper_reads(self, reads):
         self.change(f"UPDATE assignments SET reads={reads}")
         self.change(f"UPDATE events SET snapshot=json_set(snapshot, '$.reads', {reads}) WHERE phase='approve'")
@@ -479,6 +532,82 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.assert_history("active", ["approve", "suspended", "active"])
         self.restart_authority()
         self.assertEqual(self.read(self.approval(request_key="after")), {"region": "east"})
+
+    # principle P32.2
+    def test_resume_before_last_lift_is_disputed_even_at_equal_times(self):
+        self.auth.stewards = self.STEWARDS
+        handle = self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        self.auth.suspend("alpha-owner", "owner", "alpha")
+        self.auth.lift("organization", "organization", "alpha")
+        self.auth.lift("alpha-owner", "owner", "alpha")
+        self.auth.resume(self.owner, handle)
+        self.read(handle)
+        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.restrictions', 3) WHERE phase='active'")
+        self.assert_disputed()
+
+    # principle P32.2
+    def test_a_resumption_moved_out_of_order_is_disputed(self):
+        self.auth.stewards = self.STEWARDS | {("organization", "organization", "beta")}
+        alpha, beta = self.approval(), self.approval(request_key="beta", resource="beta")
+        for resource in ("alpha", "beta"):  # Every record shares one timestamp. Revisions 1 to 4.
+            self.auth.suspend("organization", "organization", resource)
+            self.auth.lift("organization", "organization", resource)
+        self.auth.resume(self.owner, beta)
+        self.auth.resume(self.owner, alpha)
+        self.auth.suspend("organization", "organization", "alpha")  # Revisions 5 and 6
+        self.auth.lift("organization", "organization", "alpha")
+        self.auth.resume(self.owner, alpha)
+        self.assertEqual(self.read(alpha), {"region": "east"})
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute("SELECT revision, json_extract(snapshot, '$.restrictions') FROM events "
+                              "WHERE phase='active' ORDER BY revision").fetchall()
+        self.assertEqual([position for _, position in rows], [4, 4, 6])
+        for event, position in ((rows[1][0], 2),   # before a resumption already recorded
+                                (rows[2][0], 4),   # before the suspension it lifts
+                                (rows[2][0], 7)):  # after the last restriction change
+            with self.subTest(event=event, position=position), closing(sqlite3.connect(self.path)) as db:
+                db.row_factory = sqlite3.Row
+                replay(db, self.auth._keys, self.auth._store)
+                db.execute("UPDATE events SET snapshot=json_set(snapshot, '$.restrictions', ?) WHERE revision=?",
+                           (position, event))
+                with self.assertRaises((ValueError, sqlite3.Error)):
+                    replay(db, self.auth._keys, self.auth._store)
+
+    # principle P32.2
+    def test_a_host_that_resumes_under_a_restriction_is_disputed(self):
+        # A faulty host signs its own record, so only the order check can object.
+        self.auth.stewards = self.STEWARDS
+        handle, order = self.approval(), self.auth._resumption
+        self.auth.suspend("organization", "organization", "alpha")
+        with unittest.mock.patch.object(self.auth, "_resumption", lambda bound, now, _: order(bound, now, False)):
+            self.auth.resume(self.owner, handle)
+        self.assert_disputed()
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertNotIn("invalid signature", db.execute("SELECT evidence FROM disputes").fetchone()[0])
+
+    def test_a_release_on_a_fenced_host_is_recorded_and_keeps_nothing_pending(self):
+        handle = self.approval()
+        with self.assertRaises(PermissionError):
+            with self.auth.reading(lambda: self.a, handle, "alpha"):
+                self.auth._fenced = True
+        self.assertFalse(self.auth._invoked)
+        self.assertEqual([(event["phase"], event["reason"]) for event in self.auth.events[-2:]],
+                         [("invoke", "approved"), ("release", "authority_unavailable")])
+
+    def test_legacy_resumption_at_restart(self):
+        # Data rows exported from 544e364 after suspend, lift and resume at time zero.
+        fixture = "legacy-signed.sql" if self.keyring else "legacy.sql"
+        with closing(sqlite3.connect(self.path)) as db:
+            db.executescript(Path(__file__).with_name(fixture).read_text())
+        self.restart_authority()
+        if self.keyring:
+            self.assertEqual(self.read(self.approval()), {"region": "east"})
+        else:
+            self.assert_disputed()
+            with closing(sqlite3.connect(self.path)) as db:
+                self.assertIn("unsigned resumption lacks restriction revision",
+                              db.execute("SELECT evidence FROM disputes").fetchone()[0])
 
     def assert_disputed(self):
         with self.assertRaises(PermissionError):
@@ -1266,6 +1395,27 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
     def test_a_suspension_still_outranks_a_requirement_at_release(self):
         super().test_a_suspension_still_outranks_a_requirement_at_release()
 
+    # principle P20.2
+    def test_a_change_the_journal_holds_stands_and_its_record_follows(self):
+        # EA-REV-010: the transaction commits first, so a refused record may not hide or half undo the change.
+        self.auth.stewards = self.STEWARDS
+        self.auth.recovery = {"alpha": "review"}
+        with self.refusing():
+            handle = self.approval()
+        self.assertEqual(self.approval(), handle)
+        self.assertEqual(len(self.auth._assignments), 1)
+        self.auth.suspend("organization", "organization", "alpha")
+        with self.refusing():
+            self.auth.lift("organization", "organization", "alpha")
+            self.auth.resume(self.owner, handle)
+        self.failing_handle = handle
+        self.fail_next_read()
+        with self.refusing():
+            self.auth.review(self.owner, handle)
+        self.assertEqual(self.read(handle), {"region": "east"})
+        phases = [e["phase"] for e in self.auth.events if e["decision"] == "allow"]
+        self.assertEqual([phases.count(p) for p in ("approve", "lift", "resume", "review")], [1, 1, 1, 1])
+
 
 K1, K2 = b"1" * 32, b"2" * 32
 
@@ -1311,17 +1461,6 @@ class SignedSQLiteAuthorizationTests(SQLiteAuthorizationTests):
         rows = sorted(self.rows() + self.rows("restriction_events"))
         self.assertEqual([link for link, *_ in rows], list(range(1, len(rows) + 1)))
         self.assertTrue(all(k == "k1" and a == "hmac-sha256" and len(sig) == 64 for _, k, a, sig in rows))
-
-    # principle P26.1
-    def test_a_consistent_rewrite_is_disputed(self):
-        # PFL-078: turn an uncertain read into a denial that replay alone would accept.
-        handle = self.approval(reads=1)
-        self.tool.provider = lambda resource, request_id: 1 / 0
-        with self.assertRaises(ZeroDivisionError):
-            self.read(handle)
-        self.change("UPDATE events SET snapshot=json_set(snapshot, '$.reason', 'outside_assignment', "
-                    "'$.decision', 'deny') WHERE phase='invoke'")
-        self.disputed_because("invalid signature")
 
     # principle P26.1
     def test_deleting_a_record_this_host_wrote_is_disputed_while_it_runs(self):

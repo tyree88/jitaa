@@ -2,7 +2,7 @@
 
 [Issue #124](https://github.com/tyree88/ephemeral-agents/issues/124) · [Approved plan](rust-m4-comparison.md) · [Architecture decision](adr/0001-trusted-runtime.md) · [All 105 trial summaries](../rust/bench/m4-v1.jsonl)
 
-**Ten performance comparisons passed and two are inconclusive.** All observed authorization outcomes matched. The results leave the overall budget unproven. Python remains the default. [#125](https://github.com/tyree88/ephemeral-agents/issues/125) is open for a maintainer decision.
+**Ten performance comparisons passed and two are inconclusive.** All observed authorization outcomes matched. The results leave the overall budget unproven. Python remains the default. [#125](https://github.com/tyree88/ephemeral-agents/issues/125) is open for a maintainer decision. The [decision packet](rust-m4-decision.md) adds a separate run on the current host.
 
 Both paths use the Python host for live identity, assignment state, cancellation, provider calls, audit and release. Only the decision engine changes. Standalone Rust completed more isolated decisions per second at every load. Calling it through the validated Python binding lost that advantage. The experiment cannot predict the cost or trust properties of a separate Rust process.
 

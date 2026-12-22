@@ -12,7 +12,7 @@ from pathlib import Path
 from authorization import METHODS
 
 
-WORKLOADS = {"tool": 0, "worker-a": 10001, "worker-b": 10002}
+WORKLOADS = {"tool": 0, "worker-a": 10001, "worker-b": 10002, "intruder": 10004}
 
 
 def context(server=False, *, present=True, trust=True):

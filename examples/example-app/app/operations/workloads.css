@@ -1,0 +1,260 @@
+.wkGrid { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(330px,1fr); gap:20px; align-items:start }
+.wkInventory,.wkPlan { border:var(--rule); background:var(--black-a22); border-radius:10px; min-width:0; padding:var(--edge) }
+.wkInventory .opRow span,.wkInventory h2 code,.wkPlan>code,.wkPlan>p,.wkList button>span:last-child { color:var(--ink-dim); font-size:13px }
+.wkInventory .opFilters { margin:18px 0 14px }
+.wkInventory .opFilters input { flex:1; min-width:0 }
+.wkInventory select { max-width:53% }
+.wkList { max-height:clamp(360px,56vh,720px); overflow:auto; margin:0 -8px; scrollbar-color:var(--gold-a28) transparent }
+.wkList button { width:100%; display:grid; grid-template-columns:26px minmax(0,1fr) auto; gap:12px; align-items:center; text-align:left; border:1px solid transparent; border-bottom:var(--rule); padding:13px 12px; font-size:15px; border-radius:6px }
+.wkList button[aria-pressed=true],.wkModes [aria-pressed=true] { background:var(--gold-hi-a08); border-color:var(--gold-a45); color:var(--gold-hi) }
+.wkList button:focus-visible { outline-offset:-3px }
+.wkCube { width:25px; color:#65d8cc }
+.wkCube[data-kind=Pod] { color:#a4bdf9 }
+.wkCube[data-kind=DaemonSet] { color:#c9a2fd }
+.wkPlan h2 { margin-top:8px; font-size:25px }
+.wkPlan p { font-size:14px; line-height:1.5; color:var(--ink-dim); margin:4px 0 0 }
+.wkModes { display:grid; grid-template-columns:1fr 1fr; margin:22px 0 10px; background:var(--black-a22); border-radius:7px; padding:3px }
+.wkModes button { border:1px solid transparent; color:var(--ink-dim); padding:10px 5px; font-size:14px; border-radius:6px }
+.wkRole { display:flex; gap:12px; padding:15px 0; color:var(--accent); align-items:flex-start }
+.wkPlan .opPrimary { margin:12px 0; width:100%; padding:12px }
+.wkPlan>p { font-size:13px }
+.workloads :is(h1,h2,b,code,pre) { overflow-wrap:anywhere }
+.workloads .opTitle>div { min-width:0 }
+.workloads .opTitle h1 { margin:6px 0 }
+.wkState { margin-left:auto; font-size:13px; text-align:right; color:var(--ink-dim) }
+.wkState[data-state=Active] { color:var(--accent) }
+.wkState[data-state="Needs approval"] { color:var(--gold-hi) }
+.wkState:is([data-state=Denied],[data-state=Revoked],[data-state=Expired]) { color:var(--coral) }
+.wkAgent { display:flex; flex-direction:column }
+.wkFields { display:flex; gap:6px; flex-wrap:wrap; padding:13px 0 }
+.wkFields code { color:var(--accent); background:var(--tint); padding:5px 7px; border-radius:4px }
+.wkActions { margin-top:auto; border-top:var(--rule); padding-top:15px; font-size:13px; gap:10px }
+.wkActions .opButtons { gap:8px }
+.wkActions button { font-size:14px; padding:9px 15px }
+.wkActions .rsRevoke { color:var(--coral); border-color:#ff9c8c80 }
+@media(max-width:1100px) {
+  .wkGrid { gap:12px; grid-template-columns:minmax(0,1.2fr) minmax(300px,1fr) }
+  .wkList button { gap:8px; padding:12px 8px }
+  .wkActions .opButtons { width:100% }
+}
+@media(max-width:790px) {
+  .wkGrid { grid-template-columns:minmax(0,1fr) }
+  .wkList { max-height:220px }
+  .wkInventory,.wkPlan { padding:14px 16px }
+  .wkRole { padding:8px 0 }
+  .wkState { font-size:12px }
+  .wkActions .opButtons { width:auto }
+  .wkFields { padding:9px 0 }
+  .wkInventory .opFilters { margin:11px 0 }
+  .wkRole p,.wkModes button { font-size:13px }
+}
+.wkRole { cursor:pointer }
+.wkRole input { flex:none; width:17px; height:17px; accent-color:var(--accent); margin:0 0 0 auto }
+.wkRole:has(input:not(:checked)) { color:var(--ink-dim) }
+.wkQuestion { margin-bottom:22px; border-color:var(--gold-a28) }
+.wkQuestion textarea { min-height:46px }
+.wkFindings { padding:17px var(--edge); border:var(--rule); border-left:3px solid var(--gold-hi); border-radius:7px; background:var(--black-a22); overflow-wrap:anywhere }
+.wkFindings p { color:var(--light); font-size:15px; line-height:1.5; margin:6px 0 0 }
+.wkSignal { margin-top:12px; border-top:var(--rule); padding-top:12px }
+.wkSignal strong { color:var(--coral); font-size:18px }
+.wkScope>div {max-height:164px;overflow:auto;margin-top:8px}
+.wkScope summary { display:flex; flex-wrap:wrap; gap:4px 8px; justify-content:space-between; border:0; cursor:pointer; padding:7px 0; font-size:15px; border-top:var(--rule) }
+.wkScope summary code { display:inline-block }
+.wkScope summary b { min-width:0 }
+.wkScope details>code { color:var(--accent); display:block; margin:2px 0 8px }
+@media(max-width:790px) {
+  .wkQuestion { margin-bottom:14px; padding:15px }
+  .wkQuestion textarea { font-size:18px; min-height:65px }
+  .wkQuestion .opRow { gap:10px }
+  .wkFindings .opRow { gap:5px }
+}
+
+/* The investigation, its resource trail and the owner stream share one canvas. */
+.ops.ivWorkspace { --edge:clamp(16px,1.65vw,26px); --gap:clamp(14px,1.35vw,22px); --line:1px solid #eae7d91a; --live:#65d8b0 }
+.ivWidth { max-width:1480px; margin:auto; padding:0 var(--gutter) }
+main.ivWidth { padding-bottom:60px }
+.ivWorkspace :is(section,div,button,details,summary,span) { min-width:0 }
+.ivWorkspace :is(h1,strong,p,code,button,small) { overflow-wrap:anywhere }
+.ivWorkspace :is(.ivFeed,.wkScope>div,.ivTrail>ul) { scrollbar-width:thin; scrollbar-color:var(--gold-a38) transparent }
+.ivMast { background:var(--black-a22); border-bottom:var(--rule) }
+.ivMast>div,.ivMast nav,.ivContext,.ivTag,.ivRole>div,.ivBy,.ivLinks { display:flex; align-items:center }
+.ivMast>div { gap:24px }
+.ivMast .opBrand { padding:18px 0; margin-right:20px }
+.ivMast nav { align-self:stretch; gap:22px }
+.ivMast :is(button,a) { font-size:14px; color:var(--ink-dim); font-weight:500 }
+.ivMast button { height:100%; border-bottom:2px solid transparent; padding-top:2px }
+.ivMast button[aria-current] { color:var(--gold-hi); border-color:currentColor }
+.ivMast a { border:0 }
+.ivContext { gap:8px; margin-left:auto }
+.ivContext svg { width:18px }
+.ivWorkspace .opTitle { margin:27px 0 20px }
+.ivWorkspace .opTitle h1 { margin:0 }
+.ivWorkspace .wkQuestion { background:linear-gradient(115deg,#211f1a66,transparent 55%),#101113; padding:22px var(--edge) }
+.ivWorkspace .wkQuestion textarea { margin:10px 0 16px; font-size:clamp(21px,1.9vw,30px); min-height:59px; font-weight:540; color:var(--ink) }
+.ivWorkspace .wkQuestion label { color:var(--gold-hi) }
+.ivWorkspace .wkQuestion .opPrimary { padding:11px 23px; font-size:15px }
+.wkInventory .opButtons { width:auto }
+.wkInventory .opButtons button,.ivToggle { font-size:13px; padding:6px 12px }
+.ivTeam .wkRole { cursor:default; padding-block:22px; border-bottom:var(--line) }
+.ivTeam>p { margin:20px 0 0 }
+.ivTeam h2 { font-size:21px; margin:0 }
+.wkPlan>code,.wkList code,.wkActions code { display:block; margin-top:4px }
+.ivWorkspace .agent { background:var(--tint); border-color:color-mix(in srgb,var(--accent) 40%,transparent); font-size:15px; border-radius:8px }
+.ivUse,.ivHistory details button,.ivLinks button { color:var(--gold-hi); text-align:left; font-size:13px; margin-top:10px; font-weight:550 }
+.ivUse:hover,.ivHistory details button:hover,.ivLinks button:hover { text-decoration:underline }
+.ivTitle { margin:25px 0 10px }
+.ivTitle>div:first-child { flex:1 1 380px }
+.ivTitle h1 { margin:8px 0 3px; line-height:1.15; max-width:none; font-size:clamp(25px,2.1vw,34px) }
+.ivTag { gap:8px }
+.ivTag i,.ivStop i { width:7px; height:7px; background:currentColor; border-radius:50% }
+.ivTag i[data-live=true] { color:var(--live); box-shadow:0 0 0 4px #65d8b013 }
+.ivAgents { display:flex; align-items:stretch; gap:12px; padding:10px 0 var(--gap); position:sticky; top:0; z-index:3; background:var(--bg) }
+.ivAgents .wkAgent { flex:1; flex-direction:row; gap:12px; align-items:center; padding:14px 16px; border:1px solid color-mix(in srgb,var(--accent) 26%,transparent); border-radius:9px; background:var(--tint) }
+.ivRole { flex:1 }
+.ivRole>div { flex-wrap:wrap; gap:2px 10px }
+.ivRole strong { font-size:17px; color:var(--accent) }
+.ivRole code { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:3px }
+.ivAgents .wkState { margin:0; font-weight:520 }
+.ivCut,.ivStop { font-weight:550; font-size:14px; color:var(--coral); border:1px solid #ff9c8c66; background:#ff9c8c08; border-radius:7px; padding:8px 14px }
+.ivStop { align-self:center; padding:10px 16px }
+.ivStop i { border-radius:1px }
+.ivStop:hover:not(:disabled),.ivCut:hover:not(:disabled) { background:var(--coral); color:var(--bg) }
+.ivColumns { display:grid; grid-template-columns:minmax(0,1.42fr) minmax(365px,1fr); gap:var(--gap); align-items:start }
+.ivMain { display:grid; gap:var(--gap); grid-template-columns:minmax(0,1fr) }
+.ivBox { background:#111214; border:var(--rule); padding:var(--edge); border-radius:10px }
+.ivBox h2 { font-size:20px }
+.ivBox h2 code { margin-left:5px }
+.ivBox p { margin:8px 0 0; font-size:14px; line-height:1.45; color:var(--ink-dim) }
+.ivBox .opRow { gap:8px }
+.ivRequest { border-color:var(--gold-a55); background:linear-gradient(100deg,#e8b84b08,transparent 65%),#111214 }
+.ivRequest h2 { color:var(--gold-hi) }
+.ivRequest .wkScope { margin-top:17px }
+.ivRequest .wkScope>strong { font-size:14px; color:var(--ink) }
+.ivRequest .wkScope summary { font-size:14px; border-top:var(--line) }
+.ivRequest .wkScope details[open] { padding-bottom:12px }
+.ivRequest .wkScope summary b { font-weight:500 }
+.ivBy { gap:8px; font-size:14px; color:var(--accent); font-weight:600 }
+.ivBy .agent,.ivHistory .agent { width:25px; height:25px; font-size:13px; border-radius:5px }
+.ivRequest .wkFields { padding:10px 0 16px }
+.ivRequest .wkFields code { padding:4px 7px; font-size:12px; color:var(--accent) }
+.ivRequest .opButtons { width:auto }
+.ivRequest .wkActions { padding-top:14px }
+.ivToggle { border:var(--rule); color:var(--akaroa); border-radius:6px }
+.ivTrail ul { list-style:none; padding:0; margin:0 }
+.ivTrail>ul { max-height:530px; overflow:auto; margin-top:15px }
+.ivTrail li ul { border-left:1px solid #b7a0ff75; margin:0 0 6px 11px; padding-left:20px }
+.ivTrail li li { position:relative }
+.ivTrail li li:before { content:''; position:absolute; left:-20px; top:27px; width:20px; height:1px; background:#b7a0ff75 }
+.ivNode { display:grid; grid-template-columns:23px minmax(0,1fr) minmax(0,1fr); gap:11px; border-top:var(--line); width:100%; text-align:left; padding:13px 6px; font-size:14px; line-height:1.4; align-items:start }
+.ivNode .wkCube { width:21px }
+.ivNode:hover,.ivNode[aria-pressed=true] { background:var(--gold-hi-a08) }
+.ivNode[aria-pressed=true] { box-shadow:inset 2px 0 var(--gold-hi) }
+.ivNode:focus-visible,.ivFeed summary:focus-visible,.wkScope summary:focus-visible { outline-offset:-2px }
+.ivNode b,.ivNode code,.ivEvidence span,.ivInspect code { display:block }
+.ivIdentity b { font-weight:610; margin-bottom:4px }
+.ivNode small { font-size:12px; color:var(--ink-dim) }
+.ivEvidence b,.ivInspect b { color:var(--accent); font-weight:550; font-size:12px; margin-bottom:4px }
+.ivEvidence>span+span { margin-top:8px }
+.ivInspect { background:var(--black-a22); padding:12px; font-size:13px }
+.ivInspect>div { margin-top:8px; display:grid }
+.ivHistory summary { display:flex; gap:12px; font-size:14px; padding:13px 0; border:0; border-top:var(--line) }
+.ivHistory details { margin-top:9px }
+.ivHistory summary b { color:var(--accent); font-weight:560 }
+.ivHistory summary span:last-child { margin-left:auto; font-size:13px; text-align:right }
+.ivHistory details code { display:block; margin-top:4px }
+.ivHistory details[open] { padding-bottom:10px }
+.ivActivity { position:sticky; top:108px; padding:0; scroll-margin-top:155px }
+.ivActivity>.opRow { padding:16px var(--edge); border-bottom:var(--line) }
+.ivActivity .opFilters { width:auto }
+.ivActivity select { height:32px; font-size:13px; padding:5px 8px }
+.ivFocus { font-size:13px; color:var(--gold-hi); width:100%; padding:12px var(--edge); text-align:left; background:var(--gold-hi-a08); justify-content:flex-start }
+.ivFocus .wkCube { width:17px; flex:none }
+.ivFocus b { margin-left:auto; font-size:18px }
+.ivFeed { overflow:auto; max-height:clamp(320px,calc(100dvh - 308px),860px); padding:0 var(--edge) 10px; overflow-anchor:none }
+.ivFeed details { --accent:var(--akaroa); border-left:1px solid #eae7d927; margin-left:6px; padding-left:19px; position:relative }
+.ivFeed summary { border:0; border-bottom:var(--line); padding:14px 0; display:block; font-size:14px; line-height:1.45 }
+.ivFeed summary:hover { background:var(--black-a22) }
+.ivFeed details>summary>:last-child::after { display:none }
+.ivDot { position:absolute; top:20px; left:-4px; width:7px; height:7px; background:var(--accent); border-radius:50%; box-shadow:0 0 0 4px #111214 }
+.ivLine>span { display:flex; align-items:center; flex-wrap:wrap; gap:3px 10px; font-size:13px }
+.ivLine b { color:var(--accent); font-weight:580 }
+.ivLine time { margin-left:auto; font-size:11px }
+.ivLine strong,.ivLine small,.ivLine>code { display:block; margin-top:4px; font-weight:470 }
+.ivLine small { color:var(--ink-dim); font-size:13px }
+.ivLine>span code { font-size:11px }
+.ivFeed [data-kind=requested] strong { color:var(--gold-hi) }
+.ivFeed :is([data-kind=revoked],[data-kind=declined],[data-kind=failure],[data-kind=blockedRelease]) strong { color:var(--coral) }
+.ivLinks { flex-wrap:wrap; column-gap:12px }
+.ivFeed pre { font:400 12px/1.6 var(--font-data); white-space:pre-wrap; background:var(--black-a26); padding:14px; max-height:320px; overflow:auto }
+@media(max-width:1050px) {
+  .ivMast>div { gap:18px }
+  .ivMast .opBrand { margin:0 }
+  .ivMast nav { gap:15px }
+  .ivMast a { display:none }
+  .ivAgents .wkAgent { padding:12px 10px; gap:8px }
+  .ivColumns { grid-template-columns:minmax(0,1.25fr) minmax(315px,1fr) }
+  .ivAgents .agent { width:26px; height:26px }
+  .ivCut { padding:7px 10px }
+  .ivActivity { top:126px }
+}
+@media(max-width:850px) {
+  .ivColumns { grid-template-columns:minmax(0,1fr) }
+  .ivMain { display:contents }
+  .ivActivity { position:static; grid-row:auto }
+  .ivHistory { order:1 }
+  .ivFeed { max-height:440px }
+  .ivMast>div { flex-wrap:wrap; gap:0 15px }
+  .ivMast .opBrand { padding:13px 0 }
+  .ivMast nav { order:3; width:100%; height:40px; gap:20px }
+  .ivAgents { gap:7px }
+  .ivAgents .wkAgent { flex-wrap:wrap }
+  .ivAgents .agent { display:none }
+  .ivRole { flex:1 0 100% }
+  .ivRole strong { font-size:15px }
+  .ivRole code { display:none }
+  .ivCut { font-size:12px; padding:3px 9px }
+  .ivTitle { margin-top:16px }
+  .ivTitle .opButtons { width:auto }
+  .ivStop { font-size:13px; padding:8px }
+}
+@media(max-width:560px) {
+  .ivAgents .wkAgent { padding:8px }
+  .ivRole>div { display:grid; gap:3px }
+  .ivRole .wkState { text-align:left; line-height:1.25 }
+  .ivStop { width:59px; line-height:1.25 }
+  .ivStop i { display:none }
+  .ivNode { grid-template-columns:20px minmax(0,1fr); gap:5px 9px }
+  .ivEvidence { grid-column:2 }
+  .ivRequest .wkActions { gap:10px }
+  .ivRequest .opButtons { width:100% }
+  .ivWorkspace .wkQuestion textarea { font-size:20px; min-height:68px }
+  .ivMast nav { gap:16px }
+  .ivMast button,.ivContext { font-size:13px }
+  .ivMast .opBrand { font-size:14px; gap:6px }
+  .ivMast .opBrand svg { width:25px }
+}
+.ivAnnounce { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+.ivRequest { scroll-margin-top:146px }
+.ivRequest:focus-visible { outline:2px solid var(--gold-hi); outline-offset:2px }
+.ivRole button.wkState { border-bottom:1px dotted var(--gold-a55) }
+.ivRole button.wkState:hover { color:var(--ink) }
+.ivMonitor { display:flex; flex-wrap:wrap; align-items:center; gap:6px 15px; padding-block:14px }
+.ivMonitor .ivBy { margin-right:auto }
+
+.ivPlan summary { display:grid; grid-template-columns: minmax(110px, 150px) auto minmax(0,1fr); gap:12px; align-items:center; font-size:14px; padding:12px 0; border:0; border-top:var(--line) }
+.ivPlan summary code { text-align:right; text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
+.ivPlan details:first-of-type { margin-top:13px }
+.ivPlan details:last-child:not([open]) summary { padding-bottom:0 }
+.ivPlan details[open] { padding-bottom:14px }
+.ivPlan details p { margin:0 0 8px }
+.ivPlan small,.ivPlan li code { display:block; line-height:1.6; color:var(--ink-dim); overflow-wrap:anywhere }
+.ivPlan li { margin-top:8px; font-size:13px; overflow-wrap:anywhere }
+.ivPlan ul { padding-left:15px; border-left:2px solid var(--accent); list-style:none; margin:10px 0 0 }
+.ivPlan .ivLinks { flex-wrap:wrap }
+.ivPlan .ivBy { color:var(--accent) }
+.ivPlan .ivLinks button { overflow-wrap:anywhere }
+.ivRequest p b,.wkFindings p b { color:var(--ink) }
+@media(max-width:630px){
+  .ivPlan summary { grid-template-columns:auto 1fr; gap:6px 12px }
+  .ivPlan summary code { grid-column:1/-1; text-align:left }
+}

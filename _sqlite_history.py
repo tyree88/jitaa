@@ -5,6 +5,7 @@ import hmac
 import json
 import math
 import re
+from bisect import bisect_right
 
 from authorization import DIGEST, IDENTIFIER, Request
 
@@ -129,11 +130,13 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrup
             require(now < assignment["deadline"])
             # The raw requested action is intentionally redacted. A matching
             # resource alone cannot rule out assignment denied out-of-scope action.
-            # P29's context lives in host memory, so replay cannot confirm narrower_required. It grants nothing.
+            # P29's context and unknown writes live in host memory, so replay cannot confirm either. Both grant nothing.
             require(allowed or reason in ("outside_assignment", "budget_exhausted", "review_required",
-                                          "narrower_required", *IMPLEMENTATION))
+                                          "narrower_required", "outcome_unknown", *IMPLEMENTATION))
             # Only an assignment with an unreviewed failure can be held for review.
             require(reason != "review_required" or (phase == "invoke" and assignment["unreviewed"] == 1))
+            # Only a write can have an undecided earlier write.
+            require(reason != "outcome_unknown" or assignment["action"] == "metadata.write")
             # Only a pinned assignment can fail its definition or adapter check.
             require(reason not in IMPLEMENTATION or assignment["definition"] is not None)
             if allowed:
@@ -161,7 +164,8 @@ def _decision(snapshot, assignment, phase, now, pending, seen, charged, interrup
 
 def _restrictions(db):
     """The restriction table must equal the replay of its own journal. Return each restriction's cause key."""
-    active, revision, causes = set(), 0, set()
+    active, revision, causes = set(), 0, {}
+    changes, links = {}, []
     for event in db.execute("SELECT * FROM restriction_events ORDER BY revision"):
         revision += 1
         require(event["revision"] == revision and math.isfinite(event["recorded_at"]))
@@ -171,15 +175,21 @@ def _restrictions(db):
         if event["action"] in ("restrict", "suspend"):
             # A repeat on a restricted key only records the cause of what it ended.
             active.add(key)
-            causes.add((event["resource"], event["recorded_at"], event["action"]))
+            causes.setdefault((event["resource"], event["recorded_at"], event["action"]), []).append(revision)
         else:
             require(event["action"] == "lift" and key in active)
             active.remove(key)
+        resource = event["resource"]
+        clear = all((level, resource) not in active for level in ("owner", "organization"))
+        changes.setdefault(resource, []).append((revision, clear))
+        if event["link"] is not None:
+            require(not links or links[-1] < event["link"])
+            links.append(event["link"])
     seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='restriction_events'").fetchall()
     require([r[0] for r in seq] == ([revision] if revision else []))
     rows = {(r["level"], r["resource"]) for r in db.execute("SELECT * FROM restrictions")}
     require(rows == active)
-    return causes
+    return causes, changes, revision, links
 
 
 def replay(db, keys=None, store=None):
@@ -187,7 +197,8 @@ def replay(db, keys=None, store=None):
     # Every revocation must have a restriction recorded at the same instant.
     # Verify origin before meaning, so a consistent rewrite is still caught.
     chain = verify(db, keys, store)
-    causes = _restrictions(db)
+    causes, changes, count, links = _restrictions(db)
+    cursor, last_resume, suspended_at = 0, {}, {}
     revision = 0
     for event in db.execute("SELECT * FROM events ORDER BY revision"):
         revision += 1
@@ -221,6 +232,26 @@ def replay(db, keys=None, store=None):
             sources = {"active": ("suspended",), "suspended": ("active",)}.get(phase, ("active", "suspended"))
             require(phase in ("active", "cancelled", "completed", "expired", "revoked", "suspended", "surrendered"))
             require(assignment["state"] in sources)
+            if phase == "suspended":
+                suspended_at[ref] = now
+            elif phase == "active":
+                # Equal timestamps cannot establish order. Signed legacy records have
+                # chain links. Unsigned records need the transactional revision.
+                position = snapshot.pop("restrictions", None)
+                if links:
+                    before = bisect_right(links, event["link"])
+                    require(position is None or position == before)
+                    position = before
+                if position is None:
+                    raise ValueError("unverifiable: unsigned resumption lacks restriction revision")
+                require(type(position) is int and cursor <= position <= count)
+                resource = assignment["resource"]
+                starts = causes[resource, suspended_at.pop(ref), "suspend"]
+                index = bisect_right(starts, position)
+                require(index and starts[index - 1] > last_resume.get(ref, 0))
+                history = changes[resource]
+                require(history[bisect_right(history, (position, True)) - 1][1])
+                cursor = last_resume[ref] = position
             require(snapshot == {"generation": assignment["generation"], "state": phase})
             require((phase == "expired") == (now >= assignment["deadline"]))
             cause = {"revoked": "restrict", "suspended": "suspend"}.get(phase)

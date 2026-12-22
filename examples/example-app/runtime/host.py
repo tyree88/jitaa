@@ -8,6 +8,8 @@ import sqlite3
 import struct
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from contextlib import ExitStack, closing, suppress
 
 from authorization import Authority, MetadataTool
@@ -75,12 +77,13 @@ class Host:
         self.frozen = None
         self.fault = None
         self.interrupt = None
+        self.progress = None
         self.permissions = {("owner", alias, resource) for alias in ("a", "b", "c")
                             for resource in ("alpha", "beta")}
         if self.tasks:
             self.permissions = {("owner", alias, task[0]) for alias, task in self.tasks.items()}
         self.clock = lambda: time.monotonic() if self.frozen is None else self.frozen
-        self.authority = LabAuthority(self.permissions, self.clock)
+        self.authority = LabAuthority(self.permissions, self.clock, projection=self.field)
         self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
 
     def open_recovery(self, path, conflict):
@@ -91,7 +94,7 @@ class Host:
             with closing(sqlite3.connect(path)) as db, db:
                 if db.execute("UPDATE assignments SET state='active' WHERE state='cancelled'").rowcount != 1:
                     raise ValueError("Missing cancelled fixture")
-        self.authority = _SQLiteApprovals(path, self.permissions, self.clock)
+        self.authority = _SQLiteApprovals(path, self.permissions, self.clock, projection=self.field)
         self.cleanup.callback(self.authority.shutdown)
         self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
 
@@ -127,13 +130,19 @@ class Host:
 
     def lookup(self, resource, request_id):
         self.reads.append((resource, request_id))
-        alias = self.authority.events[-1]["principal"]
+        # An owner cancellation can append its own event between invocation and lookup.
+        alias = next(e["principal"] for e in reversed(self.authority.events)
+                     if e["request_id"] == request_id and e["phase"] == "invoke")
+        if self.progress:
+            self.progress("allowed", request_id)
         if self.tasks:
             result = {"status": self.tasks[alias][1]}
         elif self.storage:
             result = self.storage.lookup(alias, resource, request_id)
         else:
             result = {"region": {"alpha": "east", "beta": "west"}[resource]}
+        if self.progress:
+            self.progress("lookup", request_id)
         # This local scenario commits cancellation after I/O and before release.
         if self.interrupt:
             self.authority.close("owner", self.interrupt, "cancelled")
@@ -214,11 +223,13 @@ class Host:
             result = {"denied": True}
         finally:
             self.interrupt = None
-        if len(self.authority.events) == prior_events:
-            # A fenced authority can deny before it can record a decision.
+        # Only one tool turn runs at once. Concurrent owner events are not tool decisions.
+        event = next((e for e in reversed(self.authority.events[prior_events:])
+                      if e["phase"] in ("invoke", "release")), None)
+        if event is None or getattr(self.authority, "_fenced", False):
+            # A fenced store denies every call. Its record is in memory only, never in the disputed journal.
             channel.sendall(b'{"denied":true}\n')
             return {"reads": len(self.reads) - before, "released": False, "blocked": True}
-        event = self.authority.events[-1]
         admitted = event["phase"] == "release"
         reads = (self.storage.reconcile(alias, event["request_id"], admitted) if self.storage
                  else len(self.reads) - before)
@@ -229,6 +240,8 @@ class Host:
             channel.sendall(json.dumps(result).encode() + b"\n")
             if self.field in result:
                 effects["released"] = True
+                if self.progress:
+                    self.progress("released", event["request_id"])
                 expected = release.expected(resource, result["status"], self.quantity) if self.tasks else result["region"] == "east"
                 if self.port:
                     if self.tasks:
@@ -317,7 +330,7 @@ class Host:
         if op == "restart":
             self.evidence.clear()
             self.findings.clear()
-            self.authority = LabAuthority(self.permissions, self.clock)
+            self.authority = LabAuthority(self.permissions, self.clock, projection=self.field)
             self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
             return {}
         if op == "receipt" and hasattr(self.authority, "path"):
@@ -364,12 +377,50 @@ def main(path):
         if "--north" in sys.argv:
             host.storage.lab.admin("UPDATE records SET region='north' WHERE resource='alpha'")
         print(json.dumps({"ready": True, "probe": host.storage.address if host.storage else None}), flush=True)
-        for line in sys.stdin:
+        # Only automatic reads leave the control loop. The worker socket, model and
+        # provider stay single-owner. Only owner cancellation can overlap a turn.
+        output = Lock()
+
+        def send(serial, **data):
+            with output:
+                print(json.dumps(dict(serial=serial, **data)), flush=True)
+
+        def execute(serial, params, streamed):
             try:
-                result = host.command(**json.loads(line))
+                if streamed:
+                    host.progress = lambda kind, request: send(serial, progress=kind, request=request)
+                result = host.command(**params)
             except (KeyError, ValueError, TypeError, PermissionError):
                 result = {"rejected": True}
-            print(json.dumps(result), flush=True)
+            except Exception:
+                if not streamed:
+                    raise
+                result = {"failed": True}
+            finally:
+                host.progress = None
+            send(serial, result=result)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = None
+            for line in sys.stdin:
+                params = json.loads(line)
+                serial = params.pop("serial")
+                if params["op"] == "interrupt":
+                    # Acknowledgement precedes any denial triggered by this close.
+                    with output:
+                        try:
+                            result = host.command("cancel", key=params["key"])
+                        except (KeyError, ValueError, PermissionError):
+                            result = {"rejected": True}
+                        print(json.dumps(dict(serial=serial, result=result)), flush=True)
+                    continue
+                if pending:
+                    pending.result()
+                    pending = None
+                if params["op"] == "read" and params.get("checkpoint") == "automatic":
+                    pending = executor.submit(execute, serial, params, True)
+                else:
+                    execute(serial, params, False)
 
 
 if __name__ == "__main__":

@@ -10,4 +10,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ephemeral-authorization = { path = ".." }
+ephemeral-host = { path = "../host" }
 pyo3 = "0.30"
