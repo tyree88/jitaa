@@ -27,12 +27,13 @@ const rules = {
   pickup: slots => slots > 0,
 }
 
-export async function openRustHost({ recoveryFile, conflict, example = 'storage', preset = 'standard', postgres, live, north } = {}) {
+export async function openRustHost({ recoveryFile, conflict, example = 'storage', preset = 'standard', quantity = 3, postgres, live, north } = {}) {
   if (recoveryFile || conflict || postgres || live || north) throw new Error('Not served by the Rust host')
   const records = inventories[example]?.[preset]
   if (!records) throw new Error('Invalid scenario')
   const field = example === 'storage' ? 'region' : 'status'
-  const quantity = preset === 'standard' ? 3 : 2
+  // The order's own size. `quantity` is what the worker was told.
+  const ordered = preset === 'standard' ? 3 : 2
   const aliases = example === 'storage' ? ['a', 'b', 'c'] : ['a', 'b']
   const resources = Object.keys(records)
   const permissions = example === 'storage'
@@ -80,7 +81,6 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
   let turn
   createInterface({ input: host.stdio[3] }).on('line', async line => {
     const { serial, resource, request } = JSON.parse(line)
-    turn.request = request
     turn.reads++
     turn.progress('allowed', request)
     const row = find.get(resource)
@@ -88,7 +88,7 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
     // This local scenario commits cancellation after I/O and before release.
     if (turn.checkpoint === 'afterSQL') await command('cancel', { key: turn.key }).catch(() => {})
     host.stdio[3].write(JSON.stringify({ serial, result: row ? { [field]: row.value } : null,
-      finding: row ? rules[resource](row.value, quantity) : null }) + '\n')
+      finding: row ? rules[resource](row.value, ordered) : null }) + '\n')
   })
 
   let seen = 0
@@ -122,14 +122,18 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
     await decisions()
     // Unlike the Python host, this one leaves the handle with the worker. It is worth nothing on another channel.
     const answer = await workers.get(alias).turn({ resource, quantity, handle: handles.get(key) ?? '' }).catch(() => {})
-    let last
-    do {
-      const events = await decisions()
-      last = events.findLast(event => turn.reads ? event.request_id === turn.request && event.phase !== 'invoke'
-        : event.phase === 'invoke' && event.principal === alias)
-      // A worker that left early does not wait for the host's decision, so this has to.
-    } while (!last && turn.reads && !await delay(10))
-    if (!last || last.phase !== 'release' && turn.reads) throw new Error('Host refused turn')
+    // The host's log says what this turn did. A worker that left early did not wait for the last decision.
+    const events = await decisions()
+    const asked = events.findLast(event => event.phase === 'invoke' && event.principal === alias)
+    if (!asked) throw new Error('Host refused turn')
+    const decided = () => asked.decision === 'deny' ? asked
+      : events.find(event => event.request_id === asked.request_id && event.phase !== 'invoke')
+    while (!decided()) {
+      await delay(10)
+      events.push(...await decisions())
+    }
+    const last = decided()
+    if (last.phase === 'failed') throw new Error('Host refused turn')
     const effects = { reads: turn.reads, released: last.phase === 'release' && last.decision === 'allow',
       reason: last.reason, request: last.request_id }
     if (!answer) return { ...effects, disconnected: true }
