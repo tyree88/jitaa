@@ -21,7 +21,10 @@ import workers
 from _rust_authority import RustAuthority
 from _sqlite_approval import _SQLiteApprovals
 from authorization import Authority, Capability, MetadataTool, Request, Unconfirmed, binding
+from rust_conversations_suite import *  # Its cases run with this suite. The names below come after, so they win.
 from rust_commission_suite import RustApprovalTests, RustCommissionTests, RustLaunchTests  # noqa: F401 (collected here)
+from rust_disclosure_cases import (  # noqa: F401 (collected here)
+    RustCollaborationTests, RustDeclassificationTests, RustDisclosureTests)
 from rust_requests_suite import RustRequestTests  # noqa: F401 (collected here)
 from scenario import LocalWorker, Scenario
 from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases
@@ -810,5 +813,5 @@ class ReferenceCoverageTests(unittest.TestCase):
             (test_broken_sdk.PythonBrokenSDKTests, RustBrokenSDKTests),
         ):
             with self.subTest(native=native.__name__):
-                named = {*getattr(native, "NOT_SHARED", ()), *getattr(native, "REFUSED", ())}
+                named = set(native.NOT_SHARED)
                 self.assertEqual(set(names(reference)) - set(names(native)), named)

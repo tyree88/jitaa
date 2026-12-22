@@ -1,0 +1,413 @@
+"""What one agent may disclose to another, decided by the compiled gate (#132). rust_binding_suite.py collects these."""
+
+import json
+import logging
+import random
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from inspect import isbuiltin
+from threading import Barrier
+from unittest.mock import patch
+
+import _ephemeral_authorization
+import test_declassification
+from authorization import Declassifier
+
+FAULTS = float("nan"), float("inf"), None
+
+
+class Compiled:
+    """Run every shared case with Rust. No Python rule, record or clock reading may run beside it."""
+
+    engine = "rust"
+
+    def setUp(self):
+        for rule in ("_pins", "_learn", "_record", "_now"):
+            stopped = patch.object(Declassifier, rule, side_effect=AssertionError(f"Python ran {rule}"))
+            stopped.start()
+            self.addCleanup(stopped.stop)
+        super().setUp()
+        self.assertIs(type(self.gate._native), _ephemeral_authorization.Declassifier)
+        self.assertTrue(isbuiltin(self.gate._native.propose))
+        # Python holds no evidence, decision or finding to decide from.
+        self.assertFalse({"_evidence", "_decisions", "_latest", "_known", "_retained"} & set(vars(self.gate)))
+
+
+class RustDeclassificationTests(Compiled, test_declassification.DeclassificationTests):
+    pass
+
+
+class RustCollaborationTests(Compiled, test_declassification.CollaborationTests):
+    pass
+
+
+class RustDisclosureTests(unittest.TestCase):
+    """The compiled gate alone. No Python check stands behind these answers."""
+
+    RULE = ("finance", "sales", "terms", "credit", "at-least", 3)
+
+    def setUp(self):
+        self.now = 0
+        self.records = []
+        self.rust = _ephemeral_authorization.Declassifier(self.records.append, lambda: self.now)
+        self.rust.policy({self.RULE})
+
+    def propose(self, evidence, output="true", worker="finance", recipient="sales", purpose="terms"):
+        return self.rust.propose(worker, evidence, "at-least", recipient, purpose, output)
+
+    def collect(self, decision, worker="sales", release=None):
+        return self.rust.collect(worker, decision, release)[0]
+
+    def refused(self, reason, call, *args, **terms):
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            call(*args, **terms)
+        self.assertEqual(self.records[-1]["reason"], reason)
+
+    # The random comparison.
+
+    WORKERS = "finance", "audit", "sales", "relay"
+    POLICY = {("finance", "sales", "p", "credit", "at-least", 3), ("finance", "relay", "p", "credit", "at-least", 4),
+              ("audit", "sales", "q", "credit", "at-least", 4), ("audit", "relay", "q", "stock", "at-least", 4),
+              ("audit", "sales", "p", "stock", "at-least", 3), ("sales", "finance", "q", "credit", "at-least", 3)}
+    REUSE = {(worker, purpose, source, "at-least", threshold) for worker in ("sales", "relay", "audit")
+             for purpose in "pq" for source in ("credit", "stock") for threshold in (2, 3, 4)}
+    CHANGES = {
+        "policy": (POLICY,) * 4 + ({rule for rule in POLICY if rule[0] != "audit"}, set(),
+                                   {(*rule[:5], rule[5] + 1) for rule in POLICY}),
+        "protected": ({"credit": (0, None)},) * 3 + ({}, {"credit": (0, 9), "stock": (2, 6)}),
+        "audiences": ({"relay": "sales"}, {"relay": "sales"}, {}),
+        "reuse": (REUSE, REUSE, {rule for rule in REUSE if rule[0] == "relay"}, set()),
+    }
+
+    def step(self, pick, python, rust, evidence, decisions):
+        """One random call, made to both. Returns what it was, the two answers and what each release check was given."""
+        act = pick(("record",) * 3 + ("propose",) * 12 + ("collect",) * 9 + ("recall",) * 5 + ("forget", *self.CHANGES))
+        asked = [], []
+        if act == "record":
+            terms = pick(("credit", "credit", "stock")), pick((0, 2, 3, 3, 4, 6)), pick(("finance", "audit"))
+            both = lambda: python.record(*terms), lambda: rust.record(*terms)
+        elif act == "forget":
+            ours, theirs = pick(evidence)
+            both = lambda: python.forget(ours), lambda: rust.forget(theirs)
+        elif act in self.CHANGES:
+            value = pick(self.CHANGES[act])
+            both = lambda: setattr(python, act, value), lambda: getattr(rust, act)(value)
+        elif act == "propose":
+            ours, theirs = pick(evidence[-4:])
+            # Mostly a proposal that policy names, so the later rules decide too.
+            held = python._evidence.get(ours, (None, 0, 0, "finance"))
+            named = [rule for rule in self.POLICY if rule[0] == held[3] and rule[3] == held[0]] or [self.RULE]
+            worker, recipient, purpose, _, transform, threshold = pick(named)
+            worker, recipient = pick((worker,) * 15 + self.WORKERS), pick((recipient,) * 15 + self.WORKERS)
+            transform = pick((transform,) * 30 + ("exact",))
+            output = pick((json.dumps(held[1] >= threshold),) * 9 + ("true", "false", str(held[1])))
+            both = (lambda: python.propose(worker, dict(evidence=ours, transform=transform, recipient=recipient,
+                                                        purpose=purpose, output=output))["decision"],
+                    lambda: rust.propose(worker, theirs, transform, recipient, purpose, output))
+        elif act == "collect":
+            ours, theirs = pick(decisions[-4:])
+            held = python._decisions.get(ours)
+            worker = pick(((held.recipient if held else "sales"),) * 12 + self.WORKERS)
+            answer = pick((True,) * 9 + (False, 1, None, OSError))
+
+            def check(given):
+                def release(*terms):
+                    given.append(terms)
+                    if answer is OSError:
+                        raise OSError("private-release-detail")
+                    return answer
+                return release
+
+            python.release = lambda held: check(asked[0])(
+                held.proposer, held.recipient, held.purpose, held.source, held.transform, held.parameter,
+                held.evidence, held.output, held.deadline)
+
+            def told():
+                reply = python.collect(worker, {"decision": ours})
+                facts = reply["provenance"]
+                return (reply["output"], python._decisions[ours].evidence, facts["source"], facts["observed_at"],
+                        facts["transform"], facts["proposer"], facts["purpose"])
+            both = told, lambda: rust.collect(worker, theirs, check(asked[1]))
+        else:
+            worker, purpose, source = pick(self.WORKERS), pick("pq"), pick(("credit", "credit", "stock"))
+            threshold = pick((2, 3, 4))
+
+            def told():
+                reply = python.recall(worker, dict(source=source, transform="at-least", threshold=str(threshold),
+                                                   purpose=purpose))
+                return reply["output"], reply["provenance"]["observed_at"]
+            both = told, lambda: rust.recall(worker, source, "at-least", threshold, purpose)
+        answers = []
+        for call in both:
+            try:
+                answers.append(call())
+            except (PermissionError, ValueError) as error:
+                self.assertIn(str(error), ("Access denied", "Invalid evidence", "Invalid request",
+                                           "Invalid authority time"))
+                answers.append(type(error))
+        return act, answers, asked
+
+    def test_the_compiled_gate_alone_decides_and_records_like_python(self):
+        choose, seen, untimed, released = random.Random(132), set(), set(), 0
+        for round_ in range(6000):
+            self.now, records, evidence, decisions = 0, [], [], []
+            python = Declassifier(self.POLICY, lambda: self.now, lambda channel: channel)
+            rust = _ephemeral_authorization.Declassifier(records.append, lambda: self.now)  # Both read this clock.
+            rust.policy(self.POLICY)
+            for name in ("protected", "audiences", "reuse"):
+                value = choose.choice(self.CHANGES[name])
+                setattr(python, name, value)
+                getattr(rust, name)(value)
+            names = {}  # Each random reference -> the order it first appeared in, the same on both sides
+            clock = 0
+
+            def named(value):
+                if type(value) is dict:
+                    return {key: names.get(item, item) for key, item in value.items()}
+                return tuple(map(named, value)) if type(value) is tuple else names.get(value, value)
+
+            for pair in range(2):
+                terms = "credit", choose.choice((3, 4)), ("finance", "audit")[pair]
+                evidence.append((python.record(*terms), rust.record(*terms)))
+                names.update(dict.fromkeys(evidence[-1], f"evidence-{pair}"))
+            decisions.append(("0" * 24,) * 2)
+            for step in range(40):
+                clock = max(0, clock + choose.choice((0,) * 12 + (1, 1, 5, 30, 59, 60, 240, 301, -1, -60, -300)))
+                self.now = choose.choice((clock,) * 25 + FAULTS)
+                act, answers, asked = self.step(choose.choice, python, rust, evidence, decisions)
+                where = (round_, step, act, self.now)
+                if act in ("record", "propose") and all(type(answer) is str for answer in answers):
+                    kept = evidence if act == "record" else decisions
+                    names.update(dict.fromkeys(answers, f"{act}-{len(kept)}"))
+                    kept.append(tuple(answers))
+                self.assertEqual(*map(named, answers), where)
+                self.assertEqual(*([named(terms) for terms in given] for given in asked), where)
+                self.assertEqual(*(list(map(named, log)) for log in (python.events, records)), where)
+                released += act == "collect" and type(answers[1]) is tuple
+                seen |= {(event["phase"], event["reason"]) for event in records}
+                untimed |= {event["phase"] for event in records if event["time"] is None}
+                self.assertFalse(any(value is True or value is False or type(value) is int
+                                     for event in records for value in event.values()))
+                python.events.clear()
+                records.clear()
+        # Guard against a run that never reaches a rule.
+        both = "approved", "invalid_time", "not_permitted", "stale_evidence", "inference_limit"
+        self.assertEqual(seen, {(phase, reason) for phase, reasons in {
+            "propose": (*both, "unknown_evidence", "already_decided", "output_mismatch"),
+            "collect": (*both, "unknown_evidence", "unknown_decision", "not_recipient", "already_collected", "expired",
+                        "withheld", "release_refused"),
+            "recall": (*both, "not_established"),
+        }.items() for reason in reasons})
+        self.assertEqual(untimed, {"propose", "collect", "recall"})
+        self.assertGreater(released, 2000)
+
+    def test_concurrent_proposals_that_together_reveal_the_value_admit_one(self):
+        rules = {self.RULE, ("audit", "relay", "terms", "credit", "at-least", 4)}
+        for _ in range(40):
+            gate = Declassifier(rules, lambda: 0, lambda channel: channel, protected={"credit": (0, None)},
+                                audiences={"relay": "sales"}, engine="rust")
+            start = Barrier(2)
+
+            def ask(worker, recipient, output):
+                evidence = gate.record("credit", 3, worker)
+                start.wait(5)
+                try:
+                    return gate.propose(worker, dict(evidence=evidence, transform="at-least", recipient=recipient,
+                                                     purpose="terms", output=output))
+                except PermissionError:
+                    return None
+
+            with ThreadPoolExecutor(2) as pool:
+                admitted = pool.map(ask, ("finance", "audit"), ("sales", "relay"), ("true", "false"))
+                self.assertEqual(sorted(map(bool, admitted)), [False, True])
+            self.assertEqual(sorted(event["reason"] for event in gate.events), ["approved", "inference_limit"])
+
+    def test_a_withdrawal_between_approval_and_collection_releases_nothing(self):
+        def everything(evidence):
+            self.rust.policy(set())
+            self.rust.forget(evidence)
+
+        for withdraw, reason in ((lambda evidence: self.rust.policy(set()), "not_permitted"),
+                                 (self.rust.forget, "unknown_evidence"), (everything, "not_permitted")):
+            with self.subTest(reason=reason):
+                self.rust.policy({self.RULE})
+                evidence = self.rust.record("credit", 5, "finance")
+                decision, asked = self.propose(evidence), []
+                withdraw(evidence)
+                self.refused(reason, self.collect, decision, release=lambda *terms: asked.append(terms) or True)
+                self.assertEqual(asked, [])
+                self.rust.policy({self.RULE})
+                self.refused("withheld", self.collect, decision)
+
+    def test_a_refused_record_grants_nothing_and_an_ending_still_stands(self):
+        log, refuses = [], []
+
+        def write(event):
+            if refuses:
+                raise OSError("private-audit-detail")
+            log.append(event)
+
+        self.records, self.rust = log, _ephemeral_authorization.Declassifier(write, lambda: self.now)
+        self.rust.policy({self.RULE})
+        self.rust.reuse({("audit", "terms", "credit", "at-least", 3)})
+        evidence = self.rust.record("credit", 5, "finance")
+        denied = lambda: self.assertRaisesRegex(PermissionError, "^Access denied$")
+        refuses.append(True)
+        with denied():
+            self.propose(evidence)
+        refuses.clear()
+        decision = self.propose(evidence)  # The refused one left no live answer behind.
+        refuses.append(True)
+        with denied():
+            self.collect(decision)
+        with denied():
+            self.rust.recall("audit", "credit", "at-least", 3, "terms")
+        refuses.clear()
+        self.refused("not_established", self.rust.recall, "audit", "credit", "at-least", 3, "terms")
+        self.assertIs(self.collect(decision), True)  # Nothing was delivered, so it still waited.
+        # An ending is kept, and its record comes before any later one.
+        decision = self.propose(evidence)
+        refuses.append(True)
+        self.now = 60
+        with denied():
+            self.collect(decision)
+        refuses.clear()
+        self.now = 1
+        self.refused("expired", self.collect, decision)
+        self.assertEqual([(event["phase"], event["reason"], event["time"]) for event in log[-2:]],
+                         [("collect", "expired", 60), ("collect", "expired", 1)])
+
+    def test_an_interrupt_reaches_the_caller_and_releases_nothing(self):
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
+        evidence = self.rust.record("credit", 5, "finance")
+        decision = self.propose(evidence)
+        with self.assertRaises(KeyboardInterrupt):
+            self.collect(decision, release=interrupt)
+        self.assertEqual(self.records[-1]["reason"], "release_refused")
+        self.refused("withheld", self.collect, decision)
+        rust = _ephemeral_authorization.Declassifier(interrupt, lambda: 0)
+        rust.policy({self.RULE})
+        with self.assertRaises(KeyboardInterrupt):
+            rust.propose("finance", rust.record("credit", 5, "finance"), "at-least", "sales", "terms", "true")
+        # The same for the clock: the gate had no reading, so it refused before the caller got the interrupt.
+        rust = _ephemeral_authorization.Declassifier(self.records.append, interrupt)
+        count = len(self.records)
+        with self.assertRaises(KeyboardInterrupt):
+            rust.refuse("finance", "propose")
+        self.assertEqual([(event["reason"], event["time"]) for event in self.records[count:]],
+                         [("malformed_request", None)])
+
+    def test_a_release_check_or_log_that_calls_the_gate_back_releases_nothing(self):
+        gate = Declassifier({self.RULE}, lambda: self.now, lambda channel: channel, engine="rust")
+        evidence = gate.record("credit", 5, "finance")
+        ask = dict(evidence=evidence, transform="at-least", recipient="sales", purpose="terms", output="true")
+        gate.release = lambda held: gate.forget(held.evidence) or True
+        decision = gate.propose("finance", ask)["decision"]
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            gate.collect("sales", {"decision": decision})
+        self.assertEqual(gate.events[-1]["reason"], "release_refused")
+        # A call from inside the check is denied and recorded, and names no internal error.
+        gate.release = lambda held: gate.propose("finance", ask)
+        decision = gate.propose("finance", ask)["decision"]
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            gate.collect("sales", {"decision": decision})
+        self.assertEqual([event["reason"] for event in gate.events[-2:]], ["authority_unavailable", "release_refused"])
+        # A policy change from inside the check is refused before it can wait for its own caller.
+        gate.release = lambda held: setattr(gate, "policy", set())
+        decision = gate.propose("finance", ask)["decision"]
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            gate.collect("sales", {"decision": decision})
+        self.assertEqual((gate.events[-1]["reason"], len(gate.policy)), ("release_refused", 1))
+        # A clock or a log that calls the gate back gets the same error, so the gate has no reading or no record.
+        refused, bare = [], None
+
+        def back(*event):
+            try:
+                bare.forget("0" * 24)
+            except ConnectionError as error:
+                refused.append(str(error))
+                raise
+
+        bare = _ephemeral_authorization.Declassifier(self.records.append, back)
+        with self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
+            bare.record("credit", 5, "finance")
+        bare = _ephemeral_authorization.Declassifier(back, lambda: 0)
+        bare.policy({self.RULE})
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            bare.propose("finance", bare.record("credit", 5, "finance"), "at-least", "sales", "terms", "true")
+        self.assertEqual(refused, ["The host cannot decide"] * 2)
+
+    def test_the_gate_reads_its_own_clock_once_for_each_decision(self):
+        ticks = iter(range(9))
+        rust = _ephemeral_authorization.Declassifier(self.records.append, lambda: next(ticks))
+        rust.policy({self.RULE})  # A change of policy is not dated.
+        decision = rust.propose("finance", rust.record("credit", 5, "finance"), "at-least", "sales", "terms", "true")
+        self.assertEqual(rust.collect("sales", decision, None)[3], 0)  # The value was read at the first reading.
+        rust.refuse(None, "recall")
+        self.assertEqual([(event["phase"], event["time"]) for event in self.records],
+                         [("propose", 1), ("collect", 2), ("recall", 3)])
+
+    def test_a_clock_too_large_to_count_seconds_is_refused(self):
+        # Past 2^53 a float skips whole seconds, so an old value could round down to a fresh one.
+        gate = Declassifier({self.RULE}, lambda: self.now, lambda channel: channel, engine="rust")
+        for self.now in (2 ** 53, 2 ** 53 + 1, 2 ** 60, -2 ** 53, 1.8e308):
+            with self.subTest(now=self.now), self.assertRaises(ValueError):
+                gate.record("credit", 5, "finance")
+        self.now = 2 ** 53 - 400
+        evidence = gate.record("credit", 5, "finance")
+        ask = dict(evidence=evidence, transform="at-least", recipient="sales", purpose="terms", output="true")
+        self.now += 301
+        with self.assertRaises(PermissionError):
+            gate.propose("finance", ask)
+        self.assertEqual(gate.events[-1]["reason"], "stale_evidence")
+        self.now -= 1
+        self.assertIs(gate.collect("sales", gate.propose("finance", ask))["output"], True)
+
+    def test_policy_rust_cannot_hold_changes_neither(self):
+        gate = Declassifier({self.RULE}, lambda: 0, lambda channel: channel, engine="rust")
+        for name, value in {"policy": {(*self.RULE[:5], 2 ** 63)}, "protected": {"credit": (0, 2 ** 63)},
+                            "reuse": {("sales", "terms", "credit", "at-least", -2 ** 63 - 1)}}.items():
+            before = getattr(gate, name)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                setattr(gate, name, value)
+            self.assertEqual(getattr(gate, name), before)
+        with self.assertRaises(ValueError):
+            gate.record("credit", 2 ** 63, "finance")
+        # The gate checks policy itself too.
+        rust, rule = self.rust, self.RULE
+        for call, value in ((rust.policy, {("sales", *rule[1:])}), (rust.policy, {rule, (*rule[:5], 4)}),
+                            (rust.policy, {("Finance", *rule[1:])}), (rust.policy, {(*rule[:4], "exact", 3)}),
+                            (rust.policy, {(*rule[:5], True)}), (rust.protected, {"credit": (5, 5)}),
+                            (rust.protected, {"Credit": (0, None)}), (rust.audiences, {"relay": "relay"}),
+                            (rust.audiences, {"relay-b": "relay", "relay": "sales"}), (rust.audiences, {"relay": "Bad"}),
+                            (rust.reuse, {("sales", "terms", "credit", "exact", 3)}),
+                            (rust.reuse, {("Sales", "terms", "credit", "at-least", 3)})):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                call(value)
+        for terms in (("Credit", 5, "finance"), ("credit", True, "finance"), ("credit", 5, "")):
+            with self.subTest(terms=terms), self.assertRaises(ValueError):
+                rust.record(*terms)
+        self.assertIs(self.collect(self.propose(rust.record("credit", 5, "finance"))), True)
+
+    def test_an_unknown_engine_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "Unknown authorization engine"):
+            Declassifier(set(), lambda: 0, lambda channel: channel, engine="other")
+
+    def test_a_refused_record_never_shows_the_log_error(self):
+        gate = Declassifier({self.RULE}, lambda: 0, lambda channel: channel or None, engine="rust")
+
+        class Broken(list):
+            def append(self, event):
+                raise OSError("private-audit-detail")
+
+        gate.events = Broken()
+        evidence = gate.record("credit", 5, "finance")
+        with self.assertLogs("authorization", logging.ERROR) as logged:
+            for worker, message in ((None, {}), ("finance", {}), ("finance", dict(
+                    evidence=evidence, transform="at-least", recipient="sales", purpose="terms", output="true"))):
+                with self.assertRaisesRegex(PermissionError, "^Access denied$") as caught:
+                    gate.propose(worker, message)
+                self.assertTrue(caught.exception.__suppress_context__ or caught.exception.__context__ is None)
+        self.assertNotIn("private", "".join(logged.output))

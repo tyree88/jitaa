@@ -8,6 +8,8 @@ mod audit;
 mod commission;
 #[cfg(test)]
 mod commission_tests;
+pub mod conversations;
+pub mod disclosure;
 mod gate;
 #[cfg(test)]
 mod gate_tests;
