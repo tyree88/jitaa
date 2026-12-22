@@ -526,6 +526,37 @@ class AuthorizationCases:
                     self.auth.restrict("nobody", "owner", "alpha")
         self.assertEqual(self.auth._owed, [])
 
+    def when_logged(self, phase, act):
+        """The log runs act() once, as it takes the first event of this phase."""
+        pending = [act]
+        self.auth.events = RefusingLog(self.auth.events, lambda event: event["phase"] == phase and pending
+                                       and pending.pop()())
+
+    # principle P22.1
+    def test_a_restriction_made_while_a_grant_is_logged_still_applies(self):
+        self.auth.stewards = self.STEWARDS
+
+        def restrict():
+            self.auth.restrict("organization", "organization", "alpha")
+
+        self.when_logged("approve", restrict)
+        handle = self.approval()
+        self.assertEqual(self.auth._assignments[handle].state, "revoked")
+        self.denied(handle)
+        self.when_logged("lift", restrict)
+        self.auth.lift("organization", "organization", "alpha")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="after-lift")
+
+    # principle P22.1
+    def test_an_interrupted_log_still_owes_the_record(self):
+        handle = self.approval()
+        self.when_logged("cancelled", Mock(side_effect=KeyboardInterrupt))
+        with self.assertRaises(KeyboardInterrupt):
+            self.auth.close(self.owner, handle, "cancelled")
+        self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+        self.assertEqual([e["phase"] for e in self.auth.events].count("cancelled"), 1)
+
     # principle P22.1
     def test_a_log_that_calls_back_into_the_host_records_an_ending_once(self):
         handle = self.approval()

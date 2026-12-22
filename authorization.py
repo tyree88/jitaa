@@ -264,8 +264,13 @@ class Authority:
         """Write the records still owed, in order. False while the log refuses one."""
         while self._owed:
             event = self._owed.pop(0)  # Taken out first: a log may call back into this host while it appends.
-            if not self._logged(event):
-                self._owed.insert(0, event)
+            logged = False
+            try:
+                logged = self._logged(event)
+            finally:  # Even when interrupted, the record is still owed.
+                if not logged:
+                    self._owed.insert(0, event)
+            if not logged:
                 return False
         return True
 
@@ -369,11 +374,15 @@ class Authority:
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
                                     definition=definition, requester=asked, projection=self._projection)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
-            # Recorded first, so an approval the log refuses leaves nothing for a retry to duplicate (EA-REV-010).
-            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
+            # Registered first, so a restriction the log makes as it takes the record finds this assignment.
             self._assignments[handle] = assignment
             self._handles[assignment.reference] = handle
             self._requests[key] = assignment
+            try:
+                self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
+            except BaseException:  # No record, no approval, and nothing for a retry to duplicate (EA-REV-010).
+                del self._assignments[handle], self._handles[assignment.reference], self._requests[key]
+                raise
             return handle
 
     def close(self, owner, handle, outcome):
@@ -1057,8 +1066,8 @@ class Authority:
                 self._record(assignment, owner, "expired", "approved", secrets.token_hex(12), now=now)
             try:
                 self._record(assignment, owner, "resume", reason, secrets.token_hex(12), now=now)
-            except PermissionError:
-                if reason == "approved":
+            except BaseException:
+                if assignment.state == "active":
                     assignment.state = "suspended"  # No record, no resumption.
                 raise
             if reason != "approved":
@@ -1080,8 +1089,13 @@ class Authority:
         self._steward("lift", actor, level, resource)
         with self._lock:
             now = self._restriction_time("lift", actor, resource)
-            self._record(None, actor, "lift", "approved", secrets.token_hex(12), resource, now=now)
-            self._restrictions.discard((level, resource))
+            before = {(level, resource)} & self._restrictions
+            self._restrictions -= before
+            try:
+                self._record(None, actor, "lift", "approved", secrets.token_hex(12), resource, now=now)
+            except BaseException:
+                self._restrictions |= before  # No record, no lift.
+                raise
 
     def _restriction_time(self, phase, actor, resource):
         # A change that cannot be dated is refused without fencing, so both stores agree. See PFL-071.

@@ -355,10 +355,10 @@ class _SQLiteApprovals(Authority):
             for ended in lapsed:
                 ended.state = "expired"
                 self._record(ended, owner, "expired", "approved", secrets.token_hex(12), now=now)
-            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
             handle = secrets.token_urlsafe()
             self._assignments[handle] = assignment
             self._handles[assignment.reference] = handle
+            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
             return handle
 
     def _holdings(self, db, now, lapsed):
