@@ -29,17 +29,20 @@ def definition(k):
 
 def approve(host, k, i):
     """The same case, held by the compiled host, which decides from its own state."""
-    grant, worker, action, resource, phase, now = prepare(k)
-    handle = host.approve("owner", None, astuple(replace(grant.request, request_key=f"r-{i}")), 0.0)[0]
+    grant, worker, action, resource, phase, _ = prepare(k)
+    handle = host.approve("owner", None, astuple(replace(grant.request, request_key=f"r-{i}")))[0]
     if grant.state == "cancelled":
         host.close("owner", handle, "cancelled", 0.0)
-    return phase, worker, handle, action, resource, f"r-{i}", None, now
+    return phase, worker, handle, action, resource, f"r-{i}"
 
 
 def python_host(engine, rows):
-    auth = Authority({("owner", "worker", "alpha")}, lambda: 1.0, engine=engine)
+    # The compiled host reads this clock and writes its record on every decision. Python's check is given the time
+    # and writes nothing, so the two timings do not cover the same work.
+    now = [0.0]
+    auth = Authority({("owner", "worker", "alpha")}, lambda: now[0], engine=engine)
     check = track_engine(auth, engine)
-    host = auth._native_host if engine == "rust" else None
+    host = auth._host if engine == "rust" else None
     decide = host.authorize if host else auth._evaluate
 
     def run(lane):
@@ -52,6 +55,7 @@ def python_host(engine, rows):
 
     inputs = [[approve(host, k, f"{j}-{i}") if host else prepare(k) for i, k in enumerate(lane)]
               for j, lane in enumerate(rows)]
+    now[0] = 1.0  # Approved at zero, decided at one, like the Python cases.
     elapsed, samples = parallel(inputs, run)
     for k, facts, (_, reason) in zip(flatten(rows), flatten(inputs), samples, strict=True):
         state = "expired" if k == EXPIRE else "cancelled" if k >= CANCELLED else "active"

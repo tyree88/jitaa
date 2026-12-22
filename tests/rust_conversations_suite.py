@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from threading import Barrier
 from time import sleep
+from unittest.mock import patch
 
 import _ephemeral_authorization
 import test_conversations
@@ -16,9 +17,16 @@ from authorization import Conversations
 
 
 class RustTalk:
-    """The shared cases, with proof that Rust decided them: Python holds no state to decide from."""
+    """The shared cases, with proof that Rust decided them: Python holds no state to decide from, and every function
+    of the Python mediator but the one that selects the engine fails the case that reaches it."""
 
     engine = "rust"
+
+    def run(self, result=None):
+        from rust_binding_suite import off  # That suite loads this one.
+
+        with patch.multiple(Conversations, **off(Conversations, {"__new__"})):
+            return super().run(result)
 
     def mediator(self, *args):
         talk = super().mediator(*args)

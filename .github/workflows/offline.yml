@@ -59,6 +59,12 @@ jobs:
       - run: cargo clippy --manifest-path rust/python/Cargo.toml --locked --all-targets -- -D warnings
       - run: python3 -m pip install --no-deps ./rust/python
       - run: python3 -B -m unittest discover -s tests -p rust_binding_suite.py -v
+      # T1 to T9 and the broken client through two client processes, with every Python decision turned into a failure.
+      - run: python3 -B -m unittest discover -s tests -p rust_replay_suite.py -v
+      # Endings raced against a held read or commit, ordered by events.
+      - run: python3 -B -m unittest discover -s tests -p rust_race_suite.py -v
+      # Each shared case alone: fails when one fails or contradicts the list that names it.
+      - run: PYTHONPATH=. python3 -B tests/rust_coverage.py
 
   postgres:
     runs-on: ubuntu-latest
