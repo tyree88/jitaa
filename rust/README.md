@@ -160,7 +160,7 @@ The supervisor first sends `open` with the versions it speaks, the permissions, 
 
 A read checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` compares it with the claim and the request ID, uses it up and completes the assignment, unless an ending came first.
 
-The [Python client](../sdk/python/README.md#read-through-the-rust-host) wraps the worker's side of this protocol. Its [suite](../tests/rust_client_suite.py) needs the same binary.
+The [Python client](../sdk/python/README.md#read-through-the-rust-host) and the [JavaScript client](../examples/example-app/runtime/client.mjs) wrap the worker's side of this protocol. One [suite](../tests/rust_client_suite.py) runs the same cases with each, and compares what both leave in the host's log after the same random walk. The [Playground](../examples/example-app/README.md#connect-an-agent) runs on this host with `EA_HOST=rust`.
 
 The JSON decoder is [our own](service/src/json.rs), about 200 lines, because the locked offline dependencies have none. Its tests feed it malformed input.
 

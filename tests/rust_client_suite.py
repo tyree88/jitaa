@@ -6,6 +6,8 @@ import socket
 import sys
 import unittest
 from contextlib import suppress
+from random import Random
+from time import sleep
 
 from rust_service import OWNER, ROOT, WAIT, Lab
 
@@ -195,6 +197,54 @@ class ClientCases:
         call = self.released(self.a.ask({"name": "a"}))
         self.assertTrue(self.publish(call["request"])["published"])
 
+    def story(self, random):
+        """A random walk over everything a worker and its owner do. What each step did, and every decision."""
+        names, handles, requests, record = ["a"], {"a": self.handle}, {}, []
+        for step in range(120):
+            # Mostly the latest ones, so that some are still open.
+            name = random.choice(names[-2:] if random.random() < 0.8 else names)
+            resource = random.choice(["alpha", "alpha", "beta"])
+            bound = random.random() < 0.5
+            order = {"name": name} if bound else {"name": name, "invoke": ["metadata.read", resource]}
+            act = random.choice(["read"] * 4 + ["approve", "publish"] * 3 + ["copied", "interrupted", "cancel"])
+            if act == "approve":
+                name = f"a{step}"
+                handles[name] = self.lab.approve("worker-a", key=name)["handle"]
+                names.append(name)
+                self.a.ask({"name": name, "handle": handles[name]})
+                continue
+            if act == "cancel":
+                outcome = self.lab.command("cancel", owner=OWNER, handle=handles[name])["state"]
+            elif act == "publish":
+                done = self.publish(requests.get(name, "0" * 24), handle=handles[name], claim=random.random() < 0.8)
+                outcome = done if done == "unsupported" else "published" if done["published"] else "withheld"
+            else:
+                client = self.a
+                if act == "copied":
+                    client = self.b
+                    client.ask({"name": name, "handle": handles[name]})
+                if act == "interrupted":
+                    # Cancel during the lookup, if the request gets that far.
+                    self.lab.order(hold=True)
+                    client.tell(order)
+                    while client.lines.empty() and self.lab.provider.lines.empty():
+                        sleep(0.001)
+                    if client.lines.empty():
+                        self.cancel(handles[name])
+                    self.lab.order(hold=False)
+                    reply = client.hear()
+                else:
+                    reply = client.ask(order)
+                calls = self.lab.calls()
+                if "result" in reply:
+                    self.assertEqual(reply["result"], {"region": calls[0]["record"]["region"]})
+                    requests[name] = calls[0]["request"]
+                outcome = "released" if "result" in reply else "denied"
+                self.assertIn(reply, ({"result": reply.get("result")}, DENIED))
+                act = f"{act} {len(calls)}"
+            record.append((step, name, act, outcome))
+        return record, self.trace()
+
     # The host or the way to it fails.
 
     def test_a_host_that_stops_during_the_call_releases_nothing(self):
@@ -283,6 +333,28 @@ class ClientCases:
 class PythonClientTests(ClientCases, unittest.TestCase):
     command = [sys.executable, "-B", str(ROOT / "tests/rust_client.py")]
     environment = {"PYTHONPATH": str(ROOT / "sdk/python")}
+
+
+class JavaScriptClientTests(ClientCases, unittest.TestCase):
+    command = ["node", str(ROOT / "examples/example-app/test/rust-client.mjs")]
+
+
+class ParityTests(unittest.TestCase):
+    def test_both_clients_leave_the_same_record(self):
+        reached = set()
+        for seed in (1, 2):
+            stories = []
+            for client in (PythonClientTests, JavaScriptClientTests):
+                case = client("story")
+                try:
+                    case.setUp()
+                    stories.append(case.story(Random(seed)))
+                finally:
+                    case.doCleanups()
+            self.assertEqual(*stories)
+            reached |= {outcome for *_, outcome in stories[0][0]}
+        self.assertEqual(reached, {
+            "released", "denied", "cancelled", "completed", "published", "withheld", "unsupported"})
 
 
 if __name__ == "__main__":

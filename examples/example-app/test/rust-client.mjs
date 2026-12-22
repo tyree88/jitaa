@@ -1,0 +1,41 @@
+// A worker process built on the JavaScript client. tests/rust_client_suite.py steers it over stdin.
+import { Socket } from 'node:net'
+import { createInterface } from 'node:readline'
+import { AccessDenied, HostUnavailable, Worker } from '../runtime/client.mjs'
+
+const say = message => process.stdout.write(JSON.stringify(message) + '\n')
+const channel = new Socket({ fd: Number(process.argv[2]) })
+const raw = channel[Symbol.asyncIterator]() // A second reader, for what goes around the wrapper
+const held = new Map()
+let worker
+try {
+  worker = await Worker.open(channel, { timeout: Number(process.argv[3]) * 1000 })
+} catch (error) {
+  say({ lost: error.message })
+  process.exit()
+}
+say({ ready: true })
+for await (const line of createInterface({ input: process.stdin })) {
+  const order = JSON.parse(line)
+  try {
+    if ('handle' in order) {
+      // One assignment and one method bound to it, kept for the rest of the process.
+      const assignment = worker.assignment(order.handle)
+      held.set(order.name, [assignment, assignment.storage(order.resource ?? 'alpha')])
+      say({ held: order.name })
+    } else if ('raw' in order) {
+      // Go around the wrapper, on the only channel this process has.
+      channel.write(order.raw)
+      say({ line: String((await raw.next()).value) })
+    } else if ('invoke' in order) {
+      say({ result: await held.get(order.name)[0].invoke(...order.invoke) })
+    } else {
+      say({ result: await held.get(order.name)[1].read() })
+    }
+  } catch (error) {
+    if (error instanceof AccessDenied) say({ denied: error.message })
+    else if (error instanceof HostUnavailable) say({ lost: error.message })
+    else throw error
+  }
+}
+process.exit()

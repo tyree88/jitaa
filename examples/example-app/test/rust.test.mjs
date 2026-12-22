@@ -1,0 +1,89 @@
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { openHost } from '../runtime/bridge.mjs'
+import { Investigation } from '../runtime/run.mjs'
+import { binary } from '../runtime/rust-bridge.mjs'
+
+// No other command here needs Rust, so a missing binary is reported as a skip and never as a pass.
+const options = { skip: !existsSync(binary) && 'Build rust/service first' }
+
+// The commands that only the Python host has: a fake clock, injected faults and a model.
+const unserved = 'expiry|outage|missing weights'
+
+test('the shared Playground cases pass on the Rust host with no Python to be found', options, async () => {
+  const { NODE_TEST_CONTEXT, ...env } = process.env
+  const files = ['binding.test.mjs', 'run.test.mjs'].map(name => fileURLToPath(new URL(name, import.meta.url)))
+  const { stdout } = await promisify(execFile)(process.execPath,
+    ['--test', '--test-reporter=tap', '--test-timeout=20000', '--test-skip-pattern=' + unserved, ...files],
+    { env: { ...env, EA_HOST: 'rust', EA_RUST_SERVICE: binary, PATH: '' } })
+  assert.match(stdout, /^# fail 0$/m)
+  assert.ok(Number(/^# pass (\d+)$/m.exec(stdout)[1]) >= 24, stdout)
+  assert.match(stdout, /^# skipped 0$/m)
+})
+
+// Everything the browser is told, with request IDs replaced by their order of appearance.
+async function events(engine, example, actions) {
+  process.env.EA_HOST = engine
+  try {
+    const run = new Investigation()
+    await run.begin({ example })
+    for (const action of actions) {
+      run.act(action, run.events.length)
+      await run.pending
+    }
+    await run.expire()
+    assert.equal(run.host.engine, engine)
+    const requests = []
+    return run.events.map(({ run, at, request, ...event }) => {
+      if (request && !requests.includes(request)) requests.push(request)
+      for (const worker of Object.values(event.workers)) delete worker.deadline
+      return { ...event, request: requests.indexOf(request) }
+    })
+  } finally {
+    delete process.env.EA_HOST
+  }
+}
+
+for (const example of ['storage', 'release', 'order']) for (const actions of [
+  ['approve', 'read', 'revoke', 'retry', 'renew', 'readAgain', 'finish'],
+  ['approve', 'race', 'finish'],
+  ['approve', 'read', 'publish', 'finish'],
+  ['approveRun'],
+]) {
+  test(example + ' ' + actions.join(', ') + ' looks the same on both hosts', options, async () => {
+    const python = await events('python', example, actions)
+    assert.deepEqual(await events('rust', example, actions), python)
+    assert.equal(python.at(-1).phase, 'finished')
+  })
+}
+
+test('a host that stops during the lookup releases and publishes nothing', options, async () => {
+  const host = await openHost({ engine: 'rust' })
+  await host.start('a')
+  await host.command('approve', { alias: 'a', key: 'first', resource: 'alpha' })
+  const kinds = []
+  await assert.rejects(host.read('a', 'first', 'alpha', undefined, kind => {
+    kinds.push(kind)
+    if (kind === 'lookup') process.kill(host.pid, 'SIGKILL')
+  }), /disconnected/)
+  assert.deepEqual(kinds, ['allowed', 'lookup'])
+  await assert.rejects(host.read('a', 'first', 'alpha'), /disconnected/)
+  await assert.rejects(host.command('publish', { alias: 'a', key: 'first', claim: true, request: '0'.repeat(24) }))
+  await assert.rejects(host.close(), /Host cleanup unconfirmed/)
+})
+
+test('what the Rust host does not serve is refused by name', options, async t => {
+  for (const option of ['postgres', 'live', 'north', 'recoveryFile']) {
+    await assert.rejects(openHost({ engine: 'rust', [option]: true }), /Not served by the Rust host/)
+  }
+  await assert.rejects(openHost({ engine: 'other' }), /Unknown host engine/)
+  const host = await openHost({ engine: 'rust' })
+  t.after(() => host.close())
+  for (const op of ['freeze', 'fault', 'restart']) {
+    await assert.rejects(host.command(op, {}), /Not served by the Rust host/)
+  }
+})

@@ -1,0 +1,180 @@
+// The supervisor's side of the Rust host, with the same surface as the Python bridge. No Python takes part.
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { judged } from './bridge.mjs'
+import { startWorker } from './supervisor.mjs'
+
+export const binary = process.env.EA_RUST_SERVICE ||
+  fileURLToPath(new URL('../../../rust/service/target/debug/ephemeral-service', import.meta.url))
+
+// The same synthetic inventory as host.py. The rules are the host's own check of a worker's finding.
+const inventories = {
+  storage: { standard: { alpha: 'east', beta: 'west' } },
+  release: { standard: { build: 'passed', backup: 32 }, fresh: { build: 'passed', backup: 24 },
+    late: { build: 'passed', backup: 25 }, failed: { build: 'failed', backup: 24 } },
+  order: { standard: { stock: 2, pickup: 1 }, two: { stock: 2, pickup: 1 }, closed: { stock: 2, pickup: 0 } },
+}
+const rules = {
+  alpha: region => region === 'east',
+  beta: region => region === 'east',
+  build: status => status === 'passed',
+  backup: hours => hours <= 24,
+  stock: (units, quantity) => units >= quantity,
+  pickup: slots => slots > 0,
+}
+
+export async function openRustHost({ recoveryFile, conflict, example = 'storage', preset = 'standard', postgres, live, north } = {}) {
+  if (recoveryFile || conflict || postgres || live || north) throw new Error('Not served by the Rust host')
+  const records = inventories[example]?.[preset]
+  if (!records) throw new Error('Invalid scenario')
+  const field = example === 'storage' ? 'region' : 'status'
+  const quantity = preset === 'standard' ? 3 : 2
+  const aliases = example === 'storage' ? ['a', 'b', 'c'] : ['a', 'b']
+  const resources = Object.keys(records)
+  const permissions = example === 'storage'
+    ? aliases.flatMap(alias => resources.map(resource => ['owner', alias, resource]))
+    : aliases.map((alias, i) => ['owner', alias, resources[i]])
+
+  // Only this process can reach the database.
+  const db = new DatabaseSync(':memory:')
+  db.exec('CREATE TABLE records (resource TEXT PRIMARY KEY, value)')
+  for (const row of Object.entries(records)) db.prepare('INSERT INTO records VALUES (?, ?)').run(...row)
+  const find = db.prepare('SELECT value FROM records WHERE resource = ?')
+
+  // Descriptor 3 leads to the provider below. Each of the others becomes one worker's only channel.
+  const fds = [3, ...aliases.map((_, i) => 4 + i)]
+  const host = spawn(binary, fds.map(String), { env: {}, stdio: ['pipe', 'pipe', 'inherit', ...fds.map(() => 'pipe')] })
+  const exited = once(host, 'exit')
+  const channels = fds.slice(1).map(fd => [fd, host.stdio[fd]])
+  const workers = new Map()
+  const handles = new Map()
+  const waiting = new Map()
+  let serial = 0
+  let failed
+  function fail(error) {
+    failed ??= error
+    for (const item of waiting.values()) item.reject(failed)
+    waiting.clear()
+  }
+  exited.then(() => fail(new Error('Tool host disconnected')), fail)
+  for (const stream of host.stdio) stream?.on('error', fail)
+  createInterface({ input: host.stdout }).on('line', line => {
+    const { serial, ...reply } = JSON.parse(line)
+    waiting.get(serial)?.resolve(reply)
+    waiting.delete(serial)
+  })
+  async function send(op, fields) {
+    if (failed) throw failed
+    const id = ++serial
+    const reply = new Promise((resolve, reject) => waiting.set(id, { resolve, reject }))
+    host.stdin.write(JSON.stringify({ serial: id, op, ...fields }) + '\n')
+    const { result, error } = await reply
+    return error ? { rejected: true } : result
+  }
+
+  // The provider. The host asks it only after an approved invoke, and decides again before it releases.
+  let turn
+  createInterface({ input: host.stdio[3] }).on('line', async line => {
+    const { serial, resource, request } = JSON.parse(line)
+    turn.request = request
+    turn.reads++
+    turn.progress('allowed', request)
+    const row = find.get(resource)
+    turn.progress('lookup', request)
+    // This local scenario commits cancellation after I/O and before release.
+    if (turn.checkpoint === 'afterSQL') await command('cancel', { key: turn.key }).catch(() => {})
+    host.stdio[3].write(JSON.stringify({ serial, result: row ? { [field]: row.value } : null,
+      finding: row ? rules[resource](row.value, quantity) : null }) + '\n')
+  })
+
+  let seen = 0
+  async function decisions() {
+    const events = []
+    for (;;) {
+      const page = (await send('log', { after: seen })).events
+      if (!page.length) return events
+      events.push(...page)
+      seen += page.length
+    }
+  }
+
+  async function command(op, { alias, key, resource, claim, request, owner = 'owner' } = {}) {
+    const handle = handles.get(key) ?? ''
+    if (op === 'approve') {
+      const receipt = await send('approve', { owner, worker: alias, action: 'metadata.read', resource,
+        recipient: alias, duration: 300, request_key: key })
+      if (receipt.rejected) return receipt
+      handles.set(key, receipt.handle)
+      return { approved: true, deadline: Math.floor(Date.now() + receipt.remaining * 1000) }
+    }
+    if (op === 'cancel') return send('cancel', { owner, handle })
+    if (op === 'publish') return send('publish', { owner, worker: alias, handle, request, claim })
+    if (op === 'retire') return send('retire', { alias })
+    throw new Error('Not served by the Rust host')
+  }
+
+  async function read(alias, key, resource, checkpoint, progress = () => {}) {
+    turn = { key, checkpoint, progress, reads: 0 }
+    await decisions()
+    // Unlike the Python host, this one leaves the handle with the worker. It is worth nothing on another channel.
+    const answer = await workers.get(alias).turn({ resource, quantity, handle: handles.get(key) ?? '' }).catch(() => {})
+    let last
+    do {
+      const events = await decisions()
+      last = events.findLast(event => turn.reads ? event.request_id === turn.request && event.phase !== 'invoke'
+        : event.phase === 'invoke' && event.principal === alias)
+      // A worker that left early does not wait for the host's decision, so this has to.
+    } while (!last && turn.reads && !await delay(10))
+    if (!last || last.phase !== 'release' && turn.reads) throw new Error('Host refused turn')
+    const effects = { reads: turn.reads, released: last.phase === 'release' && last.decision === 'allow',
+      reason: last.reason, request: last.request_id }
+    if (!answer) return { ...effects, disconnected: true }
+    if (effects.released) progress('released', effects.request)
+    return judged(effects, answer, example)
+  }
+
+  let queue = Promise.resolve()
+  async function close() {
+    host.stdin.end()
+    await Promise.all([...workers.values()].map(worker => worker.stop()))
+    const [code] = await exited
+    db.close()
+    if (code !== 0) throw new Error('Host cleanup unconfirmed')
+  }
+  const opened = await send('open', { versions: [1], permissions, stewards: [], reviewed: [], field, provider: 3 })
+    .catch(() => ({}))
+  if (opened.version !== 1) {
+    await close()
+    throw new Error('Host startup failed')
+  }
+  return {
+    engine: 'rust', pid: host.pid, command, close,
+    interrupt(alias, key) { return command('cancel', { key }) },
+    async start(alias, onStart) {
+      if (workers.has(alias)) throw new Error('Alias already used')
+      const [fd, channel] = channels.shift() ?? []
+      if (!channel) throw new Error('No channel left')
+      // Bound before the worker runs, so its first byte already comes from a known alias.
+      if (!(await send('bind', { alias, channel: fd })).bound) throw new Error('Unverified worker')
+      const worker = await startWorker('', '', channel)
+      workers.set(alias, worker)
+      onStart?.()
+      return worker.pid
+    },
+    read(...args) {
+      // One provider serves one turn at a time. Owner commands do not wait for it.
+      const result = queue.then(() => read(...args))
+      queue = result.catch(() => {})
+      return result
+    },
+    async stop(alias) {
+      const [code] = await workers.get(alias).stop()
+      await command('retire', { alias })
+      return code
+    },
+  }
+}
