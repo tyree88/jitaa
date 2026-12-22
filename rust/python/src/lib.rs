@@ -761,12 +761,14 @@ struct Client(Py<PyAny>);
 impl Worker for Client {
     type Channel = Py<PyAny>;
 
-    fn instance(&self) -> Result<String, Unavailable> {
-        ask(|py| {
-            let instance = self.0.bind(py).getattr("instance_id")?;
-            Ok(instance.repr()?.to_string())
-        })
-        .ok_or(Unavailable)
+    type Instance = Py<PyAny>;
+
+    fn instance(&self) -> Result<Py<PyAny>, Unavailable> {
+        ask(|py| Ok(self.0.bind(py).getattr("instance_id")?.unbind())).ok_or(Unavailable)
+    }
+
+    fn is(&self, instance: &Py<PyAny>) -> Result<bool, Unavailable> {
+        ask(|py| self.0.bind(py).getattr("instance_id")?.eq(instance)).ok_or(Unavailable)
     }
 
     fn proves(&self, channel: &Py<PyAny>) -> Result<bool, Unavailable> {

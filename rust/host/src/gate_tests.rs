@@ -180,8 +180,14 @@ struct Peer {
 
 impl Worker for Peer {
     type Channel = u8;
+    type Instance = String;
+
     fn instance(&self) -> Result<String, Unavailable> {
         self.instance.lock().unwrap().clone()
+    }
+
+    fn is(&self, instance: &String) -> Result<bool, Unavailable> {
+        Ok(self.instance()? == *instance)
     }
     fn proves(&self, channel: &u8) -> Result<bool, Unavailable> {
         Ok(self.channel == *channel)
