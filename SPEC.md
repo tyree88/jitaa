@@ -130,7 +130,7 @@ A later commissioning example may let a list-only agent request a review under a
 | T8 | Correlate invocation and release by request ID without exposing secrets | Inspect stored events and recovery diagnostics as well |
 | T9 | The test-only snapshot admits a stale read while live authorization denies it | Repeat the comparison with the live SQLite authority |
 
-Memory loses history at restart. SQLite recovery covers one trusted host. A receipt never grants access. The host resolves identity and current state independently at invocation and release, orders transitions and mediates disclosure. [Rust decision parity](https://github.com/tyree88/ephemeral-agents/issues/118) checks individual decisions. A future Rust host must repeat these public effects and the [recovery walkthrough](https://github.com/tyree88/ephemeral-agents/issues/114) before claiming SQLite support. Keep the Python suite runnable without Cargo.
+Memory loses history at restart. SQLite recovery covers one trusted host. A receipt never grants access. The host resolves identity and current state independently at invocation and release, orders transitions and mediates disclosure. [Rust decision parity](https://github.com/tyree88/ephemeral-agents/issues/118) checks individual decisions. The Rust host keeps its state in memory and has no SQLite store. It must repeat these public effects and the [recovery walkthrough](https://github.com/tyree88/ephemeral-agents/issues/114) before claiming SQLite support. Keep the Python suite runnable without Cargo.
 
 ### PA3 · Atomic approval on one host
 
@@ -161,4 +161,4 @@ Run these separately on the Python host with the Python decision engine.
 
 Both runs exercise the shared T1–T9 scenarios. SQLite adds competing connections, [exclusive startup and recovery](docs/sqlite-recovery.md), and process exits. A parent waits for a signal from inside the child's transaction manager, kills the child before or after commit and checks the database before retry. A committed receipt survives loss of the reply. A replacement host cannot reissue the handle.
 
-Count provider entries even on failure. Compare each request ID with its committed decisions and check the worker's response separately. Process termination does not simulate power loss. A Rust decision library in a Python host still uses Python storage and worker bindings.
+Count provider entries even on failure. Compare each request ID with its committed decisions and check the worker's response separately. Process termination does not simulate power loss. The Rust engine keeps its state in memory inside the Python process and has no SQLite store. Worker bindings stay in Python unless the host passes the compiled ones.
