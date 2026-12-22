@@ -566,6 +566,8 @@ class RustHostTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     setattr(auth, name, value)
                 self.assertEqual(getattr(auth, name), before)
+        with self.assertRaises(TypeError):  # Changed in place it would not reach Rust, so it is read-only.
+            auth.preapproved[self.a, "alpha"] = (self.owner, 30, 1)
 
     def pair(self):
         """A Python authority and a bare compiled host under the same policy, each with a log. Neither sees the other."""
