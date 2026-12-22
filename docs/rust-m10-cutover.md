@@ -33,11 +33,22 @@ A clock without a usable reading raises `ValueError("Invalid authority time")` o
 
 The steps are the same in both directions. Only the engine names change.
 
-1. **Build the candidate.**
+1. **Install the candidate: both packages from one build, in a new environment.**
 
-   <!-- PACKAGING (#141) API REQUIRED: the clean-install commands of the Rust candidate replace the build block below. -->
+   <!-- PACKAGING (#141) API REQUIRED: `rust/package.sh` is on branch `claude/rust-package-141` (PR 238) until that work and this branch share a base. -->
 
-   **Packaging (#141) required.** The clean-install commands of the candidate come from [#141](https://github.com/tyree88/ephemeral-agents/issues/141) and are not written yet. Until then, build the binding from the checkout as the [Rust guide](../rust/README.md#run-the-protected-tool-with-rust) does:
+   **Packaging (#141) required.** The clean install comes from [#141](https://github.com/tyree88/ephemeral-agents/issues/141). Its script, `rust/package.sh`, is on branch `claude/rust-package-141` ([PR 238](https://github.com/tyree88/ephemeral-agents/pull/238), head `89d7a89` or later) and not on this branch, so no revision has both the script and `retire` yet. The reviewer of PR 238 ran the commands below on macOS arm64 with CPython 3.12.3, rustc 1.97.0 and maturin 1.16.0. **This rehearsal did not run them.** `D` is a new directory, and `<sha>` is a revision that has the script:
+
+   ```sh
+   git clone https://github.com/tyree88/ephemeral-agents.git D/fresh && cd D/fresh && git checkout <sha>
+   CARGO_BUILD_JOBS=2 rust/package.sh D/pk     # Needs pypi.org and files.pythonhosted.org. It took 97 s there.
+   python3 -m venv D/env && D/env/bin/python -m pip install --no-index D/pk/wheels/*.whl
+   ```
+
+   - **Install both packages from one build.** `D/pk/wheels` holds the Python package and the compiled extension of one revision. Install the whole directory, never one wheel. Nothing checks today that an installed pair comes from one build, so a mixed pair is a risk of the cutover and this step is its only guard. #141 is adding a version check.
+   - **Use a new environment, and keep the wheels of the build you leave.** A plain `pip install` of another pair over an installed one exits 0 and changes nothing, for both packages.
+
+   The rehearsal on this page used a build from the checkout instead, as the [Rust guide](../rust/README.md#run-the-protected-tool-with-rust) does:
 
    ```sh
    python3 -m venv .venv
@@ -70,7 +81,20 @@ The steps are the same in both directions. Only the engine names change.
 
 6. **Keep both logs.** The retired authority's `events` and the new one's together hold every decision. In memory both are lost when the process exits.
 
-Run the rehearsal of these steps from the repository root, with the binding installed:
+### Going back to the previous build
+
+The rollback to the Python engine needs no install: steps 2 to 6 with `engine="python"` run on the pair that is installed, and that is what the rehearsal does. Going back to the previous build is a separate step. Do it after step 2 confirmed and with the host process stopped, because a running process keeps the modules it loaded. The reviewer of PR 238 tried both ways below, and both worked there. This rehearsal ran neither. `OLD` is the wheel directory of the previous build:
+
+```sh
+D/env/bin/python -m pip install --no-index --force-reinstall OLD/*.whl    # Without --force-reinstall, pip exits 0 and changes nothing.
+D/env/bin/python -m pip uninstall -y ephemeral-authorization-python       # Or remove the extension only.
+```
+
+Without the extension, `Authority(..., engine="rust")` raises `ModuleNotFoundError` and the default engine is Python. That part was checked on this branch, in an environment that never had the extension. The in-memory logs are lost when the process stops (step 6).
+
+### Run the rehearsal
+
+Run the rehearsal of steps 2 to 6 from the repository root, with the binding installed:
 
 ```sh
 .venv/bin/python -B -m unittest discover -s tests -p cutover_rehearsal.py -v
@@ -196,7 +220,8 @@ Rust divided by Python:
 ## What is not covered
 
 - **Persistence.** The SQLite authority refuses `retire` with `NotImplementedError("SQLite retirement API required")` and ends nothing, because a retirement there must be recorded in the store for every generation that opens it. That is [#139](https://github.com/tyree88/ephemeral-agents/issues/139). The shared retirement cases are skipped on SQLite, and one SQLite test checks the refusal.
-- **Clean install.** The commands of step 1 wait for [#141](https://github.com/tyree88/ephemeral-agents/issues/141). The rehearsal used a build from the checkout.
+- **Clean install and build rollback.** The commands of step 1 and of [the build rollback](#going-back-to-the-previous-build) come from [#141](https://github.com/tyree88/ephemeral-agents/issues/141) and were run by the reviewer of PR 238, not here: `rust/package.sh` is not on this branch. The rehearsal used one build from the checkout, with both engines, and switched engines inside one process. A switch across two installed builds, with a process stop between them, was not rehearsed.
+- **A mixed pair.** Nothing checks that the Python package and the extension come from one build, until the version check of #141 lands.
 - **One live writer is a procedure, not a lock.** Two in-memory authorities do not know each other. The rule holds because the switch calls `retire` first and builds the next authority only after it returns, as `cutover()` in the rehearsal does. A host that builds a second authority without retiring the first is not stopped.
 - **A store that cannot refuse a write and a call that never returns.** The manual step in the table above has no code and no test.
 - **The performance budget.** Only the trials above ran. The five-pair rule at 1, 10 and 100 workers did not.

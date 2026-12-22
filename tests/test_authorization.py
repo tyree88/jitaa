@@ -353,7 +353,7 @@ class AuthorizationCases:
         self.assertEqual(self.read(self.approval()), {"region": "east"})
         self.assertEqual(len(self.lab.calls), 2)
 
-    # principle P06.2 P21.1
+    # principle P21.1
     def test_a_read_in_flight_when_its_authority_retires_blocks_it_and_no_other_authority_decides_it(self):
         old, handle = self.auth, self.approval()
         entered, resume = self.held_read()
