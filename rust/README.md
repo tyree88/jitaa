@@ -158,7 +158,7 @@ A worker can only ask for a read. It has no way to name itself, an owner or a re
 
 The supervisor first sends `open` with the versions it speaks, the permissions, stewards, reviewed resources, the one releasable field and the provider's descriptor. It then has `bind`, `retire`, `approve`, `cancel`, `restrict`, `review`, `publish` and `log`. `approve` needs a live channel for the worker. It returns the time that is left, because the host's clock means nothing in another process.
 
-A read checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` compares it with the claim and the request ID, uses it up and completes the assignment, unless an ending came first.
+The host's [gate](host/src/gate.rs) runs each read: it checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` compares it with the claim and the request ID, uses it up and completes the assignment, unless an ending came first.
 
 The [Python client](../sdk/python/README.md#read-through-the-rust-host) and the [JavaScript client](../examples/example-app/runtime/client.mjs) wrap the worker's side of this protocol. One [suite](../tests/rust_client_suite.py) runs the same cases with each, and compares what both leave in the host's log after the same random walk. The [Playground](../examples/example-app/README.md#connect-an-agent) runs on this host with `EA_HOST=rust`.
 

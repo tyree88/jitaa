@@ -24,9 +24,7 @@ dependencies = [
 name = "ephemeral-service"
 version = "0.1.0"
 dependencies = [
- "ephemeral-authorization",
  "ephemeral-host",
- "getrandom",
 ]
 
 [[package]]

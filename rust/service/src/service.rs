@@ -1,12 +1,14 @@
-//! One host shared by every channel. A worker's channel can only ask for a read. Everything an owner decides
-//! arrives on the supervisor's channel.
+//! One host shared by every channel. A worker's channel can only ask for a read, which the host's gate runs from
+//! proof to release. Everything an owner decides arrives on the supervisor's channel.
 
 use crate::json::{Fields, Json};
 use crate::lock;
 use crate::provider::Provider;
 use crate::wire::{agree, fields, frame, send, Frame, WORKER_FRAME};
-use ephemeral_authorization::{Phase, State};
-use ephemeral_host::{name, Ending, Event, Host, Narrowing, Refusal, Request, Use};
+use ephemeral_host::{
+    name, Ending, Event, Gate, Host, Narrowing, Refusal, Request, State, Unavailable, Worker,
+    Workers,
+};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, BufReader, ErrorKind, Read};
@@ -14,23 +16,45 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Events in one `log` reply.
 const PAGE: usize = 100;
 const MALFORMED: &str = "malformed";
+/// This service serves no writes, so an ending has none to wait for.
+const PATIENCE: Duration = Duration::ZERO;
+
+/// The process at the other end of one inherited socket.
+struct Peer(Arc<UnixStream>);
+
+impl Worker for Peer {
+    type Channel = Arc<UnixStream>;
+
+    /// A socket cannot be handed to a replacement, so it has one instance.
+    fn instance(&self) -> Result<String, Unavailable> {
+        Ok(String::new())
+    }
+
+    fn proves(&self, channel: &Self::Channel) -> Result<bool, Unavailable> {
+        Ok(Arc::ptr_eq(&self.0, channel))
+    }
+}
+
+impl Drop for Peer {
+    /// The channel ends with its binding.
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
 
 pub struct Service {
-    host: Mutex<Host>,
+    gate: Gate,
+    workers: Workers<Peer>,
     // shortcut: the log lives in memory and dies with the process, move it when the Rust host gets a store.
     log: Arc<Mutex<Vec<Event>>>,
-    /// Every alias ever bound, with its channel while it is live. An alias is never used twice.
-    bound: Mutex<HashMap<String, Option<UnixStream>>>,
     /// (worker, handle) and the last released request with the finding it supports. Used once.
     evidence: Mutex<HashMap<(String, String), (String, bool)>>,
     provider: Provider,
-    /// The one field of a record that a release may contain.
-    field: String,
     start: Instant,
 }
 
@@ -47,17 +71,18 @@ impl Service {
         let mut host = Host::new(permissions, Box::new(keep));
         host.govern(triples(policy.list("stewards")?)?);
         host.require_review(texts(policy.list("reviewed")?)?);
-        let field = policy.text("field")?;
+        host.project(&policy.text("field")?);
         let provider: u32 = policy.whole("provider")?;
         policy.finish()?;
+        let start = Instant::now();
+        let clock = move || Some(start.elapsed().as_secs_f64());
         let service = Arc::new(Service {
-            host: Mutex::new(host),
+            gate: Gate::new(host, Box::new(clock)),
+            workers: Workers::default(),
             log,
-            bound: Mutex::default(),
             evidence: Mutex::default(),
             provider: Provider::new(channels.remove(&provider)?).ok()?,
-            field,
-            start: Instant::now(),
+            start,
         });
         let listener = service.clone();
         thread::spawn(move || listener.provider.listen());
@@ -70,34 +95,21 @@ impl Service {
         alias: String,
         channel: UnixStream,
     ) -> Result<Json, &'static str> {
-        let copy = channel.try_clone().map_err(|_| "unavailable")?;
-        let mut bound = lock(&self.bound);
-        if alias.is_empty() || bound.contains_key(&alias) {
+        let channel = Arc::new(channel);
+        if alias.is_empty() || self.workers.bind(&alias, Peer(channel.clone())) != Ok(true) {
             return Err("alias_used");
         }
-        bound.insert(alias.clone(), Some(copy));
         let service = self.clone();
         thread::spawn(move || {
             service.serve(&alias, &channel);
-            service.retire(&alias);
+            service.workers.unbind(&alias);
         });
         Ok(Json::object([("bound", Json::Bool(true))]))
     }
 
-    /// End a binding and its channel. A read in progress then has no proof left and releases nothing.
-    fn retire(&self, alias: &str) {
-        if let Some(channel) = lock(&self.bound).get_mut(alias).and_then(Option::take) {
-            let _ = channel.shutdown(Shutdown::Both);
-        }
-    }
-
-    fn live(&self, alias: &str) -> bool {
-        matches!(lock(&self.bound).get(alias), Some(Some(_)))
-    }
-
     /// Answer one worker, one request at a time, until its channel ends or breaks the framing.
-    fn serve(&self, alias: &str, channel: &UnixStream) {
-        let mut reader = BufReader::new(channel);
+    fn serve(&self, alias: &str, channel: &Arc<UnixStream>) {
+        let mut reader = BufReader::new(&**channel);
         let mut agreed = false;
         loop {
             let line = match frame(&mut reader, WORKER_FRAME) {
@@ -117,9 +129,9 @@ impl Service {
             };
             let refused = reply.is_none();
             if refused {
-                lock(&self.host).malformed(Some(self.now()));
+                self.gate.malformed("invoke");
             }
-            let sent = send(channel, &reply.unwrap_or_else(|| denied(Json::Null)));
+            let sent = send(&**channel, &reply.unwrap_or_else(|| denied(Json::Null)));
             // Without a whole frame or a common version nothing that follows has a known meaning.
             if sent.is_err() || refused && (!agreed || line.is_none()) {
                 return;
@@ -128,7 +140,7 @@ impl Service {
     }
 
     /// `None` when the request itself does not fit the protocol.
-    fn answer(&self, alias: &str, channel: &UnixStream, mut request: Fields) -> Option<Json> {
+    fn answer(&self, alias: &str, channel: &Arc<UnixStream>, mut request: Fields) -> Option<Json> {
         let serial: u64 = request.whole("serial")?;
         let handle = request.text("handle")?;
         let action = request.text("action")?;
@@ -138,60 +150,30 @@ impl Service {
         let key = (alias.to_string(), handle.clone());
         lock(&self.evidence).remove(&key);
         let supported = Cell::new(None);
-        let released = self.read(
-            || (self.live(alias) && quiet(channel)).then(|| alias.to_string()),
+        let released = self.gate.read(
+            || match quiet(channel) {
+                true => self.workers.verify(channel),
+                false => Ok(None),
+            },
+            || None,
             &handle,
             &action,
             &resource,
             |resource, id| {
-                let (record, finding) = self.provider.lookup(resource, id)?;
+                let (record, finding) = self.provider.lookup(resource, id).ok_or(())?;
                 supported.set(finding.map(|finding| (id.to_string(), finding)));
-                Some(record)
+                Ok::<_, ()>(record.all())
             },
         );
-        let Some(result) = released else {
+        let Ok(result) = released else {
             return Some(denied(serial));
         };
         // Before the reply, so that a supervisor who hears from the worker can already publish.
         if let Some(evidence) = supported.take() {
             lock(&self.evidence).insert(key, evidence);
         }
-        Some(Json::object([("serial", serial), ("result", result)]))
-    }
-
-    /// Prove, decide, look up, prove and decide again. Every read passes here and only here, so that the host
-    /// crate's own mediated read (#129) can take the place of this one function.
-    fn read(
-        &self,
-        prove: impl Fn() -> Option<String>,
-        handle: &str,
-        action: &str,
-        resource: &str,
-        provider: impl FnOnce(&str, &str) -> Option<Fields>,
-    ) -> Option<Json> {
-        let request_id = &request_id()?;
-        let decide = |phase| {
-            let worker = &prove().unwrap_or_default();
-            let ask = Use {
-                phase,
-                worker,
-                action,
-                resource,
-                request_id,
-                adapter: None,
-            };
-            let mut host = lock(&self.host);
-            host.authorize(handle, ask, Some(self.now())).ok()
-        };
-        decide(Phase::Invoke)?;
-        // The host is not locked here, so an owner can end access while the provider works.
-        let found = provider(resource, request_id);
-        let Some(value) = found.and_then(|mut record| record.take(&self.field)) else {
-            lock(&self.host).fail(handle, request_id, Some(self.now()));
-            return None;
-        };
-        decide(Phase::Release)?;
-        Some(Json::object([(self.field.as_str(), value)]))
+        let result = ("result", Json::Object(result));
+        Some(Json::object([("serial", serial), result]))
     }
 
     /// One owner command. The supervisor authenticates the owner it names, and only it holds this channel.
@@ -201,7 +183,7 @@ impl Service {
             "retire" => {
                 let alias = fields.text("alias");
                 only(alias, &fields).map(|alias| {
-                    self.retire(&alias);
+                    self.workers.unbind(&alias);
                     Json::object([("retired", Json::Bool(true))])
                 })
             }
@@ -215,17 +197,18 @@ impl Service {
                 let named = fields.text("actor").zip(fields.text("level"));
                 let named = named.zip(fields.text("resource"));
                 let ((actor, level), resource) = only(named, &fields)?;
-                let mut host = lock(&self.host);
-                let now = Some(self.now());
-                host.narrow(Narrowing::Restrict, &actor, &level, &resource, now)
+                let how = Narrowing::Restrict;
+                self.gate
+                    .narrow(how, &actor, &level, &resource, PATIENCE)
                     .map_err(refusal)?;
                 Ok(Json::object([("restricted", Json::Bool(true))]))
             }
             "review" => {
                 let named = fields.text("owner").zip(fields.text("handle"));
                 let (owner, handle) = only(named, &fields)?;
-                let mut host = lock(&self.host);
-                host.review(&owner, &handle, Some(self.now()))
+                self.gate
+                    .timed(|host, now| host.review(&owner, &handle, now))
+                    .and_then(|reviewed| reviewed)
                     .map_err(refusal)?;
                 Ok(Json::object([("reviewed", Json::Bool(true))]))
             }
@@ -241,9 +224,8 @@ impl Service {
     }
 
     fn close(&self, owner: &str, handle: &str, how: Ending) -> Result<State, &'static str> {
-        let mut host = lock(&self.host);
-        host.close(owner, handle, how, Some(self.now()))
-            .map_err(refusal)
+        let closed = self.gate.close(owner, handle, how, PATIENCE);
+        closed.map_err(refusal)
     }
 
     fn approve(&self, mut fields: Fields) -> Result<Json, &'static str> {
@@ -266,15 +248,13 @@ impl Service {
         };
         only(Some(()), &fields)?;
         // Also refuses a retired worker, even for a retry of an old approval.
-        if !self.live(&request.worker) {
+        if !self.workers.live(&request.worker) {
             return Err("unbound");
         }
-        let mut host = lock(&self.host);
-        let receipt = host
-            .approve(&owner, None, false, request, || Some(self.now()))
-            .map_err(refusal)?;
+        let approved = self.gate.approve(&owner, None, false, request);
+        let receipt = approved.map_err(refusal)?;
         // The host's clock means nothing to another process, so say how long is left.
-        let remaining = (receipt.deadline - self.now()).max(0.0);
+        let remaining = (receipt.deadline - self.start.elapsed().as_secs_f64()).max(0.0);
         Ok(Json::object([
             ("handle", Json::Text(receipt.handle)),
             ("reference", Json::Text(receipt.reference)),
@@ -294,7 +274,7 @@ impl Service {
         };
         only(Some(()), &fields)?;
         let evidence = lock(&self.evidence).remove(&(worker.clone(), handle.clone()));
-        if evidence != Some((request, claim)) || !self.live(&worker) {
+        if evidence != Some((request, claim)) || !self.workers.live(&worker) {
             return Err("unsupported");
         }
         let state = self.close(&owner, &handle, Ending::Complete)?;
@@ -302,10 +282,6 @@ impl Service {
             ("published", Json::Bool(state == State::Completed)),
             ("state", Json::text(name(state))),
         ]))
-    }
-
-    fn now(&self) -> f64 {
-        self.start.elapsed().as_secs_f64()
     }
 }
 
@@ -350,12 +326,6 @@ fn triples(items: Vec<Json>) -> Option<Vec<(String, String, String)>> {
     items.into_iter().map(triple).collect()
 }
 
-fn request_id() -> Option<String> {
-    let mut bytes = [0; 12];
-    getrandom::fill(&mut bytes).ok()?;
-    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
 fn refusal(refusal: Refusal) -> &'static str {
     match refusal {
         Refusal::Malformed => MALFORMED,
@@ -367,6 +337,8 @@ fn refusal(refusal: Refusal) -> &'static str {
         Refusal::Redefined => "redefined",
         Refusal::Unrecorded => "unrecorded",
         Refusal::Unconfirmed => "unconfirmed",
+        Refusal::MayLand => "may_land",
+        Refusal::Unavailable => "unavailable",
     }
 }
 
