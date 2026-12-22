@@ -14,7 +14,7 @@ Experiments on the product, such as the live red team, are in [ephemeral-agents-
 
 ## Use the Python library
 
-From a source checkout, use Python 3.12 or newer. The Python core runs locally without a cloud account, database or model. Installation from source needs setuptools 77+ at build time. These commands use a new environment on macOS or Linux.
+From a source checkout, use Python 3.12 or newer. The Python core runs locally without a cloud account, database or model. Installation from source downloads setuptools 84.2.1 at build time. These commands use a new environment on macOS or Linux.
 
 ```sh
 python3 -m venv .venv

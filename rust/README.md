@@ -15,7 +15,7 @@ See the [M4 results and reproduction steps](../docs/rust-m4-results.md) for the 
 
 ## Reproduce from the repository root
 
-Use stable Rust with Cargo, rustfmt and Clippy. The comparison also requires Python 3.12 on the path as `python3`.
+Use rustup. It installs the Rust version, rustfmt and Clippy that [rust-toolchain.toml](../rust-toolchain.toml) names. The comparison also requires Python 3.12 on the path as `python3`.
 
 ```sh
 cargo test --manifest-path rust/Cargo.toml --locked --offline --lib
@@ -43,7 +43,7 @@ This comparison covers the decision library only. The host is compared with the 
 
 ## Run the protected tool with Rust
 
-From the repository root, use Python 3.12 and stable Rust. The first build downloads maturin and the locked Cargo dependencies. Reinstall after changing any Rust crate.
+From the repository root, use Python 3.12 and rustup. The first build downloads maturin and the locked Cargo dependencies. Reinstall after changing any Rust crate.
 
 ```sh
 python3 -m venv .venv
@@ -106,19 +106,37 @@ For `tool.invoke`, `tool.write`, `tool.status`, `tool.surrender` and `tool.disco
 rust/package.sh /tmp/ephemeral-packages
 ```
 
-It needs Python 3.12, stable Rust and Git. The first build downloads maturin, setuptools and the locked crates. The script builds twice and stops if the two pairs of wheels differ. It then installs them in new, empty environments without a package index and [rehearses them](rehearse.py) outside the checkout:
+It needs Python 3.12, rustup and Git. [rust-toolchain.toml](../rust-toolchain.toml) names the Rust version, and rustup installs it if it is missing. The first build downloads setuptools and maturin, at pinned versions, and the locked crates. The wheels stay on your machine. No registry has them, and no source distribution is built.
 
-- a read, a cancellation during the next read, and a denial with no provider call after it
-- a restart in a new process, where an old handle is denied with no provider call even after the same request is approved again
-- a Rust host without the extension, which does not start
+The script stops unless all of this holds:
 
-The wheels stay on your machine. No registry has them.
+- Two builds give the same pair of wheels, and no built file holds a path of your machine.
+- In a new environment, without a package index, [the installed pair](rehearse.py) reads, withholds a read that is cancelled while it runs, and denies the next one with no provider call.
+- After a restart in a new process, an old handle is denied with no provider call, even once the same request is approved again.
+- A Rust host does not start without the extension, or with an extension from another build.
+- Going back to a pair, and then to Python alone, works as [below](#go-back-to-an-earlier-build).
 
-The extension's bytes depend on the build path, because Rust and the wheel's bill of materials both record it. Compare hashes only for the same commit, path, Rust version and platform. The wheel holds paths from your machine, such as your Cargo directory, so do not share it.
+It ends with the versions it used and a SHA-256 hash of each wheel and each file in them. `SHA256SUMS` in your directory keeps the hashes. Compare them only for the same commit, directory, Rust version and platform: Rust still derives part of the extension's bytes from the build path.
 
-The extension fits one Python version and platform. pip refuses another. Both packages keep one version number until a release, so pip also keeps an older extension that is already installed ([PFL-198](../PITFALLS.md)). Use a new environment or `--force-reinstall`.
+The script builds from `git archive`, which writes the commit into both packages. The Python package compares the two when a host selects Rust, and raises `ImportError` when they differ. An install from a checkout has no commit to compare, so reinstall the extension after each change there ([PFL-198](../PITFALLS.md)).
 
-Rehearsed on 2026-12-22 with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, rustc and Cargo 1.97.0 and maturin 1.16.0. Extensions built from commits `ae302bd`, `18e5c1a`, `7ba97e7`, `d77cc39`, `2bd4c35` and `f60526e` do not fit this package, and a Rust host with any of them did not start.
+The wheels hold the two packages only. [Worker processes](../workers.py), the SQLite store and the SDK are not in them. The extension fits one Python version and platform, and pip refuses another.
+
+### Go back to an earlier build
+
+Both packages keep one version number until a release. A plain `pip install` of another pair therefore exits 0 and changes nothing. Use a new environment, or name both old wheels with `--force-reinstall`:
+
+```sh
+python -m pip install --no-index --force-reinstall OLD/wheels/*.whl
+```
+
+To go back to the Python engine, leave out `engine` or pass `engine="python"`. To remove the Rust engine, uninstall it. `engine="rust"` then raises `ModuleNotFoundError`:
+
+```sh
+python -m pip uninstall -y ephemeral-authorization-python
+```
+
+Restart the host after either step. A running host keeps the build it loaded. A restart forgets every approval, so approve again.
 
 ## Approvals in the Rust host
 

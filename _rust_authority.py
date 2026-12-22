@@ -11,8 +11,13 @@ from types import MappingProxyType
 from weakref import ref
 
 import authorization
-from _ephemeral_authorization import Host
+from _ephemeral_authorization import BUILD as EXTENSION, Host
 from authorization import TERMINAL, Authority, Request, Unconfirmed, binding
+
+# rust/package.sh builds from `git archive`, which writes the commit here and in the extension (PFL-198).
+BUILD = "$Format:%H$"
+if EXTENSION != BUILD:
+    raise ImportError("The Rust extension is from another build than this package. Install both from one build.")
 
 
 def _pushed(name, push):
