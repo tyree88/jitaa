@@ -342,7 +342,7 @@ PLAY_DB=1 npm run browser
 
 The last command starts the production build locally on ports 3111–3119 and 3122 with separate test listeners for expiry, authority failure, unconfirmed shutdown and injected release assessments. Run `npm run browser` without PLAY_DB or PLAY_LIVE for offline cases only. The recovery page can trigger a fixed conflict on its own temporary copy. The browser cannot supply a fault, clock value or database path. Use `npm start` after a build to serve the application on port 3100.
 
-To decide in Rust, install the [extension](../../rust/README.md#run-the-integration-suites-on-rust) in the `python3` on your path and set `EPHEMERAL_ENGINE=rust` for any command here. The browser suite then checks on port 3119 that Rust approved every read. The SQLite recovery page needs the Python engine.
+To decide in Rust, install the [extension](../../rust/README.md#run-the-integration-suites-on-rust) in the `python3` on your path and set `EPHEMERAL_ENGINE=rust` for any command here. The browser suite then checks on port 3119 that the compiled host allowed every read. The SQLite recovery page needs the Python engine.
 
 ## Live Qwen
 

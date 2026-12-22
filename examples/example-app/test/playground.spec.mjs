@@ -6,7 +6,7 @@ test.afterAll(async ({ request }) => {
   const answers = await (await request.get('http://127.0.0.1:3119')).json()
   expect(answers.some(answer => answer.allowed)).toBe(true)
   for (const { allowed, ...answer } of answers) {
-    expect(answer).toEqual({ engine, compiled: engine === 'rust' ? allowed : 0 })
+    expect(answer).toEqual({ engine, by_rust: engine === 'rust' ? allowed : 0 })
   }
 })
 

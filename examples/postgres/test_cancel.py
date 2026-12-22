@@ -20,7 +20,7 @@ from examples.postgres.fixture import docker, fixture, sql
 from examples.postgres.provider import Unavailable
 from examples.postgres.store import Writes, install
 from engine import EngineProof
-from workers import DockerWorker, ENGINE, Host
+from workers import DockerWorker, ENGINE, Host, bindings
 
 # Where the commit is held: its UPDATE waits for the row, or its COMMIT waits in a deferred trigger.
 STALLS = {
@@ -62,7 +62,7 @@ class CancelTests(EngineProof, unittest.TestCase):
         self.lab.admin("UPDATE records SET status = 'old'")
         self.limit("30s")
         self.store = Writes(self.lab.reader, self.password)
-        host = Host(lambda alias: DockerWorker())
+        host = Host(lambda alias: DockerWorker(), bindings=bindings())
         self.addCleanup(host.close)
         self.a, self.b = host.start("a"), host.start("b")
         self.authority = Authority({("owner", "a", "alpha"), ("owner", "b", "beta")}, time.monotonic,

@@ -103,6 +103,7 @@ class OrderCases:
         self.assertEqual(reply, {"status": 1})
         self.assertEqual(self.report()["reads"], {"stock": 0, "pickup": 1})
 
+    @unittest.skipIf(ENGINE == "rust", "Rust refuses preapprovals until #131")
     def test_eligible_pickup_is_never_granted_unless_the_agent_asks_and_policy_allows(self):
         for mode, ask, grants in [("recommend", "skip_check", 0), ("require", "resource", 0),
                                   ("recommend", "resource", 1)]:
@@ -215,7 +216,10 @@ class OrderCases:
 
 
 class MemoryOrderTests(OrderCases, unittest.TestCase):
-    pass
+    @unittest.skipIf(ENGINE == "python", "Python decides preapprovals")
+    def test_a_rust_host_refuses_a_preapproval(self):
+        with self.assertRaisesRegex(PermissionError, "^The Rust engine does not decide this yet$"):
+            self.open(eligible=True)
 
 
 @unittest.skipIf(ENGINE != "python", "The SQLite store decides in Python only")

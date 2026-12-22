@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import select
 import socket
 import sqlite3
@@ -35,17 +36,33 @@ def peer(channel):
 
 class LabAuthority(Authority):
     unavailable = False
-    compiled = 0  # Checks that the Rust engine approved
-
-    def _rust(self, call, *args):
-        answer = super()._rust(call, *args)
-        self.compiled += (call, answer) == ("authorize", "approved")
-        return answer
+    by_rust = 0  # Checks that the compiled host allowed
 
     def authorize(self, *args, **kwargs):
         if self.unavailable:
             raise ConnectionError
         return super().authorize(*args, **kwargs)
+
+
+if ENGINE == "rust":
+    from _rust_authority import RustAuthority
+
+    class LabAuthority(RustAuthority):
+        unavailable = False
+        by_rust = 0
+
+        def _write(self, event):
+            """Only the compiled host calls this, with each record it makes."""
+            super()._write(event)
+            self.by_rust += event["phase"] in ("invoke", "release") and event["decision"] == "allow"
+
+        def mediate_read(self, tool, channel, message):
+            """Rust runs a whole read and never calls `authorize`, so an injected outage starts here."""
+            if self.unavailable:
+                self.record_denial("invoke", "authority_unavailable", secrets.token_hex(12), tool.verify(channel),
+                                   message["resource"])
+                raise PermissionError("Access denied")
+            return super().mediate_read(tool, channel, message)
 
 
 INVENTORIES = {"release": ["build", "backup"], "order": ["stock", "pickup"]}
@@ -216,7 +233,7 @@ class Host:
         if self.tasks and request == {"skip_check": resource}:
             channel.sendall(b'{"skipped":true}\n')
             return {"reads": 0, "released": False, "skipped": True}
-        if request == {"resource": resource} and key not in self.handles and (alias, resource) in self.authority.preapproved:
+        if request == {"resource": resource} and key not in self.handles and (alias, resource) in getattr(self.authority, "preapproved", {}):
             # Asking to read is the worker's request under preapproval. A refusal leaves no handle.
             with suppress(PermissionError):
                 self.request(alias, key)
@@ -281,6 +298,8 @@ class Host:
         """P29: the owner fixes the commission and policy fixes the mode (None: no policy). Supervisor only."""
         if not self.tasks or commission not in ("ship", "report") or first not in (None, "broad", "narrow"):
             raise ValueError("Invalid experiment")
+        if eligible and not hasattr(self.authority, "preapproved"):
+            raise PermissionError("The Rust engine does not decide this yet")  # Preapprovals come with #131.
         self.commission = commission
         self.authority.narrower = {task: mode for task, _ in self.tasks.values()} if mode else {}
         resource = self.tasks["b"][0]
@@ -344,7 +363,7 @@ class Host:
             return {}
         if op == "engine":
             allowed = sum(e["phase"] in ("invoke", "release") and e["decision"] == "allow" for e in self.authority.events)
-            return {"engine": ENGINE, "allowed": allowed, "compiled": self.authority.compiled}
+            return {"engine": ENGINE, "allowed": allowed, "by_rust": self.authority.by_rust}
         if op == "receipt" and hasattr(self.authority, "path"):
             return self.receipt()
         if op == "counts" and self.storage:

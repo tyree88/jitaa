@@ -11,7 +11,7 @@ from threading import Lock
 from weakref import WeakSet
 
 from authorization import Authority, MetadataTool
-from workers import ENGINE, Host, StreamWorker
+from workers import ENGINE, Host, StreamWorker, bindings
 
 MAX_REPLY = 128  # Fixed protocol messages fit inside this byte limit, including newline.
 PROGRAM = Path(__file__).with_name("specialist.py")
@@ -138,7 +138,7 @@ class Review:
             self._claimed = True
 
         # Cancellation must remain possible while the worker starts or waits for I/O.
-        host = Host(lambda alias: self._commissioner._claim_channel(launch(alias)))
+        host = Host(lambda alias: self._commissioner._claim_channel(launch(alias)), bindings=bindings())
         try:
             worker = host.start(self.alias)
             if worker.exchange("ready", limit=MAX_REPLY) != "ready":

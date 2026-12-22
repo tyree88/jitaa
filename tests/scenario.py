@@ -3,8 +3,21 @@
 import json
 import multiprocessing
 from dataclasses import dataclass, field
+from unittest.mock import patch
 
-from authorization import METHODS
+from authorization import Authority, METHODS
+
+
+class RefusingLog(list):
+    def append(self, event):
+        raise OSError("log unavailable")
+
+
+def outage(authority):
+    """A host that cannot decide. Python cannot be reached. The compiled host cannot write the record it owes."""
+    if type(authority) is Authority:
+        return patch.object(authority, "authorize", side_effect=ConnectionError)
+    return patch.object(authority, "events", RefusingLog())
 
 
 @dataclass

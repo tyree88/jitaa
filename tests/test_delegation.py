@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 import unittest
 
 from examples.delegation.review import Commissioner, Finding, Proposal, Specialist, discover
-from scenario import Scenario
+from scenario import Scenario, outage
+from workers import ENGINE
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -296,10 +297,11 @@ input()
             with first.start("owner", self.lab.metadata) as a, peer.start("owner", self.lab.metadata) as b:
                 first.cancel("owner")
                 for run in (a, b):
-                    with patch.object(run.review.authority, "authorize", side_effect=ConnectionError):
+                    with outage(run.review.authority):
                         with self.assertRaises(PermissionError):
                             run.deliver("reviewer")
-                        self.assertEqual(run.review.authority.events[-1]["reason"], "authority_unavailable")
+                        if ENGINE == "python":
+                            self.assertEqual(run.review.authority.events[-1]["reason"], "authority_unavailable")
                 with self.assertRaises(PermissionError):
                     a.deliver("reviewer")
                 self.assertEqual(len(self.lab.calls), before)

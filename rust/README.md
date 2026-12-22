@@ -73,9 +73,13 @@ cd examples/example-app && npm ci && npm test && npm run postgres && npm run bui
 
 `lab/run.sh` builds the extension inside the lab image. That build downloads Debian's Cargo, maturin and the locked crates.
 
-Each suite proves which engine ran. [The proof](../tests/engine.py) passes every call through to the compiled host and keeps its answers. Each approval and read decision in the log must be one of them, and fixed cases list the exact answers. With Python selected, the extension must not be loaded. The Playground host counts the checks that Rust approved. Its Node and browser tests compare that count with the log.
+Each suite proves which engine ran. [The proof](../tests/engine.py) keeps each record that the compiled host itself hands to the log. Every entry in the log must be one of them, and fixed cases list the exact decisions. With Python selected, the extension must not be loaded. The Playground host counts the checks that the compiled host allowed. Its Node and browser tests compare that count with the log.
 
-The Playground's SQLite recovery page has no Rust engine. A Rust host refuses to open that store, and the suites skip its cases.
+These suites run fewer cases on Rust:
+
+- The Docker and SPIRE suites leave out the shared cases that the [binding suite](../tests/rust_binding_suite.py) leaves out. It names, for each one, the Rust test of the same rule, or that Rust refuses the call until [#131](https://github.com/tyree88/ephemeral-agents/issues/131).
+- The Playground's order experiment cannot make a pickup check eligible in advance, because Rust has no preapprovals yet. The host refuses it.
+- The Playground's SQLite recovery page has no Rust engine. A Rust host refuses to open that store.
 
 ## Approvals in the Rust host
 

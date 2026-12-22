@@ -10,7 +10,7 @@ from fixture import docker, fixture
 from examples.postgres.provider import Postgres, Unavailable
 from gateway import Gateway, IMAGE
 from examples.delegation.review import Commissioner, Finding, PROGRAM, discover
-from workers import DockerWorker, ENGINE
+from workers import DockerWorker
 
 
 class DatabaseTests(EngineProof, unittest.TestCase):
@@ -146,9 +146,8 @@ class DatabaseTests(EngineProof, unittest.TestCase):
         self.assertEqual(self.lab.lookups(), before + 2)
         self.assertEqual(sorted(admitted().values()), ["a", "b"])
         self.assertEqual(sorted(self.gateway.provider.requests), sorted(admitted()))
-        self.assertEqual(sorted(self.answers(self.gateway.authority)), sorted([
-            ("invoke", "approved"), ("invoke", "approved"), ("release", "approved"), ("release", "wrong_recipient")]
-            if ENGINE == "rust" else []))
+        self.assertEqual(sorted(self.decisions(self.gateway.authority)), sorted([
+            ("invoke", "approved"), ("invoke", "approved"), ("release", "approved"), ("release", "wrong_recipient")]))
 
     def test_fresh_approval_keeps_cancelled_handle_denied(self):
         before = self.lab.lookups()

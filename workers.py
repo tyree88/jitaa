@@ -12,6 +12,15 @@ from authorization import METHODS
 
 # The suites and examples read this in the trusted host only. Authority refuses a name it does not know.
 ENGINE = os.environ.get("EPHEMERAL_ENGINE", "python")
+
+
+def bindings():
+    """With Rust selected, the compiled host also decides which worker a channel proves."""
+    if ENGINE == "rust":
+        from _ephemeral_authorization import Workers  # A missing extension stops here.
+        return Workers()
+
+
 IMAGE = "busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 
 
