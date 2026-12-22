@@ -8,6 +8,7 @@ import weakref
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from threading import Barrier
+from time import sleep
 
 import _ephemeral_authorization
 import test_conversations
@@ -297,21 +298,27 @@ class RustMediatorTests(unittest.TestCase):
         self.assertIsNone(gone())
 
     def test_two_threads_with_one_question_left_send_one(self):
-        for _ in range(100):
-            talk = Conversations(self.POLICY, lambda: 0, lambda channel: channel, engine="rust")
-            one, start = talk.permit("operator", self.A, self.B, "check", 30), Barrier(2)
+        class Slow(list):
+            def append(self, event):
+                sleep(0.02)  # The other thread runs while the mediator decides. It has to wait its turn.
+                super().append(event)
 
-            def ask(text):
-                start.wait()
-                try:
-                    return talk.ask(self.A, {"conversation": one, "text": text})
-                except PermissionError:
-                    return None
+        talk = Conversations(self.POLICY, lambda: 0, lambda channel: channel, engine="rust")
+        talk.events, start = Slow(), Barrier(2)
 
-            with ThreadPoolExecutor(2) as pool:
-                self.assertEqual(sorted(map(bool, pool.map(ask, ("one", "two")))), [False, True])
-            self.assertEqual(talk._native.sizes(), (1, 1))
-            self.assertEqual([event["reason"] for event in talk.events], ["approved", "approved", "exhausted"])
+        def ask(one):
+            start.wait()
+            try:
+                return talk.ask(self.A, {"conversation": one, "text": "hi"})
+            except PermissionError:
+                return None
+
+        with ThreadPoolExecutor(2) as pool:
+            for sent in range(1, 6):
+                one = talk.permit("operator", self.A, self.B, "check", 30)
+                self.assertEqual(sorted(map(bool, pool.map(ask, (one, one)))), [False, True])
+                self.assertEqual(talk._native.sizes(), (sent, sent))
+                self.assertEqual([event["reason"] for event in talk.events[-3:]], ["approved", "approved", "exhausted"])
 
 
 if __name__ == "__main__":
