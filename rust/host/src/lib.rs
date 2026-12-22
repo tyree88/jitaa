@@ -5,11 +5,13 @@
 #![forbid(unsafe_code)]
 
 mod audit;
+mod conversations;
 #[cfg(test)]
 mod tests;
 
 use audit::{Audit, APPROVED};
 pub use audit::{Event, Log};
+pub use conversations::{Conversations, Exchange, Kind, Message, Terms};
 use ephemeral_authorization::{
     evaluate, valid_alias, Decision, Denial, Input, MetadataAssignment, Phase, State,
 };

@@ -17,6 +17,7 @@ import _ephemeral_authorization
 import test_authorization
 import test_broken_sdk
 from authorization import Authority, Capability, MetadataTool, Request, binding
+from rust_conversations_suite import *  # Its cases run with this suite. The names below come after, so they win.
 from scenario import Scenario
 from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases
 from test_broken_sdk import BrokenSDKCases

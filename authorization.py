@@ -10,6 +10,7 @@ from dataclasses import astuple, dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
 from types import MappingProxyType
+from weakref import proxy
 
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]{0,2}")
@@ -1582,7 +1583,12 @@ class Conversations:
     LIMIT = 2000  # Bytes of one message's JSON encoding, so a reply always fits one transport frame
     REFERENCE = re.compile(r"[a-f0-9]{24}")
 
-    def __init__(self, policy, clock, verify, preapproved=()):
+    def __new__(cls, *args, engine="python", **kwargs):
+        if engine not in ("python", "rust"):
+            raise ValueError("Unknown conversation engine")
+        return super().__new__(_RustConversations if engine == "rust" else cls)
+
+    def __init__(self, policy, clock, verify, preapproved=(), *, engine="python"):
         self.policy = frozenset(policy)  # (owner, sender, recipient) the organization allows
         self.preapproved = preapproved
         self.clock = clock
@@ -1956,6 +1962,100 @@ class Conversations:
                     conversation.asked += kind == "question"
                     return {"messages": [{"conversation": reference, "kind": kind, "from": sender, "text": text}]}
         return {"messages": []}
+
+
+class _RustConversations(Conversations):
+    """`Conversations(..., engine="rust")`: the compiled mediator alone decides and records. Python verifies the
+    channel, checks a message's keys and types, and passes the data on. It keeps none of the state that the Python
+    rules need, so a rule that did not reach Rust fails here instead of deciding. Replace `policy` or `preapproved`
+    to change it: a set edited in place does not reach Rust."""
+
+    def __init__(self, policy, clock, verify, preapproved=(), *, engine="rust"):
+        from _ephemeral_authorization import Conversations as Compiled
+        self.clock = clock
+        self.verify = verify
+        self.events = []
+        self._lock = RLock()
+        talk = proxy(self)  # The compiled object cannot be collected in a cycle with this one.
+        self._native = Compiled(lambda event: talk.events.append(event))
+        self.policy = policy
+        self.preapproved = preapproved
+
+    @property
+    def policy(self):
+        return self._policy
+
+    @policy.setter
+    def policy(self, scopes):
+        scopes = frozenset(scopes)
+        with self._lock:
+            self._native.allow(scopes)
+            self._policy = scopes
+
+    @property
+    def preapproved(self):
+        return self._preapproved
+
+    @preapproved.setter
+    def preapproved(self, entries):
+        entries = list(entries)
+        with self._lock:
+            self._native.preapprove(entries)
+            self._preapproved = MappingProxyType({entry[1:4]: entry for entry in entries})
+
+    def _decided(self, act, *args):
+        with self._lock:
+            return getattr(self._native, act)(*args, self._now())
+
+    def _proved(self, channel):
+        try:
+            return self.verify(channel)
+        except OSError:
+            return None
+
+    def _heard(self, act, channel, message, *keys):
+        worker = self._proved(channel)
+        shaped = (isinstance(message, dict) and set(message) == set(keys)
+                  and all(type(value) is str and not re.search(r"[\ud800-\udfff]", value) for value in message.values()))
+        return self._decided(act, worker, tuple(message[key] for key in keys) if shaped else None)
+
+    def permit(self, owner, sender, recipient, purpose, duration, questions=1, replies=1):
+        return self._decided("permit", (owner, sender, recipient, purpose, duration, questions, replies))
+
+    def revoke(self, owner, reference):
+        self._decided("revoke", owner, reference)
+
+    def retire(self, worker):
+        return self._decided("retire", worker)
+
+    def handoff(self, owner, reference, previous, channel):
+        self._decided("handoff", owner, reference, previous, self._proved(channel))
+
+    def disclose(self, owner, reference):
+        self._decided("disclose", owner, reference)
+
+    def invite(self, channel, message):
+        return {"conversation": self._heard("invite", channel, message, "recipient", "purpose")}
+
+    def accept(self, channel, message):
+        self._heard("accept", channel, message, "conversation")
+        return {"accepted": True}
+
+    def leave(self, channel, message):
+        self._heard("leave", channel, message, "conversation")
+        return {"ended": True}
+
+    def ask(self, channel, message):
+        self._heard("ask", channel, message, "conversation", "text")
+        return {"sent": True}
+
+    def reply(self, channel, message):
+        self._heard("reply", channel, message, "conversation", "text")
+        return {"sent": True}
+
+    def receive(self, channel, message):
+        delivered = self._heard("receive", channel, message)
+        return {"messages": [dict(zip(("conversation", "kind", "from", "text"), delivered))] if delivered else []}
 
 
 @dataclass

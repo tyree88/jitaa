@@ -1,5 +1,7 @@
 //! Private adapter for the trusted Python host. Approvals stay in memory. No provider access.
 
+mod conversations;
+
 use ephemeral_authorization::{Phase, State};
 use ephemeral_host::{name, Denied, Ending, Event, Narrowing, Refusal, Request, Use};
 use pyo3::exceptions::{PyException, PyPermissionError, PyRuntimeError, PyValueError};
@@ -57,9 +59,13 @@ struct Host {
 }
 
 /// Give the log one record. Any error means it is not written, and none is shown to the caller.
-fn write(log: &Py<PyAny>, event: &Event, interrupt: &Interrupt) -> bool {
+fn write(
+    log: &Py<PyAny>,
+    interrupt: &Interrupt,
+    entry: impl for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyDict>>,
+) -> bool {
     Python::attach(|py| {
-        let written = entry(py, event).and_then(|entry| log.call1(py, (entry,)));
+        let written = entry(py).and_then(|entry| log.call1(py, (entry,)));
         let Err(error) = written else {
             return true;
         };
@@ -69,6 +75,12 @@ fn write(log: &Py<PyAny>, event: &Event, interrupt: &Interrupt) -> bool {
         }
         false
     })
+}
+
+/// What was decided, unless the log was interrupted meanwhile.
+fn decided<T>(interrupt: &Interrupt, answer: T) -> PyResult<T> {
+    let mut held = interrupt.lock().unwrap_or_else(PoisonError::into_inner);
+    held.take().map_or(Ok(answer), Err)
 }
 
 /// The record with the fields and names of the Python host's own.
@@ -92,13 +104,8 @@ fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
 }
 
 impl Host {
-    /// What the host decided, unless the log was interrupted while it did.
     fn decided<T>(&self, answer: T) -> PyResult<T> {
-        let mut held = self
-            .interrupt
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        held.take().map_or(Ok(answer), Err)
+        decided(&self.interrupt, answer)
     }
 
     fn changed<T>(&self, answer: Result<T, Refusal>) -> PyResult<T> {
@@ -120,7 +127,7 @@ impl Host {
         let interrupt = Interrupt::default();
         let raised = Arc::clone(&interrupt);
         let log: ephemeral_host::Log = match log {
-            Some(log) => Box::new(move |event| write(&log, event, &raised)),
+            Some(log) => Box::new(move |event| write(&log, &raised, |py| entry(py, event))),
             None => Box::new(|_| true),
         };
         let host = ephemeral_host::Host::new(permissions, log);
@@ -331,5 +338,6 @@ impl Host {
 
 #[pymodule]
 fn _ephemeral_authorization(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<conversations::Conversations>()?;
     module.add_class::<Host>()
 }
