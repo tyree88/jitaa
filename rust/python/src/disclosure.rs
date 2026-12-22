@@ -1,19 +1,19 @@
 //! What one agent may disclose to another, for the trusted Python host.
 
-use crate::{answered, count, refused, Interrupt};
-use ephemeral_host::disclosure::{self, Disclosure, Event, Proposal, Question, Reason};
+use crate::{ask, count, denied, readings, refused, run};
+use ephemeral_host::disclosure::{Disclosure, Event, Proposal, Question, Reason};
 use ephemeral_host::disclosure::{Reuse, Transform};
-use ephemeral_host::Refusal;
-use pyo3::exceptions::PyPermissionError;
+use ephemeral_host::{Gate, Refusal};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, PoisonError};
 
-#[pyclass]
+type Decides = ephemeral_host::disclosure::Declassifier;
+
+/// One call decides at a time, from any thread.
+#[pyclass(frozen)]
 pub struct Declassifier {
-    gate: disclosure::Declassifier,
-    interrupt: Interrupt,
+    gate: Gate<Decides>,
 }
 
 /// The record with the fields and names of the Python gate's own.
@@ -38,7 +38,7 @@ fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
 }
 
 fn transform(name: &str) -> PyResult<Transform> {
-    Transform::named(name).ok_or_else(|| refused(Refusal::Malformed))
+    Transform::named(name).ok_or_else(|| refused(Refusal::Malformed, ""))
 }
 
 type Rule<'py> = (String, String, String, String, String, Bound<'py, PyAny>);
@@ -73,37 +73,43 @@ fn terms(held: &Disclosure) -> Terms<'_> {
 }
 
 impl Declassifier {
-    /// What the gate decided, unless the log or the release check was interrupted while it did.
-    fn decided<T>(&self, answer: Result<T, Reason>) -> PyResult<T> {
-        let mut held = self
-            .interrupt
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        held.take().map_or(Ok(()), Err)?;
-        answer.map_err(|_| PyPermissionError::new_err("Access denied"))
+    /// One change that reads no clock, such as a change of policy.
+    fn set<T: Send>(
+        &self,
+        py: Python<'_>,
+        step: impl FnOnce(&mut Decides) -> Result<T, Refusal> + Send,
+    ) -> PyResult<T> {
+        run(py, || self.gate.with(step))?
+            .and_then(|answer| answer)
+            .map_err(|refusal| refused(refusal, ""))
+    }
+
+    /// One decision at one reading of the clock. A worker hears only that it is denied.
+    fn timed<T: Send>(
+        &self,
+        py: Python<'_>,
+        step: impl FnOnce(&mut Decides, Option<f64>) -> Result<T, Reason> + Send,
+    ) -> PyResult<T> {
+        run(py, || self.gate.timed(step))?
+            .map_err(|refusal| refused(refusal, ""))?
+            .map_err(|_| denied())
     }
 }
 
-/// `now` is one reading of the host's clock in seconds, or `None` when it cannot be read.
 #[pymethods]
 impl Declassifier {
-    /// `log` is called with each record while the gate decides, so it cannot call the gate back. It refuses a
-    /// record by raising.
+    /// `log` is called with each record and `clock` for each reading while the gate decides, so neither can call
+    /// the gate back. The log refuses a record by raising.
     #[new]
-    fn new(log: Py<PyAny>) -> Self {
-        let interrupt = Interrupt::default();
-        let raised = Arc::clone(&interrupt);
-        let gate = disclosure::Declassifier::new(Box::new(move |event| {
-            Python::attach(|py| {
-                let written = entry(py, event).and_then(|entry| log.call1(py, (entry,)));
-                answered(py, written, &raised).is_some()
-            })
-        }));
-        Declassifier { gate, interrupt }
+    fn new(log: Py<PyAny>, clock: Py<PyAny>) -> Self {
+        let log =
+            Box::new(move |event: &Event| ask(|py| log.call1(py, (entry(py, event)?,))).is_some());
+        let gate = Gate::new(Decides::new(log), readings(clock));
+        Declassifier { gate }
     }
 
     /// Each rule is (proposer, recipient, purpose, source, transform, parameter).
-    fn policy(&mut self, rules: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn policy(&self, py: Python<'_>, rules: &Bound<'_, PyAny>) -> PyResult<()> {
         let mut policy = Vec::new();
         for rule in rules.try_iter()? {
             let (proposer, recipient, purpose, source, name, parameter): Rule = rule?.extract()?;
@@ -116,25 +122,29 @@ impl Declassifier {
             };
             policy.push((question, count(&parameter)?));
         }
-        self.gate.policy(policy).map_err(refused)
+        self.set(py, |gate| gate.policy(policy))
     }
 
     /// Each source with the (lowest, highest) value it can take, `None` where unbounded.
-    fn protected(&mut self, ranges: HashMap<String, (End<'_>, End<'_>)>) -> PyResult<()> {
+    fn protected(
+        &self,
+        py: Python<'_>,
+        ranges: HashMap<String, (End<'_>, End<'_>)>,
+    ) -> PyResult<()> {
         let bound = |end: End<'_>| end.as_ref().map(count).transpose();
         let ranges = ranges
             .into_iter()
             .map(|(source, (low, high))| Ok((source, (bound(low)?, bound(high)?))))
             .collect::<PyResult<Vec<_>>>()?;
-        self.gate.protected(ranges).map_err(refused)
+        self.set(py, |gate| gate.protected(ranges))
     }
 
-    fn audiences(&mut self, audiences: HashMap<String, String>) -> PyResult<()> {
-        self.gate.audiences(audiences).map_err(refused)
+    fn audiences(&self, py: Python<'_>, audiences: HashMap<String, String>) -> PyResult<()> {
+        self.set(py, |gate| gate.audiences(audiences))
     }
 
     /// Each entry is (recipient, purpose, source, transform, parameter).
-    fn reuse(&mut self, entries: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn reuse(&self, py: Python<'_>, entries: &Bound<'_, PyAny>) -> PyResult<()> {
         let mut reuse = HashSet::new();
         for entry in entries.try_iter()? {
             let (worker, purpose, source, name, threshold): Entry = entry?.extract()?;
@@ -146,48 +156,56 @@ impl Declassifier {
                 threshold: count(&threshold)?,
             });
         }
-        self.gate.reuse(reuse).map_err(refused)
+        self.set(py, |gate| gate.reuse(reuse))
     }
 
     fn record(
-        &mut self,
+        &self,
+        py: Python<'_>,
         source: &str,
         value: &Bound<'_, PyAny>,
         reader: &str,
-        now: Option<f64>,
     ) -> PyResult<String> {
-        let recorded = self.gate.record(source, count(value)?, reader, now);
-        recorded.map_err(refused)
+        let value = count(value)?;
+        let record = |gate: &mut Decides, now| gate.record(source, value, reader, now);
+        run(py, || self.gate.timed(record))?
+            .and_then(|recorded| recorded)
+            .map_err(|refusal| refused(refusal, ""))
     }
 
-    fn forget(&mut self, reference: &str) {
-        self.gate.forget(reference);
+    fn forget(&self, py: Python<'_>, reference: &str) -> PyResult<()> {
+        self.set(py, |gate| {
+            gate.forget(reference);
+            Ok(())
+        })
     }
 
     /// Record a call the host turned away: `worker` is `None` when its channel proved none, and otherwise its
     /// message had the wrong shape.
-    fn refuse(&mut self, worker: Option<&str>, phase: &str, now: Option<f64>) -> PyResult<()> {
+    fn refuse(&self, py: Python<'_>, worker: Option<&str>, phase: &str) -> PyResult<()> {
         let phase = match phase {
             "propose" => "propose",
             "collect" => "collect",
             "recall" => "recall",
-            _ => return Err(refused(Refusal::Malformed)),
+            _ => return Err(refused(Refusal::Malformed, "")),
         };
-        self.gate.refuse(phase, worker, now);
-        self.decided(Ok(()))
+        self.timed(py, |gate, now| {
+            gate.refuse(phase, worker, now);
+            Ok(())
+        })
     }
 
     /// Returns the decision that the recipient can collect.
     #[allow(clippy::too_many_arguments)] // The positional call Python makes.
     fn propose(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: &str,
         evidence: &str,
         transform: &str,
         recipient: &str,
         purpose: &str,
         output: &str,
-        now: Option<f64>,
     ) -> PyResult<String> {
         let ask = Proposal {
             evidence,
@@ -196,30 +214,26 @@ impl Declassifier {
             purpose,
             output,
         };
-        let decision = self.gate.propose(worker, ask, now);
-        self.decided(decision)
+        self.timed(py, |gate, now| gate.propose(worker, ask, now))
     }
 
     /// Returns (answer, evidence, source, time read, transform, proposer, purpose). `release` is the host's own
     /// last check: it gets the approved terms, in the order of the Python `Disclosure`, and only `True` allows.
     /// `None` is for a host without one.
     fn collect(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: &str,
         reference: &str,
-        release: Option<Bound<'_, PyAny>>,
-        now: Option<f64>,
+        release: Option<Py<PyAny>>,
     ) -> PyResult<Answer> {
         let check = |held: &Disclosure| {
             let Some(release) = &release else {
                 return true;
             };
-            let answer = release.call1(terms(held));
-            let answer = answer.and_then(|answer| answer.extract::<bool>());
-            answered(release.py(), answer, &self.interrupt) == Some(true)
+            ask(|py| release.call1(py, terms(held))?.extract::<bool>(py)) == Some(true)
         };
-        let delivery = self.gate.collect(worker, reference, now, check);
-        let delivery = self.decided(delivery)?;
+        let delivery = self.timed(py, |gate, now| gate.collect(worker, reference, now, check))?;
         let (observed, held) = (delivery.observed, delivery.disclosure);
         let question = held.question;
         Ok((
@@ -235,17 +249,16 @@ impl Declassifier {
 
     /// Returns (answer, time read).
     fn recall(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: &str,
         source: &str,
         transform: &str,
         threshold: i64,
         purpose: &str,
-        now: Option<f64>,
     ) -> PyResult<(bool, f64)> {
-        let found = self
-            .gate
-            .recall(worker, source, transform, threshold, purpose, now);
-        self.decided(found)
+        self.timed(py, |gate, now| {
+            gate.recall(worker, source, transform, threshold, purpose, now)
+        })
     }
 }

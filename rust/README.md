@@ -132,9 +132,19 @@ With `engine="rust"`, `Authority` gives the host no log and keeps writing its ow
 
 Not in Rust yet: writes and their failures, specialist launch and bind, the choice of who is preapproved, discovery and the fields a definition releases. A release whose request ID has no recorded invoke is allowed, as in Python. The protected tool never makes one.
 
+## Messages between agents in the Rust host
+
+With `engine="rust"`, `Conversations` lets a [compiled mediator](host/src/conversations.rs) decide every message rule ([#131](https://github.com/tyree88/ephemeral-agents/issues/131)): permits, preapproved invitations, direction, deadlines, question and reply limits, endings, handoff, disclosure, retirement and the 2,000-byte limit. It checks policy again at each delivery. Python verifies the channel, checks a message's keys and types, and passes the data on. It keeps no conversation, so it has nothing to decide from. The Python engine stays the default.
+
+- **Records follow the host's rules.** A permit, invitation, acceptance, message, handoff or disclosure waits for its record. `revoke` and `leave` end a conversation first and owe theirs. No record holds message text.
+- **Nothing waiting is lost.** A message leaves the inbox only after its delivery, or the reason it was withheld, is on record. A broken clock, a verifier fault or a refused record leaves it there.
+- **Differences from the Python engine.** A time of 2<sup>53</sup> seconds or more counts as a broken clock, because a float that large skips seconds. Replace `policy` or `preapproved` to change it, since a set edited in place does not reach Rust. With a refused record, the Python engine raises the log's own error after the change, and a message it was delivering is gone.
+
+The mediator has its own state behind the same [gate](host/src/gate.rs) as the host. One call decides at a time, at one reading of the clock the mediator is given, and a log or clock that calls it back gets no answer. It lives in memory, so a restart ends every conversation. The binding suite runs every shared conversation case with both engines and compares them over 60,000 random calls, with broken clocks and verifier faults mixed in.
+
 ## Disclosure in the Rust host
 
-`Declassifier(..., engine="rust")` lets the compiled [disclosure gate](host/src/disclosure.rs) alone decide what one agent may tell another ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). Rust holds the evidence, decisions, delivered answers and findings, computes the answer and writes each record. Python verifies the channel, checks the message shape, reads the clock, makes the host's own release check when Rust asks for it, and formats the reply. The Python engine stays the default.
+`Declassifier(..., engine="rust")` lets the compiled [disclosure gate](host/src/disclosure.rs) alone decide what one agent may tell another ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). Rust holds the evidence, decisions, delivered answers and findings, computes the answer and writes each record. Python verifies the channel, checks the message shape and formats the reply. Rust calls Python for each record, for the clock and for the host's own release check. The Python engine stays the default.
 
 The rules are the ones in [`Declassifier`](../authorization.py), in the same order. Four things differ:
 
@@ -143,7 +153,7 @@ The rules are the ones in [`Declassifier`](../authorization.py), in the same ord
 - **A clock reading of 2^53 seconds or more is unusable.** Past it a float skips whole seconds, so old evidence could pass as fresh.
 - **Times come back as floats**, so `observed_at` is `0.0` where an integer clock gave `0`.
 
-A release check or log that calls the same gate back gets an error, which counts as a refusal. Only `True` from the release check releases the answer. Everything is in memory, so a restart loses the history that the inference limit counts.
+The disclosure gate keeps its state behind the same [lock](host/src/gate.rs) as the host: one call decides at a time, at one reading of the clock. A release check, log or clock that calls it back gets an error, which counts as a refusal. Only `True` from the release check releases the answer. Everything is in memory, so a restart loses the history that the inference limit counts.
 
 The binding suite runs every shared case with Rust, makes any Python rule fail the test if it runs, and compares both engines over 240,000 random calls with broken clocks and changing policy. After you build the extension [as above](#run-the-protected-tool-with-rust):
 

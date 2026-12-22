@@ -17,12 +17,12 @@ FAULTS = float("nan"), float("inf"), None
 
 
 class Compiled:
-    """Run every shared case with Rust. No Python rule or record may run beside it."""
+    """Run every shared case with Rust. No Python rule, record or clock reading may run beside it."""
 
     engine = "rust"
 
     def setUp(self):
-        for rule in ("_pins", "_learn", "_record"):
+        for rule in ("_pins", "_learn", "_record", "_now"):
             stopped = patch.object(Declassifier, rule, side_effect=AssertionError(f"Python ran {rule}"))
             stopped.start()
             self.addCleanup(stopped.stop)
@@ -49,14 +49,14 @@ class RustDisclosureTests(unittest.TestCase):
     def setUp(self):
         self.now = 0
         self.records = []
-        self.rust = _ephemeral_authorization.Declassifier(self.records.append)
+        self.rust = _ephemeral_authorization.Declassifier(self.records.append, lambda: self.now)
         self.rust.policy({self.RULE})
 
     def propose(self, evidence, output="true", worker="finance", recipient="sales", purpose="terms"):
-        return self.rust.propose(worker, evidence, "at-least", recipient, purpose, output, self.now)
+        return self.rust.propose(worker, evidence, "at-least", recipient, purpose, output)
 
     def collect(self, decision, worker="sales", release=None):
-        return self.rust.collect(worker, decision, release, self.now)[0]
+        return self.rust.collect(worker, decision, release)[0]
 
     def refused(self, reason, call, *args, **terms):
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
@@ -82,10 +82,10 @@ class RustDisclosureTests(unittest.TestCase):
     def step(self, pick, python, rust, evidence, decisions):
         """One random call, made to both. Returns what it was, the two answers and what each release check was given."""
         act = pick(("record",) * 3 + ("propose",) * 12 + ("collect",) * 9 + ("recall",) * 5 + ("forget", *self.CHANGES))
-        now, asked = self.now, ([], [])
+        asked = [], []
         if act == "record":
             terms = pick(("credit", "credit", "stock")), pick((0, 2, 3, 3, 4, 6)), pick(("finance", "audit"))
-            both = lambda: python.record(*terms), lambda: rust.record(*terms, now)
+            both = lambda: python.record(*terms), lambda: rust.record(*terms)
         elif act == "forget":
             ours, theirs = pick(evidence)
             both = lambda: python.forget(ours), lambda: rust.forget(theirs)
@@ -103,7 +103,7 @@ class RustDisclosureTests(unittest.TestCase):
             output = pick((json.dumps(held[1] >= threshold),) * 9 + ("true", "false", str(held[1])))
             both = (lambda: python.propose(worker, dict(evidence=ours, transform=transform, recipient=recipient,
                                                         purpose=purpose, output=output))["decision"],
-                    lambda: rust.propose(worker, theirs, transform, recipient, purpose, output, now))
+                    lambda: rust.propose(worker, theirs, transform, recipient, purpose, output))
         elif act == "collect":
             ours, theirs = pick(decisions[-4:])
             held = python._decisions.get(ours)
@@ -127,7 +127,7 @@ class RustDisclosureTests(unittest.TestCase):
                 facts = reply["provenance"]
                 return (reply["output"], python._decisions[ours].evidence, facts["source"], facts["observed_at"],
                         facts["transform"], facts["proposer"], facts["purpose"])
-            both = told, lambda: rust.collect(worker, theirs, check(asked[1]), now)
+            both = told, lambda: rust.collect(worker, theirs, check(asked[1]))
         else:
             worker, purpose, source = pick(self.WORKERS), pick("pq"), pick(("credit", "credit", "stock"))
             threshold = pick((2, 3, 4))
@@ -136,7 +136,7 @@ class RustDisclosureTests(unittest.TestCase):
                 reply = python.recall(worker, dict(source=source, transform="at-least", threshold=str(threshold),
                                                    purpose=purpose))
                 return reply["output"], reply["provenance"]["observed_at"]
-            both = told, lambda: rust.recall(worker, source, "at-least", threshold, purpose, now)
+            both = told, lambda: rust.recall(worker, source, "at-least", threshold, purpose)
         answers = []
         for call in both:
             try:
@@ -152,7 +152,7 @@ class RustDisclosureTests(unittest.TestCase):
         for round_ in range(6000):
             self.now, records, evidence, decisions = 0, [], [], []
             python = Declassifier(self.POLICY, lambda: self.now, lambda channel: channel)
-            rust = _ephemeral_authorization.Declassifier(records.append)
+            rust = _ephemeral_authorization.Declassifier(records.append, lambda: self.now)  # Both read this clock.
             rust.policy(self.POLICY)
             for name in ("protected", "audiences", "reuse"):
                 value = choose.choice(self.CHANGES[name])
@@ -168,7 +168,7 @@ class RustDisclosureTests(unittest.TestCase):
 
             for pair in range(2):
                 terms = "credit", choose.choice((3, 4)), ("finance", "audit")[pair]
-                evidence.append((python.record(*terms), rust.record(*terms, 0)))
+                evidence.append((python.record(*terms), rust.record(*terms)))
                 names.update(dict.fromkeys(evidence[-1], f"evidence-{pair}"))
             decisions.append(("0" * 24,) * 2)
             for step in range(40):
@@ -231,7 +231,7 @@ class RustDisclosureTests(unittest.TestCase):
                                  (self.rust.forget, "unknown_evidence"), (everything, "not_permitted")):
             with self.subTest(reason=reason):
                 self.rust.policy({self.RULE})
-                evidence = self.rust.record("credit", 5, "finance", 0)
+                evidence = self.rust.record("credit", 5, "finance")
                 decision, asked = self.propose(evidence), []
                 withdraw(evidence)
                 self.refused(reason, self.collect, decision, release=lambda *terms: asked.append(terms) or True)
@@ -247,10 +247,10 @@ class RustDisclosureTests(unittest.TestCase):
                 raise OSError("private-audit-detail")
             log.append(event)
 
-        self.records, self.rust = log, _ephemeral_authorization.Declassifier(write)
+        self.records, self.rust = log, _ephemeral_authorization.Declassifier(write, lambda: self.now)
         self.rust.policy({self.RULE})
         self.rust.reuse({("audit", "terms", "credit", "at-least", 3)})
-        evidence = self.rust.record("credit", 5, "finance", 0)
+        evidence = self.rust.record("credit", 5, "finance")
         denied = lambda: self.assertRaisesRegex(PermissionError, "^Access denied$")
         refuses.append(True)
         with denied():
@@ -261,9 +261,9 @@ class RustDisclosureTests(unittest.TestCase):
         with denied():
             self.collect(decision)
         with denied():
-            self.rust.recall("audit", "credit", "at-least", 3, "terms", 0)
+            self.rust.recall("audit", "credit", "at-least", 3, "terms")
         refuses.clear()
-        self.refused("not_established", self.rust.recall, "audit", "credit", "at-least", 3, "terms", 0)
+        self.refused("not_established", self.rust.recall, "audit", "credit", "at-least", 3, "terms")
         self.assertIs(self.collect(decision), True)  # Nothing was delivered, so it still waited.
         # An ending is kept, and its record comes before any later one.
         decision = self.propose(evidence)
@@ -281,16 +281,23 @@ class RustDisclosureTests(unittest.TestCase):
         def interrupt(*_):
             raise KeyboardInterrupt
 
-        evidence = self.rust.record("credit", 5, "finance", 0)
+        evidence = self.rust.record("credit", 5, "finance")
         decision = self.propose(evidence)
         with self.assertRaises(KeyboardInterrupt):
             self.collect(decision, release=interrupt)
         self.assertEqual(self.records[-1]["reason"], "release_refused")
         self.refused("withheld", self.collect, decision)
-        rust = _ephemeral_authorization.Declassifier(interrupt)
+        rust = _ephemeral_authorization.Declassifier(interrupt, lambda: 0)
         rust.policy({self.RULE})
         with self.assertRaises(KeyboardInterrupt):
-            rust.propose("finance", rust.record("credit", 5, "finance", 0), "at-least", "sales", "terms", "true", 0)
+            rust.propose("finance", rust.record("credit", 5, "finance"), "at-least", "sales", "terms", "true")
+        # The same for the clock: the gate had no reading, so it refused before the caller got the interrupt.
+        rust = _ephemeral_authorization.Declassifier(self.records.append, interrupt)
+        count = len(self.records)
+        with self.assertRaises(KeyboardInterrupt):
+            rust.refuse("finance", "propose")
+        self.assertEqual([(event["reason"], event["time"]) for event in self.records[count:]],
+                         [("malformed_request", None)])
 
     def test_a_release_check_or_log_that_calls_the_gate_back_releases_nothing(self):
         gate = Declassifier({self.RULE}, lambda: self.now, lambda channel: channel, engine="rust")
@@ -307,6 +314,40 @@ class RustDisclosureTests(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
             gate.collect("sales", {"decision": decision})
         self.assertEqual([event["reason"] for event in gate.events[-2:]], ["authority_unavailable", "release_refused"])
+        # A policy change from inside the check is refused before it can wait for its own caller.
+        gate.release = lambda held: setattr(gate, "policy", set())
+        decision = gate.propose("finance", ask)["decision"]
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            gate.collect("sales", {"decision": decision})
+        self.assertEqual((gate.events[-1]["reason"], len(gate.policy)), ("release_refused", 1))
+        # A clock or a log that calls the gate back gets the same error, so the gate has no reading or no record.
+        refused, bare = [], None
+
+        def back(*event):
+            try:
+                bare.forget("0" * 24)
+            except ConnectionError as error:
+                refused.append(str(error))
+                raise
+
+        bare = _ephemeral_authorization.Declassifier(self.records.append, back)
+        with self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
+            bare.record("credit", 5, "finance")
+        bare = _ephemeral_authorization.Declassifier(back, lambda: 0)
+        bare.policy({self.RULE})
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            bare.propose("finance", bare.record("credit", 5, "finance"), "at-least", "sales", "terms", "true")
+        self.assertEqual(refused, ["The host cannot decide"] * 2)
+
+    def test_the_gate_reads_its_own_clock_once_for_each_decision(self):
+        ticks = iter(range(9))
+        rust = _ephemeral_authorization.Declassifier(self.records.append, lambda: next(ticks))
+        rust.policy({self.RULE})  # A change of policy is not dated.
+        decision = rust.propose("finance", rust.record("credit", 5, "finance"), "at-least", "sales", "terms", "true")
+        self.assertEqual(rust.collect("sales", decision, None)[3], 0)  # The value was read at the first reading.
+        rust.refuse(None, "recall")
+        self.assertEqual([(event["phase"], event["time"]) for event in self.records],
+                         [("propose", 1), ("collect", 2), ("recall", 3)])
 
     def test_a_clock_too_large_to_count_seconds_is_refused(self):
         # Past 2^53 a float skips whole seconds, so an old value could round down to a fresh one.
@@ -347,8 +388,8 @@ class RustDisclosureTests(unittest.TestCase):
                 call(value)
         for terms in (("Credit", 5, "finance"), ("credit", True, "finance"), ("credit", 5, "")):
             with self.subTest(terms=terms), self.assertRaises(ValueError):
-                rust.record(*terms, 0)
-        self.assertIs(self.collect(self.propose(rust.record("credit", 5, "finance", 0))), True)
+                rust.record(*terms)
+        self.assertIs(self.collect(self.propose(rust.record("credit", 5, "finance"))), True)
 
     def test_an_unknown_engine_is_refused(self):
         with self.assertRaisesRegex(ValueError, "Unknown authorization engine"):
