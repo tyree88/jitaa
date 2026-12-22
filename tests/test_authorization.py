@@ -3412,6 +3412,37 @@ class MemoryClockCases:
         self.assertEqual(len(self.auth._assignments), 1)
         self.assertEqual([e["phase"] for e in self.auth.events], ["approve"])
 
+    def test_a_log_that_approves_during_a_restriction_leaves_none_of_it_undone(self):
+        self.auth.stewards = self.STEWARDS
+        test = self
+
+        class Log(list):
+            when = lift = None
+
+            def append(self, event):
+                super().append(event)
+                if event["phase"] == self.when:
+                    self.when = None
+                    if self.lift:
+                        test.auth.lift("organization", "organization", "alpha")
+                    self.fresh = test.auth.approve(test.owner, **dict(EXAMPLE, resource=self.lift or "beta", request_key="fresh"))
+
+        # During one assignment's record it approves elsewhere. During the restriction's own record it can also lift it.
+        for call, state in (("restrict", "revoked"), ("suspend", "suspended")):
+            for when, lift in ((state, None), (call, "alpha")):
+                with self.subTest(call=call, when=when):
+                    self.setUp()
+                    self.auth.stewards = self.STEWARDS
+                    handles = [self.approval(request_key=key) for key in ("one", "two")]
+                    self.auth.events = log = Log()
+                    log.when, log.lift = when, lift
+                    getattr(self.auth, call)("organization", "organization", "alpha")
+                    self.assertEqual([self.auth._assignments[h].state for h in handles], [state] * 2)
+                    for handle in handles:
+                        with self.assertRaises(PermissionError):
+                            self.auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke")
+                    self.auth.authorize(self.a, log.fresh, "metadata.read", lift or "beta", "r", "invoke")
+
     # principle P20.2
     def test_a_change_that_restores_access_needs_its_record_first(self):
         self.auth.stewards = self.STEWARDS

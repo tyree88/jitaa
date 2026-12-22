@@ -6,7 +6,7 @@ import logging
 import re
 import secrets
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
 from types import MappingProxyType
@@ -170,7 +170,7 @@ class Authority:
                  organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None,
                  projection=None):
         if engine == "rust":
-            from _ephemeral_authorization import evaluate
+            from _ephemeral_authorization import Host, evaluate
 
             if not callable(evaluate):
                 raise RuntimeError("Invalid Rust authorization binding")
@@ -192,6 +192,8 @@ class Authority:
         self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
         self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
         self.permissions = frozenset(permissions)
+        if engine == "rust":
+            self._native_host = Host(self.permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
         self.disclosed = disclosed
@@ -362,17 +364,28 @@ class Authority:
                 handle = self._handles.get(assignment.reference)
                 if handle is None or self._assignments.get(handle) is not assignment:
                     raise PermissionError("Approval denied")
+                if self._engine == "rust" and self._rust_approval(owner, requester, request)[0] != handle:
+                    raise PermissionError("Approval denied")
                 return handle
 
+            if self._engine == "rust":
+                # Nothing is registered here, so Rust may only hold an attempt that never finished. Forget it.
+                self._native_host.withdraw(owner, request.request_key)
             definition = self._definition(request)
             now = self._decision_time()
             if not usable(now + request.duration) or now + request.duration <= now:
                 # A deadline no reading can be compared with, or one already past (PFL-132), as SQLite refuses.
                 raise ValueError("Invalid authority time")
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
-            handle = secrets.token_urlsafe()
-            assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
-                                    definition=definition, requester=asked, projection=self._projection)
+            if self._engine == "rust":
+                handle, reference, deadline, pinned = self._rust_approval(owner, requester, request, now)
+                # The checks above stay until Rust covers every rule (#130), so the two must agree.
+                if handle in self._assignments or (deadline, pinned) != (now + request.duration, definition):
+                    raise PermissionError("Approval denied")
+            else:
+                handle, reference, deadline = secrets.token_urlsafe(), secrets.token_hex(12), now + request.duration
+            assignment = Assignment(owner, request, reference, deadline, definition=definition, requester=asked,
+                                    projection=self._projection)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
             # Registered first, so a restriction the log makes as it takes the record finds this assignment.
             self._assignments[handle] = assignment
@@ -382,8 +395,36 @@ class Authority:
                 self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
             except BaseException:  # No record, no approval, and nothing for a retry to duplicate (EA-REV-010).
                 del self._assignments[handle], self._handles[assignment.reference], self._requests[key]
+                if self._engine == "rust":
+                    self._native_host.withdraw(owner, request.request_key)
                 raise
             return handle
+
+    def _rust_approval(self, owner, requester, request, now=None):
+        """The compiled host's (handle, reference, deadline, definition). A retry gives it no reading."""
+        try:
+            handle, reference, deadline, definition = self._native_host.approve(owner, requester, astuple(request), now)
+        except (PermissionError, ValueError):
+            raise
+        except Exception:
+            # Never approve through another engine or show a native error.
+            raise PermissionError("Approval denied") from None
+        return handle, reference, deadline, definition
+
+    def _rust(self, call, *args):
+        """Give the compiled host the change this host just decided. None when it refuses, fails or is not selected.
+
+        The caller goes on with an ending either way. `_in_step` then denies every use of an assignment whose two
+        states differ, so a fault here can only narrow access."""
+        if self._engine != "rust":
+            return None
+        try:
+            return getattr(self._native_host, call)(*args)
+        except Exception:  # Never show a native error.
+            return None
+
+    def _in_step(self, assignment, handle):
+        return self._engine != "rust" or assignment is None or self._rust("state", handle) == assignment.state
 
     def close(self, owner, handle, outcome):
         if outcome not in ("cancelled", "completed"):
@@ -398,6 +439,7 @@ class Authority:
                 self._confirm({assignment.reference})
                 return before  # Nothing left to decide, so no reading is needed.
             now = self._decision_time()
+            self._rust("act", owner, handle, outcome, now)
             if assignment.status(now) in OPEN:
                 assignment.state = outcome
                 self._record(assignment, owner, outcome, "approved", secrets.token_hex(12), now=now)
@@ -431,7 +473,10 @@ class Authority:
                    and e[1] in ("owner", "organization") and type(e[2]) is str
                    and IDENTIFIER.fullmatch(e[2]) for e in entries):
             raise ValueError("Invalid steward policy")
-        self._stewards = entries
+        with self._lock:
+            if self._engine == "rust":
+                self._native_host.govern(entries)
+            self._stewards = entries
 
     @property
     def organization_reads(self):
@@ -470,6 +515,7 @@ class Authority:
             if held.state in OPEN and now >= held.deadline:
                 # Record expiry before freeing reads, so a clock that steps back cannot reuse them.
                 held.state = "expired"
+                self._rust("act", held.request.worker, self._handles.get(held.reference), "status", now)
                 self._record(held, actor, "expired", "approved", secrets.token_hex(12), now=now)
             yield held.owner, self._held(held, now)
 
@@ -488,6 +534,8 @@ class Authority:
                 if defined.setdefault(definition.reference, definition.digest) != definition.digest:
                     raise ValueError("Capability definitions are immutable")
                 registry[definition.reference] = definition
+            if self._engine == "rust":
+                self._native_host.define([(name, definition.digest) for name, definition in registry.items()])
             self._capabilities, self._defined = registry, defined
 
     @property
@@ -1042,10 +1090,13 @@ class Authority:
         self._steward(phase, actor, level, resource)
         with self._lock:
             self._drain(lambda: self._on(resource))
+            self._steward(phase, actor, level, resource)  # The wait released the lock, so policy may have changed.
             now = self._restriction_time(phase, actor, resource)
             self._restrictions.add((level, resource))
+            self._rust(phase, actor, level, resource, now)  # Before a record, which can call back into this host.
+            covered = list(self._assignments.values())  # The log can approve more as it takes a record.
             self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
-            for assignment in self._assignments.values():
+            for assignment in covered:
                 state = assignment.request.resource == resource and self._narrowed(assignment, now, ending)
                 if state:
                     self._apply(assignment, state)
@@ -1062,6 +1113,9 @@ class Authority:
             now = self._restriction_time("resume", owner, assignment.request.resource)
             reason = self._resumption(assignment, now, any(
                 resource == assignment.request.resource for _, resource in self._restrictions))
+            if (self._engine == "rust" and self._rust("act", owner, handle, "resume", now) != assignment.state
+                    and assignment.state == "active"):
+                assignment.state, reason = "suspended", "authority_unavailable"  # Access returns only if both agree.
             if assignment.state == "expired":
                 self._record(assignment, owner, "expired", "approved", secrets.token_hex(12), now=now)
             try:
@@ -1069,6 +1123,7 @@ class Authority:
             except BaseException:
                 if assignment.state == "active":
                     assignment.state = "suspended"  # No record, no resumption.
+                    self._rust("undo_resume", owner, handle)
                 raise
             if reason != "approved":
                 raise PermissionError("Resumption denied")
@@ -1096,6 +1151,8 @@ class Authority:
             except BaseException:
                 self._restrictions |= before  # No record, no lift.
                 raise
+            if (level, resource) not in self._restrictions:  # Unless the log restricted it again.
+                self._rust("lift", actor, level, resource)
 
     def _restriction_time(self, phase, actor, resource):
         # A change that cannot be dated is refused without fencing, so both stores agree. See PFL-071.
@@ -1121,6 +1178,9 @@ class Authority:
                 reason = "clock_unavailable"
             else:
                 reason, assignment.state = step(assignment, now)
+                self._rust("act", worker, handle, phase, now)
+                if reason == "approved" and assignment.state == "active" and not self._in_step(assignment, handle):
+                    reason = "authority_unavailable"
             self._audit(self._event(assignment, worker, phase, reason, request_id, None, now),
                         stands=bool(assignment) and assignment.state != before)
             return reason
@@ -1266,7 +1326,12 @@ class Authority:
                                                resource, None, adapter))
                 raise PermissionError("Access denied")
             before = assignment and assignment.state
-            reason = self._evaluate(assignment, worker, action, resource, phase, now, adapter)
+            if self._in_step(assignment, handle):
+                reason = self._evaluate(assignment, worker, action, resource, phase, now, adapter)
+                if assignment and assignment.state != before:
+                    self._rust("act", assignment.request.worker, handle, "status", now)
+            else:
+                reason = "authority_unavailable"
             reason = self._since_invoke(assignment, phase, reason, request_id)
             self._audit(self._event(assignment, worker, phase, reason, request_id, resource, now, adapter),
                         stands=bool(assignment) and assignment.state != before)  # Only an expiry changes it here.

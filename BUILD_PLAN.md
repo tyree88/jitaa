@@ -205,7 +205,7 @@ Run `cargo test --manifest-path rust/Cargo.toml --locked --offline` and `python3
 
 Follow [ADR 0001](docs/adr/0001-trusted-runtime.md) and the [predeclared v1 comparison](docs/rust-m4-comparison.md). Security and portability lead the decision. The current comparison measures a Python host with two decision engines.
 
-The [M4 results](docs/rust-m4-results.md) show matching observed behavior, ten performance passes and two inconclusive comparisons. The maintainer decision at #125 remains open.
+The [M4 results](docs/rust-m4-results.md) show matching observed behavior, ten performance passes and two inconclusive comparisons. The maintainer [approved the transfer](https://github.com/tyree88/ephemeral-agents/issues/125#issuecomment-7931789923) on 2026-12-21. Issues #126 to #132 now list the rules that Python gained since M4.
 
 [GitHub milestone 11](https://github.com/tyree88/ephemeral-agents/milestone/11) · [RUST8 · #123](https://github.com/tyree88/ephemeral-agents/issues/123) · [RUST9 · #124](https://github.com/tyree88/ephemeral-agents/issues/124) · [RUST10 · #125](https://github.com/tyree88/ephemeral-agents/issues/125)
 
@@ -216,6 +216,8 @@ The [M4 results](docs/rust-m4-results.md) show matching observed behavior, ten p
 #### M5 · Transfer assignment ownership and audit ordering
 
 [GitHub milestone 12](https://github.com/tyree88/ephemeral-agents/milestone/12) · [RUST11 · #126](https://github.com/tyree88/ephemeral-agents/issues/126) · [RUST12 · #127](https://github.com/tyree88/ephemeral-agents/issues/127) · [RUST13 · #128](https://github.com/tyree88/ephemeral-agents/issues/128)
+
+**In progress.** The [Rust host](rust/README.md#approvals-in-the-rust-host) issues approvals (#126) and keeps assignment state (#127, first part) when Rust is selected. Shared read pools, failure review and audit ordering follow.
 
 **After M4 approval to proceed.** Move approval validation, owner permissions, retry keys, secure handles, deadlines, terminal transitions and correlated redacted audit events into one in-memory Rust authority. Use one writer per assignment. Compare independent runs against Python rather than issuing two live approvals. Preserve the existing Python owner interface as an adapter.
 

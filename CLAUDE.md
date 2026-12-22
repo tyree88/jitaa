@@ -1,3 +1,26 @@
+## Branches and releases
+
+All work goes to `dev` by pull request. `main` holds releases and accepts only `dev`. There is no staging branch until Rust runs as its own service.
+
+1. Branch from the latest `dev`. Open the pull request with `gh pr create --base dev`, because GitHub suggests `main`. Stack on another open pull request only if you need its code, and point yours at `dev` once that one merges.
+2. Before merging into `dev`, get a review from a second agent that wrote none of the change. The reviewer reads the current head commit, posts its findings as a pull request comment and names itself there. When nothing blocks the merge, the reviewer, never the author, marks that commit:
+
+   ```sh
+   gh api repos/tyree88/ephemeral-agents/statuses/<full-head-sha> -f state=success -f context=agent-review -f description="Reviewed by <agent>, not the author"
+   ```
+
+3. Merge into `dev` only when `agent-review` and every other check pass on the head commit. A new commit needs a new review and mark. Do not change another session's branch or pull request without its agreement.
+4. A release is a pull request from `dev` to `main`. It also runs the Docker and SPIRE suites (`release-docker`, `release-spire`). Only the maintainer, `tyree88`, approves and merges it. Agents never merge into `main`, even when every check passes. Use a merge commit, so `dev` and `main` keep one history.
+5. `Closes #N` closes an issue only when the change reaches `main`.
+
+GitHub refuses direct pushes, force pushes and deletion on both branches, and merges without the required checks. These parts rest on you, because agents and the maintainer share one account:
+
+- GitHub would let an agent merge a release once its checks pass. Rule 4 is the only thing that stops it.
+- GitHub cannot tell a reviewer from an author. Never set the review mark on your own work.
+- A pull request can edit the workflows that check it. The reviewer reads every change under `.github/workflows` and confirms that no check became weaker.
+- Checks do not rerun when `dev` moves. If another merge touched the same code, merge `dev` into your branch first. If the checks on `dev` fail after a merge, fix that before merging anything else.
+- Never change or bypass the branch rules.
+
 ## Agent skills
 
 ### Issue tracker
