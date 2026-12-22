@@ -631,6 +631,7 @@ class Authority:
     def _confirm(self, references):
         """Caller holds the lock and has applied the ending. Never acknowledge one a write may still outrun."""
         if self._unknown(references):
+            self._settled_log()  # The records of endings that took effect do not wait for that write.
             raise Unconfirmed("Access ended, but a write may still land")
         if not self._settled_log():
             raise Unconfirmed("Access ended, but its record is not written yet")
@@ -1366,6 +1367,8 @@ class MetadataTool:
 
     def discover(self, channel, message):
         """The verified worker lists the capabilities policy lets it discover for one resource."""
+        if mediate := getattr(self.authority, "mediate_discover", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"resource"}, "discover", request_id)
         return self._decide(channel, "discover", request_id,
@@ -1394,6 +1397,8 @@ class MetadataTool:
 
     def surrender(self, channel, message):
         """The verified worker gives up its own assignment. The reply never says why."""
+        if mediate := getattr(self.authority, "mediate_surrender", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle"}, "surrender", request_id)
         self._decide(channel, "surrender", request_id,
@@ -1402,6 +1407,8 @@ class MetadataTool:
 
     def status(self, channel, message):
         """The verified worker asks whether its own assignment is still active."""
+        if mediate := getattr(self.authority, "mediate_status", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle"}, "status", request_id)
         return self._decide(channel, "status", request_id,

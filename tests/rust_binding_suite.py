@@ -95,7 +95,8 @@ for name in ("invoked", "committing", "late", "failing", "fences"):
 
 # What the compiled host is asked to decide. The rest sets policy or reads back.
 DECISIONS = {"approve", "read", "write", "authorize", "close", "surrender", "status", "resume", "restrict", "suspend",
-             "lift", "review", "settle", "discover", "refuse", "fail", "committed", "commit_failed"}
+             "lift", "review", "settle", "discover", "refuse", "fail", "committed", "commit_failed",
+             "worker_status", "worker_surrender", "worker_discover"}
 
 
 class RustBrokenSDKTests(BrokenSDKCases, unittest.TestCase):
@@ -132,6 +133,9 @@ class RustAuthorizationTests(LocalWorkerCases, MemoryClockCases, AuthorizationCa
         "test_a_write_started_while_an_ending_waits_is_waited_for_or_quarantined":
             "gate_tests.rs: a_write_started_while_an_ending_waits_is_waited_for_too",
         "test_outage_recovery_and_restart": "test_an_outage_denies_and_a_restart_forgets_every_handle",
+        # It makes a Python method fail. A compiled host that cannot decide denies the worker and keeps no record.
+        "test_an_unavailable_authority_denies_a_worker_without_claiming_an_end":
+            "test_a_log_or_clock_that_calls_the_host_back_is_refused",
         "test_pools_refuse_while_an_unbudgeted_assignment_is_live": "test_the_compiled_host_alone_decides_like_python",
     }
     # Requests under a preapproval and cases for broader authority. Rust refuses them all until #131.
@@ -394,7 +398,17 @@ class RustHostTests(unittest.TestCase):
             "authorize": lambda: auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke"),
             "stewards": lambda: setattr(auth, "stewards", ()),
             "discover": lambda: auth.discover(self.a, "alpha", "r"),
+            # A worker's own requests get the plain denial, never the host's reason.
+            **{method: lambda method=method, message=message: denied(getattr(tool, method), channel, message)
+               for method, message in (("status", {"handle": handle}), ("surrender", {"handle": handle}),
+                                       ("discover", {"resource": "alpha"}))},
         }
+        tool, channel = MetadataTool(auth, lambda channel: self.a, self.lab.metadata), object()
+
+        def denied(ask, *message):
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                ask(*message)
+            raise PermissionError
 
         class Calling(list):
             def append(self, event):
@@ -627,6 +641,7 @@ class RustHostTests(unittest.TestCase):
             "owner_reads": ({}, {self.owner: 2}),
             "discoverable": ((), {(self.a, "alpha", "region@1"), (self.b, "beta", "region@2")}),
             "projection": ("region", "status"),
+            "disclosed": ((), ("cancelled",), ("completed", "expired", "revoked", "surrendered")),
         }
         act = pick((*("invoke",) * 12, *("release",) * 9, *("approve",) * 8, "launch", "bind", "discover",
                     "fence", *("committed",) * 4, *("commit_failed",) * 3, *("answer",) * 4, *("fail",) * 6, "review", "review",
@@ -687,7 +702,7 @@ class RustHostTests(unittest.TestCase):
             self.asked.remove(asked)
             both = lambda: self.questions.pop(asked)(), lambda: rust.answered(asked, outcome)
         elif act == "discover":
-            by = pick((self.a, self.b))
+            by = pick((self.a, self.b, None))  # No worker is a caller that no channel proves.
             both = (lambda: str([tuple(found.values()) for found in python.discover(by, resource, "call")["capabilities"]]),
                     lambda: str(rust.discover(by, resource, "call")))
         elif act in policy:
@@ -701,6 +716,7 @@ class RustHostTests(unittest.TestCase):
                 "owner_reads": lambda: rust.pool(python.organization_reads, value),
                 "discoverable": lambda: rust.disclose(set(value)),
                 "projection": lambda: rust.project(value),
+                "disclosed": lambda: rust.reveal(set(value)),
             }[act]
         elif act in ("settle", "review"):
             both = (lambda: getattr(python, act)(owner, resource if act == "settle" else ours),
@@ -712,11 +728,11 @@ class RustHostTests(unittest.TestCase):
             by = pick((self.a, self.b)) if act in ("surrender", "status") else owner
             both = {
                 "surrender": lambda: python.surrender(by, ours, "call"),
-                "status": lambda: python.status(by, ours, "call")["active"],
+                "status": lambda: (lambda told: (told["active"], told.get("reason")))(python.status(by, ours, "call")),
                 "resume": lambda: python.resume(by, ours),
             }.get(act, lambda: python.close(by, ours, act)), {
                 "surrender": lambda: rust.surrender(by, theirs, "call", 0) and None,
-                "status": lambda: rust.status(by, theirs, "call") == "active",
+                "status": lambda: rust.status(by, theirs, "call"),
                 "resume": lambda: self.allowed(rust.resume(by, theirs)),
             }.get(act, lambda: rust.close(by, theirs, act, 0))
         answers = []
@@ -736,7 +752,7 @@ class RustHostTests(unittest.TestCase):
             raise PermissionError
 
     def test_the_compiled_host_alone_decides_like_python(self):
-        choose, seen, states, lost, answered = random.Random(127), set(), set(), set(), set()
+        choose, seen, states, lost, answered = random.Random(128), set(), set(), set(), set()
         logging.disable(logging.ERROR)  # Python reports each refused record to the operator.
         self.addCleanup(logging.disable, logging.NOTSET)
         # Questions to a store wait here until a step answers them, so both hosts hear the same answer.

@@ -129,6 +129,39 @@ class ReplayT1ToT9(RustOnly, unittest.TestCase):
         self.assertEqual(self.python, ["authorize", "_admit", "Assignment.status", "approve"])
         self.python.clear()
 
+    def test_a_worker_asks_about_its_own_access_with_no_python_check(self):
+        """Status, discovery and surrender. Rust reads the message, proves the worker and decides (#130)."""
+        ask = lambda method, message, caller=None: self.host.worker(caller or self.a).invoke(self.tool, message, method)
+        handle, start = self.approval(), len(self.auth.events)
+        self.auth.disclosed = ("surrendered",)
+        self.assertEqual(ask("status", {"handle": handle}), {"active": True})
+        self.assertEqual(ask("discover", {"resource": "alpha"}), {"capabilities": []})
+        refused = [lambda: ask("status", {"handle": handle}, self.b),  # Another worker's assignment.
+                   lambda: ask("status", {"handle": handle, "more": "text"}), lambda: ask("status", {"handle": 1}),
+                   lambda: self.tool.status(None, {"handle": handle}),  # No channel proves nobody.
+                   lambda: self.tool.discover(None, {"resource": "alpha"})]
+        for call in refused:
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                call()
+        with patch.object(self.tool, "verify", side_effect=ConnectionError("private-detail")):
+            for method in ("status", "discover", "surrender"):
+                with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                    ask(method, {"handle": handle} if method != "discover" else {"resource": "alpha"})
+        self.assertEqual(ask("surrender", {"handle": handle}), {"active": False})
+        self.assertEqual(ask("status", {"handle": handle}), {"active": False, "reason": "surrendered"})
+        self.auth.disclosed = ()
+        self.assertEqual(ask("status", {"handle": handle}), {"active": False})
+        self.assertEqual(self.records(start), [
+            ("status", "approved"), ("discover", "nothing_discoverable"), ("status", "wrong_worker"),
+            ("status", "malformed_request"), ("status", "malformed_request"), ("status", "wrong_worker"),
+            ("discover", "unverified"), ("status", "verifier_unavailable"), ("discover", "verifier_unavailable"),
+            ("surrender", "verifier_unavailable"), ("surrender", "approved"), ("status", "surrendered"),
+            ("status", "surrendered")])
+        self.assertNotIn("private-detail", json.dumps(self.auth.events))
+        # Three malformed messages are refused before any proof. A verifier that fails is not the compiled one.
+        self.assertEqual(self.decided(), {"approve": 1, "worker_status": 8, "worker_discover": 3, "worker_surrender": 2,
+                                          "verify": 8})
+
     def test_t1_approval_retries_issue_one_assignment(self):
         first = self.approval()
         self.assertEqual(self.approval(), first)
@@ -185,8 +218,8 @@ class ReplayT1ToT9(RustOnly, unittest.TestCase):
         self.assertEqual(self.attempt(first), EAST)
         self.assertEqual(self.attempt(second, caller=self.b), EAST)
         self.assertEqual(self.records(5), [("invoke", "approved"), ("release", "approved")] * 2)
-        # workers.Host.verify answers a missing channel itself, so that proof is not among the five.
-        self.assertEqual(self.decided(), {"approve": 2, "read": 5, "verify": 5})
+        # The compiled bindings also decide that a missing channel proves nobody.
+        self.assertEqual(self.decided(), {"approve": 2, "read": 5, "verify": 6})
 
     def test_t4_cancelling_one_assignment_leaves_the_others(self):
         self.assertEqual(self.cancellation_sequence(), [1, 0, 1, 1])
