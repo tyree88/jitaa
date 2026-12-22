@@ -4,9 +4,10 @@ import logging
 import random
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, RLock
 
 import _ephemeral_authorization
+from _rust_requests import RustRequests
 
 
 class RustRequestTests(unittest.TestCase):
@@ -135,3 +136,43 @@ class RustRequestTests(unittest.TestCase):
                 given = [handle for handle in pool.map(attempt, range(8)) if handle]
                 self.assertEqual(len(given), 1)
                 self.assertEqual(host.state(given[0]), "active")
+
+    def test_the_python_wiring_adds_no_decision(self):
+        records = []
+
+        class Wired(RustRequests):
+            _lock = RLock()
+            _native_host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, records.append)
+
+            def _sample(self):
+                return 0
+
+        wired = Wired()
+        for policy in ({("worker-a", "alpha"): ("", 30, 1)}, {("worker-a", "alpha"): ("owner", 301, 1)},
+                       {("worker-a", "Alpha"): ("owner", 30, 1)}, {("worker-a", "alpha"): ("owner", 30, None)},
+                       {("worker-a", "alpha"): ("owner", 30, True)}, {"worker-a": "owner"}):
+            with self.subTest(policy=str(policy)), self.assertRaises(ValueError):
+                wired.preapproved = policy
+            self.assertEqual(dict(wired.preapproved), {})  # A refused policy changes nothing.
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            wired.request("worker-a", "alpha", "ask", "r1")
+        wired.preapproved = {("worker-a", "alpha"): ("owner", 30, 1)}
+        self.assertEqual(wired.request("worker-a", "alpha", "ask", "r2"), wired.request("worker-a", "alpha", "ask", "r3"))
+
+        case = wired.escalate("worker-a", "alpha", "why", "r4")["reference"]
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            wired.take("worker-a", case, "take", "r5")
+        self.assertEqual(wired.escalations("owner"),
+                         [{"reference": case, "worker": "worker-a", "resource": "alpha", "question": "why"}])
+        with self.assertRaises(PermissionError):
+            wired.offer("mallory", case, duration=10, reads=1)
+        with self.assertRaises(ValueError):
+            wired.offer("owner", case, duration=0, reads=1)
+        wired.offer("owner", case, duration=10, reads=1)
+        self.assertEqual(set(wired.take("worker-a", case, "take", "r6")), {"handle"})
+        other = wired.escalate("worker-a", "alpha", "again", "r7")["reference"]
+        wired.decline("owner", other)
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            wired.take("worker-a", other, "take", "r8")
+        self.assertEqual([event["reason"] for event in records if event["request_id"] in ("r1", "r5", "r8")],
+                         ["not_preapproved", "pending", "unknown_case"])  # A declined case is forgotten.
