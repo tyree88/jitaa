@@ -276,6 +276,7 @@ impl Gate {
 
     /// One protected write: stage the value, then commit it only if the assignment is still live. Nothing is visible
     /// before the second check, and the store is told how to be asked about it first.
+    #[allow(clippy::too_many_arguments)] // Each fact comes from a different party.
     pub fn write<S: Store>(
         &self,
         prove: impl Fn() -> Result<Option<String>, Unavailable>,
