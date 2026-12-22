@@ -1,15 +1,19 @@
 //! Live approvals for one host generation, held in memory. The evaluator crate stays stateless.
-//! Every change needs `&mut Host`, so a caller that shares one serializes its decisions.
+//! Every change needs `&mut Host`, so a caller that shares one serializes its decisions. A decision and its
+//! record are one call: a change that grants waits for its record, and one that ends access never does.
 
 #![forbid(unsafe_code)]
 
+mod audit;
 #[cfg(test)]
 mod tests;
 
+use audit::{Audit, APPROVED};
+pub use audit::{Event, Log};
 use ephemeral_authorization::{
     evaluate, valid_alias, Decision, Denial, Input, MetadataAssignment, Phase, State,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What an owner asks the host to approve. Nothing here is trusted until `Host::approve` checks it.
 #[derive(Clone, PartialEq)]
@@ -36,7 +40,7 @@ pub struct Receipt {
     pub definition: Option<String>,
 }
 
-/// Restricted reasons for the host. A refusal changes nothing.
+/// Restricted reasons for the host. Only `Unconfirmed` leaves a change behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Malformed,
@@ -46,9 +50,14 @@ pub enum Refusal {
     InvalidTime,
     NoRandomness,
     Redefined,
+    /// The log did not take the record, so nothing was granted.
+    Unrecorded,
+    /// Access has ended, but its record is not written yet. End it again to write it.
+    Unconfirmed,
 }
 
 struct Approval {
+    owner: String,
     request: Request,
     requester: String,
     receipt: Receipt,
@@ -84,20 +93,57 @@ pub enum Denied {
     NarrowerRequired,
     ReviewRequired,
     BudgetExhausted,
+    ClockUnavailable,
+    /// The log did not take the record of an allow, so nothing was allowed.
+    Unrecorded,
 }
 
-/// One caller's decision about one assignment.
+impl Denied {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Denied::Decision(reason) => match reason {
+                Denial::UnknownAssignment => "unknown_assignment",
+                Denial::WrongRecipient => "wrong_recipient",
+                Denial::WrongWorker => "wrong_worker",
+                Denial::Cancelled => name(State::Cancelled),
+                Denial::Completed => name(State::Completed),
+                Denial::Expired => name(State::Expired),
+                Denial::Revoked => name(State::Revoked),
+                Denial::Surrendered => name(State::Surrendered),
+                Denial::Suspended => name(State::Suspended),
+                Denial::OutsideAssignment => "outside_assignment",
+                Denial::InvalidTime => "invalid_time",
+                Denial::InvalidAssignment => "invalid_assignment",
+            },
+            Denied::CapabilityUnverified => "capability_unverified",
+            Denied::AdapterUnapproved => "adapter_unapproved",
+            Denied::NarrowerRequired => "narrower_required",
+            Denied::ReviewRequired => "review_required",
+            Denied::BudgetExhausted => "budget_exhausted",
+            Denied::ClockUnavailable => "clock_unavailable",
+            Denied::Unrecorded => "unrecorded",
+        }
+    }
+}
+
+/// The name of a state in records and answers.
+pub fn name(state: State) -> &'static str {
+    match state {
+        State::Active => "active",
+        State::Cancelled => "cancelled",
+        State::Completed => "completed",
+        State::Expired => "expired",
+        State::Revoked => "revoked",
+        State::Surrendered => "surrendered",
+        State::Suspended => "suspended",
+    }
+}
+
+/// How an owner ends its assignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Act {
-    /// The owner ends it.
+pub enum Ending {
     Cancel,
     Complete,
-    /// The owner makes a suspended one active again, with its old deadline.
-    Resume,
-    /// The assigned worker ends it.
-    Surrender,
-    /// The assigned worker asks for its state. A due expiry becomes final.
-    Status,
 }
 
 /// How a steward stops the assignments on a resource.
@@ -108,15 +154,20 @@ pub enum Narrowing {
 }
 
 pub struct Host {
+    audit: Audit,
     /// (owner, worker, resource) the organization lets an owner approve.
     permissions: HashSet<(String, String, String)>,
+    /// The resources policy names. A record never copies another name.
+    resources: HashSet<String>,
     capabilities: HashSet<String>,
     /// Every reference ever registered and its digest. Never forgotten.
     defined: HashMap<String, String>,
+    /// Every approval of this generation by serial number, so records come out in the order of issue.
+    approvals: BTreeMap<u64, Approval>,
+    issued: u64,
     /// (owner, request key) and its one approval, kept for the generation so a retry never issues another.
-    approvals: HashMap<(String, String), Approval>,
-    /// Handle and its key in `approvals`.
-    handles: HashMap<String, (String, String)>,
+    requests: HashMap<(String, String), u64>,
+    handles: HashMap<String, u64>,
     /// (actor, level, resource) the organization lets impose restrictions.
     stewards: HashSet<(String, String, String)>,
     /// (level, resource) in force. Any one refuses new approvals, retries and resumption.
@@ -132,17 +183,22 @@ pub struct Host {
     /// Reads every approval may hold together, and those of one owner. An unused limit is held whole.
     organization_reads: Option<i64>,
     owner_reads: HashMap<String, i64>,
-    /// Request ID of an allowed invoke, its approval's key and how often that was suspended by then.
-    invoked: HashMap<String, ((String, String), u32)>,
+    /// Request ID of an allowed invoke, its approval and how often that was suspended by then.
+    invoked: HashMap<String, (u64, u32)>,
 }
 
 impl Host {
-    pub fn new(permissions: impl IntoIterator<Item = (String, String, String)>) -> Self {
+    pub fn new(permissions: impl IntoIterator<Item = (String, String, String)>, log: Log) -> Self {
+        let permissions: HashSet<_> = permissions.into_iter().collect();
         Host {
-            permissions: permissions.into_iter().collect(),
+            audit: Audit::new(log),
+            resources: permissions.iter().map(|(_, _, r)| r.clone()).collect(),
+            permissions,
             capabilities: HashSet::new(),
             defined: HashMap::new(),
-            approvals: HashMap::new(),
+            approvals: BTreeMap::new(),
+            issued: 0,
+            requests: HashMap::new(),
             handles: HashMap::new(),
             stewards: HashSet::new(),
             restrictions: HashSet::new(),
@@ -196,9 +252,19 @@ impl Host {
         Ok(())
     }
 
-    /// Record that verified evidence settles this owner's commission on a resource.
-    pub fn settle(&mut self, owner: &str, resource: &str) {
+    /// Verified evidence settles this owner's commission on a resource. It only narrows, so it stands even when
+    /// its record is refused.
+    pub fn settle(&mut self, owner: &str, resource: &str, now: Option<f64>) -> Result<(), Refusal> {
+        let target = self.known(resource);
+        if owner.is_empty() || target.is_none() {
+            return Err(Refusal::Malformed);
+        }
         self.settled.insert((owner.into(), resource.into()));
+        let event = Event {
+            requested_resource: target,
+            ..event(None, owner, "settle", APPROVED, now)
+        };
+        self.recorded(&event)
     }
 
     /// Replace the registered capabilities, given as (reference, digest). A version never changes
@@ -256,8 +322,9 @@ impl Host {
         {
             return Err(Refusal::NotPermitted);
         }
-        let key = (owner.into(), request.request_key.clone());
-        if let Some(held) = self.approvals.get(&key) {
+        let key = (owner.to_string(), request.request_key.clone());
+        let held = self.requests.get(&key);
+        if let Some(held) = held.and_then(|serial| self.approvals.get(serial)) {
             if held.request != request || held.requester != requester {
                 return Err(Refusal::KeyReused);
             }
@@ -284,6 +351,7 @@ impl Host {
             definition,
         };
         let approval = Approval {
+            owner: owner.into(),
             request,
             requester: requester.into(),
             receipt: receipt.clone(),
@@ -292,34 +360,85 @@ impl Host {
             suspensions: 0,
             unreviewed: false,
         };
-        self.handles.insert(receipt.handle.clone(), key.clone());
-        self.approvals.insert(key, approval);
+        self.recorded(&event(
+            Some(&approval),
+            owner,
+            "approve",
+            APPROVED,
+            Some(now),
+        ))?;
+        self.issued += 1;
+        self.requests.insert(key, self.issued);
+        self.handles.insert(receipt.handle.clone(), self.issued);
+        self.approvals.insert(self.issued, approval);
         Ok(receipt)
     }
 
     /// Forget the approval under this key, so its next request is a new decision. The caller must have
-    /// no live assignment for the key: it uses this when the log refused the record or an attempt never finished.
+    /// no live assignment for the key: it uses this when its own copy of the approval was never finished.
     pub fn withdraw(&mut self, owner: &str, request_key: &str) {
-        if let Some(held) = self.approvals.remove(&(owner.into(), request_key.into())) {
+        let serial = self.requests.remove(&(owner.into(), request_key.into()));
+        if let Some(held) = serial.and_then(|serial| self.approvals.remove(&serial)) {
             self.handles.remove(&held.receipt.handle);
         }
     }
 
     /// The state last decided for this handle, or `None` for one this generation never issued.
     pub fn state(&self, handle: &str) -> Option<State> {
-        Some(self.approvals.get(self.handles.get(handle)?)?.state)
+        Some(self.held(handle)?.state)
     }
 
-    /// Decide one read from the host's own state. An allowed invoke is charged here, before the provider
-    /// call. A due expiry becomes final with the denial. Writes are refused until #129.
-    pub fn authorize(&mut self, handle: &str, ask: Use<'_>, now: f64) -> Result<(), Denied> {
-        let invoked = match ask.phase {
-            Phase::Invoke => None,
-            Phase::Release => self.invoked.remove(ask.request_id),
+    /// Decide one read from the host's own state and record the decision. `now` is one reading in seconds, or
+    /// `None` when it cannot be read. An allowed invoke is charged here, before the provider call, even if its
+    /// record is refused. A due expiry becomes final with the denial. Writes are refused until #129.
+    pub fn authorize(
+        &mut self,
+        handle: &str,
+        ask: Use<'_>,
+        now: Option<f64>,
+    ) -> Result<(), Denied> {
+        let (phase, invoked) = match ask.phase {
+            Phase::Invoke => ("invoke", None),
+            Phase::Release => ("release", self.invoked.remove(ask.request_id)),
         };
+        let before = self.state(handle);
+        let answer = match now {
+            Some(now) => self.decide(handle, ask, now, invoked),
+            None => Err(Denied::ClockUnavailable),
+        };
+        let reason = answer.map_or_else(Denied::reason, |()| APPROVED);
+        let event = Event {
+            requested_resource: self.known(ask.resource),
+            adapter: ask.adapter.map(Into::into),
+            ..called(
+                ask.request_id.into(),
+                self.held(handle),
+                ask.worker,
+                phase,
+                reason,
+                now,
+            )
+        };
+        if self.state(handle) != before {
+            self.audit.owe(event);
+            self.audit.settled();
+        } else if !self.audit.written(&event) && answer.is_ok() {
+            self.invoked.remove(ask.request_id);
+            return Err(Denied::Unrecorded);
+        }
+        answer
+    }
+
+    fn decide(
+        &mut self,
+        handle: &str,
+        ask: Use<'_>,
+        now: f64,
+        invoked: Option<(u64, u32)>,
+    ) -> Result<(), Denied> {
         let unknown = Denied::Decision(Denial::UnknownAssignment);
-        let key = self.handles.get(handle).ok_or(unknown)?;
-        let held = self.approvals.get(key).ok_or(unknown)?;
+        let serial = *self.handles.get(handle).ok_or(unknown)?;
+        let held = self.approvals.get(&serial).ok_or(unknown)?;
         let decision = evaluate(Input {
             phase: ask.phase,
             verified_worker: ask.worker,
@@ -335,7 +454,7 @@ impl Host {
             }),
         });
         if let Decision::Deny { reason, transition } = decision {
-            if let (Some(_), Some(held)) = (transition, self.approvals.get_mut(key)) {
+            if let (Some(_), Some(held)) = (transition, self.approvals.get_mut(&serial)) {
                 held.state = State::Expired;
             }
             return Err(Denied::Decision(reason));
@@ -359,7 +478,7 @@ impl Host {
                 return Err(Denied::AdapterUnapproved);
             }
         }
-        if self.narrower_required(&key.0, &held.request.resource) {
+        if self.narrower_required(&held.owner, &held.request.resource) {
             return Err(Denied::NarrowerRequired);
         }
         if ask.phase == Phase::Release {
@@ -368,15 +487,12 @@ impl Host {
         if held.unreviewed && self.reviewed.contains(&held.request.resource) {
             return Err(Denied::ReviewRequired);
         }
-        if held
-            .request
-            .reads
-            .is_some_and(|reads| held.charges >= reads)
-        {
+        let limit = held.request.reads;
+        if limit.is_some_and(|reads| held.charges >= reads) {
             return Err(Denied::BudgetExhausted);
         }
-        let started = (key.clone(), held.suspensions);
-        if let Some(held) = self.approvals.get_mut(key) {
+        let started = (serial, held.suspensions);
+        if let Some(held) = self.approvals.get_mut(&serial) {
             held.charges += 1;
         }
         self.invoked.insert(ask.request_id.into(), started);
@@ -388,82 +504,197 @@ impl Host {
         self.invoked.remove(request_id);
     }
 
-    /// Keep a provider failure after an allowed invoke until the owner reviews it.
-    pub fn fail(&mut self, handle: &str, request_id: &str) {
-        let Some((key, _)) = self.invoked.remove(request_id) else {
+    /// Keep a provider failure after an allowed invoke until the owner reviews it. It stands and is recorded.
+    pub fn fail(&mut self, handle: &str, request_id: &str, now: Option<f64>) {
+        let Some((serial, _)) = self.invoked.remove(request_id) else {
             return;
         };
-        if self.handles.get(handle) == Some(&key) {
-            if let Some(held) = self.approvals.get_mut(&key) {
-                held.unreviewed = true;
-            }
+        if self.handles.get(handle) != Some(&serial) {
+            return;
         }
+        let Some(held) = self.approvals.get_mut(&serial) else {
+            return;
+        };
+        held.unreviewed = true;
+        let reason = if self.reviewed.contains(&held.request.resource) {
+            "review_required"
+        } else {
+            "retry_permitted"
+        };
+        let (id, worker) = (request_id.into(), &held.request.worker);
+        self.audit.owe(Event {
+            requested_resource: Some(held.request.resource.clone()),
+            ..called(id, Some(held), worker, "failed", reason, now)
+        });
+        self.audit.settled();
     }
 
     /// The owner has reviewed a failure. It restores no deadline, read or access.
     pub fn review(&mut self, owner: &str, handle: &str, now: Option<f64>) -> Result<(), Refusal> {
-        self.handles
-            .get(handle)
-            .filter(|key| key.0 == owner)
-            .and_then(|key| self.approvals.get_mut(key))
-            .filter(|held| held.unreviewed && open(held.state))
-            .filter(|held| now.is_some_and(|now| now.is_finite() && now < held.receipt.deadline))
-            .map(|held| held.unreviewed = false)
-            .ok_or(Refusal::NotPermitted)
+        let open = self.held(handle).filter(|held| {
+            held.owner == owner
+                && held.unreviewed
+                && open(held.state)
+                && now.is_some_and(|now| now.is_finite() && now < held.receipt.deadline)
+        });
+        let Some(held) = open else {
+            self.denied(owner, "review", "nothing_to_review", None, now);
+            return Err(Refusal::NotPermitted);
+        };
+        self.recorded(&event(Some(held), owner, "review", APPROVED, now))?;
+        if let Some(held) = self.held_mut(handle) {
+            held.unreviewed = false;
+        }
+        Ok(())
     }
 
-    /// Decide one act and return the state it leaves. The first ending wins, and time ends an open
-    /// assignment before the act can. `now` is one reading in seconds, or `None` when it cannot be read.
-    pub fn act(
+    /// The owner ends its assignment. The first ending wins, and time ends an open assignment before the owner
+    /// can. `Unconfirmed` means that it ended and its record is still owed: ask again to write it.
+    pub fn close(
         &mut self,
-        actor: &str,
+        owner: &str,
         handle: &str,
-        act: Act,
+        how: Ending,
         now: Option<f64>,
     ) -> Result<State, Refusal> {
-        let key = self.handles.get(handle).ok_or(Refusal::NotPermitted)?;
-        let held = self.approvals.get(key).ok_or(Refusal::NotPermitted)?;
-        let entitled = match act {
-            Act::Cancel | Act::Complete | Act::Resume => &key.0,
-            Act::Surrender | Act::Status => &held.request.worker,
+        let serial = self.handles.get(handle).ok_or(Refusal::NotPermitted)?;
+        let held = self.approvals.get_mut(serial);
+        let held = held
+            .filter(|held| held.owner == owner)
+            .ok_or(Refusal::NotPermitted)?;
+        if open(held.state) {
+            let now = finite(now).ok_or(Refusal::InvalidTime)?;
+            held.state = match how {
+                _ if now >= held.receipt.deadline => State::Expired,
+                Ending::Cancel => State::Cancelled,
+                Ending::Complete => State::Completed,
+            };
+            let ended = event(Some(held), owner, name(held.state), APPROVED, Some(now));
+            self.audit.owe(ended);
+        }
+        let state = held.state;
+        self.confirmed().map(|()| state)
+    }
+
+    /// The assigned worker ends its own assignment early and gets the state it is left in.
+    pub fn surrender(
+        &mut self,
+        worker: &str,
+        handle: &str,
+        request_id: &str,
+        now: Option<f64>,
+    ) -> Result<State, Denied> {
+        self.own("surrender", worker, handle, request_id, now)
+    }
+
+    /// The assigned worker asks for the state of its assignment. An expiry it is told of is final.
+    pub fn status(
+        &mut self,
+        worker: &str,
+        handle: &str,
+        request_id: &str,
+        now: Option<f64>,
+    ) -> Result<State, Denied> {
+        self.own("status", worker, handle, request_id, now)
+    }
+
+    fn own(
+        &mut self,
+        phase: &'static str,
+        worker: &str,
+        handle: &str,
+        request_id: &str,
+        now: Option<f64>,
+    ) -> Result<State, Denied> {
+        let before = self.state(handle);
+        // Time counts only after the handle and worker match, so a peer cannot make an expiry final.
+        let answer = match (self.held_mut(handle), now) {
+            (None, _) => Err(Denied::Decision(Denial::UnknownAssignment)),
+            (Some(held), _) if held.request.worker != worker => {
+                Err(Denied::Decision(Denial::WrongWorker))
+            }
+            (Some(_), None) => Err(Denied::ClockUnavailable),
+            (Some(held), Some(_)) if !open(held.state) => Ok(held.state),
+            (Some(_), Some(now)) if !now.is_finite() => Err(Denied::Decision(Denial::InvalidTime)),
+            (Some(held), Some(now)) => {
+                if now >= held.receipt.deadline {
+                    held.state = State::Expired;
+                } else if phase == "surrender" {
+                    held.state = State::Surrendered;
+                }
+                Ok(held.state)
+            }
         };
-        if actor != entitled || (act == Act::Resume && held.state != State::Suspended) {
+        let changed = self.state(handle) != before;
+        let reason = match answer {
+            Ok(State::Active) => APPROVED,
+            Ok(State::Surrendered) if changed => APPROVED,
+            Ok(state) => name(state),
+            Err(denied) => denied.reason(),
+        };
+        let id = request_id.into();
+        let event = called(id, self.held(handle), worker, phase, reason, now);
+        if changed {
+            self.audit.owe(event);
+            self.audit.settled();
+        } else if !self.audit.written(&event) && event.allowed() {
+            return Err(Denied::Unrecorded);
+        }
+        answer
+    }
+
+    /// The owner makes a suspended assignment active again, with its old deadline and what is left of its reads.
+    /// Returns the state it leaves: still suspended while a restriction applies, or expired.
+    pub fn resume(
+        &mut self,
+        owner: &str,
+        handle: &str,
+        now: Option<f64>,
+    ) -> Result<State, Refusal> {
+        let held = self.held(handle);
+        let Some(held) = held.filter(|h| h.owner == owner && h.state == State::Suspended) else {
+            self.denied(owner, "resume", "not_resumable", None, now);
             return Err(Refusal::NotPermitted);
-        }
-        if !open(held.state) {
-            return Ok(held.state);
-        }
-        let now = now
-            .filter(|now| now.is_finite())
-            .ok_or(Refusal::InvalidTime)?;
-        let state = match act {
-            _ if now >= held.receipt.deadline => State::Expired,
-            Act::Cancel => State::Cancelled,
-            Act::Complete => State::Completed,
-            Act::Surrender => State::Surrendered,
-            Act::Resume if !self.restricted(&held.request.resource) => State::Active,
-            Act::Resume | Act::Status => held.state,
         };
-        if let Some(held) = self.approvals.get_mut(key) {
+        let resource = held.request.resource.clone();
+        let Some(now) = finite(now) else {
+            self.denied(owner, "resume", "invalid_time", Some(&resource), None);
+            return Err(Refusal::InvalidTime);
+        };
+        let (state, reason) = if now >= held.receipt.deadline {
+            (State::Expired, "expired")
+        } else if self.restricted(&resource) {
+            (State::Suspended, "restricted")
+        } else {
+            (State::Active, APPROVED)
+        };
+        let resumed = event(Some(held), owner, "resume", reason, Some(now));
+        if state == State::Active {
+            self.recorded(&resumed)?;
+        }
+        if let Some(held) = self.held_mut(handle) {
             held.state = state;
+        }
+        if state == State::Expired {
+            let expired = event(self.held(handle), owner, "expired", APPROVED, Some(now));
+            self.audit.owe(expired);
+        }
+        if state != State::Active {
+            self.audit.written(&resumed);
         }
         Ok(state)
     }
 
-    /// Suspend an active assignment again, when the log refused the record of its resumption.
+    /// Suspend an active assignment again, when the caller's own copy could not resume.
     pub fn undo_resume(&mut self, owner: &str, handle: &str) {
-        let held = self
-            .handles
-            .get(handle)
-            .filter(|key| key.0 == owner)
-            .and_then(|key| self.approvals.get_mut(key));
-        if let Some(held) = held.filter(|held| held.state == State::Active) {
+        let held = self.held_mut(handle);
+        if let Some(held) = held.filter(|h| h.owner == owner && h.state == State::Active) {
             held.state = State::Suspended;
         }
     }
 
     /// Block a resource and stop every open assignment on it. A lapsed one expires, so a clock that
-    /// steps back cannot revive it.
+    /// steps back cannot revive it. It holds even when `Unconfirmed` says that a record is still owed.
     pub fn narrow(
         &mut self,
         how: Narrowing,
@@ -472,59 +703,131 @@ impl Host {
         resource: &str,
         now: Option<f64>,
     ) -> Result<(), Refusal> {
-        self.steward(actor, level, resource)?;
-        let now = now
-            .filter(|now| now.is_finite())
-            .ok_or(Refusal::InvalidTime)?;
+        let (phase, stopped) = match how {
+            Narrowing::Restrict => ("restrict", State::Revoked),
+            Narrowing::Suspend => ("suspend", State::Suspended),
+        };
+        let now = self.steward(phase, actor, level, resource, now)?;
         self.restrictions.insert((level.into(), resource.into()));
+        self.audit.owe(Event {
+            requested_resource: self.known(resource),
+            ..event(None, actor, phase, APPROVED, Some(now))
+        });
         for held in self.approvals.values_mut() {
             let applies = match how {
                 Narrowing::Restrict => open(held.state),
                 Narrowing::Suspend => held.state == State::Active,
             };
             if applies && held.request.resource == resource {
-                held.state = match how {
-                    _ if now >= held.receipt.deadline => State::Expired,
-                    Narrowing::Restrict => State::Revoked,
-                    Narrowing::Suspend => State::Suspended,
+                held.state = if now >= held.receipt.deadline {
+                    State::Expired
+                } else {
+                    stopped
                 };
                 if held.state == State::Suspended {
                     held.suspensions += 1;
                 }
+                let ended = event(Some(held), actor, name(held.state), APPROVED, Some(now));
+                self.audit.owe(ended);
             }
         }
-        Ok(())
+        self.confirmed()
     }
 
     /// Remove one restriction. Others stay in force, and nothing is revived.
-    pub fn lift(&mut self, actor: &str, level: &str, resource: &str) -> Result<(), Refusal> {
-        self.steward(actor, level, resource)?;
+    pub fn lift(
+        &mut self,
+        actor: &str,
+        level: &str,
+        resource: &str,
+        now: Option<f64>,
+    ) -> Result<(), Refusal> {
+        let now = self.steward("lift", actor, level, resource, now)?;
+        self.recorded(&Event {
+            requested_resource: self.known(resource),
+            ..event(None, actor, "lift", APPROVED, Some(now))
+        })?;
         self.restrictions.remove(&(level.into(), resource.into()));
         Ok(())
     }
 
-    fn steward(&self, actor: &str, level: &str, resource: &str) -> Result<(), Refusal> {
+    /// The time of a steward's act, if policy lets this steward decide on this resource.
+    fn steward(
+        &mut self,
+        phase: &'static str,
+        actor: &str,
+        level: &str,
+        resource: &str,
+        now: Option<f64>,
+    ) -> Result<f64, Refusal> {
         let entry = (actor.into(), level.into(), resource.into());
-        self.stewards
-            .contains(&entry)
-            .then_some(())
-            .ok_or(Refusal::NotPermitted)
+        if !self.stewards.contains(&entry) {
+            self.denied(actor, phase, "not_steward", Some(resource), now);
+            return Err(Refusal::NotPermitted);
+        }
+        finite(now).ok_or_else(|| {
+            self.denied(actor, phase, "invalid_time", Some(resource), None);
+            Refusal::InvalidTime
+        })
+    }
+
+    /// Record a denial that names no assignment. It holds whether or not the log takes it.
+    fn denied(
+        &mut self,
+        actor: &str,
+        phase: &'static str,
+        reason: &'static str,
+        target: Option<&str>,
+        now: Option<f64>,
+    ) {
+        self.audit.written(&Event {
+            requested_resource: target.and_then(|resource| self.known(resource)),
+            ..event(None, actor, phase, reason, now)
+        });
+    }
+
+    /// Write the record of something that needs it first.
+    fn recorded(&mut self, event: &Event) -> Result<(), Refusal> {
+        let written = self.audit.written(event);
+        written.then_some(()).ok_or(Refusal::Unrecorded)
+    }
+
+    /// Never acknowledge an ending while a record is owed.
+    fn confirmed(&mut self) -> Result<(), Refusal> {
+        let settled = self.audit.settled();
+        settled.then_some(()).ok_or(Refusal::Unconfirmed)
+    }
+
+    fn held(&self, handle: &str) -> Option<&Approval> {
+        self.approvals.get(self.handles.get(handle)?)
+    }
+
+    fn held_mut(&mut self, handle: &str) -> Option<&mut Approval> {
+        self.approvals.get_mut(self.handles.get(handle)?)
+    }
+
+    fn known(&self, resource: &str) -> Option<String> {
+        self.resources.get(resource).cloned()
     }
 
     /// Refuse a request that does not fit every pool. A live assignment holds its whole limit and an ended one
-    /// what it spent. A due expiry becomes final first, so a clock that steps back cannot free its reads twice.
+    /// what it spent. A due expiry becomes final and is recorded first, so a clock that steps back cannot free its
+    /// reads twice.
     fn reserve(&mut self, owner: &str, reads: Option<i64>, now: f64) -> Result<(), Refusal> {
         if self.organization_reads.is_none() && self.owner_reads.is_empty() {
             return Ok(());
         }
         let reads = reads.ok_or(Refusal::Malformed)?;
         let (mut shared, mut own) = (reads, reads);
-        for (key, held) in &mut self.approvals {
+        for held in self.approvals.values_mut() {
             let Some(limit) = held.request.reads else {
                 continue;
             };
             if open(held.state) && now >= held.receipt.deadline {
                 held.state = State::Expired;
+                let expired = event(Some(held), owner, "expired", APPROVED, Some(now));
+                self.audit.owe(expired);
+                self.audit.settled();
             }
             let holds = if open(held.state) {
                 limit
@@ -532,7 +835,7 @@ impl Host {
                 held.charges
             };
             shared += holds;
-            if key.0 == owner {
+            if held.owner == owner {
                 own += holds;
             }
         }
@@ -551,6 +854,49 @@ impl Host {
     fn restricted(&self, resource: &str) -> bool {
         self.restrictions.iter().any(|(_, held)| held == resource)
     }
+}
+
+/// A record with a fresh ID. An ending never waits for randomness, so the ID may be empty.
+fn event(
+    held: Option<&Approval>,
+    principal: &str,
+    phase: &'static str,
+    reason: &'static str,
+    now: Option<f64>,
+) -> Event {
+    let request_id = random_hex::<12>().unwrap_or_default();
+    called(request_id, held, principal, phase, reason, now)
+}
+
+/// A record of a call that already has its ID.
+fn called(
+    request_id: String,
+    held: Option<&Approval>,
+    principal: &str,
+    phase: &'static str,
+    reason: &'static str,
+    now: Option<f64>,
+) -> Event {
+    let request = held.map(|held| &held.request);
+    Event {
+        time: finite(now),
+        request_id,
+        assignment: held.map(|held| held.receipt.reference.clone()),
+        principal: (!principal.is_empty()).then(|| principal.into()),
+        worker: request.map(|request| request.worker.clone()),
+        operation: request.map(|request| request.action.clone()),
+        approved_resource: request.map(|request| request.resource.clone()),
+        requested_resource: None,
+        phase,
+        reason,
+        capability: held.and_then(|held| held.receipt.definition.clone()),
+        adapter: None,
+        requester: held.map(|held| held.requester.clone()),
+    }
+}
+
+fn finite(now: Option<f64>) -> Option<f64> {
+    now.filter(|now| now.is_finite())
 }
 
 /// States that can still end, by time or by a decision.

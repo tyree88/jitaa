@@ -67,7 +67,7 @@ The [host crate](host/src/lib.rs) keeps live approvals in memory for one host ge
 
 Rust also refuses an approval that does not fit a [read pool](#reads-in-the-rust-host), one whose owner must use a narrower operation, and a preapproved one that would step around a failure waiting for review.
 
-Python still runs its own checks first. If the two disagree, the approval is refused. The Python duplicates go when Rust covers every rule. Writes and audit events are still in Python, and SQLite does not use the Rust host.
+Python still runs its own checks first. If the two disagree, the approval is refused. The Python duplicates go when Rust covers every rule. Writes are still in Python, `Authority` still writes [the one log](#records-in-the-rust-host), and SQLite does not use the Rust host.
 
 The binding suite sends the same requests to a Python authority and, separately, to the compiled host without any Python check. Both must give the same outcome, deadline and pinned definition for every row.
 
@@ -78,7 +78,7 @@ cargo test --manifest-path rust/host/Cargo.toml --locked
 
 A receipt is kept for the life of the host, so a retry of a finished approval can never issue a second one. Memory grows with the number of approvals, as in the Python host.
 
-If the audit log refuses the approval's record, both Python and Rust forget the approval. A retry is a new decision with its own handle and deadline. The same holds when Python and Rust disagree or an approval is interrupted: before Rust decides a request that Python has not registered, it forgets any unfinished attempt under that key. Until #128, Python writes the record and tells Rust to withdraw the approval.
+If the audit log refuses the approval's record, both Python and Rust forget the approval. A retry is a new decision with its own handle and deadline. The same holds when Python and Rust disagree or an approval is interrupted: before Rust decides a request that Python has not registered, it forgets any unfinished attempt under that key. `Authority` writes the record itself until #130, so it tells Rust to withdraw the approval.
 
 One result differs from the Python engine. The host keeps time as a 64-bit float in seconds. An approval on an integer clock above 2^53 that loses precision is refused, and the same request works once the clock gives a usable time. At a later check, such a reading can round either way. Rounded up to the deadline, Rust ends the assignment one reading early. Rounded down, Rust alone would allow one reading too many, and only Python's exact check denies it. #130 must settle this before that check goes.
 
@@ -118,7 +118,19 @@ Python makes the same decisions and both must agree, so either one can deny. Pyt
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustUse -v
 ```
 
-Not in Rust yet: writes and their failures, audit events, specialist launch and bind, the choice of who is preapproved, discovery and the fields a definition releases. A release whose request ID has no recorded invoke is allowed, as in Python. The protected tool never makes one.
+## Records in the Rust host
+
+The host writes a restricted [record](host/src/audit.rs) of each decision in the same call that makes it ([#128](https://github.com/tyree88/ephemeral-agents/issues/128)). A record has the fields of a Python event: the time, the request ID, the public reference, the requested and approved aliases, the reason, the pinned definition, the adapter and the requester. It never holds a handle, a request key, message text, a resource name that policy does not know, or an error from the log. One clock reading decides and dates a change. A denial without a usable reading has no time.
+
+- **What grants access waits for its record.** If the log refuses it, there is no approval, read, release, resumption, lift or review. A refused invoke still spends its read. A settled commission stays settled, because it only narrows, but the caller is told that the record failed.
+- **What ends access never waits.** The change is applied first, for every assignment it covers. A refused record is owed and written before any later one. Until then `close`, `restrict` and `suspend` raise an error that says access ended without its record. Repeating the call writes it.
+- **An interrupt** while the log writes counts as a refusal, and then reaches the caller. If the log had already taken the record, an approval can have a record but no assignment, and an ending can be recorded twice. No allow and no ending goes unrecorded.
+
+The log is a callable that raises to refuse a record. The host is deciding while it runs, so a log that calls the same host gets an error, and its record counts as refused. Keep it short: a slow log holds up every other decision. The log and what is owed live in memory, so a restart loses both, with every handle.
+
+With `engine="rust"`, `Authority` gives the host no log and keeps writing its own, because it still decides beside Rust. #130 switches it to the host's records. The binding suite compares every record of a bare host with Python's in the same 240,000 calls, with refused records and broken clocks mixed in.
+
+Not in Rust yet: writes and their failures, specialist launch and bind, the choice of who is preapproved, discovery and the fields a definition releases. A release whose request ID has no recorded invoke is allowed, as in Python. The protected tool never makes one.
 
 ## Decision contract
 

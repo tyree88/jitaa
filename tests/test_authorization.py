@@ -3443,6 +3443,50 @@ class MemoryClockCases:
                             self.auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke")
                     self.auth.authorize(self.a, log.fresh, "metadata.read", lift or "beta", "r", "invoke")
 
+    # principle P22.1
+    def test_an_interrupt_anywhere_in_an_approval_leaves_no_live_assignment_without_its_record(self):
+        def interrupt(line):
+            def trace(frame, kind, _):
+                if frame.f_code is not Authority.approve.__code__:
+                    return None
+                if kind == "line" and frame.f_lineno == line:
+                    raise KeyboardInterrupt
+                return trace
+            return trace
+
+        lines = sorted({line for _, _, line in Authority.approve.__code__.co_lines() if line})
+        interrupted = 0
+        for line in lines:
+            with self.subTest(line=line):
+                self.setUp()
+                before = sys.gettrace()
+                sys.settrace(interrupt(line))
+                try:
+                    self.approval()
+                except KeyboardInterrupt:
+                    interrupted += 1
+                finally:
+                    sys.settrace(before)
+                live = {assignment.reference for assignment in self.auth._assignments.values()}
+                self.assertEqual(live, {event["assignment"] for event in self.auth.events})
+                handle = self.approval()  # A retry is never blocked, and never a second assignment.
+                self.assertEqual((list(self.auth._assignments), len(self.auth.events)), ([handle], 1))
+        self.assertGreater(interrupted, 15)
+
+    # principle P22.1
+    def test_an_interrupted_log_cannot_stop_a_restriction_halfway(self):
+        for call, state in (("restrict", "revoked"), ("suspend", "suspended")):
+            with self.subTest(call=call):
+                self.setUp()
+                self.auth.stewards = self.STEWARDS
+                handles = [self.approval(request_key=key) for key in ("one", "two")]
+                with patch.object(self.auth, "events", Mock(append=Mock(side_effect=KeyboardInterrupt))), \
+                        self.assertRaises(KeyboardInterrupt):
+                    getattr(self.auth, call)("organization", "organization", "alpha")
+                self.assertEqual([self.auth._assignments[handle].state for handle in handles], [state] * 2)
+                self.auth.settle(self.owner, "beta")  # Any later record writes the owed ones first, in order.
+                self.assertEqual([e["phase"] for e in self.auth.events[2:]], [call, state, state, "settle"])
+
     # principle P20.2
     def test_a_change_that_restores_access_needs_its_record_first(self):
         self.auth.stewards = self.STEWARDS

@@ -1,35 +1,12 @@
 //! Private adapter for the trusted Python host. Approvals stay in memory. No provider access.
 
-use ephemeral_authorization::{Denial, Phase, State};
-use ephemeral_host::{Act, Denied, Narrowing, Refusal, Request, Use};
-use pyo3::exceptions::{PyPermissionError, PyValueError};
+use ephemeral_authorization::{Phase, State};
+use ephemeral_host::{name, Denied, Ending, Event, Narrowing, Refusal, Request, Use};
+use pyo3::exceptions::{PyException, PyPermissionError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyInt;
+use pyo3::types::{PyDict, PyInt};
 use std::collections::{HashMap, HashSet};
-
-fn denied(reason: Denied) -> &'static str {
-    match reason {
-        Denied::Decision(reason) => match reason {
-            Denial::UnknownAssignment => "unknown_assignment",
-            Denial::WrongRecipient => "wrong_recipient",
-            Denial::WrongWorker => "wrong_worker",
-            Denial::Cancelled => "cancelled",
-            Denial::Completed => "completed",
-            Denial::Expired => "expired",
-            Denial::Revoked => "revoked",
-            Denial::Surrendered => "surrendered",
-            Denial::Suspended => "suspended",
-            Denial::OutsideAssignment => "outside_assignment",
-            Denial::InvalidTime => "invalid_time",
-            Denial::InvalidAssignment => "invalid_assignment",
-        },
-        Denied::CapabilityUnverified => "capability_unverified",
-        Denied::AdapterUnapproved => "adapter_unapproved",
-        Denied::NarrowerRequired => "narrower_required",
-        Denied::ReviewRequired => "review_required",
-        Denied::BudgetExhausted => "budget_exhausted",
-    }
-}
+use std::sync::{Arc, Mutex, PoisonError};
 
 fn refused(refusal: Refusal) -> PyErr {
     match refusal {
@@ -42,6 +19,10 @@ fn refused(refusal: Refusal) -> PyErr {
         Refusal::Redefined => PyValueError::new_err("Capability definitions are immutable"),
         Refusal::NotPermitted | Refusal::NoRandomness => {
             PyPermissionError::new_err("Approval denied")
+        }
+        Refusal::Unrecorded => PyPermissionError::new_err("Access denied"),
+        Refusal::Unconfirmed => {
+            PyRuntimeError::new_err("Access ended, but its record is not written yet")
         }
     }
 }
@@ -66,46 +47,104 @@ type Fields<'py> = (
     Option<String>,
 );
 
-#[pyclass]
-struct Host(ephemeral_host::Host);
+/// The first interrupt the log raised, such as Ctrl-C. The decision takes it as a refusal, then the caller gets it.
+type Interrupt = Arc<Mutex<Option<PyErr>>>;
 
-fn state_name(state: State) -> &'static str {
-    match state {
-        State::Active => "active",
-        State::Cancelled => "cancelled",
-        State::Completed => "completed",
-        State::Expired => "expired",
-        State::Revoked => "revoked",
-        State::Surrendered => "surrendered",
-        State::Suspended => "suspended",
+#[pyclass]
+struct Host {
+    host: ephemeral_host::Host,
+    interrupt: Interrupt,
+}
+
+/// Give the log one record. Any error means it is not written, and none is shown to the caller.
+fn write(log: &Py<PyAny>, event: &Event, interrupt: &Interrupt) -> bool {
+    Python::attach(|py| {
+        let written = entry(py, event).and_then(|entry| log.call1(py, (entry,)));
+        let Err(error) = written else {
+            return true;
+        };
+        if !error.is_instance_of::<PyException>(py) {
+            let mut held = interrupt.lock().unwrap_or_else(PoisonError::into_inner);
+            held.get_or_insert(error);
+        }
+        false
+    })
+}
+
+/// The record with the fields and names of the Python host's own.
+fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
+    let entry = PyDict::new(py);
+    entry.set_item("time", event.time)?;
+    entry.set_item("request_id", &event.request_id)?;
+    entry.set_item("assignment", &event.assignment)?;
+    entry.set_item("principal", &event.principal)?;
+    entry.set_item("worker", &event.worker)?;
+    entry.set_item("operation", &event.operation)?;
+    entry.set_item("approved_resource", &event.approved_resource)?;
+    entry.set_item("requested_resource", &event.requested_resource)?;
+    entry.set_item("phase", event.phase)?;
+    entry.set_item("decision", if event.allowed() { "allow" } else { "deny" })?;
+    entry.set_item("reason", event.reason)?;
+    entry.set_item("capability", &event.capability)?;
+    entry.set_item("adapter", &event.adapter)?;
+    entry.set_item("requester", &event.requester)?;
+    Ok(entry)
+}
+
+impl Host {
+    /// What the host decided, unless the log was interrupted while it did.
+    fn decided<T>(&self, answer: T) -> PyResult<T> {
+        let mut held = self
+            .interrupt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        held.take().map_or(Ok(answer), Err)
+    }
+
+    fn changed<T>(&self, answer: Result<T, Refusal>) -> PyResult<T> {
+        self.decided(answer)?.map_err(refused)
+    }
+
+    fn told(&self, answer: Result<State, Denied>) -> PyResult<&'static str> {
+        let denied = |_| PyPermissionError::new_err("Access denied");
+        self.decided(answer)?.map(name).map_err(denied)
     }
 }
 
 #[pymethods]
 impl Host {
+    /// `log` is called with each record while the host decides, so it cannot call the host back. It refuses a
+    /// record by raising. `None` is for a caller that writes every record itself, as `Authority` does until #130.
     #[new]
-    fn new(permissions: HashSet<(String, String, String)>) -> Self {
-        Host(ephemeral_host::Host::new(permissions))
+    fn new(permissions: HashSet<(String, String, String)>, log: Option<Py<PyAny>>) -> Self {
+        let interrupt = Interrupt::default();
+        let raised = Arc::clone(&interrupt);
+        let log: ephemeral_host::Log = match log {
+            Some(log) => Box::new(move |event| write(&log, event, &raised)),
+            None => Box::new(|_| true),
+        };
+        let host = ephemeral_host::Host::new(permissions, log);
+        Host { host, interrupt }
     }
 
     fn define(&mut self, definitions: Vec<(String, String)>) -> PyResult<()> {
-        self.0.define(definitions).map_err(refused)
+        self.host.define(definitions).map_err(refused)
     }
 
     fn govern(&mut self, stewards: HashSet<(String, String, String)>) {
-        self.0.govern(stewards);
+        self.host.govern(stewards);
     }
 
     fn adapt(&mut self, approved: HashSet<(String, String)>) {
-        self.0.adapt(approved);
+        self.host.adapt(approved);
     }
 
     fn require_narrower(&mut self, resources: HashSet<String>) {
-        self.0.require_narrower(resources);
+        self.host.require_narrower(resources);
     }
 
     fn require_review(&mut self, resources: HashSet<String>) {
-        self.0.require_review(resources);
+        self.host.require_review(resources);
     }
 
     fn pool(
@@ -118,11 +157,12 @@ impl Host {
             .into_iter()
             .map(|(owner, reads)| Ok((owner, count(&reads)?)))
             .collect::<PyResult<_>>()?;
-        self.0.pool(organization, owners).map_err(refused)
+        self.host.pool(organization, owners).map_err(refused)
     }
 
-    fn settle(&mut self, owner: &str, resource: &str) {
-        self.0.settle(owner, resource);
+    fn settle(&mut self, owner: &str, resource: &str, now: Option<f64>) -> PyResult<()> {
+        let settled = self.host.settle(owner, resource, now);
+        self.changed(settled)
     }
 
     /// Decides one read and returns the restricted reason, or "approved".
@@ -136,7 +176,7 @@ impl Host {
         resource: &str,
         request_id: &str,
         adapter: Option<&str>,
-        now: f64,
+        now: Option<f64>,
     ) -> PyResult<&'static str> {
         let ask = Use {
             phase: match phase {
@@ -151,52 +191,74 @@ impl Host {
             request_id,
             adapter,
         };
-        Ok(match self.0.authorize(handle, ask, now) {
-            Ok(()) => "approved",
-            Err(reason) => denied(reason),
-        })
+        let answer = self.host.authorize(handle, ask, now);
+        self.decided(answer.map_or_else(Denied::reason, |()| "approved"))
     }
 
     fn forget(&mut self, request_id: &str) {
-        self.0.forget(request_id);
+        self.host.forget(request_id);
     }
 
-    fn fail(&mut self, handle: &str, request_id: &str) {
-        self.0.fail(handle, request_id);
+    fn fail(&mut self, handle: &str, request_id: &str, now: Option<f64>) -> PyResult<()> {
+        self.host.fail(handle, request_id, now);
+        self.decided(())
     }
 
     fn review(&mut self, owner: &str, handle: &str, now: Option<f64>) -> PyResult<()> {
-        self.0.review(owner, handle, now).map_err(refused)
+        let reviewed = self.host.review(owner, handle, now);
+        self.changed(reviewed)
     }
 
     fn state(&self, handle: &str) -> Option<&'static str> {
-        self.0.state(handle).map(state_name)
+        self.host.state(handle).map(name)
     }
 
-    /// Returns the state the act leaves. `now` is unused once the assignment has ended.
-    fn act(
+    /// Returns the state it is left in. `now` is unused once the assignment has ended.
+    fn close(
         &mut self,
-        actor: &str,
+        owner: &str,
         handle: &str,
-        act: &str,
+        outcome: &str,
         now: Option<f64>,
     ) -> PyResult<&'static str> {
-        let act = match act {
-            "cancelled" => Act::Cancel,
-            "completed" => Act::Complete,
-            "resume" => Act::Resume,
-            "surrender" => Act::Surrender,
-            "status" => Act::Status,
-            _ => return Err(PyValueError::new_err("Invalid act")),
+        let how = match outcome {
+            "cancelled" => Ending::Cancel,
+            "completed" => Ending::Complete,
+            _ => return Err(PyValueError::new_err("Invalid outcome")),
         };
-        self.0
-            .act(actor, handle, act, now)
-            .map(state_name)
-            .map_err(refused)
+        let closed = self.host.close(owner, handle, how, now);
+        self.changed(closed).map(name)
+    }
+
+    fn surrender(
+        &mut self,
+        worker: &str,
+        handle: &str,
+        request_id: &str,
+        now: Option<f64>,
+    ) -> PyResult<&'static str> {
+        let state = self.host.surrender(worker, handle, request_id, now);
+        self.told(state)
+    }
+
+    fn status(
+        &mut self,
+        worker: &str,
+        handle: &str,
+        request_id: &str,
+        now: Option<f64>,
+    ) -> PyResult<&'static str> {
+        let state = self.host.status(worker, handle, request_id, now);
+        self.told(state)
+    }
+
+    fn resume(&mut self, owner: &str, handle: &str, now: Option<f64>) -> PyResult<&'static str> {
+        let resumed = self.host.resume(owner, handle, now);
+        self.changed(resumed).map(name)
     }
 
     fn undo_resume(&mut self, owner: &str, handle: &str) {
-        self.0.undo_resume(owner, handle);
+        self.host.undo_resume(owner, handle);
     }
 
     fn restrict(
@@ -206,9 +268,9 @@ impl Host {
         resource: &str,
         now: Option<f64>,
     ) -> PyResult<()> {
-        self.0
-            .narrow(Narrowing::Restrict, actor, level, resource, now)
-            .map_err(refused)
+        let how = Narrowing::Restrict;
+        let narrowed = self.host.narrow(how, actor, level, resource, now);
+        self.changed(narrowed)
     }
 
     fn suspend(
@@ -218,17 +280,18 @@ impl Host {
         resource: &str,
         now: Option<f64>,
     ) -> PyResult<()> {
-        self.0
-            .narrow(Narrowing::Suspend, actor, level, resource, now)
-            .map_err(refused)
+        let how = Narrowing::Suspend;
+        let narrowed = self.host.narrow(how, actor, level, resource, now);
+        self.changed(narrowed)
     }
 
-    fn lift(&mut self, actor: &str, level: &str, resource: &str) -> PyResult<()> {
-        self.0.lift(actor, level, resource).map_err(refused)
+    fn lift(&mut self, actor: &str, level: &str, resource: &str, now: Option<f64>) -> PyResult<()> {
+        let lifted = self.host.lift(actor, level, resource, now);
+        self.changed(lifted)
     }
 
     fn withdraw(&mut self, owner: &str, request_key: &str) {
-        self.0.withdraw(owner, request_key);
+        self.host.withdraw(owner, request_key);
     }
 
     /// Returns (handle, reference, deadline, definition). `now` is unused by an identical retry.
@@ -253,10 +316,10 @@ impl Host {
             reads: reads.as_ref().map(count).transpose()?,
             capability,
         };
-        let receipt = self
-            .0
-            .approve(owner, requester, preapproved, request, || now)
-            .map_err(refused)?;
+        let approved = self
+            .host
+            .approve(owner, requester, preapproved, request, || now);
+        let receipt = self.changed(approved)?;
         Ok((
             receipt.handle,
             receipt.reference,
