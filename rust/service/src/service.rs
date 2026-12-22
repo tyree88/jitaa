@@ -29,10 +29,16 @@ struct Peer(Arc<UnixStream>);
 
 impl Worker for Peer {
     type Channel = Arc<UnixStream>;
+    /// The socket is the instance. A replacement gets another socket and another alias, so nothing here has a
+    /// name or a text that two instances could share.
+    type Instance = ();
 
-    /// A socket cannot be handed to a replacement, so it has one instance.
-    fn instance(&self) -> Result<String, Unavailable> {
-        Ok(String::new())
+    fn instance(&self) -> Result<(), Unavailable> {
+        Ok(())
+    }
+
+    fn is(&self, (): &()) -> Result<bool, Unavailable> {
+        Ok(true)
     }
 
     fn proves(&self, channel: &Self::Channel) -> Result<bool, Unavailable> {

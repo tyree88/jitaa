@@ -379,6 +379,34 @@ class RustHostTests(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "^Rust decides authorize, "):
             type("Extra", (Mixed, RustAuthority), {})
 
+    def test_a_replaced_instance_proves_nobody_whatever_its_name_looks_like(self):
+        # The instance is compared as Python compares it. Its text can be the same for two instances (PFL-220).
+        class Named:
+            def __init__(self, number):
+                self.number = number
+
+            def __eq__(self, other):
+                return self.number == other.number
+
+            def __repr__(self):
+                return "pod"
+
+        class Client:
+            def __init__(self, instance_id):
+                self.instance_id = instance_id
+
+            def proves(self, channel):
+                return True
+
+        for first, later, proven in ((Named(1), Named(2), None), (Named(1), Named(1), self.a), ("pod", "pod", self.a),
+                                     (object(), object(), None), ("1", 1, None)):
+            with self.subTest(first=first, later=later):
+                table, client = _ephemeral_authorization.Workers(), Client(first)
+                self.assertTrue(table.bind(self.a, client))
+                self.assertEqual(table.verify(object()), self.a)
+                client.instance_id = later  # The alias now runs as another instance, or as the same one.
+                self.assertEqual(table.verify(object()), proven)
+
     def test_the_compiled_host_alone_decides_approvals_like_python(self):
         # Two independent authorities see the same requests. The compiled host runs without the Python checks.
         python = Authority(self.permissions, lambda: self.now, capabilities=(self.REGION,))
