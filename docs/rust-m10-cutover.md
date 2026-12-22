@@ -100,7 +100,7 @@ Do not start the other engine while `retire` raises. Access has already ended on
 
 ## Recorded runs
 
-Revision: this change on base `f60526e` for the rehearsal, and on base `c85a5b2` for the M4 trials, which ran before that base was merged. Between the two the Rust code differs by one comment. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. The extension was built from this change in release mode. The machine ran other work throughout: the one-minute load average was between 34 and 53. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
+Revision: this change on base `f60526e` for the rehearsal, and on base `c85a5b2` for the M4 trials, which ran before that base was merged. Between the two the Rust code differs by one comment. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. The extension was built from this change in release mode. The machine ran other work throughout: the one-minute load average was between 26 and 53. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
 
 ### Both directions
 
