@@ -6,11 +6,12 @@ from unittest.mock import patch
 
 from authorization import Authority
 from test_authorization import AuthorizationCases
+import workers
 from workers import ENGINE, bindings
 
 if ENGINE == "rust":
     import _rust_authority
-    from _ephemeral_authorization import Host as Compiled
+    from _ephemeral_authorization import Host as Compiled, Workers
     from _rust_authority import RustAuthority
     from rust_binding_suite import Inspected, RustAuthorizationTests
 
@@ -23,14 +24,16 @@ class EngineProof:
         # Some tests set up again for each of their cases.
         self.opened, self.by_rust = getattr(self, "opened", []), getattr(self, "by_rust", [])
 
-        def watch(engine):
-            opening = engine.__init__
+        self.hosts = getattr(self, "hosts", [])
 
-            def opened(authority, *args, **policy):
-                opening(authority, *args, **policy)
-                self.opened.append(authority)
+        def watch(watched, opened):
+            opening = watched.__init__
 
-            self.enterContext(patch.object(engine, "__init__", opened))
+            def record(made, *args, **options):
+                opening(made, *args, **options)
+                opened.append(made)
+
+            self.enterContext(patch.object(watched, "__init__", record))
 
         def compiled(permissions, log, clock):
             def record(event):
@@ -39,15 +42,17 @@ class EngineProof:
 
             return Compiled(permissions, record, clock)
 
-        watch(Authority)
+        watch(Authority, self.opened)
         if ENGINE == "rust":
-            watch(RustAuthority)
+            watch(RustAuthority, self.opened)
+            watch(workers.Host, self.hosts)
             self.enterContext(patch.object(_rust_authority, "Host", compiled))
         super().setUp()
         self.addCleanup(self.check_engine)
 
     def check_engine(self):
-        """The compiled host itself wrote every record in the log. With Python selected it is not even loaded."""
+        """The compiled host itself wrote every record in the log, and decided which worker each channel proves.
+        With Python selected it is not even loaded."""
         if ENGINE == "python":
             self.assertNotIn("_ephemeral_authorization", sys.modules)
             return
@@ -55,6 +60,9 @@ class EngineProof:
         for authority in self.opened:
             others = [event for event in authority.events if id(event) not in by_rust]
             self.assertEqual(others, [], "Another engine decided")
+        for host in self.hosts:
+            if not host.agents:  # The shared case for organizational agents opens a Python host of its own.
+                self.assertIs(type(host._bindings), Workers, "Python decided which worker a channel proves")
 
     def decisions(self, authority):
         """Each decision on a read, in order."""
