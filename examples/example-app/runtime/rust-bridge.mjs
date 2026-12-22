@@ -84,7 +84,7 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
     turn.reads++
     turn.progress('allowed', request)
     const row = find.get(resource)
-    turn.progress('lookup', request)
+    await turn.progress('lookup', request)
     // This local scenario commits cancellation after I/O and before release.
     if (turn.checkpoint === 'afterSQL') await command('cancel', { key: turn.key }).catch(() => {})
     host.stdio[3].write(JSON.stringify({ serial, result: row ? { [field]: row.value } : null,

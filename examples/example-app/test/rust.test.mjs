@@ -2,9 +2,10 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { openHost } from '../runtime/bridge.mjs'
+import { judged, openHost } from '../runtime/bridge.mjs'
 import { Investigation } from '../runtime/run.mjs'
 import { binary } from '../runtime/rust-bridge.mjs'
 
@@ -61,6 +62,11 @@ for (const example of ['storage', 'release', 'order']) for (const actions of [
   })
 }
 
+test('a worker cannot turn a withheld read into a finding', () => {
+  const effects = { reads: 1, released: false, reason: 'cancelled' }
+  assert.deepEqual(judged(effects, { finding: true }, 'release'), { ...effects, denied: true })
+})
+
 test('a host that stops during the lookup releases and publishes nothing', options, async () => {
   const host = await openHost({ engine: 'rust' })
   await host.start('a')
@@ -74,6 +80,23 @@ test('a host that stops during the lookup releases and publishes nothing', optio
   await assert.rejects(host.read('a', 'first', 'alpha'), /disconnected/)
   await assert.rejects(host.command('publish', { alias: 'a', key: 'first', claim: true, request: '0'.repeat(24) }))
   await assert.rejects(host.close(), /Host cleanup unconfirmed/)
+})
+
+test('a worker that dies during the lookup gets nothing, and its read still counts', options, async t => {
+  const host = await openHost({ engine: 'rust' })
+  t.after(() => host.close())
+  const pid = await host.start('a')
+  await host.command('approve', { alias: 'a', key: 'first', resource: 'alpha' })
+  const gone = async () => {
+    for (;;) {
+      try { process.kill(pid, 0) } catch { return }
+      await delay(5)
+    }
+  }
+  const { reads, released, disconnected } = await host.read('a', 'first', 'alpha', undefined, kind => {
+    if (kind === 'lookup') return process.kill(pid, 'SIGKILL') && gone()
+  })
+  assert.deepEqual({ reads, released, disconnected }, { reads: 1, released: false, disconnected: true })
 })
 
 test('what the Rust host does not serve is refused by name', options, async t => {
