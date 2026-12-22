@@ -3,11 +3,13 @@
 import json
 import logging
 import random
+import re
 import unittest
+from pathlib import Path
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import astuple
-from inspect import isbuiltin
+from inspect import isbuiltin, isfunction
 from itertools import product
 from threading import Barrier, Event, Thread
 from time import monotonic, sleep
@@ -15,14 +17,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import _ephemeral_authorization
+import authorization
 import test_authorization
 import test_broken_sdk
 import workers
 from _rust_authority import RustAuthority
 from _sqlite_approval import _SQLiteApprovals
-from authorization import Authority, Capability, MetadataTool, Request, Unconfirmed, binding
+from authorization import (Authority, Capability, Conversations, Declassifier, MetadataTool, Request, Unconfirmed,
+                           binding)
 from scenario import LocalWorker, Scenario
-from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases
+from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases, RefusingLog
 from test_broken_sdk import BrokenSDKCases
 
 READ = dict(action="metadata.read", resource="alpha")
@@ -40,17 +44,27 @@ class Log(list):
 
 
 class Counted:
-    """Pass every call through to the compiled host, and count each kind it decides."""
+    """Pass every call through to a compiled object, and count each kind."""
+
+    calls = []  # Of every compiled object that one case opens, so a restart loses none. A case starts it empty.
 
     def __init__(self, native):
-        self.native, self.decided = native, Counter()
+        self.native, self.decided = native, Counter()  # `decided` counts this object alone.
 
     def __getattr__(self, call):
         method = getattr(self.native, call)
 
         def counted(*args):
-            self.decided[call] += 1
-            return method(*args)
+            reached = True
+            try:
+                return method(*args)
+            except TypeError:
+                reached = False  # Its arguments never became a call, so the host decided nothing.
+                raise
+            finally:
+                if reached:
+                    self.calls.append(call)  # Appending is atomic, so racing threads lose no count.
+                    self.decided[call] += 1
 
         return counted
 
@@ -93,46 +107,167 @@ class Inspected(RustAuthority):
 for name in ("invoked", "committing", "late", "failing", "fences"):
     setattr(Inspected, f"_{name}", property(lambda self, name=name: dict.fromkeys(self.pending(name))))
 
-# What the compiled host is asked to decide. The rest sets policy or reads back.
+# What the compiled host is asked to decide. The rest sets policy, reads back, or writes down what its caller decided
+# (`refuse`, `fail`, `committed`, `commit_failed`), so a case that reaches only those proves no decision by Rust.
 DECISIONS = {"approve", "read", "write", "authorize", "close", "surrender", "status", "resume", "restrict", "suspend",
-             "lift", "review", "settle", "discover", "refuse", "fail", "committed", "commit_failed"}
+             "lift", "review", "settle", "discover", "worker_status", "worker_surrender", "worker_discover"}
 
 
-class RustBrokenSDKTests(BrokenSDKCases, unittest.TestCase):
+def python_decided(*_, **__):
+    raise AssertionError("Python decided")
+
+
+# Construction, the one shape check `RustAuthority.approve` calls, and the two wrappers with which a developer's own
+# code runs a read: there Python checks the target's shape and calls the proof, and Rust decides both boundaries.
+# Every other function that `Authority` defines decides something or is a step of a decision, so one added later is
+# off without a change here.
+KEPT = {"__new__", "__init__", "_requester", "reading", "bind_read"}
+PYTHON = sorted(name for name, value in vars(Authority).items() if name not in KEPT
+                and (isfunction(value) or isinstance(value, (staticmethod, classmethod))))
+# Patched in, each fails the call that reaches it.
+PYTHON_DECISIONS = dict.fromkeys(PYTHON, python_decided)
+
+
+class RustCases:
+    """Shared cases on the compiled host and worker table, with every Python decision disabled.
+    A case that Rust never decides fails (PFL-177)."""
+
+    UNDECIDED = REFUSED = frozenset()
+
+    def run(self, result=None):
+        Counted.calls.clear()  # Here, not in setUp: some cases call setUp again.
+        with patch.multiple(Authority, **PYTHON_DECISIONS):
+            return super().run(result)
+
+    def bindings(self):
+        return Counted(_ephemeral_authorization.Workers())
+
+    def tearDown(self):
+        super().tearDown()
+        decided = DECISIONS & set(Counted.calls)
+        name = self._testMethodName
+        if name not in self.REFUSED:  # Such a case stops where Rust refuses, perhaps before any decision.
+            self.assertEqual(bool(decided), name not in self.UNDECIDED, f"{name}: Rust decided {sorted(decided)}")
+
+
+LACKS = "The Rust engine does not decide this yet"
+WORKER_LATER, OWNER_LATER = ("request", "escalate", "take"), ("escalations", "offer", "decline")  # #131
+LATER = WORKER_LATER + OWNER_LATER
+
+
+class Refused(BaseException):
+    """Ends a case, or one subtest of it, at a call that Rust lacks. No case takes it for a denial."""
+
+
+class Seen(unittest.TestResult):
+    """One case: its first real problem, and the first call that Rust refused."""
+
+    problem = refused = None
+
+    def addError(self, test, err):
+        if not isinstance(err[1], Refused):
+            self.problem = self.problem or err[1]
+
+    addFailure = addError
+
+    def addSubTest(self, test, subtest, err):
+        if err:
+            self.addError(test, err)
+
+    def later(self, name, real):
+        """An entry point of #131. The case stops where Rust refuses it, or cannot run it."""
+
+        def call(*args, **kwargs):
+            try:
+                return real(*args, **kwargs)
+            except PermissionError as error:
+                if str(error) != LACKS and name not in WORKER_LATER:  # Those three are never granted on Rust.
+                    raise
+                self.refused = self.refused or (name, type(error).__name__)
+                raise Refused(name) from None
+
+        return call
+
+
+def run(native, name, body=None):
+    """Run one case alone, on its own result. With a body, the class gets it under that name."""
+    case = (native if body is None else type(native.__name__, (native,), {name: body}))(name)
+    seen = Seen()
+    refusing = {call: seen.later(call, getattr(RustAuthority, call)) for call in LATER}
+    policy = RustAuthority.preapproved
+    with patch.multiple(RustAuthority, _missing=seen.later("preapproved", RustAuthority._missing), **refusing,
+                        preapproved=property(policy.fget, seen.later("preapproved =", policy.fset))):
+        case.run(seen)
+    return seen
+
+
+class RustBrokenSDKTests(RustCases, BrokenSDKCases, unittest.TestCase):
     engine = "rust"
     # Both replace a decision of the Python host, which this engine never asks for.
     NOT_SHARED = {
-        "test_control_trusting_cached_allow_discloses_canary": "each Rust guard removed once (rust/README.md)",
-        "test_outage_after_admission_and_stale_retry": "test_verifier_unavailable_at_release_withholds_result",
+        # The control: a decision on stale facts allows what the live ones deny.
+        "test_control_trusting_cached_allow_discloses_canary":
+            ("src/tests.rs: cancellation_between_checks_withholds_release",),
+        "test_outage_after_admission_and_stale_retry":
+            ("test_a_release_without_its_record_is_withheld_from_the_broken_sdk",
+             "test_verifier_unavailable_at_release_withholds_result"),
     }
 
+    def open_authority(self, permissions):
+        return Inspected(permissions, self.lab.clock)
 
-class RustAuthorizationTests(LocalWorkerCases, MemoryClockCases, AuthorizationCases, unittest.TestCase):
+    def test_a_release_without_its_record_is_withheld_from_the_broken_sdk(self):
+        # This host is the authority. It is out after admission when it cannot record the release.
+        once = [True]
+        self.auth.events = RefusingLog(self.auth.events,
+                                       lambda event: event["phase"] == "release" and once and once.pop())
+        with self.assertLogs("authorization", "ERROR"):
+            raw = self.call()
+        for value in self.payloads[self.lab.calls[-1][1]].values():
+            self.assertNotIn(value.encode(), raw)
+        self.assertEqual(json.loads(raw), {"error": "Access denied"})
+        self.assertEqual(len(self.lab.calls), 1)
+        self.check_peer()
+
+
+class RustAuthorizationTests(RustCases, LocalWorkerCases, MemoryClockCases, AuthorizationCases, unittest.TestCase):
     """The shared cases with Rust deciding and no Python decision behind it (#129)."""
 
-    # Cases that steer the Python host from inside. Each names the check of the same rule on the Rust host.
+    # Cases that steer the Python host from inside. Each names the checks of the same rule on the Rust host:
+    # a test of this suite, or `<file under rust/>: <test>`.
     NOT_SHARED = {
-        **dict.fromkeys((
-            "test_a_log_that_approves_during_a_restriction_leaves_none_of_it_undone",
-            "test_a_log_that_calls_back_into_the_host_records_an_ending_once",
-            "test_a_restriction_made_while_a_grant_is_logged_still_applies",
-        ), "test_a_log_or_clock_that_calls_the_host_back_is_refused"),
-        "test_a_grant_cannot_be_recorded_without_a_usable_time": "tests.rs: only the host makes a record",
+        "test_a_log_that_approves_during_a_restriction_leaves_none_of_it_undone":
+            ("test_a_log_or_clock_that_calls_the_host_back_is_refused",),
+        "test_a_log_that_calls_back_into_the_host_records_an_ending_once":
+            ("test_a_log_or_clock_that_calls_the_host_back_is_refused",),
+        "test_a_restriction_made_while_a_grant_is_logged_still_applies":
+            ("test_a_restriction_from_another_thread_waits_for_a_record_and_still_applies",),
+        "test_a_grant_cannot_be_recorded_without_a_usable_time":
+            ("host/src/tests.rs: an_unusable_time_leaves_no_approval",
+             "test_the_compiled_host_alone_decides_approvals_like_python"),
         "test_a_changed_registry_entry_denies_the_pinned_assignment":
-            "tests.rs: a_version_never_changes_meaning_and_a_removed_one_is_refused",
-        **dict.fromkeys((
-            "test_an_interrupt_anywhere_in_an_approval_leaves_no_live_assignment_without_its_record",
-            # Rust ends every assignment of a restriction in one call, which no interrupt can split.
-            "test_an_interrupt_between_the_endings_of_a_restriction_loses_no_record",
-        ), "test_an_interrupt_reaches_the_caller_after_the_decision"),
+            ("host/src/tests.rs: a_version_never_changes_meaning_and_a_removed_one_is_refused",),
+        "test_an_interrupt_anywhere_in_an_approval_leaves_no_live_assignment_without_its_record":
+            ("test_an_interrupt_reaches_the_caller_after_the_decision",
+             "host/src/tests.rs: an_interrupted_log_leaves_no_usable_approval_and_no_lost_ending"),
+        # Rust ends every assignment of a restriction in one call, which no interrupt can split.
+        "test_an_interrupt_between_the_endings_of_a_restriction_loses_no_record":
+            ("test_an_interrupt_reaches_the_caller_after_the_decision",
+             "host/src/tests.rs: a_restriction_ends_every_assignment_while_the_log_fails"),
         "test_an_interrupt_while_the_store_is_asked_still_keeps_the_failure":
-            "gate_tests.rs: an_unknown_outcome_blocks_the_next_use_of_that_assignment_only",
+            ("test_an_interrupted_commit_still_keeps_the_failure",),
         "test_an_ending_asks_again_when_an_older_question_fails":
-            "gate_tests.rs: an_ending_asks_again_when_an_older_question_fails",
+            ("host/src/gate_tests.rs: an_ending_asks_again_when_an_older_question_fails",),
         "test_a_write_started_while_an_ending_waits_is_waited_for_or_quarantined":
-            "gate_tests.rs: a_write_started_while_an_ending_waits_is_waited_for_too",
-        "test_outage_recovery_and_restart": "test_an_outage_denies_and_a_restart_forgets_every_handle",
-        "test_pools_refuse_while_an_unbudgeted_assignment_is_live": "test_the_compiled_host_alone_decides_like_python",
+            ("host/src/gate_tests.rs: a_write_started_while_an_ending_waits_is_waited_for_too",
+             "host/src/gate_tests.rs: a_commit_that_outlasts_the_ending_gives_no_receipt"),
+        "test_outage_recovery_and_restart":
+            ("test_an_outage_denies_and_a_restart_forgets_every_handle",
+             "host/src/gate_tests.rs: a_decision_cut_short_leaves_a_host_that_allows_nothing"),
+        # It makes a Python method fail. A compiled host that cannot decide denies the worker and keeps no record.
+        "test_an_unavailable_authority_denies_a_worker_without_claiming_an_end":
+            ("test_a_log_or_clock_that_calls_the_host_back_is_refused",),
+        "test_pools_refuse_while_an_unbudgeted_assignment_is_live": ("test_a_policy_rust_refuses_changes_neither",),
     }
     # Requests under a preapproval and cases for broader authority. Rust refuses them all until #131.
     REFUSED = frozenset({
@@ -170,15 +305,10 @@ class RustAuthorizationTests(LocalWorkerCases, MemoryClockCases, AuthorizationCa
     def open_authority(self):
         return Inspected(self.permissions, self.lab.clock)
 
-    def bindings(self):
-        return _ephemeral_authorization.Workers()
 
-    def tearDown(self):
-        decided = DECISIONS & set(self.auth._host.decided)
-        name = self._testMethodName
-        self.assertEqual(bool(decided), name not in self.UNDECIDED, f"{name}: Rust decided {sorted(decided)}")
-
-
+# Each Python reference class with the class that runs its cases on Rust.
+SHARED = ((test_authorization.AuthorizationTests, RustAuthorizationTests),
+          (test_broken_sdk.PythonBrokenSDKTests, RustBrokenSDKTests))
 for name in RustBrokenSDKTests.NOT_SHARED:
     setattr(RustBrokenSDKTests, name, None)
 for name in (*RustAuthorizationTests.NOT_SHARED, *RustAuthorizationTests.REFUSED):
@@ -223,6 +353,31 @@ class RustHostTests(unittest.TestCase):
             Custom(self.permissions, self.lab.clock, engine="rust")
         with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
             _SQLiteApprovals(engine="rust")  # SQLite keeps its own Python checks until #139.
+
+        class Passing(Authority):
+            """It asks for an engine in its own constructor, where `__new__` never sees the choice."""
+
+            def __init__(self, permissions, clock, engine):
+                super().__init__(permissions, clock, engine=engine)
+
+        for engine, refusal in (("rust", "This authority has no Rust engine"), ("auto", "Unknown authorization engine")):
+            with self.subTest(engine=engine), self.assertRaisesRegex(ValueError, f"^{refusal}$"):
+                Passing(self.permissions, self.lab.clock, engine)
+        with self.assertRaisesRegex(ValueError, "^This authority has only the Rust engine$"):
+            RustAuthority(self.permissions, self.lab.clock, engine="python")
+
+    def test_a_subclass_cannot_replace_a_decision_that_rust_never_asks_for(self):
+        # Rust runs the whole read, so an `authorize` of a subclass would never be called: a rule skipped silently.
+        for name in ("authorize", "status", "surrender", "discover"):
+            with self.subTest(name=name), self.assertRaisesRegex(TypeError, f"^Rust decides {name}, "):
+                type("Extra", (RustAuthority,), {name: lambda self, *args: None})
+
+        class Mixed:
+            def authorize(self, *args):
+                raise PermissionError("My own rule")
+
+        with self.assertRaisesRegex(TypeError, "^Rust decides authorize, "):
+            type("Extra", (Mixed, RustAuthority), {})
 
     def test_the_compiled_host_alone_decides_approvals_like_python(self):
         # Two independent authorities see the same requests. The compiled host runs without the Python checks.
@@ -394,7 +549,17 @@ class RustHostTests(unittest.TestCase):
             "authorize": lambda: auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke"),
             "stewards": lambda: setattr(auth, "stewards", ()),
             "discover": lambda: auth.discover(self.a, "alpha", "r"),
+            # A worker's own requests get the plain denial, never the host's reason.
+            **{method: lambda method=method, message=message: denied(getattr(tool, method), channel, message)
+               for method, message in (("status", {"handle": handle}), ("surrender", {"handle": handle}),
+                                       ("discover", {"resource": "alpha"}))},
         }
+        tool, channel = MetadataTool(auth, lambda channel: self.a, self.lab.metadata), object()
+
+        def denied(ask, *message):
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                ask(*message)
+            raise PermissionError
 
         class Calling(list):
             def append(self, event):
@@ -419,6 +584,63 @@ class RustHostTests(unittest.TestCase):
                 self.assertEqual(len(refused), 2)
                 self.assertLessEqual(set(refused), {ConnectionError, PermissionError})
         self.assertEqual((auth._host.state(handle), auth.stewards), ("active", {self.STEWARD}))
+        # An ending and a restriction stand whatever their log tries, and each record is written once.
+        others = [auth.approve(self.owner, **dict(EXAMPLE, request_key=key)) for key in ("two", "three")]
+        refused, call = [], lambda: {attempt(inner) for inner in calls.values()}
+        auth.events = log = Calling()
+        self.assertEqual(auth.close(self.owner, handle, "cancelled"), "cancelled")
+        auth.restrict(*self.STEWARD)
+        self.assertEqual([event["phase"] for event in log], ["cancelled", "restrict", "revoked", "revoked"])
+        self.assertEqual([auth._host.state(each) for each in (handle, *others)], ["cancelled", "revoked", "revoked"])
+        self.assertTrue(len(refused) == 4 and set().union(*refused) <= {ConnectionError, PermissionError}, refused)
+        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):  # The log lifted nothing.
+            auth.approve(self.owner, **dict(EXAMPLE, request_key="after"))
+
+    def test_a_restriction_from_another_thread_waits_for_a_record_and_still_applies(self):
+        # The host decides one call at a time, record included. So a restriction cannot fall between a grant and
+        # its record, or between a lift and its record: it waits, then it ends the grant and outlives the lift.
+        auth, held, resume = self.auth, Event(), Event()
+        self.addCleanup(resume.set)
+
+        class Slow(list):
+            def append(self, event):
+                if event["phase"] == during:
+                    held.set()
+                    resume.wait(5)
+                super().append(event)
+
+        auth.events = Slow()
+        for during, call in (("approve", lambda: auth.approve(self.owner, **EXAMPLE)),
+                             ("lift", lambda: auth.lift(*self.STEWARD))):
+            with self.subTest(during=during), ThreadPoolExecutor(2) as pool:
+                held.clear()
+                resume.clear()
+                recorded = pool.submit(call)
+                self.assertTrue(held.wait(5))
+                restriction = pool.submit(auth.restrict, *self.STEWARD)
+                with self.assertRaises(TimeoutError):
+                    restriction.result(0.3)
+                resume.set()
+                handle = recorded.result(5) or handle  # A lift returns nothing, and revives nothing.
+                restriction.result(5)
+                self.assertEqual(auth._host.state(handle), "revoked")
+                with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+                    auth.approve(self.owner, **dict(EXAMPLE, request_key=during))
+        told = [event["phase"] for event in auth.events]
+        self.assertEqual(told, ["approve", "restrict", "revoked", "lift", "restrict"])
+
+    def test_an_interrupted_commit_still_keeps_the_failure(self):
+        # Rust asks the store on another thread, so an interrupt reaches the caller from the commit itself.
+        auth = self.auth
+        tool = MetadataTool(auth, lambda channel: channel, self.lab.metadata, store=self.lab)
+        handle = auth.approve(self.owner, **dict(EXAMPLE, action="metadata.write"))
+        with patch.object(self.lab, "commit", side_effect=KeyboardInterrupt), \
+                patch.object(self.lab, "revoke", side_effect=TimeoutError("unreachable"), create=True), \
+                patch("authorization.COMMIT_WAIT", 0.2), self.assertRaises(KeyboardInterrupt):
+            tool.write(self.a, dict(handle=handle, resource="alpha", value="held"))
+        self.assertEqual([event["phase"] for event in auth.events].count("failed"), 1)
+        pending = auth._host.pending()
+        self.assertEqual((pending["committing"], len(pending["late"])), ([], 1))
 
     def test_an_interrupt_reaches_the_caller_after_the_decision(self):
         written, interrupts = [], True
@@ -467,16 +689,12 @@ class RustHostTests(unittest.TestCase):
 
     def test_two_clients_work_with_every_python_decision_disabled(self):
         # Two real client processes. Any call that Python would decide fails this test.
-        def decided(*_, **__):
-            raise AssertionError("Python decided")
-
-        off = {name: decided for name in (
-            "_evaluate", "_since_invoke", "_implementation", "_narrower_required", "_mandatory_review", "_undecided",
-            "_reserve", "_memory_holdings", "_steward", "_narrow", "_drain", "_own", "_live_state", "_receivable",
-            "_sample", "_decision_time", "_event", "_record", "_audit", "_released", "_projection_for", "_definition")}
-        host = workers.Host(lambda alias: LocalWorker(), bindings=_ephemeral_authorization.Workers())
+        Counted.calls.clear()
+        host = workers.Host(lambda alias: LocalWorker(), bindings=Counted(_ephemeral_authorization.Workers()))
         self.addCleanup(host.close)
-        with patch.multiple(Authority, **off), patch.object(workers.Host, "_prove", decided, create=True):
+        with patch.multiple(Authority, **PYTHON_DECISIONS), \
+                patch.multiple(MetadataTool, _admit=python_decided, _decide=python_decided), \
+                patch.object(authorization, "_decide", python_decided):
             first, second = host.start(self.a), host.start(self.b)
             tool = MetadataTool(self.auth, host.verify, self.lab.metadata, store=self.lab)
             handle = self.auth.approve(self.owner, **EXAMPLE)
@@ -495,6 +713,9 @@ class RustHostTests(unittest.TestCase):
                 host.start(self.a)
             self.auth.close(self.owner, handle, "cancelled")
         self.assertEqual((len(self.lab.calls), self.lab.statuses["alpha"]), (1, "held"))
+        # The compiled table proved every caller: at both boundaries of the read and the write that went through,
+        # and once for each of the three that were refused.
+        self.assertEqual(Counted.calls.count("verify"), 7)
         self.assertEqual([(event["phase"], event["reason"]) for event in self.auth.events], [
             ("approve", "approved"), ("approve", "approved"), ("invoke", "approved"), ("release", "approved"),
             ("invoke", "wrong_worker"), ("invoke", "outside_assignment"), ("invoke", "approved"), ("release", "approved"),
@@ -574,7 +795,7 @@ class RustHostTests(unittest.TestCase):
 
     def test_a_policy_rust_refuses_changes_neither(self):
         auth = self.auth
-        auth.approve(self.owner, **EXAMPLE)  # Without a read limit, so no pool can count it.
+        open_ended = auth.approve(self.owner, **EXAMPLE)  # Without a read limit, so no pool can count it.
         changed = Capability("region", 1, ("region", "status"))
         for name, value in {"organization_reads": 5, "owner_reads": {self.owner: 5}, "capabilities": (changed,)}.items():
             before = getattr(auth, name)
@@ -582,13 +803,41 @@ class RustHostTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     setattr(auth, name, value)
                 self.assertEqual(getattr(auth, name), before)
+        auth.close(self.owner, open_ended, "completed")  # Once it has ended, a pool can count everything live.
+        auth.organization_reads = 2
+        budgeted = auth.approve(self.owner, **dict(EXAMPLE, request_key="budgeted", reads=2))
+        tool = MetadataTool(auth, lambda channel: channel, self.lab.metadata)
+        self.assertEqual(tool.invoke(self.a, dict(READ, handle=budgeted)), {"region": "east"})
 
     def test_what_rust_does_not_decide_yet_is_refused(self):
         with self.assertRaisesRegex(PermissionError, "^The Rust engine does not decide this yet$"):
             self.authority(preapproved={(self.a, "alpha"): (self.owner, 5, 1)})
-        for name in ("request", "escalate", "escalations", "offer", "decline", "take"):
-            with self.subTest(name=name), self.assertRaises(PermissionError):
-                getattr(self.auth, name)()
+        for name in OWNER_LATER:
+            with self.subTest(name=name), self.assertRaisesRegex(PermissionError, f"^{LACKS}$"):
+                getattr(self.auth, name)(self.owner, "0" * 24, duration=10, reads=1)
+        # Messages and disclosure have no engine to choose (#131, #132). Python decides them, and nothing says otherwise.
+        for host in (Conversations, Declassifier):
+            with self.subTest(host=host.__name__), self.assertRaises(TypeError):
+                host(set(), self.lab.clock, lambda channel: None, engine="rust")
+
+    # Two defects that the coverage run of #130 found (docs/rust-m6-coverage.md), fixed with PFL-203.
+    def test_a_worker_call_that_rust_lacks_is_a_plain_denial_with_its_record(self):
+        # P14: a request, a case or a take gets the denial that any other call gets, and the log shows it.
+        tool = MetadataTool(self.auth, lambda channel: channel, self.lab.metadata)
+        messages = {"request": dict(resource="alpha", request_key="k"),
+                    "escalate": dict(resource="alpha", question="Why?"),
+                    "take": dict(reference="0" * 24, request_key="k")}
+        for phase, message in messages.items():
+            with self.subTest(phase=phase):
+                with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                    getattr(tool, phase)(self.a, message)
+                event = self.auth.events[-1]
+                self.assertEqual((event["phase"], event["decision"], event["principal"]), (phase, "deny", self.a))
+
+    def test_a_preapproval_set_later_is_refused_like_one_given_at_the_start(self):
+        with self.assertRaisesRegex(PermissionError, f"^{LACKS}$"):
+            self.auth.preapproved = {(self.a, "alpha"): (self.owner, 5, 1)}
+        self.assertFalse(self.auth.preapproved)
 
     def pair(self):
         """A Python authority and a bare compiled host under the same policy, each with a log. Neither sees the other."""
@@ -627,6 +876,7 @@ class RustHostTests(unittest.TestCase):
             "owner_reads": ({}, {self.owner: 2}),
             "discoverable": ((), {(self.a, "alpha", "region@1"), (self.b, "beta", "region@2")}),
             "projection": ("region", "status"),
+            "disclosed": ((), ("cancelled",), ("completed", "expired", "revoked", "surrendered")),
         }
         act = pick((*("invoke",) * 12, *("release",) * 9, *("approve",) * 8, "launch", "bind", "discover",
                     "fence", *("committed",) * 4, *("commit_failed",) * 3, *("answer",) * 4, *("fail",) * 6, "review", "review",
@@ -687,7 +937,7 @@ class RustHostTests(unittest.TestCase):
             self.asked.remove(asked)
             both = lambda: self.questions.pop(asked)(), lambda: rust.answered(asked, outcome)
         elif act == "discover":
-            by = pick((self.a, self.b))
+            by = pick((self.a, self.b, None))  # No worker is a caller that no channel proves.
             both = (lambda: str([tuple(found.values()) for found in python.discover(by, resource, "call")["capabilities"]]),
                     lambda: str(rust.discover(by, resource, "call")))
         elif act in policy:
@@ -701,6 +951,7 @@ class RustHostTests(unittest.TestCase):
                 "owner_reads": lambda: rust.pool(python.organization_reads, value),
                 "discoverable": lambda: rust.disclose(set(value)),
                 "projection": lambda: rust.project(value),
+                "disclosed": lambda: rust.reveal(set(value)),
             }[act]
         elif act in ("settle", "review"):
             both = (lambda: getattr(python, act)(owner, resource if act == "settle" else ours),
@@ -712,11 +963,11 @@ class RustHostTests(unittest.TestCase):
             by = pick((self.a, self.b)) if act in ("surrender", "status") else owner
             both = {
                 "surrender": lambda: python.surrender(by, ours, "call"),
-                "status": lambda: python.status(by, ours, "call")["active"],
+                "status": lambda: (lambda told: (told["active"], told.get("reason")))(python.status(by, ours, "call")),
                 "resume": lambda: python.resume(by, ours),
             }.get(act, lambda: python.close(by, ours, act)), {
                 "surrender": lambda: rust.surrender(by, theirs, "call", 0) and None,
-                "status": lambda: rust.status(by, theirs, "call") == "active",
+                "status": lambda: rust.status(by, theirs, "call"),
                 "resume": lambda: self.allowed(rust.resume(by, theirs)),
             }.get(act, lambda: rust.close(by, theirs, act, 0))
         answers = []
@@ -736,7 +987,7 @@ class RustHostTests(unittest.TestCase):
             raise PermissionError
 
     def test_the_compiled_host_alone_decides_like_python(self):
-        choose, seen, states, lost, answered = random.Random(127), set(), set(), set(), set()
+        choose, seen, states, lost, answered = random.Random(128), set(), set(), set(), set()
         logging.disable(logging.ERROR)  # Python reports each refused record to the operator.
         self.addCleanup(logging.disable, logging.NOTSET)
         # Questions to a store wait here until a step answers them, so both hosts hear the same answer.
@@ -826,10 +1077,31 @@ class ReferenceCoverageTests(unittest.TestCase):
     def test_native_classes_collect_every_local_reference_case(self):
         # A fresh loader: -k filters the default one, which would compare two empty lists.
         names = unittest.TestLoader().getTestCaseNames
-        for reference, native in (
-            (test_authorization.AuthorizationTests, RustAuthorizationTests),
-            (test_broken_sdk.PythonBrokenSDKTests, RustBrokenSDKTests),
-        ):
+        for reference, native in SHARED:
             with self.subTest(native=native.__name__):
-                named = {*getattr(native, "NOT_SHARED", ()), *getattr(native, "REFUSED", ())}
+                named = {*native.NOT_SHARED, *native.REFUSED}
                 self.assertEqual(set(names(reference)) - set(names(native)), named)
+
+    def test_every_check_named_for_a_case_is_a_test(self):
+        # PFL-177: a name is no evidence. A check that a list names must be a test that this suite or cargo collects.
+        names = unittest.TestLoader().getTestCaseNames
+        here = {name for value in globals().values()
+                if isinstance(value, type) and issubclass(value, unittest.TestCase) for name in names(value)}
+        for _, native in SHARED:
+            for case, checks in native.NOT_SHARED.items():
+                for check in checks:
+                    with self.subTest(case=case, check=check):
+                        file, _, test = check.rpartition(": ")
+                        if file:
+                            source = (Path(__file__).parents[1] / "rust" / file).read_text()
+                            self.assertTrue(re.search(rf"#\[test\]\s+fn {test}\(\)", source), "It is not a test")
+                        else:
+                            self.assertIn(check, here)
+
+    def test_a_refused_case_fails_only_at_a_call_that_rust_lacks(self):
+        # Such a case still runs on Rust up to each of those calls. All of it that runs must pass.
+        for name in sorted(RustAuthorizationTests.REFUSED):
+            with self.subTest(case=name):
+                seen = run(RustAuthorizationTests, name, getattr(test_authorization.AuthorizationTests, name))
+                self.assertIsNone(seen.problem)
+                self.assertIsNotNone(seen.refused, "Rust refused nothing, so the case belongs to the shared ones")
