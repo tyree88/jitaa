@@ -62,6 +62,10 @@ impl Audit {
         true
     }
 
+    pub fn owed(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.owed.iter().map(|event| event.phase)
+    }
+
     /// Write a record that must come first: whatever it allows may happen only if this is true.
     pub fn written(&mut self, event: &Event) -> bool {
         self.settled() && (self.log)(event)

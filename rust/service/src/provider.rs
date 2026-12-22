@@ -35,6 +35,7 @@ impl Provider {
         })
     }
 
+    /// Asked while the host is free, so an owner can end access meanwhile.
     pub fn lookup(&self, resource: &str, request_id: &str) -> Option<Found> {
         let (sender, reply) = channel();
         let serial = {
