@@ -119,10 +119,11 @@ fn decisions_match_python_authority() {
             "Case {line:?}"
         );
     }
-    assert_eq!(scenarios.len(), 2_208, "Incomplete reference matrix");
+    // Every state, including a previously observed expiry, spans all three times.
+    assert_eq!(scenarios.len(), 2_304, "Incomplete reference matrix");
     assert_eq!(
         assigned.len(),
-        1_920,
+        2_016,
         "Distinct Rust inputs with an assignment"
     );
     assert_eq!(

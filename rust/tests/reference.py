@@ -27,9 +27,13 @@ def case(phase, state, worker, resource, caller, action, target, now):
     if state == "missing":
         handle = "unknown"
     elif state == "expired":
-        # Closing at the deadline records expiry before closure can take effect.
         clock = DEADLINE
-        authority.close("owner", handle, "cancelled")
+        if now < DEADLINE:
+            # PFL-139: status commits expiry before the synthetic clock steps back.
+            authority.status(worker, handle, "status-at-deadline")
+        else:
+            # Closing at the deadline records expiry before closure can take effect.
+            authority.close("owner", handle, "cancelled")
     elif state in ("cancelled", "completed"):
         authority.close("owner", handle, state)
     elif state == "surrendered":
@@ -67,6 +71,4 @@ if __name__ == "__main__":
         ("alpha", "beta", "alpha "),
         times,
     ):
-        if state == "expired" and now < DEADLINE:
-            continue  # No clock rollback after a terminal transition.
         print(*case(phase, state, *args, now), sep="\t")
