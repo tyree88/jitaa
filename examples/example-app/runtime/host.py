@@ -12,8 +12,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from contextlib import ExitStack, closing, suppress
+from dataclasses import replace
 
-from authorization import Authority, MetadataTool
+from authorization import TERMINAL, Authority, MetadataTool
 from examples.postgres.agent import unique_fields
 from examples.postgres.fixture import fixture
 from storage import MeasuredStorage
@@ -343,8 +344,30 @@ class Host:
         if (type(claim) is not bool or evidence != (request, claim)
                 or self.verify(self.channels[alias]) != alias or getattr(self.authority, "unavailable", False)):
             raise PermissionError
-        state = self.authority.close("owner", self.handles[key], "completed")
-        return {"published": state == "completed", "state": state}
+        # The control loop runs one command at a time, so nothing can narrow access between this decision and the close.
+        state = reason = self.publishable(alias, self.handles[key], request)
+        if reason in ("approved", *TERMINAL):
+            state = self.authority.close("owner", self.handles[key], "completed")
+        return {"published": reason == "approved" and state == "completed", "state": state}
+
+    def publishable(self, alias, handle, request):
+        """Publishing releases the result again, to the owner, so every rule of a release applies again (PFL-199).
+        The log shows it as a second release of the same request. Returns the restricted reason."""
+        authority, resource = self.authority, self.tasks[alias][0] if self.tasks else "alpha"
+        if not hasattr(authority, "path"):
+            try:
+                authority.authorize(alias, handle, "metadata.read", resource, request, "release")
+                return "approved"
+            except PermissionError:
+                return next((e["reason"] for e in reversed(authority.events)
+                             if e["request_id"] == request and e["decision"] == "deny"), "authority_unavailable")
+        # The SQLite journal takes one release for each read, so there this decision is only in the memory log.
+        with authority._lock:
+            assignment, now = replace(authority._assignments[handle]), authority._sample()
+            reason = ("clock_unavailable" if now is None else
+                      authority._evaluate(assignment, alias, "metadata.read", resource, "release", now))
+            authority._audit(authority._event(assignment, alias, "release", reason, request, resource, now))
+        return reason
 
     def command(self, op, **params):
         # Only the private test driver can change the clock or inject an outage.

@@ -174,6 +174,20 @@ class OrderCases:
         self.assertTrue(host.publish("a", "a1", False, request)["published"])
 
 
+    def test_a_settled_commission_withholds_a_finding_released_before_it(self):
+        host = self.open()
+        host.approve("a", "stock", "a1")
+        host.approve("b", "pickup", "b1")
+        self.assertTrue(self.read("b", "b1")[0]["released"])
+        self.assertTrue(self.read("a", "a1")[0]["released"])  # A shortage. Pickup is no longer needed.
+        request, finding = host.evidence["b", "b1"]
+        self.assertEqual(host.publish("b", "b1", finding, request),
+                         {"published": False, "state": "narrower_required"})
+        with self.assertRaises(PermissionError):
+            host.publish("b", "b1", finding, request)  # The evidence is spent.
+        request, finding = host.evidence["a", "a1"]
+        self.assertEqual(host.publish("a", "a1", finding, request), {"published": True, "state": "completed"})
+
     def test_a_verified_pickup_blocker_settles_the_stock_check(self):
         host = self.open(preset="closed")
         host.approve("a", "stock", "a1")

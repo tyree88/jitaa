@@ -15,8 +15,8 @@ for (const example of ['storage', 'release', 'order']) {
     }
     const count = kind => run.events.filter(e => e.kind === kind).length
     assert.deepEqual([count('lookup'), count('released'), count('published')], [4, 4, 2])
-    // Each lookup and each delivered result needs its own approval.
-    assert.deepEqual(await run.host.command('engine'), { engine, allowed: 8, by_rust: engine === 'rust' ? 8 : 0 })
+    // Each lookup, each delivered result and each published finding needs its own approval.
+    assert.deepEqual(await run.host.command('engine'), { engine, allowed: 10, by_rust: engine === 'rust' ? 10 : 0 })
   })
 }
 
