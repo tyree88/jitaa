@@ -84,6 +84,8 @@ python3 -B -m unittest discover -s tests -p test_authorization.py -k retire -v
 cargo test --manifest-path rust/host/Cargo.toml --locked retire
 ```
 
+The [coverage run](../tests/rust_coverage.py) counts the compiled `retire` calls in each of those shared cases. The Python-only case, an interrupt between two endings, names its Rust checks there.
+
 ## When retirement is uncertain
 
 Do not start the other engine while `retire` raises. Access has already ended on the active one, so waiting costs availability and never safety. Read `unsettled()`, act as below, and call `retire` again.
@@ -100,7 +102,7 @@ Do not start the other engine while `retire` raises. Access has already ended on
 
 ## Recorded runs
 
-Revision: this change on base `f60526e` for the rehearsal, and on base `c85a5b2` for the M4 trials, which ran before that base was merged. Between the two the Rust code differs by one comment. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. The extension was built from this change in release mode. The machine ran other work throughout: the one-minute load average was between 26 and 53. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
+Revision: this change on base `978bb6b`. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. The extension was built from this change in release mode. The machine ran other work throughout: the one-minute load average was 9 and 18 at the two rehearsal runs on this revision. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
 
 ### Both directions
 
@@ -119,15 +121,18 @@ Revision: this change on base `f60526e` for the rehearsal, and on base `c85a5b2`
 | In-flight read interrupted during the switch | The switch was refused while it ran. The interrupt reached the host, the client got a denial, and the admitting engine kept a `failed` record. The switch then confirmed, and a fresh approval on the new engine read once. | The same |
 | M7 on the engine that took over: provider reads, releases, findings when cancelled before invocation, during provider I/O, after release and never | `(0,0,0) (1,0,0) (1,1,0) (1,1,1)` | The same |
 
-**Audit of the retired engine**, as phase and reason, in the held read and commit run. It is the same list for Python and for Rust:
+**Audit of the retired engine**, as phase and reason, in the held read and commit run. Python and Rust keep the same records:
 
 ```text
 approve approved · approve approved · invoke approved · release approved      (the first read)
-invoke approved · invoke approved · release approved                          (the held read; the write and its commit check)
+invoke approved                                                                (the held read)
+invoke approved · release approved                                             (the write and its commit check)
 retire approved · revoked approved · revoked approved
 failed retry_permitted · commit quarantined                                    (the commit landed after the end)
 release revoked                                                                (the held read is withheld)
 ```
+
+The held read and the write run at the same time, so their three records before `retire` come in either order from run to run. The rehearsal asserts the records of each request, not that order.
 
 **Audit of the engine that took over**, the same list for Rust and for Python:
 
@@ -142,34 +147,51 @@ The M7 run selects the engine by replacing the `Authority` name that the [delega
 
 ### M4 workload in both orders
 
-The [M4 benchmark](rust-m4-comparison.md) ran unchanged: `rust/bench/run.py 1 <pair> <mode> <engine>`, with one worker, 1,000 warm-up attempts and 10,000 measured ones in each trial, and each trial in a fresh process. Pair 1 runs Python then Rust, which is the cutover order. Pair 2 runs Rust then Python, which is the rollback order. One trial ran at a time. The one-minute load average was between 41 and 53 on 10 cores.
+The [M4 benchmark](rust-m4-comparison.md) ran unchanged: `rust/bench/run.py 1 <pair> <mode> <engine>`, with one worker, 1,000 warm-up attempts and 10,000 measured ones in each trial, and each trial in a fresh process. Pair 1 runs Python then Rust, which is the cutover order. Pair 2 runs Rust then Python, which is the rollback order. One trial ran at a time.
 
-Every trial passed the benchmark's own validation, with equal work on both engines: the mixed run made 6,500 provider reads, delivered 6,000, refused 3,500 early and withheld 500; the cancellation run made 10,000 reads and withheld them all. Rust decided 16,500 and 20,000 calls in the compiled host, and Python none.
+Both pairs ran twice, on 10 cores:
+
+- **Set A** ran on base `c85a5b2` with this change, before the later commits of the base were merged. The one-minute load average was between 41 and 53.
+- **Set B** ran on this revision. The load average was between 20 and 28.
+
+Every trial of both sets passed the benchmark's own validation, with equal work on both engines: the mixed run made 6,500 provider reads, delivered 6,000, refused 3,500 early and withheld 500; the cancellation run made 10,000 reads and withheld them all. Rust decided 16,500 and 20,000 calls in the compiled host, and Python none.
 
 Rust divided by Python:
 
-| Metric | Budget | Pair 1 · Python then Rust | Pair 2 · Rust then Python | Rerun of the misses, alone |
+| Metric | Budget | A · pair 1 | A · pair 2 | A · rerun of its misses, alone | B · pair 1 | B · pair 2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Read p95 | ≤ 1.10 | 0.5713 | 1.3418 | 0.6198 (pair 2) | 1.5150 | 0.5908 |
+| Cancel p99 | ≤ 1.10 | 1.6727 | 0.9952 | 0.7567 (pair 1) | 1.5447 | 1.1174 |
+| Attempts/s | ≥ 0.90 | 1.9283 | 0.8745 | 1.5400 (pair 2) | 0.6968 | 1.6086 |
+| Peak RSS | ≤ 1.20 | 1.9985 | 1.7253 | 1.6743 (pair 2) | 1.7181 | 1.7236 |
+
+| Trial, in the order run | Read p50 / p95 / p99 (µs) | Cancel p50 / p95 / p99 (µs) | Attempts/s | Peak RSS (MB) |
 | --- | ---: | ---: | ---: | ---: |
-| Read p95 | ≤ 1.10 | 0.5713 | 1.3418 | 0.6198 (pair 2) |
-| Cancel p99 | ≤ 1.10 | 1.6727 | 0.9952 | 0.7567 (pair 1) |
-| Attempts/s | ≥ 0.90 | 1.9283 | 0.8745 | 1.5400 (pair 2) |
-| Peak RSS | ≤ 1.20 | 1.9985 | 1.7253 | 1.6743 (pair 2) |
+| A · pair 1 mixed, Python | 205 / 2,691 / 14,956 | 50 / 568 / 2,127 | 1,082 | 56.4 |
+| A · pair 1 mixed, Rust | 178 / 1,537 / 4,673 | 51 / 398 / 1,339 | 2,086 | 112.8 |
+| A · pair 1 cancellation, Python | — | 44 / 335 / 1,005 | 1,642 | 72.6 |
+| A · pair 1 cancellation, Rust | — | 41 / 418 / 1,681 | 1,270 | 120.8 |
+| A · pair 2 mixed, Rust | 197 / 2,043 / 6,324 | 57 / 620 / 2,121 | 1,797 | 114.3 |
+| A · pair 2 mixed, Python | 201 / 1,523 / 4,907 | 56 / 394 / 1,249 | 2,055 | 66.3 |
+| A · pair 2 cancellation, Rust | — | 48 / 391 / 1,200 | 1,431 | 140.6 |
+| A · pair 2 cancellation, Python | — | 32 / 310 / 1,206 | 1,264 | 67.6 |
+| A · rerun, pair 1 cancellation, Python | — | 37 / 289 / 1,249 | 1,128 | 66.8 |
+| A · rerun, pair 1 cancellation, Rust | — | 34 / 224 / 945 | 1,471 | 123.5 |
+| A · rerun, pair 2 mixed, Rust | 140 / 654 / 2,062 | 44 / 198 / 373 | 3,535 | 111.6 |
+| A · rerun, pair 2 mixed, Python | 151 / 1,055 / 3,726 | 47 / 222 / 582 | 2,295 | 66.7 |
+| B · pair 1 mixed, Python | 125 / 514 / 1,325 | 44 / 142 / 339 | 4,935 | 66.8 |
+| B · pair 1 mixed, Rust | 136 / 779 / 2,731 | 47 / 236 / 748 | 3,439 | 114.9 |
+| B · pair 1 cancellation, Python | — | 33 / 188 / 605 | 2,639 | 72.1 |
+| B · pair 1 cancellation, Rust | — | 32 / 225 / 934 | 1,780 | 134.1 |
+| B · pair 2 mixed, Rust | 134 / 461 / 1,318 | 45 / 159 / 478 | 5,023 | 114.9 |
+| B · pair 2 mixed, Python | 152 / 781 / 3,283 | 47 / 242 / 1,178 | 3,123 | 66.7 |
+| B · pair 2 cancellation, Rust | — | 29 / 200 / 955 | 2,464 | 138.2 |
+| B · pair 2 cancellation, Python | — | 25 / 201 / 855 | 1,802 | 72.1 |
 
-| Trial | Read p50 / p95 / p99 (µs) | Cancel p50 / p95 / p99 (µs) | Attempts/s | Peak RSS (MB) |
-| --- | ---: | ---: | ---: | ---: |
-| Pair 1 mixed, Python | 205 / 2,691 / 14,956 | 50 / 568 / 2,127 | 1,082 | 56.4 |
-| Pair 1 mixed, Rust | 178 / 1,537 / 4,673 | 51 / 398 / 1,339 | 2,086 | 112.8 |
-| Pair 1 cancellation, Python | — | 44 / 335 / 1,005 | 1,642 | 72.6 |
-| Pair 1 cancellation, Rust | — | 41 / 418 / 1,681 | 1,270 | 120.8 |
-| Pair 2 mixed, Rust | 197 / 2,043 / 6,324 | 57 / 620 / 2,121 | 1,797 | 114.3 |
-| Pair 2 mixed, Python | 201 / 1,523 / 4,907 | 56 / 394 / 1,249 | 2,055 | 66.3 |
-| Pair 2 cancellation, Rust | — | 48 / 391 / 1,200 | 1,431 | 140.6 |
-| Pair 2 cancellation, Python | — | 32 / 310 / 1,206 | 1,264 | 67.6 |
+**No budget verdict follows from these runs.** The M4 rule needs the median of five paired ratios at 1, 10 and 100 workers. These are two pairs in each order at one worker, on a loaded machine.
 
-**No budget verdict follows from these runs.** The M4 rule needs the median of five paired ratios at 1, 10 and 100 workers. This is one pair in each order at one worker, on a loaded machine.
-
-- **Timing.** Three timing ratios missed their budget once. Each was rerun once, alone, and none missed again. Python's own read p95 moved from 1.05 ms to 2.69 ms between trials. Treat every timing ratio here as noise.
-- **Memory.** Peak resident memory of the Rust host was 1.67 to 2.00 times Python's in all three mixed pairs, above the 1.20 ceiling. It does not come from retirement: the base revision `c85a5b2` with its own extension, without this change, measured 108.3 MB in the same mixed trial. The [M4 decision](rust-m4-decision.md) recorded 1.02 for the earlier binding at one worker. This needs the full five-pair run and a cause before M10 can claim the performance budget.
+- **Timing.** The timing ratios fall on both sides of their budgets, with no direction: read p95 went from 0.57 to 1.52 over the five mixed pairs. In set A the engine that ran first in a mixed pair was the slower one. In set B it was the engine that ran second. The three misses of set A were rerun once, alone, and none missed again. The four misses of set B were not rerun. Treat every timing ratio here as noise.
+- **Memory.** Peak resident memory of the Rust host was 1.67 to 2.00 times Python's in all five mixed pairs, 112 to 115 MB against 56 to 67 MB, above the 1.20 ceiling. It does not come from retirement: the base revision `c85a5b2` with its own extension, without this change, measured 108.3 MB in the same mixed trial. The [M4 decision](rust-m4-decision.md) recorded 1.02 for the earlier binding at one worker. This needs the full five-pair run and a cause before M10 can claim the performance budget.
 
 ## What is not covered
 

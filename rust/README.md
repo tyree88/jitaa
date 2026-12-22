@@ -172,6 +172,14 @@ With `engine="rust"` the log is `authority.events`. The facade appends each reco
 
 The log and what is owed live in memory, so a restart loses both, with every handle.
 
+## Retirement in the Rust host
+
+A host that hands over to another authority retires this one first ([#142](https://github.com/tyree88/ephemeral-agents/issues/142)). [`retire`](host/src/retire.rs) reads the clock once, ends every open assignment and removes every permission, so nothing is approved, read, released or committed here again. Its records are `retire`, then `revoked` or `expired` for each assignment, and they are owed like those of any ending.
+
+It returns `Ok` only when nothing that the host admitted can still happen or is still unrecorded. `InFlight` means that an admitted call has not returned, `MayLand` that an allowed commit has not reported, and `Unconfirmed` that a record is owed. Each call asks the store of an unknown write again. The caller names the calls that will never return, and each is kept as a failure. An allowed commit is never given up, because only its store knows whether it landed. `retire` does not wait, so the caller repeats it.
+
+`Authority(..., engine="rust").retire()` and `.unsettled()` pass through to the host, and the Python authority has the same two calls with the same answers. The [shared cases](../tests/test_authorization.py) run them on both engines. The [cutover page](../docs/rust-m10-cutover.md) has the procedure, the recovery steps and the recorded rehearsal in both directions.
+
 ## What Rust refuses until #131
 
 Requests under a preapproval and cases for broader authority are not in Rust yet ([#131](https://github.com/tyree88/ephemeral-agents/issues/131)).
@@ -282,14 +290,6 @@ Open:
 | 232.3 Four weakened guards on request IDs | The comparison now requires a request ID that is not empty and not a handle. The four changes were not run again. |
 | The 2^53 limit | No test reads a clock between 2^53 and 2^63. Reproduce it with a clock that returns `2**53 + 1`. |
 | `authority.preapproved` assigned after construction | It fails with `AttributeError`, not with the error for #131. |
-
-## Retirement in the Rust host
-
-A host that hands over to another authority retires this one first ([#142](https://github.com/tyree88/ephemeral-agents/issues/142)). [`retire`](host/src/retire.rs) reads the clock once, ends every open assignment and removes every permission, so nothing is approved, read, released or committed here again. Its records are `retire`, then `revoked` or `expired` for each assignment, and they are owed like those of any ending.
-
-It returns `Ok` only when nothing that the host admitted can still happen or is still unrecorded. `InFlight` means that an admitted call has not returned, `MayLand` that an allowed commit has not reported, and `Unconfirmed` that a record is owed. Each call asks the store of an unknown write again. The caller names the calls that will never return, and each is kept as a failure. An allowed commit is never given up, because only its store knows whether it landed. `retire` does not wait, so the caller repeats it.
-
-`Authority(..., engine="rust").retire()` and `.unsettled()` pass through to the host, and the Python authority has the same two calls with the same answers. The [shared cases](../tests/test_authorization.py) run them on both engines. The [cutover page](../docs/rust-m10-cutover.md) has the procedure, the recovery steps and the recorded rehearsal in both directions.
 
 ## Decision contract
 
