@@ -22,6 +22,11 @@ jobs:
         run: |
           python3 -m pip install .
           python3 -I -c 'from pathlib import Path; exec(Path("docs/python.md").read_text().split("```python")[1].split("```")[0])'
+      - name: Build the developer trial and complete it from the ZIP
+        run: |
+          python3 -m pip wheel --no-deps . -w dist
+          python3 evaluation/human/build.py dist/ephemeral_agents-*.whl dist
+          python3 evaluation/human/verify.py dist
       - run: python3 -B -m unittest discover -s rust/bench -v
 
   rust-decisions:

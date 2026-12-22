@@ -8,6 +8,8 @@ Ephemeral Agents is a **local reference implementation and interactive lab** wit
 
 ## Use the Python library
 
+**Received the developer trial ZIP?** Extract it and follow its README before reading this repository. That folder contains everything needed for an offline trial.
+
 From a source checkout, use Python 3.12 or newer. The Python core runs locally without a cloud account, database or model. Installation from source needs setuptools 77+ at build time. These commands use a new environment on macOS or Linux.
 
 ```sh
@@ -151,6 +153,18 @@ sequenceDiagram
 3. **Check twice at the tool.** Check *before* calling storage (`0` reads if cancelled), and check *again* before returning the result (so a mid-read cancellation withholds data)—independent of agent framework or cloud provider.
 
 ---
+
+## Run a blind developer trial
+
+Use the [facilitator guide](evaluation/human/facilitator.md) for recruitment, troubleshooting and follow-up. To create a new distribution, use a clean checkout with uv installed. The build command creates a local wheel. The second command packages it with the generic guide and the exercise. The third tests the actual ZIP in temporary directories.
+
+```sh
+uv build --wheel
+python evaluation/human/build.py dist/ephemeral_agents-0.1.0.dev0-py3-none-any.whl dist
+python evaluation/human/verify.py dist
+```
+
+Send **only dist/EA-developer.zip**. Do not send dist/EA-facilitator.zip or point participants to this repository. Both hold the reference solution. Load reviewed response files in its offline dashboard. Version 2 separates starter checks, self-reported readiness and verified results. Compare effort ratings with timed blockers and review unanswered adoption questions separately. Earlier check failures remain unclassified. A completed task measures usability. Follow up separately to find out whether participants used the library in their own projects.
 
 ## Try it locally
 
