@@ -3,7 +3,7 @@
 use ephemeral_authorization::{
     Decision, Denial, Input, MetadataAssignment, Phase, State, Transition,
 };
-use ephemeral_host::{Refusal, Request};
+use ephemeral_host::{Act, Narrowing, Refusal, Request};
 use pyo3::exceptions::{PyPermissionError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyInt;
@@ -112,6 +112,18 @@ type Fields<'py> = (
 #[pyclass]
 struct Host(ephemeral_host::Host);
 
+fn state_name(state: State) -> &'static str {
+    match state {
+        State::Active => "active",
+        State::Cancelled => "cancelled",
+        State::Completed => "completed",
+        State::Expired => "expired",
+        State::Revoked => "revoked",
+        State::Surrendered => "surrendered",
+        State::Suspended => "suspended",
+    }
+}
+
 #[pymethods]
 impl Host {
     #[new]
@@ -121,6 +133,68 @@ impl Host {
 
     fn define(&mut self, definitions: Vec<(String, String)>) -> PyResult<()> {
         self.0.define(definitions).map_err(refused)
+    }
+
+    fn govern(&mut self, stewards: HashSet<(String, String, String)>) {
+        self.0.govern(stewards);
+    }
+
+    fn state(&self, handle: &str) -> Option<&'static str> {
+        self.0.state(handle).map(state_name)
+    }
+
+    /// Returns the state the act leaves. `now` is unused once the assignment has ended.
+    fn act(
+        &mut self,
+        actor: &str,
+        handle: &str,
+        act: &str,
+        now: Option<f64>,
+    ) -> PyResult<&'static str> {
+        let act = match act {
+            "cancelled" => Act::Cancel,
+            "completed" => Act::Complete,
+            "resume" => Act::Resume,
+            "surrender" => Act::Surrender,
+            "status" => Act::Status,
+            _ => return Err(PyValueError::new_err("Invalid act")),
+        };
+        self.0
+            .act(actor, handle, act, now)
+            .map(state_name)
+            .map_err(refused)
+    }
+
+    fn undo_resume(&mut self, owner: &str, handle: &str) {
+        self.0.undo_resume(owner, handle);
+    }
+
+    fn restrict(
+        &mut self,
+        actor: &str,
+        level: &str,
+        resource: &str,
+        now: Option<f64>,
+    ) -> PyResult<()> {
+        self.0
+            .narrow(Narrowing::Restrict, actor, level, resource, now)
+            .map_err(refused)
+    }
+
+    fn suspend(
+        &mut self,
+        actor: &str,
+        level: &str,
+        resource: &str,
+        now: Option<f64>,
+    ) -> PyResult<()> {
+        self.0
+            .narrow(Narrowing::Suspend, actor, level, resource, now)
+            .map_err(refused)
+    }
+
+    fn lift(&mut self, actor: &str, level: &str, resource: &str) -> PyResult<()> {
+        self.0.lift(actor, level, resource).map_err(refused)
     }
 
     fn withdraw(&mut self, owner: &str, request_key: &str) {

@@ -65,7 +65,7 @@ The [host crate](host/src/lib.rs) keeps live approvals in memory for one host ge
 - issues the handle, the public reference and the deadline from one clock reading
 - returns the first receipt for an identical retry, without a clock reading, and refuses a changed one
 
-Python still runs its own checks first. Restrictions, narrower operations, mandatory review and shared read pools exist only there for now. If the two disagree, the approval is refused. The Python duplicates go when Rust covers every rule. Closure, budgets, writes and audit events are still in Python, and SQLite does not use the Rust host.
+Python still runs its own checks first. Narrower operations, mandatory review and shared read pools exist only there for now. If the two disagree, the approval is refused. The Python duplicates go when Rust covers every rule. Budgets, writes and audit events are still in Python, and SQLite does not use the Rust host.
 
 The binding suite sends the same requests to a Python authority and, separately, to the compiled host without any Python check. Both must give the same outcome, deadline and pinned definition for every row.
 
@@ -78,7 +78,24 @@ A receipt is kept for the life of the host, so a retry of a finished approval ca
 
 If the audit log refuses the approval's record, both Python and Rust forget the approval. A retry is a new decision with its own handle and deadline. The same holds when Python and Rust disagree or an approval is interrupted: before Rust decides a request that Python has not registered, it forgets any unfinished attempt under that key. Until #128, Python writes the record and tells Rust to withdraw the approval.
 
-One result differs from the Python engine, and it refuses. The host keeps time as a 64-bit float in seconds. An integer clock above 2^53 that loses precision is refused, and the same request works once the clock gives a usable time.
+One result differs from the Python engine, and it only narrows access. The host keeps time as a 64-bit float in seconds. An integer clock above 2^53 that loses precision is refused, and the same request works once the clock gives a usable time. At a later check, such a reading can round up to the deadline. Rust then ends the assignment one reading early, and its use is denied.
+
+## Assignment state in the Rust host
+
+The same host keeps the state of each assignment, the restrictions in force and the stewards who may impose them ([#127](https://github.com/tyree88/ephemeral-agents/issues/127), first part). It decides these changes itself, from its own state:
+
+- The owner cancels, completes or resumes. The assigned worker surrenders or asks for status. A steward restricts, suspends or lifts.
+- The first ending stays. Time ends an open assignment before any other act can, and a clock that steps back revives nothing.
+- A restricted or suspended resource refuses new approvals, retries and resumption. Lifting revives nothing.
+- A new host knows no earlier handle.
+
+Python decides each change too, and tells Rust at the same time. Before any use, `authorize` compares the two states and denies the use when they differ. An ending therefore holds even if Rust fails, and an assignment resumes only when both agree. A failed audit record undoes a resumption or a lift in both.
+
+The comparison costs about 0.4 microseconds for one invoke and release on an Apple M5. That is a local check of the bare decision, not a new M4 timing run.
+
+```sh
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustLifecycle -v
+```
 
 ## Decision contract
 

@@ -1,11 +1,15 @@
 """Opt-in protected reads. A missing native extension must fail this suite."""
 
 import json
+import random
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import astuple
 from inspect import isbuiltin
 from itertools import product
+from threading import Barrier
+from time import sleep
 from unittest.mock import Mock, patch
 
 import _ephemeral_authorization
@@ -411,6 +415,263 @@ class RustApprovalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.auth.capabilities = ()
         self.assertEqual(self.auth.capabilities, (self.REGION,))
+
+
+class RustLifecycleTests(unittest.TestCase):
+    """#127, part 1: Rust keeps each assignment's state, the restrictions and who may impose them."""
+
+    ENDINGS = ("cancelled", "completed", "surrender", "restrict", "suspend", "status")
+    STEWARD = ("organization", "organization", "alpha")
+
+    def setUp(self):
+        self.lab = Scenario()
+        self.owner, (self.a, self.b) = self.lab.owner, self.lab.workers
+        self.permissions = {(self.owner, w, r) for w in (self.a, self.b) for r in ("alpha", "beta")}
+        self.auth = self.authority("rust")
+
+    def authority(self, engine):
+        return Authority(self.permissions, self.lab.clock, engine=engine, stewards=(self.STEWARD,))
+
+    def act(self, auth, handle, act):
+        """One public call on an authority, by whoever may make it. False when it is refused."""
+        try:
+            if act in ("cancelled", "completed"):
+                auth.close(self.owner, handle, act)
+            elif act in ("surrender", "status"):
+                getattr(auth, act)(self.a, handle, "request")
+            elif act == "resume":
+                auth.resume(self.owner, handle)
+            else:
+                getattr(auth, act)(*self.STEWARD)
+        except (PermissionError, ValueError):
+            return False
+        return True
+
+    def raw(self, host, handle, act, now):
+        try:
+            if act in ("restrict", "suspend"):
+                getattr(host, act)(*self.STEWARD, now)
+            elif act == "lift":
+                host.lift(*self.STEWARD)
+            else:
+                host.act(self.a if act in ("surrender", "status") else self.owner, handle, act, now)
+        except (PermissionError, ValueError):
+            return
+
+    def test_the_compiled_host_alone_moves_state_like_python(self):
+        # The Python authority and the compiled host never see each other. Only the calls are shared.
+        choose, seen = random.Random(127), set()
+        for round_ in range(400):
+            self.lab.now, python = 0, self.authority("python")
+            host = _ephemeral_authorization.Host(self.permissions)
+            host.govern({self.STEWARD})
+            pairs = []
+            for step in range(14):
+                now = self.lab.now = choose.choice((0, 5, 9, 10, 11, float("nan"), float("inf")))
+                act = choose.choice((*self.ENDINGS, "resume", "resume", "lift", "approve", "approve"))
+                if act == "approve":
+                    fields = dict(EXAMPLE, resource=choose.choice(("alpha", "beta")), duration=10, request_key=f"k{step}")
+                    answers = []
+                    for ask in (lambda: python.approve(self.owner, **fields),
+                                lambda: host.approve(self.owner, None, astuple(Request(**fields)), now)[0]):
+                        try:
+                            answers.append(ask())
+                        except (PermissionError, ValueError) as error:
+                            answers.append(type(error))
+                    if type(answers[0]) is str and type(answers[1]) is str:
+                        pairs.append(answers)
+                    else:
+                        self.assertEqual(*answers)
+                elif pairs or act in ("restrict", "suspend", "lift"):
+                    ours, theirs = choose.choice(pairs) if pairs else (None, None)
+                    if act == "lift" and now not in (0, 5, 9, 10, 11):
+                        continue  # Python refuses an undated lift. The host calls Rust only after the record.
+                    self.act(python, ours, act)
+                    self.raw(host, theirs, act, now)
+                for ours, theirs in pairs:
+                    state = python._assignments[ours].state
+                    self.assertEqual(host.state(theirs), state, (round_, step, act, now))
+                    seen.add((act, state))
+        self.assertGreater(len(seen), 40)
+
+    def test_the_first_of_any_two_endings_stays(self):
+        final = {"surrender": "surrendered", "restrict": "revoked", "suspend": "suspended", "status": "active"}
+        for first, second in product(self.ENDINGS, repeat=2):
+            with self.subTest(first=first, second=second):
+                auth = self.authority("rust")
+                handle = auth.approve(self.owner, **EXAMPLE)
+                peer = auth.approve(self.owner, **dict(EXAMPLE, worker=self.b, recipient=self.b, resource="beta",
+                                                       request_key="peer"))
+                self.act(auth, handle, first)
+                self.act(auth, handle, second)
+                one, two = final.get(first, first), final.get(second, second)
+                expected = one if one not in ("active", "suspended") else two if two != "active" else one
+                self.assertEqual((auth._native_host.state(handle), auth._assignments[handle].state), (expected,) * 2)
+                self.assertEqual(auth._native_host.state(peer), "active")
+
+    def test_racing_endings_agree_on_one_terminal_state(self):
+        endings = [ending for ending in self.ENDINGS if ending not in ("suspend", "status")]
+        for _ in range(40):
+            auth = self.authority("rust")
+            handle, start = auth.approve(self.owner, **EXAMPLE), Barrier(len(endings))
+
+            def end(ending):
+                start.wait()
+                self.act(auth, handle, ending)
+                return auth._native_host.state(handle)
+
+            with ThreadPoolExecutor(len(endings)) as pool:
+                states = set(pool.map(end, endings))
+            self.assertEqual(states, {auth._assignments[handle].state})
+            self.assertNotIn("active", states)
+
+    def test_only_the_named_caller_moves_an_assignment(self):
+        host = self.auth._native_host
+        handle = self.auth.approve(self.owner, **EXAMPLE)
+        for actor, act in product((self.b, "backup", self.owner, self.a),
+                                  ("cancelled", "completed", "surrender", "status", "resume", "suspended", "revoked", "")):
+            allowed = self.a if act in ("surrender", "status") else self.owner
+            if actor != allowed or act in ("suspended", "revoked", ""):
+                with self.subTest(actor=actor, act=act), self.assertRaises((PermissionError, ValueError)):
+                    host.act(actor, handle, act, 0)
+        for call in ("restrict", "suspend"):
+            for steward in (("owner", "organization", "alpha"), ("organization", "owner", "alpha"),
+                            ("organization", "organization", "beta")):
+                with self.assertRaises(PermissionError):
+                    getattr(host, call)(*steward, 0)
+        with self.assertRaises(PermissionError):
+            host.lift("organization", "organization", "beta")
+        self.assertEqual(host.state(handle), "active")
+        self.assertIsNone(host.state("unknown"))
+
+    def test_a_restart_forgets_every_handle_and_a_fresh_approval_works(self):
+        handle = self.auth.approve(self.owner, **EXAMPLE)
+        restarted = self.authority("rust")
+        self.assertIsNone(restarted._native_host.state(handle))
+        with self.assertRaises(PermissionError):
+            restarted.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke")
+        with self.assertRaises(PermissionError):
+            restarted.close(self.owner, handle, "cancelled")
+        fresh = restarted.approve(self.owner, **EXAMPLE)
+        restarted.authorize(self.a, fresh, "metadata.read", "alpha", "r", "invoke")
+
+    def test_a_state_that_differs_from_rust_denies_every_use(self):
+        for action, phase in product(("metadata.read", "metadata.write"), ("invoke", "release", "launch", "bind")):
+            with self.subTest(action=action, phase=phase):
+                auth = self.authority("rust")
+                handle = auth.approve(self.owner, **dict(EXAMPLE, action=action))
+                auth._native_host.act(self.owner, handle, "cancelled", 0)
+                with self.assertRaises(PermissionError):
+                    auth.authorize(self.a, handle, action, "alpha", "r", phase)
+                self.assertEqual(auth.events[-1]["reason"], "authority_unavailable")
+                with self.assertRaises(PermissionError):
+                    auth.status(self.a, handle, "r")
+
+    def test_an_ending_holds_and_nothing_resumes_while_rust_fails(self):
+        for act in (*self.ENDINGS[:5], "resume"):
+            with self.subTest(act=act):
+                auth = self.authority("rust")
+                handle = auth.approve(self.owner, **EXAMPLE)
+                if act == "resume":
+                    auth.suspend(*self.STEWARD)
+                    auth.lift(*self.STEWARD)
+                with patch.object(auth, "_native_host") as faulty:
+                    for call in ("act", "restrict", "suspend", "state"):
+                        getattr(faulty, call).side_effect = RuntimeError("sensitive-error")
+                    self.assertEqual(self.act(auth, handle, act), act != "resume")
+                self.assertNotEqual(auth._assignments[handle].state, "active")
+                with self.assertRaises(PermissionError):
+                    auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke")
+                self.assertNotIn("sensitive-error", json.dumps(auth.events))
+                if act == "resume":
+                    auth.resume(self.owner, handle)
+                    auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke")
+
+    def test_a_resumption_or_lift_the_log_refuses_changes_nothing_in_rust(self):
+        handle = self.auth.approve(self.owner, **EXAMPLE)
+        self.auth.suspend(*self.STEWARD)
+        refusing = patch.object(self.auth, "events", Mock(append=Mock(side_effect=OSError)))
+        with refusing, self.assertLogs("authorization", "ERROR"), self.assertRaises(PermissionError):
+            self.auth.lift(*self.STEWARD)
+        with self.assertRaises(PermissionError):
+            self.auth._native_host.approve(self.owner, None, astuple(Request(**dict(EXAMPLE, request_key="new"))), 0)
+        self.auth.lift(*self.STEWARD)
+        with refusing, self.assertLogs("authorization", "ERROR"), self.assertRaises(PermissionError):
+            self.auth.resume(self.owner, handle)
+        self.assertEqual(self.auth._native_host.state(handle), "suspended")
+        self.auth.resume(self.owner, handle)
+        self.assertEqual(self.auth._native_host.state(handle), "active")
+
+    def test_a_log_that_restricts_again_during_a_lift_keeps_the_restriction(self):
+        test = self
+
+        class Log(list):
+            def append(self, event):
+                super().append(event)
+                if event["phase"] == "lift":
+                    test.auth.restrict(*test.STEWARD)
+
+        self.auth.restrict(*self.STEWARD)
+        self.auth.events = Log()
+        self.auth.lift(*self.STEWARD)
+        self.assertTrue(self.auth._restrictions)
+        with self.assertRaises(PermissionError):
+            self.auth._native_host.approve(self.owner, None, astuple(Request(**EXAMPLE)), 0)
+
+    def test_a_steward_removed_while_the_call_waits_changes_nothing(self):
+        # The wait for a write releases the lock, so policy is checked again after it.
+        for call in ("restrict", "suspend"):
+            with self.subTest(call=call), ThreadPoolExecutor(1) as pool:
+                auth = self.authority("rust")
+                read = auth.approve(self.owner, **EXAMPLE)
+                write = auth.approve(self.owner, **dict(EXAMPLE, action="metadata.write", request_key="write"))
+                for phase in ("invoke", "release"):
+                    auth.authorize(self.a, write, "metadata.write", "alpha", "w", phase)
+                waiting = pool.submit(getattr(auth, call), *self.STEWARD)
+                while not auth._commits_done._waiters:
+                    sleep(0.001)
+                auth.stewards = ()
+                self.assertTrue(auth.committed("w"))
+                with self.assertRaises(PermissionError):
+                    waiting.result(5)
+                self.assertEqual((auth._native_host.state(read), auth._assignments[read].state), ("active",) * 2)
+                self.assertFalse(auth._restrictions)
+                auth.authorize(self.a, read, "metadata.read", "alpha", "r", "invoke")
+
+    def test_steward_policy_changes_one_at_a_time(self):
+        with ThreadPoolExecutor(1) as pool:
+            with self.auth._lock:
+                change = pool.submit(setattr, self.auth, "stewards", ())
+                with self.assertRaises(TimeoutError):
+                    change.result(0.1)
+                self.auth.restrict(*self.STEWARD)
+            change.result(5)
+        with self.assertRaises(PermissionError):
+            self.auth._native_host.lift(*self.STEWARD)
+
+    def test_every_path_that_finds_an_expiry_ends_it_in_rust(self):
+        def reserve(auth, handle):
+            auth.approve(self.owner, **dict(EXAMPLE, reads=1, request_key="next"))
+
+        for name, find in {
+            "invoke": lambda auth, handle: auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke"),
+            "bind": lambda auth, handle: auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "bind"),
+            "status": lambda auth, handle: auth.status(self.a, handle, "r"),
+            "surrender": lambda auth, handle: auth.surrender(self.a, handle, "r"),
+            "close": lambda auth, handle: auth.close(self.owner, handle, "cancelled"),
+            "restrict": lambda auth, handle: auth.restrict(*self.STEWARD),
+            "pool": reserve,
+        }.items():
+            with self.subTest(name=name):
+                self.lab.now, auth = 0, self.authority("rust")
+                auth.organization_reads = 5
+                handle = auth.approve(self.owner, **dict(EXAMPLE, reads=1))
+                self.lab.now = EXAMPLE["duration"]
+                try:
+                    find(auth, handle)
+                except PermissionError:
+                    pass
+                self.assertEqual((auth._native_host.state(handle), auth._assignments[handle].state), ("expired",) * 2)
 
 
 class ReferenceCoverageTests(unittest.TestCase):

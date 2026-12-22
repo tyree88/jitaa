@@ -217,7 +217,7 @@ The [M4 results](docs/rust-m4-results.md) show matching observed behavior, ten p
 
 [GitHub milestone 12](https://github.com/tyree88/ephemeral-agents/milestone/12) · [RUST11 · #126](https://github.com/tyree88/ephemeral-agents/issues/126) · [RUST12 · #127](https://github.com/tyree88/ephemeral-agents/issues/127) · [RUST13 · #128](https://github.com/tyree88/ephemeral-agents/issues/128)
 
-**In progress.** The [Rust host](rust/README.md#approvals-in-the-rust-host) issues approvals when Rust is selected (#126). Closure and audit ordering follow.
+**In progress.** The [Rust host](rust/README.md#approvals-in-the-rust-host) issues approvals (#126) and keeps assignment state (#127, first part) when Rust is selected. Shared read pools, failure review and audit ordering follow.
 
 **After M4 approval to proceed.** Move approval validation, owner permissions, retry keys, secure handles, deadlines, terminal transitions and correlated redacted audit events into one in-memory Rust authority. Use one writer per assignment. Compare independent runs against Python rather than issuing two live approvals. Preserve the existing Python owner interface as an adapter.
 
