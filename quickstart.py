@@ -8,8 +8,7 @@ def protect(verify, provider):
     authority = Authority({("owner", worker, "alpha") for worker in ("a", "b")}, monotonic)
 
     def approve(worker, key):
-        return authority.approve("owner", worker=worker, recipient=worker, duration=60,
-                                 action="metadata.read", resource="alpha", request_key=key)
+        return authority.approve_read("owner", worker=worker, resource="alpha", duration=60, request_key=key)
 
     def read(channel, handle, resource):
         try:

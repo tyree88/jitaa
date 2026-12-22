@@ -1205,6 +1205,54 @@ class Authority:
                 raise PermissionError("Access denied")
             return self._released(assignment)
 
+    def approve_read(self, owner, *, worker, resource, duration, request_key):
+        """Approve one host-defined read, returned only to the named worker."""
+        return self.approve(owner, worker=worker, recipient=worker, action="metadata.read",
+                            resource=resource, duration=duration, request_key=request_key)
+
+    @contextmanager
+    def bind_read(self, slot, handle, verify, *, resource=None, request_slot=None):
+        """Install a task-local guard in a trusted ContextVar for a lexical scope.
+
+        Pass the actual target at tool entry, or fix it here for a single-resource
+        host. A copied context cannot start or release a read after this scope.
+        Never hold it across a yield: a generator would read under its caller's binding.
+        """
+        active = True
+
+        @contextmanager
+        def guard(context, target=resource):
+            def resolve():
+                if not active or (resource is not None and target != resource):
+                    raise PermissionError("Access denied")
+                return verify(context)
+
+            with self.reading(resolve, handle, target) as request_id:
+                if request_slot is None:
+                    yield request_id
+                else:
+                    marker = request_slot.set(request_id)
+                    try:
+                        yield request_id
+                    finally:
+                        request_slot.reset(marker)
+
+        token = slot.set(guard)
+        try:
+            yield
+        finally:
+            active = False
+            if slot.get(None) is guard:  # Closed out of order: leave the newer binding, never restore an outer one.
+                slot.reset(token)
+
+    def read_trace(self, *, request_id=None):
+        """Trusted diagnostics only. Return detached records without handles or payloads."""
+        with self._lock:
+            return [{key: event[key] for key in ("assignment", "request_id", "phase", "decision", "reason")}
+                    for event in self.events if event["phase"] in ("invoke", "release", "failed")
+                    and event["request_id"] is not None
+                    and (request_id is None or event["request_id"] == request_id)]
+
     @contextmanager
     def reading(self, verify, handle, resource):
         """Trusted host only. Use a dedicated authority for one existing read contract.

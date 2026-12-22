@@ -83,7 +83,7 @@ Four concepts carry the example. The **owner** chooses the scope. A **worker** p
 
 To adapt [protect](quickstart.py), replace the synthetic channel lookup and provider. Keep the owner controls private. Pass the checked resource directly to storage. Filter to your approved schema before returning. Never stream, publish or cache results inside the block. Map exceptions to a generic denial at your worker boundary. An admitted call can still finish.
 
-The guard is for one trusted, host-defined read contract per authority. It cannot inspect an arbitrary tool’s output. Use [MetadataTool](authorization.py) for built-in message validation, field filtering and versioned adapters. Set `Authority(..., projection="status")` to select status explicitly. Otherwise the first tool initializes the default once, with region used before setup. Later tools can omit the field or assert the same default. A policy change affects only fresh approvals.
+The guard is for one trusted, host-defined read contract per authority. It cannot inspect an arbitrary tool’s output. Use [MetadataTool](authorization.py) for built-in message validation, field filtering and versioned adapters. Set `Authority(..., projection="status")` to select status explicitly. Otherwise the first tool sets the default once, and approvals made before it take that field. Later tools can omit the field or assert the same default. A policy change affects only fresh approvals.
 
 See the [22-story acceptance record](docs/issue-1.md) and the [SQLite compatibility check](docs/sqlite-recovery.md#check-compatibility-before-opening-a-v1-store).
 
