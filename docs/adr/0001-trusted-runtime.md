@@ -1,12 +1,12 @@
 # ADR 0001 · An application-managed authorization runtime
 
-Accepted for design on 2026-12-18 by the maintainer. [Rust M4](../../BUILD_PLAN.md#m4--decide-whether-to-expand-the-transfer) evaluates the transfer. [#125](https://github.com/tyree88/ephemeral-agents/issues/125) still requires a separate decision before implementation of M5.
+Accepted for design on 2026-12-18 by the maintainer. [Rust M4](../../BUILD_PLAN.md#m4--decide-whether-to-expand-the-transfer) evaluates the transfer. The maintainer [approved the full transfer](https://github.com/tyree88/ephemeral-agents/issues/125#issuecomment-7931789923) on 2026-12-21, without SQLite.
 
 ## Decision
 
 The organization governs authority. A trusted supervisor manages one independent local runtime for its application (B1). An agent chooses how to pursue its objective within that authority. The primary goal is one enforcement implementation. Language independence is a requirement and operational cost is a constraint.
 
-Today the Python host enforces protected reads. It can use the [stateless Rust evaluator](../../rust/README.md) for invocation and release. The independent Rust host below is the destination. The evaluator alone cannot detect stale facts.
+Today the Python host enforces protected reads. It can use the [stateless Rust evaluator](../../rust/README.md) for invocation and release, and the [Rust host](../../rust/README.md#approvals-in-the-rust-host) for approvals. The independent Rust host below is the destination. The evaluator alone cannot detect stale facts.
 
 ## Trust and control
 
