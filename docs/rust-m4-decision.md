@@ -2,7 +2,7 @@
 
 [Issue #125](https://github.com/tyree88/ephemeral-agents/issues/125) · [Coverage check #217](https://github.com/tyree88/ephemeral-agents/issues/217) · [Handoff #218](https://github.com/tyree88/ephemeral-agents/issues/218) · [Archived M4 results](rust-m4-results.md) · [Frozen plan](rust-m4-comparison.md) · [ADR 0001](adr/0001-trusted-runtime.md)
 
-**Status: waiting for the maintainer.** This packet is evidence. It does not decide #125 or permit work on M5, and Python stays the default.
+**Status: decided on 2026-12-21.** The maintainer [approved the full transfer](https://github.com/tyree88/ephemeral-agents/issues/125#issuecomment-7931789923), with the missing rules added to #126–#132 first and without SQLite (#139). Python stays the default until #143. The rest of this packet is the evidence as it stood before the decision.
 
 **Recommendation: option A now, which keeps the Python host and holds M5. Choose option B if an independent Rust host remains the goal.** No tested behavior differed between the engines. The obstacle is scope. Since M4 was timed, the host gained rules that Rust never evaluates, and no migration issue names them. A Rust host could meet #126–#130 as written and still omit them.
 

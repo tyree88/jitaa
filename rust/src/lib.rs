@@ -88,8 +88,8 @@ fn deny(reason: Denial) -> Decision {
     }
 }
 
-// Match Request's canonical ASCII aliases. Never normalize a provider target.
-fn valid_alias(value: &str) -> bool {
+/// Match Request's canonical ASCII aliases. Never normalize a provider target.
+pub fn valid_alias(value: &str) -> bool {
     let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     (1..=64).contains(&value.len())
         && alnum(value.as_bytes()[0])
