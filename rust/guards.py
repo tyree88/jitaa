@@ -1,11 +1,11 @@
 """Remove one Rust guard at a time in a disposable copy of this repository and name the first test that notices.
 
-    python3 rust/guards.py COPY [--unit] [GUARD | GUARD=CASE ...]
+    python3 rust/guards.py COPY [--unit] [GUARD | GUARD=CASE,CASE ...]
 
 COPY is made if it is missing and refreshed from this checkout. Each guard gets the cheapest check first: the
 evaluator's tests (for rust/src), the host's tests, then the binding suite on an extension built from COPY for the
-interpreter in GUARDS_PYTHON (default: this one). --unit stops before the binding suite. GUARD=CASE runs only the
-binding suite's cases of that name, to show that one shared case notices. Build output goes to GUARDS_TARGET (default:
+interpreter in GUARDS_PYTHON (default: this one). --unit stops before the binding suite. GUARD=CASE,CASE runs
+only the binding suite's cases of those names and lists each one that fails, to show which shared cases notice. Build output goes to GUARDS_TARGET (default:
 COPY-target). One line per guard goes to stdout: guard, file:line, change, what failed,
 seconds. The checks run on the unchanged copy first, so a broken setup is never read as a guard that was noticed.
 """
@@ -32,11 +32,13 @@ REVIEW = ("        if held.unreviewed && self.reviewed.contains(&held.request.re
 BUDGET = ("        let limit = held.request.reads;\n        if limit.is_some_and(|reads| held.charges >= reads) {\n"
           "            return Err(Denied::BudgetExhausted);\n        }\n")
 CHARGE = "            if let Some(held) = self.approvals.get_mut(&serial) {\n                held.charges += 1;\n            }\n"
+LIFTED = "        self.restrictions.remove(&(level.into(), resource.into()));\n"
 HOLDS = "            let holds = if open(held.state) {\n                limit\n            } else {\n                held.charges\n            };"
 DUE = ("            if open(held.state) && now >= held.receipt.deadline {\n                held.state = State::Expired;\n"
        '                let expired = event(Some(held), owner, "expired", APPROVED, Some(now));\n'
        "                self.audit.owe(expired);\n                self.audit.settled();\n            }\n")
-# (file, guard, the code that is there, what replaces it). Each is one refusal, wait or record.
+# (file, guard, the code that is there, what replaces it). Each is one refusal, wait or record. An "order" entry swaps
+# two checks. An "added fault" breaks a rule that holds because no code changes the value.
 GUARDS = [
     ("E", "evaluator: unknown assignment allowed", "return deny(Denial::UnknownAssignment);", "return Decision::Allow;"),
     ("E", "evaluator: release to another recipient", "if input.phase == Phase::Release && input.verified_worker != grant.recipient {", "if false {"),
@@ -86,6 +88,7 @@ GUARDS = [
     ("H", "approve: key reused with another request", "held.request != request || ", ""),
     ("H", "approve: key reused by another requester", " || held.requester != requester", ""),
     ("H", "approve: a retry issues another assignment", "            return Ok(held.receipt.clone());\n", ""),
+    ("H", "approve: a retry reads the clock", "            return Ok(held.receipt.clone());\n", "            clock();\n            return Ok(held.receipt.clone());\n"),
     ("H", "approve: removed capability", "Some(name) if self.capabilities.contains_key(name) => self.defined.get(name).cloned(),", "Some(name) => self.defined.get(name).cloned(),"),
     ("H", "approve: unreadable clock", "clock().ok_or(Refusal::InvalidTime)?", "clock().unwrap_or(0.0)"),
     ("H", "approve: non-finite deadline", "!deadline.is_finite() || deadline <= now", "deadline <= now"),
@@ -173,6 +176,10 @@ GUARDS = [
     ("H", "resume: without its record", "            self.recorded(&resumed)?;\n", "            let _ = self.recorded(&resumed);\n"),
     ("H", "resume: expiry not owed", "            self.audit.owe(expired);\n        }\n        if state != State::Active", "            let _ = expired;\n        }\n        if state != State::Active"),
     ("H", "resume: refusal not recorded", "            self.audit.written(&resumed);\n", ""),
+    ("H", "added fault: resuming gives back the spent reads", "            held.state = state;\n        }\n        if state == State::Expired {", "            held.state = state;\n            held.charges = 0;\n        }\n        if state == State::Expired {"),
+    ("H", "added fault: resuming starts a new deadline", "            held.state = state;\n        }\n        if state == State::Expired {", "            held.state = state;\n            held.receipt.deadline = now + held.request.duration as f64;\n        }\n        if state == State::Expired {"),
+    ("H", "added fault: a review gives back the spent reads", "            held.unreviewed = false;\n", "            held.unreviewed = false;\n            held.charges = 0;\n"),
+    ("H", "added fault: a lift revives what the restriction ended", LIFTED, LIFTED + "        for held in self.approvals.values_mut() {\n            if held.state == State::Revoked && held.request.resource == resource {\n                held.state = State::Active;\n            }\n        }\n"),
     ("H", "resume record: handle as its request ID", 'let resumed = event(Some(held), owner, "resume", reason, Some(now));', 'let resumed = called(held.receipt.handle.clone(), Some(held), owner, "resume", reason, Some(now));'),
     ("H", "resume record: handle as the expiry's request ID", 'let expired = event(self.held(handle), owner, "expired", APPROVED, Some(now));', 'let expired = called(handle.into(), self.held(handle), owner, "expired", APPROVED, Some(now));'),
     ("H", "steward: anyone restricts or lifts", '        if !self.governs(actor, level, resource) {\n            self.denied(actor, phase, "not_steward", Some(resource), now);\n            return Err(Refusal::NotPermitted);\n        }\n', ""),
@@ -366,11 +373,14 @@ def binding(cases=()):
     path = {"PYTHONPATH": f"{extension}:{COPY}:{COPY / 'tests'}"}
     where = run([PYTHON, "-B", "-c", "import _ephemeral_authorization as m; print(m.__file__)"], 60, **path)[1]
     assert where.strip() == str(extension / "_ephemeral_authorization.so"), where
-    only = [argument for case in cases for argument in ("-k", case)]
-    code, output = run([PYTHON, "-B", "-m", "unittest", "-v", "-f", *only, "rust_binding_suite"], 420, **path)
-    if cases and not re.search(r"^Ran [1-9]", output, re.M):
+    only = [argument for case in cases for argument in ("-k", case)] or ["-f"]
+    code, output = run([PYTHON, "-B", "-m", "unittest", "-v", *only, "rust_binding_suite"], 420, **path)
+    ran = re.search(r"^Ran (\d+) ", output, re.M)
+    if cases and (not ran or int(ran[1]) < len(cases)):
         return "NO SUCH CASE"
     failed = [f"{case.split('.')[-2]}.{test}" for test, case in re.findall(r"^(?:FAIL|ERROR): (\w+) \(([\w.]+)\)", output, re.M)]
+    if cases and code and failed:
+        return ", ".join(dict.fromkeys(failed))
     return named(code, failed, re.findall(r"^(\w+) \([\w.]+\)", output, re.M)[-1:])
 
 
@@ -401,7 +411,8 @@ if __name__ == "__main__":
     if "--unit" in sys.argv:  # No unit test runs the binding.
         chosen = [guard for guard in chosen if guard[0] != "B"]
     changed = False
-    broken = check(min((file for file, *_ in chosen), key="EHAWKGB".index), sorted(set(filter(None, wanted.values()))))
+    cases = {name: case.split(",") for name, case in wanted.items() if case}
+    broken = check(min((file for file, *_ in chosen), key="EHAWKGB".index), sorted({case for listed in cases.values() for case in listed}))
     assert broken is None, f"The unchanged copy fails: {broken}"
     changed = True
     short = lambda text: " ".join(text.split())[:90] or "(removed)"
@@ -409,8 +420,7 @@ if __name__ == "__main__":
         source, started = sources[file], time.time()
         (COPY / FILES[file]).write_text(source.replace(old, new))
         try:
-            case = wanted.get(name)
-            noticed = check(file, [case] if case else ()) or ("survived the unit tests" if "--unit" in sys.argv else "SURVIVED")
+            noticed = check(file, cases.get(name, ())) or ("survived the unit tests" if "--unit" in sys.argv else "SURVIVED")
         finally:
             (COPY / FILES[file]).write_text(source)
         line = source[: source.index(old)].count("\n") + 1

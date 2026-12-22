@@ -438,7 +438,11 @@ class RustHostTests(unittest.TestCase):
             host.approve(self.owner, None, request("one"))
         self.lab.now = 0
         handles = [host.approve(self.owner, None, request(key))[0] for key in ("one", "two")]
+        self.assertEqual(host.authorize("invoke", self.a, handles[1], "metadata.read", "alpha", "call-1"), "approved")
         interrupts = True
+        with self.assertRaises(KeyboardInterrupt):  # The failure is kept. A later call must not get this interrupt.
+            host.fail(handles[1], "call-1")
+        self.assertEqual(host.pending()["owed"], ["failed"])
         with self.assertRaises(KeyboardInterrupt):
             host.restrict(*self.STEWARD, 0)
         self.assertEqual([host.state(handle) for handle in handles], ["revoked"] * 2)
@@ -446,7 +450,8 @@ class RustHostTests(unittest.TestCase):
             host.close(self.owner, handles[0], "cancelled", 0)
         interrupts = False
         self.assertEqual(host.close(self.owner, handles[0], "cancelled", 0), "revoked")
-        self.assertEqual([event["phase"] for event in written], ["approve"] * 2 + ["restrict"] + ["revoked"] * 2)
+        self.assertEqual([event["phase"] for event in written],
+                         ["approve"] * 2 + ["invoke", "failed", "restrict"] + ["revoked"] * 2)
 
     def test_an_interrupted_provider_or_proof_reaches_the_caller_and_releases_nothing(self):
         def stop(*_):
@@ -464,6 +469,64 @@ class RustHostTests(unittest.TestCase):
                 self.assertEqual(reasons, [("invoke", "approved"), ("failed", "retry_permitted")] if at == "provider"
                                  else [("invoke", "verifier_unavailable")])
                 self.assertEqual(auth._host.pending()["invoked"], [])
+
+    def test_an_interrupted_commit_reaches_the_caller_though_its_assignment_ended(self):
+        tool = MetadataTool(self.auth, lambda _: self.a, self.lab.metadata, store=self.lab)
+        handle = self.auth.approve(self.owner, **dict(EXAMPLE, action="metadata.write"))
+
+        def commit(_):
+            self.auth.close(self.owner, handle, "cancelled")
+            raise KeyboardInterrupt
+
+        # The worker of an ended assignment gets only a denial. The host's caller still gets the interrupt.
+        with patch.object(self.lab, "commit", commit), patch("authorization.COMMIT_WAIT", 0.05), \
+                self.assertRaises(KeyboardInterrupt):
+            tool.write(None, dict(handle=handle, resource="alpha", value="held"))
+        self.assertEqual(self.auth._host.state(handle), "cancelled")
+
+    def test_input_that_is_not_exactly_a_known_one_is_refused(self):
+        # No Python check stands before these calls, so Rust refuses each itself.
+        class Text(str):
+            """A subclass can compare as it likes."""
+
+        auth, tool = self.auth, MetadataTool(self.auth, lambda _: self.a, self.lab.metadata)
+        handle, writer = (auth.approve(self.owner, **dict(EXAMPLE, action=f"metadata.{key}", request_key=key))
+                          for key in ("read", "write"))
+        for name, call in {
+            "a str subclass": lambda: tool.invoke(None, dict(READ, handle=Text(handle))),
+            "a write without a store": lambda: tool.write(None, dict(handle=writer, resource="alpha", value="held")),
+        }.items():
+            with self.subTest(name), self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                call()
+            self.assertEqual(auth.events.pop()["reason"], "malformed_request")
+        for name, call in {
+            "phase": lambda: auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "raw message"),
+            "outcome": lambda: auth.close(self.owner, handle, "raw message"),
+            "record phase": lambda: auth.record_denial("raw message", "malformed_request", "r"),
+            "record reason": lambda: auth.record_denial("invoke", "raw message", "r"),
+        }.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                call()
+        self.assertEqual((len(auth.events), auth._host.state(handle), self.lab.calls), (2, "active", []))
+
+    def test_a_reading_is_an_exact_number_that_a_float_can_hold(self):
+        # A subclass can answer each comparison as it likes. Beyond 2^53 a float skips integers.
+        for reading in (type("Float", (float,), {})(1), type("Int", (int,), {})(1), 2 ** 53 + 1):
+            self.lab.now = reading
+            with self.subTest(reading=type(reading).__name__), self.assertRaises(ValueError):
+                self.auth.approve(self.owner, **EXAMPLE)
+        self.lab.now = 2 ** 53
+        self.auth.approve(self.owner, **EXAMPLE)
+        self.assertEqual([event["time"] for event in self.auth.events], [2 ** 53])
+
+    def test_a_worker_that_cannot_be_asked_proves_nothing(self):
+        def proves(channel):
+            raise ConnectionError("private-runtime-detail")
+
+        bound = _ephemeral_authorization.Workers()
+        self.assertTrue(bound.bind(self.a, SimpleNamespace(instance_id="one", proves=proves)))
+        with self.assertRaisesRegex(OSError, "^Worker verification unavailable$"):
+            bound.verify("channel")
 
     def test_two_clients_work_with_every_python_decision_disabled(self):
         # Two real client processes. Any call that Python would decide fails this test.

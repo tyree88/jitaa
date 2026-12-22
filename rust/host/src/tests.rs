@@ -253,6 +253,9 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
         let malformed = host.define(entry);
         assert_eq!(malformed, Err(Refusal::Malformed), "{bad}");
     }
+    let mut empty = region("first");
+    empty[0].fields.clear();
+    assert_eq!(host.define(empty), Err(Refusal::Malformed));
 }
 
 #[test]
@@ -445,6 +448,23 @@ fn an_approval_allows_only_its_own_operation() {
         assert_eq!(host.authorize(&read, writing, Some(0.0)), outside);
         assert_eq!(host.authorize(&write, writing, Some(0.0)), Ok(()));
     }
+}
+
+#[test]
+fn a_second_answer_about_a_write_changes_nothing() {
+    let (mut host, book) = recorded();
+    let handle = approved(&mut host, |r| r.action = "metadata.write".into()).unwrap();
+    let action = "metadata.write";
+    for ask in [READ, RELEASE] {
+        host.fence("r1", Some(Arc::new(|_| true)));
+        let writing = Use { action, ..ask };
+        assert_eq!(host.authorize(&handle, writing, Some(0.0)), Ok(()));
+    }
+    host.answered("r1", Some(Landed::Committed), Some(1.0));
+    host.answered("r1", Some(Landed::Revoked), Some(1.0));
+    // The write landed, so its commit is still waited for and no record says that it was refused.
+    assert_eq!(host.writes.committing.len(), 1);
+    assert_eq!(told(&book).last(), Some(&("release", "approved")));
 }
 
 #[test]
@@ -860,6 +880,7 @@ fn a_record_carries_aliases_and_no_secret() {
     assert!(host.surrender("worker-b", handle, "s1", Some(5.0)).is_err());
     let nobody = host.narrow(Narrowing::Restrict, "stranger", "owner", resource, None);
     assert_eq!(nobody, Err(Refusal::NotPermitted));
+    host.refuse("abort", "abort_failed", "r1", None, Some(resource), None);
 
     let book = book.lock().unwrap();
     let text = format!("{:?}", book.events);
