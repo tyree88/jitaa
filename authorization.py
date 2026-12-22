@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
 from types import MappingProxyType
@@ -165,7 +165,7 @@ class Authority:
     def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=(),
                  organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None):
         if engine == "rust":
-            from _ephemeral_authorization import evaluate
+            from _ephemeral_authorization import Host, evaluate
 
             if not callable(evaluate):
                 raise RuntimeError("Invalid Rust authorization binding")
@@ -187,6 +187,8 @@ class Authority:
         self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
         self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
         self.permissions = frozenset(permissions)
+        if engine == "rust":
+            self._native_host = Host(self.permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
         self.disclosed = disclosed
@@ -305,6 +307,8 @@ class Authority:
                 handle = self._handles.get(assignment.reference)
                 if handle is None or self._assignments.get(handle) is not assignment:
                     raise PermissionError("Approval denied")
+                if self._engine == "rust" and self._rust_approval(owner, requester, request)[0] != handle:
+                    raise PermissionError("Approval denied")
                 return handle
 
             definition = self._definition(request)
@@ -313,15 +317,31 @@ class Authority:
                 # A deadline no reading can be compared with, or one already past (PFL-132), as SQLite refuses.
                 raise ValueError("Invalid authority time")
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
-            handle = secrets.token_urlsafe()
-            assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
-                                    definition=definition, requester=asked)
+            if self._engine == "rust":
+                handle, reference, deadline, pinned = self._rust_approval(owner, requester, request, now)
+                # The checks above stay until Rust covers every rule (#130), so the two must agree.
+                if handle in self._assignments or (deadline, pinned) != (now + request.duration, definition):
+                    raise PermissionError("Approval denied")
+            else:
+                handle, reference, deadline = secrets.token_urlsafe(), secrets.token_hex(12), now + request.duration
+            assignment = Assignment(owner, request, reference, deadline, definition=definition, requester=asked)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
             self._assignments[handle] = assignment
             self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
             self._handles[assignment.reference] = handle
             self._requests[key] = assignment
             return handle
+
+    def _rust_approval(self, owner, requester, request, now=None):
+        """The compiled host's (handle, reference, deadline, definition). A retry gives it no reading."""
+        try:
+            handle, reference, deadline, definition = self._native_host.approve(owner, requester, astuple(request), now)
+        except (PermissionError, ValueError):
+            raise
+        except Exception:
+            # Never approve through another engine or show a native error.
+            raise PermissionError("Approval denied") from None
+        return handle, reference, deadline, definition
 
     def close(self, owner, handle, outcome):
         if outcome not in ("cancelled", "completed"):
@@ -426,6 +446,8 @@ class Authority:
                 if defined.setdefault(definition.reference, definition.digest) != definition.digest:
                     raise ValueError("Capability definitions are immutable")
                 registry[definition.reference] = definition
+            if self._engine == "rust":
+                self._native_host.define([(name, definition.digest) for name, definition in registry.items()])
             self._capabilities, self._defined = registry, defined
 
     @property
