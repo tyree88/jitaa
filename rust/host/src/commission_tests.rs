@@ -79,6 +79,11 @@ fn only_an_independent_owner_approves_and_answers_once() {
         let asked = host.commission(actor, "one", proposal("alpha"), true, 60, NOW);
         assert_eq!(refused(asked), Some(Refusal::NotPermitted), "{actor}");
     }
+    // Not even an owner whose own role would do the work.
+    let role = || String::from("region-check");
+    host.permissions.insert((role(), role(), "alpha".into()));
+    let asked = host.commission("region-check", "one", proposal("alpha"), true, 60, NOW);
+    assert_eq!(refused(asked), Some(Refusal::NotPermitted));
     let mut own = proposal("alpha");
     own.requester = "owner".into();
     let asked = host.commission("owner", "own", own, true, 60, NOW);
