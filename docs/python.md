@@ -1,5 +1,18 @@
 # Protect an existing read in Python
 
+## Which guard should I use?
+
+**Start with `reading()` if your function has the assignment handle and can verify the caller.** This works in both synchronous and async code. You can use `await` inside an ordinary `with` block.
+
+| How does the tool get the assignment? | Use |
+|---|---|
+| Your code can pass the handle directly to the function that fetches the data. | [Direct read](#direct-read) with `reading()` |
+| A framework calls the tool indirectly and its signature cannot accept the handle. | [Framework binding](#framework-binding) with `bind_read()` and a `ContextVar` |
+
+Both paths check permission before the fetch and again before returning the result. Supply a verifier that looks up the **current** session each time. With `bind_read()`, the host sets the guard for the task and the tool must enter that guard around the fetch.
+
+## Installation
+
 Install the local wheel in a Python 3.12+ environment. Run from the directory containing the wheel. No runtime dependencies or network access are required.
 
 ```sh
@@ -42,9 +55,9 @@ assert ea.read_trace()[-1]["reason"] == "cancelled"
 
 Duration is in seconds. Reuse the request key for a retry of the same approval. Use different keys for independent assignments. The helper fixes the operation to metadata.read and the recipient to the worker. The equivalent explicit call is `ea.approve("owner", worker="agent", recipient="agent", action="metadata.read", resource="item", duration=60, request_key="job-1")`. Never share this authority with another tool. Keep approval, cancellation, handles and traces private to the host.
 
-## Async integration
+## Direct read
 
-If you already have the assignment and channel, use the same guard across an await. No task binding is needed. The host supplies fetch and keeps the result private until the block exits.
+Here is the async version of the example above. The host supplies `fetch` and keeps the result private until the block exits. Use a fresh approval after cancellation.
 
 ```python
 async def read_async(assignment, channel, target, fetch):
@@ -53,7 +66,9 @@ async def read_async(assignment, channel, target, fetch):
         return {"region": row["region"]}
 ```
 
-When the host calls a framework that invokes the tool later, create a ContextVar once per tool. Bind it inside each task. Both context managers use ordinary `with`, including across `await`. The following functions replace read above. Use a fresh approval after cancellation.
+## Framework binding
+
+Create one `ContextVar` per tool. The host binds the assignment inside each task. The tool reads the guard from that context. Here, `run` stands in for the framework call. Only the host receives the assignment handle.
 
 ```python
 from contextvars import ContextVar
