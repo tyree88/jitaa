@@ -7,9 +7,11 @@ from inspect import isbuiltin
 from unittest.mock import patch
 
 import _ephemeral_authorization
+import test_authorization
+import test_broken_sdk
 from authorization import Authority, MetadataTool
-from scenario import LocalWorker, Scenario
-from test_authorization import AuthorizationCases, EXAMPLE, MemoryClockCases
+from scenario import Scenario
+from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases
 from test_broken_sdk import BrokenSDKCases
 
 
@@ -45,10 +47,7 @@ class RustBrokenSDKTests(NativeTrace, BrokenSDKCases, unittest.TestCase):
         )
 
 
-class RustAuthorizationTests(NativeTrace, MemoryClockCases, AuthorizationCases, unittest.TestCase):
-    def launch(self, alias):
-        return LocalWorker()
-
+class RustAuthorizationTests(NativeTrace, LocalWorkerCases, MemoryClockCases, AuthorizationCases, unittest.TestCase):
     def open_authority(self):
         return Authority(self.permissions, self.lab.clock, engine="rust")
 
@@ -59,6 +58,17 @@ class RustAuthorizationTests(NativeTrace, MemoryClockCases, AuthorizationCases, 
             [(args[0], args[-1][3], result) for args, result in trace],
             [("invoke", "active", ("approved", False)),
              ("release", "cancelled", ("cancelled", False))],
+        )
+
+    def test_a_cancelled_provider_keeps_the_channel_in_step(self):
+        with self.trace_native() as trace:
+            super().test_a_cancelled_provider_keeps_the_channel_in_step()
+        # The provider gave up, not the owner: no release is decided, and the assignment stays active.
+        self.assertEqual(
+            [(args[0], args[-1][3], result) for args, result in trace],
+            [("invoke", "active", ("approved", False)),
+             ("invoke", "active", ("approved", False)),
+             ("release", "active", ("approved", False))],
         )
 
     def test_surrender_during_read_withholds_result(self):
@@ -202,3 +212,17 @@ class RustAuthorizationTests(NativeTrace, MemoryClockCases, AuthorizationCases, 
         self.assertEqual(len(self.lab.calls), 1)
         self.assertEqual(self.auth.events[-1]["phase"], "release")
         self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+
+
+class ReferenceCoverageTests(unittest.TestCase):
+    """PFL-177: a case defined on the Python class alone never reaches the binding, and a green run hides it."""
+
+    def test_native_classes_collect_every_local_reference_case(self):
+        # A fresh loader: -k filters the default one, which would compare two empty lists.
+        names = unittest.TestLoader().getTestCaseNames
+        for reference, native in (
+            (test_authorization.AuthorizationTests, RustAuthorizationTests),
+            (test_broken_sdk.PythonBrokenSDKTests, RustBrokenSDKTests),
+        ):
+            with self.subTest(native=native.__name__):
+                self.assertEqual(sorted(set(names(reference)) - set(names(native))), [])
