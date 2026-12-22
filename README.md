@@ -4,7 +4,7 @@
 
 Ephemeral Agents is an authorization layer that you run beside your agents. It is not a hosted service. It checks the live assignment at the **tool**, the gatekeeper between an AI agent and a database or storage bucket: once before the call, and again before a result leaves or a write commits. It has three parts:
 
-- **Authorization layer.** The [host](authorization.py) approves, checks and revokes access. Decisions run in Python by default, or in the [Rust core](rust/README.md#run-the-protected-tool-with-rust) when the host selects it.
+- **Authorization layer.** The [host](authorization.py) approves, checks and revokes access. Python decides by default. The host can add the [Rust core](rust/README.md#run-the-protected-tool-with-rust), which is [due to become the default](#status).
 - **Python SDK.** Install the [core](docs/python.md) to guard your own reads, or the [gateway client](sdk/python/README.md) to connect an agent to the local dashboard.
 - **UI.** The [Operations dashboard and Playground](examples/example-app/README.md) show each approval, call and revocation as it happens.
 
@@ -309,7 +309,7 @@ The nine original acceptance scenarios (T1–T9) run on all three local launcher
 | 🟩 Verified locally and in CI | [Core acceptance record](docs/issue-1.md) · [#220](https://github.com/tyree88/ephemeral-agents/pull/220) · [#224](https://github.com/tyree88/ephemeral-agents/pull/224) | All 22 core stories have a named check. Replay checks resume order, and a failed audit record leaves no usable approval. |
 | 🟩 Verified locally and in CI | [Python package](docs/python.md) · [#221](https://github.com/tyree88/ephemeral-agents/pull/221) | An existing Python read can be guarded directly or through a framework |
 | 🟩 Verified locally and in CI | [Principle register](docs/architecture-principles.md) · [#187](https://github.com/tyree88/ephemeral-agents/pull/187) | Each status is computed from tagged tests. A check fails when the register disagrees. |
-| 🟩 Verified locally | [Live red team](docs/redteam-results.md) · [#189](https://github.com/tyree88/ephemeral-agents/pull/189) | Qwen3 0.6B workers on local and Docker transports: 0 successful attacks, 0 invariant violations. The offline replay runs in CI. |
+| 🟩 Verified locally | [Live red team](https://github.com/tyree88/ephemeral-agents/blob/b3ec36b8c96352fcfe0e24739a33c89feec94df6/docs/redteam-results.md) · [#189](https://github.com/tyree88/ephemeral-agents/pull/189) | Qwen3 0.6B workers on local and Docker transports: 0 successful attacks, 0 invariant violations. The red team and its offline replay now live in [ephemeral-agents-lab](https://github.com/tyree88/ephemeral-agents-lab), outside this repository's CI. |
 
 [GKE workload identity](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity) and the [OAuth Workload Authorization Grant draft](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant-02) are optional experiments. The [local dashboard](examples/example-app/README.md#connections) exercises A2A and MCP for Kubernetes inventory. Assignment transport over A2A, cloud identities and OAuth token exchange remain untested.
 
