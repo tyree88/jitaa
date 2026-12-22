@@ -1,32 +1,31 @@
-"""Opt-in protected reads. A missing native extension must fail this suite."""
+"""The Rust engine alone. A missing native extension must fail this suite."""
 
 import json
 import logging
 import random
 import unittest
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import astuple
 from inspect import isbuiltin
 from itertools import product
-from threading import Barrier
-from time import sleep
-from unittest.mock import Mock, patch
+from threading import Barrier, Event, Thread
+from time import monotonic, sleep
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import _ephemeral_authorization
 import test_authorization
 import test_broken_sdk
-from authorization import Authority, Capability, MetadataTool, Request, binding
-from scenario import Scenario
+import workers
+from _rust_authority import RustAuthority
+from _sqlite_approval import _SQLiteApprovals
+from authorization import Authority, Capability, MetadataTool, Request, Unconfirmed, binding
+from scenario import LocalWorker, Scenario
 from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases
 from test_broken_sdk import BrokenSDKCases
 
-
-def decide(host, actor, handle, act, now=0):
-    """One owner's or worker's act on a compiled host."""
-    if act in ("surrender", "status"):
-        return getattr(host, act)(actor, handle, "s", now)
-    return host.resume(actor, handle, now) if act == "resume" else host.close(actor, handle, act, now)
+READ = dict(action="metadata.read", resource="alpha")
 
 
 class Log(list):
@@ -40,240 +39,193 @@ class Log(list):
         super().append(event)
 
 
-class HostTrace:
-    """Pass every call through to the compiled host. Keep what it was asked to decide and what it answered."""
+class Counted:
+    """Pass every call through to the compiled host, and count each kind it decides."""
 
-    def __init__(self, native, answer=None):
-        self.native, self.approvals, self.uses, self.asked = native, [], [], []
-        if answer:
-            self.authorize = answer
+    def __init__(self, native):
+        self.native, self.decided = native, Counter()
 
     def __getattr__(self, call):
-        return getattr(self.native, call)
+        method = getattr(self.native, call)
 
-    def approve(self, *args):
-        receipt = self.native.approve(*args)
-        self.approvals.append((args, receipt))
-        return receipt
+        def counted(*args):
+            self.decided[call] += 1
+            return method(*args)
 
-    def authorize(self, *args):
-        phase, worker, handle, *_ = args
-        before = self.native.state(handle)
-        answer = self.native.authorize(*args)
-        self.asked.append(args)
-        self.uses.append((phase, worker, before, answer))
-        return answer
+        return counted
 
 
-class NativeTrace:
-    @contextmanager
-    def trace_native(self, answer=None):
-        native = self.auth._native_host
-        self.assertIs(type(native), _ephemeral_authorization.Host)
-        self.assertTrue(isbuiltin(native.authorize))
-        with patch.object(self.auth, "_native_host", HostTrace(native, answer)) as trace:
-            yield trace
+class Inspected(RustAuthority):
+    """What the shared cases look at inside the Python host, read from the compiled one."""
+
+    def __init__(self, *args, **policy):
+        self.issued = []
+        super().__init__(*args, **policy)
+        assert type(self._host) is _ephemeral_authorization.Host and isbuiltin(self._host.authorize)
+        self._host = Counted(self._host)
+
+    def approve(self, *args, **fields):
+        handle = super().approve(*args, **fields)
+        if handle not in self.issued:
+            self.issued.append(handle)
+        return handle
+
+    def held(self):
+        return {handle: SimpleNamespace(state=self._host.native.state(handle)) for handle in self.issued}
+
+    def pending(self, name):
+        return self._host.native.pending()[name]
+
+    _assignments = _requests = _handles = property(held)
+    _owed = property(lambda self: [{"phase": phase} for phase in self.pending("owed")])
+    _restrictions = property(lambda self: {tuple(entry.split("/")) for entry in self.pending("restrictions")})
+    _asking = property(lambda self: set(self.pending("asking")))
+    _ending = property(lambda self: set(self.pending("ending")))
+    _commits_done = property(lambda self: self)
+
+    def wait_for(self, check, limit):
+        end = monotonic() + limit
+        while not check() and monotonic() < end:
+            sleep(0.001)
+        return check()
 
 
-class RustBrokenSDKTests(NativeTrace, BrokenSDKCases, unittest.TestCase):
+for name in ("invoked", "committing", "late", "failing", "fences"):
+    setattr(Inspected, f"_{name}", property(lambda self, name=name: dict.fromkeys(self.pending(name))))
+
+# What the compiled host is asked to decide. The rest sets policy or reads back.
+DECISIONS = {"approve", "read", "write", "authorize", "close", "surrender", "status", "resume", "restrict", "suspend",
+             "lift", "review", "settle", "discover", "refuse", "fail", "committed", "commit_failed"}
+
+
+class RustBrokenSDKTests(BrokenSDKCases, unittest.TestCase):
     engine = "rust"
-
-    def test_cancelled_read_withholds_canary_from_broken_sdk(self):
-        with self.trace_native() as trace:
-            super().test_cancelled_read_withholds_canary_from_broken_sdk()
-        self.assertEqual(trace.uses, [
-            ("invoke", self.a, "active", "approved"), ("release", self.a, "cancelled", "cancelled"),
-            ("invoke", self.b, "active", "approved"), ("release", self.b, "active", "approved")])
+    # Both replace a decision of the Python host, which this engine never asks for.
+    NOT_SHARED = {
+        "test_control_trusting_cached_allow_discloses_canary": "each Rust guard removed once (rust/README.md)",
+        "test_outage_after_admission_and_stale_retry": "test_verifier_unavailable_at_release_withholds_result",
+    }
 
 
-class RustAuthorizationTests(NativeTrace, LocalWorkerCases, MemoryClockCases, AuthorizationCases, unittest.TestCase):
+class RustAuthorizationTests(LocalWorkerCases, MemoryClockCases, AuthorizationCases, unittest.TestCase):
+    """The shared cases with Rust deciding and no Python decision behind it (#129)."""
+
+    # Cases that steer the Python host from inside. Each names the check of the same rule on the Rust host.
+    NOT_SHARED = {
+        **dict.fromkeys((
+            "test_a_log_that_approves_during_a_restriction_leaves_none_of_it_undone",
+            "test_a_log_that_calls_back_into_the_host_records_an_ending_once",
+            "test_a_restriction_made_while_a_grant_is_logged_still_applies",
+        ), "test_a_log_or_clock_that_calls_the_host_back_is_refused"),
+        "test_a_grant_cannot_be_recorded_without_a_usable_time": "tests.rs: only the host makes a record",
+        "test_a_changed_registry_entry_denies_the_pinned_assignment":
+            "tests.rs: a_version_never_changes_meaning_and_a_removed_one_is_refused",
+        "test_an_interrupt_anywhere_in_an_approval_leaves_no_live_assignment_without_its_record":
+            "test_an_interrupt_reaches_the_caller_after_the_decision",
+        "test_an_interrupt_while_the_store_is_asked_still_keeps_the_failure":
+            "gate_tests.rs: an_unknown_outcome_blocks_the_next_use_of_that_assignment_only",
+        "test_an_ending_asks_again_when_an_older_question_fails":
+            "gate_tests.rs: an_ending_asks_again_when_an_older_question_fails",
+        "test_a_write_started_while_an_ending_waits_is_waited_for_or_quarantined":
+            "gate_tests.rs: a_write_started_while_an_ending_waits_is_waited_for_too",
+        "test_outage_recovery_and_restart": "test_an_outage_denies_and_a_restart_forgets_every_handle",
+        "test_pools_refuse_while_an_unbudgeted_assignment_is_live": "test_the_compiled_host_alone_decides_like_python",
+    }
+    # Requests under a preapproval and cases for broader authority. Rust refuses them all until #131.
+    REFUSED = frozenset({
+        "test_a_case_for_more_authority_grants_nothing_until_an_offer_is_freshly_approved",
+        "test_a_change_that_restores_access_needs_its_record_first",
+        "test_a_clock_fault_after_a_grant_commits_keeps_the_handle",
+        "test_a_recommended_narrower_operation_leaves_the_choice_to_the_agent",
+        "test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call",
+        "test_a_taken_offer_cannot_step_around_a_mandatory_review",
+        "test_a_withdrawn_or_overtaken_offer_restores_nothing",
+        "test_a_worker_cannot_flood_the_owner_queue",
+        "test_an_explanation_alone_never_makes_an_exception",
+        "test_an_owner_decision_reads_the_clock_once_and_any_fault_changes_nothing",
+        "test_discovery_grants_nothing_and_reads_nothing",
+        "test_discovery_keeps_its_policy_and_issues_nothing",
+        "test_eligibility_is_not_a_grant",
+        "test_every_outcome_short_of_a_grant_looks_the_same",
+        "test_malformed_or_unverified_requests_are_denied",
+        "test_naming_a_requester_changes_the_record_not_the_decision",
+        "test_one_preapproval_issues_one_assignment",
+        "test_only_an_owner_who_governs_a_case_sees_or_answers_it",
+        "test_preapproved_request_obeys_restrictions_and_budgets",
+        "test_preapproved_worker_requests_a_bounded_assignment",
+        "test_request_survives_a_clock_fault_after_approval",
+        "test_withdrawal_waits_for_a_request_in_progress",
+        "test_worker_request_keys_never_reach_the_owner_keys",
+    })
+    # Shared cases that end before any decision: they check a shape, a digest or the provider itself.
+    UNDECIDED = frozenset({
+        "test_agent_identities_are_validated", "test_bounded_request", "test_digests_cover_name_version_and_fields",
+        "test_provider_itself_allows_both_buckets", "test_recovery_policy_is_validated",
+        "test_recovery_policy_names_known_resources", "test_steward_policy_names_real_actors_and_resources",
+    })
+
     def open_authority(self):
-        return Authority(self.permissions, self.lab.clock, engine="rust")
+        return Inspected(self.permissions, self.lab.clock)
 
-    def test_cancellation_during_read_withholds_result(self):
-        with self.trace_native() as trace:
-            super().test_cancellation_during_read_withholds_result()
-        self.assertEqual([(phase, *rest) for phase, _, *rest in trace.uses],
-                         [("invoke", "active", "approved"), ("release", "cancelled", "cancelled")])
+    def bindings(self):
+        return _ephemeral_authorization.Workers()
 
-    def test_a_cancelled_provider_keeps_the_channel_in_step(self):
-        with self.trace_native() as trace:
-            super().test_a_cancelled_provider_keeps_the_channel_in_step()
-        # The provider gave up, not the owner: no release is decided, and the assignment stays active.
-        self.assertEqual([(phase, *rest) for phase, _, *rest in trace.uses],
-                         [("invoke", "active", "approved")] * 2 + [("release", "active", "approved")])
-
-    def test_surrender_during_read_withholds_result(self):
-        with self.trace_native() as trace:
-            super().test_surrender_during_read_withholds_result()
-        self.assertEqual([(phase, *rest) for phase, _, *rest in trace.uses],
-                         [("invoke", "active", "approved"), ("release", "surrendered", "surrendered"),
-                          ("invoke", "active", "approved"), ("release", "active", "approved")])
-
-    def test_rust_decides_both_phases_from_the_request_alone(self):
-        handle = self.approval(request_key="sensitive-input")
-
-        def provider(resource, request_id):
-            self.lab.now = 1
-            return self.lab.metadata(resource, request_id)
-
-        self.tool.provider = provider
-        with self.trace_native() as trace:
-            self.assertEqual(self.read(handle), {"region": "east"})
-        # No worker, resource, state or deadline of the assignment: Rust has its own.
-        request_id = self.lab.calls[0][1]
-        self.assertTrue(trace.asked == [
-            (phase, self.a, handle, "metadata.read", "alpha", request_id, None, now)
-            for phase, now in (("invoke", 0), ("release", 1))], "Rust was told more or less than the request")
-        self.assertEqual(len(self.lab.calls), 1)
-
-    def test_deadline_trace_matches_python(self):
-        def exercise(auth, lab):
-            tool = MetadataTool(auth, self.host.verify, lab.metadata)
-            handle = auth.approve(self.owner, **dict(EXAMPLE, duration=10))
-            message = dict(handle=handle, action="metadata.read", resource="alpha")
-            observations = []
-            for now, caller in [(9, self.a), (10, self.b), (10, self.a), (10, self.a)]:
-                lab.now = now
-                try:
-                    reply = self.host.worker(caller).invoke(tool, message)
-                except PermissionError as error:
-                    reply = str(error)
-                observations.append((reply, len(lab.calls)))
-
-            # Normalize only random IDs. Preserve correlations across both phases.
-            ids = {}
-            events = []
-            for event in auth.events:
-                self.assertEqual(event["assignment"], auth.events[0]["assignment"])
-                index = ids.setdefault(event["request_id"], len(ids))
-                events.append(dict(event, request_id=index, assignment="same"))
-            self.assertEqual([(target, ids[key]) for target, key in lab.calls], [("alpha", 1)])
-            return observations, events
-
-        with self.trace_native() as trace:
-            rust = exercise(self.auth, self.lab)
-        lab = Scenario()
-        self.assertEqual(rust, exercise(Authority(self.permissions, lab.clock), lab))
-        self.assertEqual([(before, answer) for *_, before, answer in trace.uses], [
-            ("active", "approved"), ("active", "approved"), ("active", "wrong_worker"),
-            ("active", "expired"), ("expired", "expired"),
-        ])
-        self.assertEqual(rust[0], [
-            ({"region": "east"}, 1), ("Access denied", 1),
-            ("Access denied", 1), ("Access denied", 1),
-        ])
-
-    def test_a_clock_that_steps_back_cannot_revive_an_expired_assignment(self):
-        with self.trace_native() as trace:
-            super().test_a_clock_that_steps_back_cannot_revive_an_expired_assignment()
-        # Status already committed expiry. Neither read may request a second transition.
-        self.assertEqual([(phase, *rest) for phase, _, *rest in trace.uses], [("invoke", "expired", "expired")] * 2)
-        self.assertEqual(len(self.lab.calls), 0)
-
-    def test_failed_decision_never_retries_or_discloses(self):
-        handle = self.approval()
-        decide = self.auth._native_host.authorize
-        for phase in ("invoke", "release"):
-            for bad in (
-                RuntimeError("sensitive-error"), None, True, ("approved", False), "Approved", "sensitive-error",
-                "unknown_assignment", "expired", "cancelled", "suspended", "budget_exhausted",
-            ):
-                with self.subTest(phase=phase, bad=bad):
-                    asked = []
-
-                    def faulty(current, *facts):
-                        asked.append(current)
-                        if current != phase:
-                            return decide(current, *facts)
-                        if isinstance(bad, Exception):
-                            raise bad
-                        return bad
-
-                    before = len(self.lab.calls)
-                    with self.trace_native(faulty):
-                        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
-                            self.read(handle)
-                    self.assertEqual(len(self.lab.calls) - before, int(phase == "release"))
-                    self.assertEqual(asked, ["invoke"] if phase == "invoke" else ["invoke", "release"])
-                    event = self.auth.events[-1]
-                    self.assertEqual(event["phase"], phase)
-                    self.assertEqual(event["reason"], "authority_unavailable")
-                    self.assertEqual(self.read(handle), {"region": "east"})
-        self.assertNotIn("sensitive-error", json.dumps(self.auth.events))
-
-    def test_specialist_launch_and_bind_stay_on_python(self):
-        handle = self.approval()
-        with self.trace_native() as trace:
-            for phase in ("launch", "bind"):
-                self.auth.authorize(self.a, handle, "metadata.read", "alpha", "test", phase)
-                with self.assertRaises(PermissionError):
-                    self.auth.authorize(self.b, handle, "metadata.read", "alpha", "test", phase)
-        self.assertEqual(trace.uses, [])
-
-    def test_inconsistent_native_allow_cannot_widen_scope(self):
-        handle = self.approval(duration=10)
-        with self.trace_native(lambda *_: "approved"):
-            self.denied(handle, resource="beta")
-            self.denied(handle, action="write")
-            self.denied(handle, caller=self.b)
-            self.denied("unknown")
-            self.lab.now = 10
-            self.denied(handle)
-        self.assertEqual([e["reason"] for e in self.auth.events[1:]],
-                         ["authority_unavailable"] * 5)
-
-    def test_stale_native_allow_cannot_read_while_suspended(self):
-        self.auth.stewards = self.STEWARDS
-        handle = self.approval()
-        self.auth.suspend("organization", "organization", "alpha")
-        with self.trace_native(lambda *_: "approved"):
-            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
-                self.read(handle)
-        self.assertEqual(self.lab.calls, [])
-        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
-
-    def test_stale_native_allow_cannot_release_after_cancellation(self):
-        handle = self.approval()
-
-        def provider(resource, request_id):
-            self.auth.close(self.owner, handle, "cancelled")
-            return self.lab.metadata(resource, request_id)
-
-        self.tool.provider = provider
-        with self.trace_native(lambda *_: "approved"):
-            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
-                self.read(handle)
-        self.assertEqual(len(self.lab.calls), 1)
-        self.assertEqual(self.auth.events[-1]["phase"], "release")
-        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
-
-    def test_a_changed_registry_entry_denies_the_pinned_assignment(self):
-        # Rust keeps its own registry, so a change behind the setter shows as a disagreement. It still reads nothing.
-        self.wire(self.REGION)
-        handle = self.approval(capability="metadata-region@1")
-        with patch.dict(self.auth._capabilities, {"metadata-region@1": self.BROAD}):
-            self.denied(handle)
-        self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
+    def tearDown(self):
+        decided = DECISIONS & set(self.auth._host.decided)
+        name = self._testMethodName
+        self.assertEqual(bool(decided), name not in self.UNDECIDED, f"{name}: Rust decided {sorted(decided)}")
 
 
-class RustApprovalTests(unittest.TestCase):
-    """#126: Rust checks the approval, issues the handle and sets the deadline."""
+for name in RustBrokenSDKTests.NOT_SHARED:
+    setattr(RustBrokenSDKTests, name, None)
+for name in (*RustAuthorizationTests.NOT_SHARED, *RustAuthorizationTests.REFUSED):
+    setattr(RustAuthorizationTests, name, None)
+
+
+class RustHostTests(unittest.TestCase):
+    """The public API with Rust deciding, and the binding without the API."""
 
     REGION = Capability("region", 1, ("region",))
+    GOOD = binding("good", {})
+    STEWARD = ("organization", "organization", "alpha")
+    ENDINGS = ("cancelled", "completed", "surrender", "restrict", "suspend", "status")
+    TIMES = (0, 1, 5, 9, 10, 11, float("nan"), float("inf"), None)
 
     def setUp(self):
         self.lab = Scenario()
-        self.owner, (self.a, _) = self.lab.owner, self.lab.workers
+        self.owner, (self.a, self.b) = self.lab.owner, self.lab.workers
+        self.owners = (self.owner, "backup")
         # An owner is matched against policy, so its name need not be an alias.
-        self.permissions = {(self.owner, self.a, "alpha"), (self.owner, self.a, "beta"), ("Alice Example", self.a, "alpha")}
-        self.auth = Authority(self.permissions, self.lab.clock, engine="rust", capabilities=(self.REGION,))
+        self.permissions = {(o, w, r) for o in (*self.owners, "Alice Example") for w in (self.a, self.b)
+                            for r in ("alpha", "beta")}
+        self.auth = self.authority()
+
+    def authority(self, **policy):
+        return Authority(self.permissions, self.lab.clock, engine="rust", stewards=(self.STEWARD,),
+                         capabilities=(self.REGION,), **policy)
+
+    def bare(self, log):
+        return _ephemeral_authorization.Host(self.permissions, log, self.lab.clock)
+
+    def test_the_engine_is_chosen_once_and_never_falls_back(self):
+        self.assertIs(type(self.auth), RustAuthority)
+        self.assertIs(type(Authority(self.permissions, self.lab.clock)), Authority)
+        with self.assertRaisesRegex(ValueError, "^Unknown authorization engine$"):
+            Authority(self.permissions, self.lab.clock, engine="other")
+
+        class Custom(Authority):
+            """Its own decisions would be skipped, so it is not quietly replaced."""
+
+        with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+            Custom(self.permissions, self.lab.clock, engine="rust")
+        with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+            _SQLiteApprovals(engine="rust")  # SQLite keeps its own Python checks until #139.
 
     def test_the_compiled_host_alone_decides_approvals_like_python(self):
         # Two independent authorities see the same requests. The compiled host runs without the Python checks.
         python = Authority(self.permissions, lambda: self.now, capabilities=(self.REGION,))
-        rust = _ephemeral_authorization.Host(self.permissions, None)
-        rust.define([(self.REGION.reference, self.REGION.digest)])
+        rust = _ephemeral_authorization.Host(self.permissions, [].append, lambda: self.now)
+        rust.define([(self.REGION.reference, self.REGION.digest, self.REGION.fields)])
         changes = [{}, *({field: value} for field, values in {
             "worker": ("worker-b", "*", "", "a" * 65, "Worker-a"),
             "action": ("metadata.write", "write", "*", ""),
@@ -302,7 +254,7 @@ class RustApprovalTests(unittest.TestCase):
 
             def by_rust():
                 request = tuple({"reads": None, "capability": None, **fields}[f] for f in Request.__dataclass_fields__)
-                return rust.approve(owner, requester, request, now)
+                return rust.approve(owner, requester, request)
 
             row = []
             for engine, decide in (("python", by_python), ("rust", by_rust)):
@@ -323,157 +275,27 @@ class RustApprovalTests(unittest.TestCase):
         self.assertLessEqual({PermissionError, ValueError}, set(outcomes) - set(approved))
         self.assertLessEqual({None, self.REGION.digest}, {definition for _, _, definition in approved})
 
-    def test_the_authority_serves_the_compiled_hosts_handle_and_deadline(self):
-        self.auth._native_host = trace = HostTrace(self.auth._native_host)
+
+    def test_a_receipt_is_kept_by_rust_alone(self):
         fields = dict(EXAMPLE, action="metadata.write", reads=3, capability=self.REGION.reference)
         self.lab.now = 2
-        handle = self.auth.approve(self.owner, requester="discovery", **fields)
+        handle = self.auth.approve("Alice Example", requester="discovery", **fields)
         self.lab.now = 5
-        self.assertTrue(handle == self.auth.approve(self.owner, requester="discovery", **fields), "retry changed handle")
-        request = astuple(Request(**fields))
-        # The retry gives Rust no reading. Both calls return the one receipt.
-        self.assertEqual([args for args, _ in trace.approvals],
-                         [(self.owner, "discovery", request, now, False) for now in (2, None)])
-        first, retry = (receipt for _, receipt in trace.approvals)
-        held = self.auth._assignments[handle]
-        self.assertTrue(first == retry == (handle, held.reference, held.deadline, held.definition), "receipts differ")
-        self.assertEqual((held.deadline, held.definition), (2 + EXAMPLE["duration"], self.REGION.digest))
-        self.assertEqual(len(self.auth.events), 1)
+        self.assertTrue(handle == self.auth.approve("Alice Example", requester="discovery", **fields), "retry changed handle")
+        _, reference, deadline, definition = self.auth._host.approve(
+            "Alice Example", "discovery", astuple(Request(**fields)))
+        self.assertEqual((deadline, definition), (2 + EXAMPLE["duration"], self.REGION.digest))
+        event, = self.auth.events
+        self.assertEqual((event["assignment"], event["time"], event["requester"]), (reference, 2, "discovery"))
         self.assertNotIn(handle, json.dumps(self.auth.events))
-
-    def test_an_owner_whose_name_is_not_an_alias_can_approve_and_retry(self):
-        handle = self.auth.approve("Alice Example", **EXAMPLE)
-        self.assertTrue(handle == self.auth.approve("Alice Example", **EXAMPLE), "retry changed handle")
-        self.assertEqual([(e["principal"], e["requester"]) for e in self.auth.events], [("Alice Example",) * 2])
-
-    def test_a_retry_after_the_log_refused_an_approval_gets_a_fresh_deadline(self):
-        # Rust stores the approval before Python records it, so a refused record must remove it from both.
-        self.auth._native_host = trace = HostTrace(self.auth._native_host)
-        with patch.object(self.auth, "events", Mock(append=Mock(side_effect=OSError))), \
-                self.assertLogs("authorization", "ERROR"), self.assertRaises(PermissionError):
-            self.auth.approve(self.owner, **EXAMPLE)
-        with self.assertRaises(ValueError):  # Without a reading, Rust can only repeat an approval it still holds.
-            trace.native.approve(self.owner, None, astuple(Request(**EXAMPLE)), None)
-        self.lab.now = 5
-        handle = self.auth.approve(self.owner, **EXAMPLE)
-        self.assertTrue(handle == self.auth.approve(self.owner, **EXAMPLE), "retry changed handle")
-        (refused, *_), granted, retry = (receipt for _, receipt in trace.approvals)
-        self.assertTrue(refused != handle and granted == retry, "the unrecorded approval came back")
-        self.assertEqual({h: a.deadline for h, a in self.auth._assignments.items()}, {handle: 5 + EXAMPLE["duration"]})
-        self.assertEqual([e["phase"] for e in self.auth.events], ["approve"])
-
-    def test_a_retry_after_any_unfinished_approval_is_a_new_decision(self):
-        # Rust may hold an approval that Python never registered. It must not block the key for good.
-        native = self.auth._native_host
-
-        def interrupted(*args):
-            native.approve(*args)
-            raise KeyboardInterrupt
-
-        self.lab.now = 2**53 + 1  # Rust loses the last second, so the two disagree.
-        with self.assertRaises(PermissionError):
-            self.auth.approve(self.owner, **EXAMPLE)
-        self.lab.now = 5
-        first = self.auth.approve(self.owner, **EXAMPLE)
-        with patch.object(self.auth, "_native_host") as host, self.assertRaises(KeyboardInterrupt):
-            host.approve.side_effect = interrupted
-            self.auth.approve(self.owner, **dict(EXAMPLE, request_key="second"))
-        self.lab.now = 6
-        second = self.auth.approve(self.owner, **dict(EXAMPLE, request_key="second"))
-        self.assertEqual([a.deadline for a in self.auth._assignments.values()],
-                         [5 + EXAMPLE["duration"], 6 + EXAMPLE["duration"]])
-        self.assertTrue(first == self.auth.approve(self.owner, **EXAMPLE), "retry changed handle")
-        self.assertTrue(second == self.auth.approve(self.owner, **dict(EXAMPLE, request_key="second")),
-                        "retry changed handle")
-        self.assertEqual(len(self.auth.events), 2)
-
-    def test_a_clock_that_approves_the_same_key_leaves_one_assignment(self):
-        clock, inner = self.auth.clock, []
-
-        def reentrant():
-            self.auth.clock = clock
-            inner.append(self.auth.approve(self.owner, **EXAMPLE))
-            return clock()
-
-        self.auth.clock = reentrant
-        with self.assertRaises(PermissionError):
-            self.auth.approve(self.owner, **EXAMPLE)
-        self.assertTrue(list(self.auth._assignments) == inner, "a second assignment was issued")
-        self.assertTrue(self.auth.approve(self.owner, **EXAMPLE) == inner[0], "retry changed handle")
-
-    def test_a_faulty_or_disagreeing_host_leaves_no_usable_approval(self):
-        native = self.auth._native_host
-        existing = self.auth.approve(self.owner, **EXAMPLE)
-        held = self.auth._assignments[existing]
-        good = ("fresh", "f" * 24, EXAMPLE["duration"], None)
-        for bad in (RuntimeError("sensitive-error"), PermissionError("Approval denied"), ValueError("Invalid request"),
-                    None, good[:3], (existing, *good[1:]), (*good[:2], 301, None), (*good[:3], self.REGION.digest)):
-            with self.subTest(bad=bad), patch.object(self.auth, "_native_host") as faulty:
-                faulty.approve.side_effect = [bad]
-                with self.assertRaises((PermissionError, ValueError)) as refused:
-                    self.auth.approve(self.owner, **dict(EXAMPLE, request_key="second"))
-                self.assertNotIn("sensitive-error", str(refused.exception))
-                # A retry of the live approval is refused too: Rust must confirm the same handle.
-                faulty.approve.side_effect = [good if type(bad) is tuple else bad]
-                with self.assertRaises((PermissionError, ValueError)):
-                    self.auth.approve(self.owner, **EXAMPLE)
-            self.assertTrue(self.auth._assignments == {existing: held}, "a refused approval left an assignment")
-            self.assertEqual(len(self.auth.events), 1)
-        self.assertIs(self.auth._native_host, native)
-        self.assertTrue(existing == self.auth.approve(self.owner, **EXAMPLE), "retry changed handle")
-
-    def test_the_compiled_host_refuses_a_redefined_or_removed_version(self):
-        host = _ephemeral_authorization.Host(self.permissions, None)
-        host.define([("region@1", self.REGION.digest)])
-        host.define([])
-        request = astuple(Request(**dict(EXAMPLE, capability="region@1")))
-        with self.assertRaises(ValueError):
-            host.approve(self.owner, None, request, 0)
-        with self.assertRaises(ValueError):
-            host.define([("region@1", "sha256:" + "0" * 64)])
-        # The authority registers with Rust before it changes its own registry.
-        with patch.object(self.auth, "_native_host") as faulty:
-            faulty.define.side_effect = ValueError("Capability definitions are immutable")
-            with self.assertRaises(ValueError):
-                self.auth.capabilities = ()
-        self.assertEqual(self.auth.capabilities, (self.REGION,))
-
-
-class RustLifecycleTests(unittest.TestCase):
-    """#127, part 1: Rust keeps each assignment's state, the restrictions and who may impose them."""
-
-    ENDINGS = ("cancelled", "completed", "surrender", "restrict", "suspend", "status")
-    STEWARD = ("organization", "organization", "alpha")
-
-    def setUp(self):
-        self.lab = Scenario()
-        self.owner, (self.a, self.b) = self.lab.owner, self.lab.workers
-        self.permissions = {(self.owner, w, r) for w in (self.a, self.b) for r in ("alpha", "beta")}
-        self.auth = self.authority("rust")
-
-    def authority(self, engine):
-        return Authority(self.permissions, self.lab.clock, engine=engine, stewards=(self.STEWARD,))
-
-    def act(self, auth, handle, act):
-        """One public call on an authority, by whoever may make it. False when it is refused."""
-        try:
-            if act in ("cancelled", "completed"):
-                auth.close(self.owner, handle, act)
-            elif act in ("surrender", "status"):
-                getattr(auth, act)(self.a, handle, "request")
-            elif act == "resume":
-                auth.resume(self.owner, handle)
-            else:
-                getattr(auth, act)(*self.STEWARD)
-        except (PermissionError, ValueError):
-            return False
-        return True
+        self.assertNotIn(handle, repr(vars(self.auth)))
+        self.assertEqual(dict(self.auth._assignments), {})
 
     def test_the_first_of_any_two_endings_stays(self):
         final = {"surrender": "surrendered", "restrict": "revoked", "suspend": "suspended", "status": "active"}
         for first, second in product(self.ENDINGS, repeat=2):
             with self.subTest(first=first, second=second):
-                auth = self.authority("rust")
+                auth = self.authority()
                 handle = auth.approve(self.owner, **EXAMPLE)
                 peer = auth.approve(self.owner, **dict(EXAMPLE, worker=self.b, recipient=self.b, resource="beta",
                                                        request_key="peer"))
@@ -481,227 +303,318 @@ class RustLifecycleTests(unittest.TestCase):
                 self.act(auth, handle, second)
                 one, two = final.get(first, first), final.get(second, second)
                 expected = one if one not in ("active", "suspended") else two if two != "active" else one
-                self.assertEqual((auth._native_host.state(handle), auth._assignments[handle].state), (expected,) * 2)
-                self.assertEqual(auth._native_host.state(peer), "active")
+                self.assertEqual((auth._host.state(handle), auth._host.state(peer)), (expected, "active"))
+
+    def act(self, auth, handle, act):
+        """One public call by whoever may make it."""
+        try:
+            if act in ("cancelled", "completed"):
+                auth.close(self.owner, handle, act)
+            elif act in ("surrender", "status"):
+                getattr(auth, act)(self.a, handle, "request")
+            else:
+                getattr(auth, act)(*self.STEWARD)
+        except (PermissionError, ValueError):
+            pass
 
     def test_racing_endings_agree_on_one_terminal_state(self):
         endings = [ending for ending in self.ENDINGS if ending not in ("suspend", "status")]
         for _ in range(40):
-            auth = self.authority("rust")
+            auth = self.authority()
             handle, start = auth.approve(self.owner, **EXAMPLE), Barrier(len(endings))
 
             def end(ending):
                 start.wait()
                 self.act(auth, handle, ending)
-                return auth._native_host.state(handle)
+                return auth._host.state(handle)
 
             with ThreadPoolExecutor(len(endings)) as pool:
                 states = set(pool.map(end, endings))
-            self.assertEqual(states, {auth._assignments[handle].state})
+            self.assertEqual(states, {auth._host.state(handle)})
             self.assertNotIn("active", states)
+            ended = {event["phase"] for event in auth.events if event["assignment"] and event["decision"] == "allow"}
+            self.assertEqual(len(ended - {"approve"}), 1)
 
     def test_only_the_named_caller_moves_an_assignment(self):
-        host = self.auth._native_host
-        handle = self.auth.approve(self.owner, **EXAMPLE)
-        for actor, act in product((self.b, "backup", self.owner, self.a),
-                                  ("cancelled", "completed", "surrender", "status", "resume", "suspended", "revoked", "")):
-            allowed = self.a if act in ("surrender", "status") else self.owner
-            if actor != allowed or act in ("suspended", "revoked", ""):
-                with self.subTest(actor=actor, act=act), self.assertRaises((PermissionError, ValueError)):
-                    decide(host, actor, handle, act)
-        for call in ("restrict", "suspend"):
-            for steward in (("owner", "organization", "alpha"), ("organization", "owner", "alpha"),
-                            ("organization", "organization", "beta")):
+        auth, handle = self.auth, self.auth.approve(self.owner, **EXAMPLE)
+        for actor in (self.b, "backup", self.owner, self.a, "Alice Example"):
+            calls = {"close": lambda: auth.close(actor, handle, "cancelled"), "resume": lambda: auth.resume(actor, handle),
+                     "surrender": lambda: auth.surrender(actor, handle, "r"), "status": lambda: auth.status(actor, handle, "r"),
+                     "review": lambda: auth.review(actor, handle)}
+            for name, call in calls.items():
+                if actor != (self.a if name in ("surrender", "status") else self.owner):
+                    with self.subTest(actor=actor, call=name), self.assertRaises(PermissionError):
+                        call()
+        for steward in (("owner", "organization", "alpha"), ("organization", "owner", "alpha"),
+                        ("organization", "organization", "beta")):
+            for call in (auth.restrict, auth.suspend, auth.lift):
                 with self.assertRaises(PermissionError):
-                    getattr(host, call)(*steward, 0)
+                    call(*steward)
+        self.assertEqual(auth._host.state(handle), "active")
+        self.assertIsNone(auth._host.state("unknown"))
+
+    def test_an_outage_denies_and_a_restart_forgets_every_handle(self):
+        auth, proof = self.auth, [self.a]
+
+        def verify(_):
+            if not proof:
+                raise ConnectionError("private-verifier-detail")
+            return proof[0]
+
+        tool = MetadataTool(auth, verify, self.lab.metadata, store=self.lab)
+        handle, writer = (auth.approve(self.owner, **dict(EXAMPLE, action=f"metadata.{key}", request_key=key))
+                          for key in ("read", "write"))
+        proof.clear()
+        for call in (lambda: tool.invoke(None, dict(READ, handle=handle)),
+                     lambda: tool.write(None, dict(handle=writer, resource="alpha", value="held"))):
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                call()
+            self.assertEqual((auth.events[-1]["reason"], auth.events[-1]["decision"]), ("verifier_unavailable", "deny"))
+        self.assertEqual((self.lab.calls, self.lab.writes), ([], []))
+        proof.append(self.a)
+        self.assertEqual(tool.invoke(None, dict(READ, handle=handle)), {"region": "east"})
+        tool.authority = self.authority()
         with self.assertRaises(PermissionError):
-            host.lift("organization", "organization", "beta", 0)
-        self.assertEqual(host.state(handle), "active")
-        self.assertIsNone(host.state("unknown"))
+            tool.invoke(None, dict(READ, handle=handle))
+        fresh = tool.authority.approve(self.owner, **EXAMPLE)
+        self.assertEqual(tool.invoke(None, dict(READ, handle=fresh)), {"region": "east"})
 
-    def test_a_restart_forgets_every_handle_and_a_fresh_approval_works(self):
-        handle = self.auth.approve(self.owner, **EXAMPLE)
-        restarted = self.authority("rust")
-        self.assertIsNone(restarted._native_host.state(handle))
-        with self.assertRaises(PermissionError):
-            restarted.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke")
-        with self.assertRaises(PermissionError):
-            restarted.close(self.owner, handle, "cancelled")
-        fresh = restarted.approve(self.owner, **EXAMPLE)
-        restarted.authorize(self.a, fresh, "metadata.read", "alpha", "r", "invoke")
+    def test_a_log_or_clock_that_calls_the_host_back_is_refused(self):
+        # The host is deciding, so it cannot answer. It must neither wait for itself nor change under the decision.
+        auth, handle = self.auth, self.auth.approve(self.owner, **EXAMPLE)
+        calls = {
+            "approve": lambda: auth.approve(self.owner, **EXAMPLE),
+            "close": lambda: auth.close(self.owner, handle, "cancelled"),
+            "restrict": lambda: auth.restrict(*self.STEWARD),
+            "lift": lambda: auth.lift(*self.STEWARD),
+            "resume": lambda: auth.resume(self.owner, handle),
+            "authorize": lambda: auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke"),
+            "stewards": lambda: setattr(auth, "stewards", ()),
+            "discover": lambda: auth.discover(self.a, "alpha", "r"),
+        }
 
-    def test_a_state_that_differs_from_rust_denies_every_use(self):
-        for action, phase in product(("metadata.read", "metadata.write"), ("invoke", "release", "launch", "bind")):
-            with self.subTest(action=action, phase=phase):
-                auth = self.authority("rust")
-                handle = auth.approve(self.owner, **dict(EXAMPLE, action=action))
-                decide(auth._native_host, self.owner, handle, "cancelled")
-                with self.assertRaises(PermissionError):
-                    auth.authorize(self.a, handle, action, "alpha", "r", phase)
-                self.assertEqual(auth.events[-1]["reason"], "authority_unavailable")
-                with self.assertRaises(PermissionError):
-                    auth.status(self.a, handle, "r")
-
-    def test_an_ending_holds_and_nothing_resumes_while_rust_fails(self):
-        for act in (*self.ENDINGS[:5], "resume"):
-            with self.subTest(act=act):
-                auth = self.authority("rust")
-                handle = auth.approve(self.owner, **EXAMPLE)
-                if act == "resume":
-                    auth.suspend(*self.STEWARD)
-                    auth.lift(*self.STEWARD)
-                with patch.object(auth, "_native_host") as faulty:
-                    for call in ("close", "surrender", "resume", "restrict", "suspend", "state"):
-                        getattr(faulty, call).side_effect = RuntimeError("sensitive-error")
-                    self.assertEqual(self.act(auth, handle, act), act != "resume")
-                self.assertNotEqual(auth._assignments[handle].state, "active")
-                with self.assertRaises(PermissionError):
-                    auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke")
-                self.assertNotIn("sensitive-error", json.dumps(auth.events))
-                if act == "resume":
-                    auth.resume(self.owner, handle)
-                    auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke")
-
-    def test_a_rust_fault_at_the_deadline_cannot_revive_a_read(self):
-        # The refused use must still commit the expiry, or a clock that steps back opens the read again (PFL-183).
-        for phase in ("invoke", "release"):
-            with self.subTest(phase=phase):
-                self.lab.now, auth = 0, self.authority("rust")
-                handle = auth.approve(self.owner, **EXAMPLE)
-                self.lab.now = EXAMPLE["duration"]
-                with patch.object(auth, "_native_host", Mock(spec=[])), self.assertRaises(PermissionError):
-                    auth.authorize(self.a, handle, "metadata.read", "alpha", "r", phase)
-                self.assertEqual(auth.events[-1]["reason"], "authority_unavailable")
-                self.lab.now = 0
-                for later in ("invoke", "release"):
-                    with self.assertRaises(PermissionError):
-                        auth.authorize(self.a, handle, "metadata.read", "alpha", "s", later)
-
-    def test_a_resumption_or_lift_the_log_refuses_changes_nothing_in_rust(self):
-        handle = self.auth.approve(self.owner, **EXAMPLE)
-        self.auth.suspend(*self.STEWARD)
-        refusing = patch.object(self.auth, "events", Mock(append=Mock(side_effect=OSError)))
-        with refusing, self.assertLogs("authorization", "ERROR"), self.assertRaises(PermissionError):
-            self.auth.lift(*self.STEWARD)
-        with self.assertRaises(PermissionError):
-            self.auth._native_host.approve(self.owner, None, astuple(Request(**dict(EXAMPLE, request_key="new"))), 0)
-        self.auth.lift(*self.STEWARD)
-        with refusing, self.assertLogs("authorization", "ERROR"), self.assertRaises(PermissionError):
-            self.auth.resume(self.owner, handle)
-        self.assertEqual(self.auth._native_host.state(handle), "suspended")
-        self.auth.resume(self.owner, handle)
-        self.assertEqual(self.auth._native_host.state(handle), "active")
-
-    def test_a_log_that_restricts_again_during_a_lift_keeps_the_restriction(self):
-        test = self
-
-        class Log(list):
+        class Calling(list):
             def append(self, event):
                 super().append(event)
-                if event["phase"] == "lift":
-                    test.auth.restrict(*test.STEWARD)
+                refused.append(attempt(call))
 
-        self.auth.restrict(*self.STEWARD)
-        self.auth.events = Log()
-        self.auth.lift(*self.STEWARD)
-        self.assertTrue(self.auth._restrictions)
-        with self.assertRaises(PermissionError):
-            self.auth._native_host.approve(self.owner, None, astuple(Request(**EXAMPLE)), 0)
+        def attempt(call):
+            try:
+                return call()
+            except (ConnectionError, PermissionError) as error:
+                return type(error)
 
-    def test_a_steward_removed_while_the_call_waits_changes_nothing(self):
-        # The wait for a write releases the lock, so policy is checked again after it.
-        for call in ("restrict", "suspend"):
-            with self.subTest(call=call), ThreadPoolExecutor(1) as pool:
-                auth = self.authority("rust")
-                read = auth.approve(self.owner, **EXAMPLE)
-                write = auth.approve(self.owner, **dict(EXAMPLE, action="metadata.write", request_key="write"))
-                for phase in ("invoke", "release"):
-                    auth.authorize(self.a, write, "metadata.write", "alpha", "w", phase)
-                waiting = pool.submit(getattr(auth, call), *self.STEWARD)
-                while not auth._commits_done._waiters:
-                    sleep(0.001)
-                auth.stewards = ()
-                self.assertTrue(auth.committed("w"))
-                with self.assertRaises(PermissionError):
-                    waiting.result(5)
-                self.assertEqual((auth._native_host.state(read), auth._assignments[read].state), ("active",) * 2)
-                self.assertFalse(auth._restrictions)
-                auth.authorize(self.a, read, "metadata.read", "alpha", "r", "invoke")
+        for name, call in calls.items():
+            refused = []
+            with self.subTest(call=name):
+                auth.events = Calling()
+                auth.authorize(self.a, handle, "metadata.read", "alpha", name, "invoke")
+                auth.events = []
+                auth.clock = lambda: refused.append(attempt(call)) or 0
+                auth.authorize(self.a, handle, "metadata.read", "alpha", name, "release")
+                auth.clock = self.lab.clock
+                self.assertEqual(len(refused), 2)
+                self.assertLessEqual(set(refused), {ConnectionError, PermissionError})
+        self.assertEqual((auth._host.state(handle), auth.stewards), ("active", {self.STEWARD}))
 
-    def test_steward_policy_changes_one_at_a_time(self):
-        with ThreadPoolExecutor(1) as pool:
-            with self.auth._lock:
-                change = pool.submit(setattr, self.auth, "stewards", ())
-                with self.assertRaises(TimeoutError):
-                    change.result(0.1)
-                self.auth.restrict(*self.STEWARD)
-            change.result(5)
-        with self.assertRaises(PermissionError):
-            self.auth._native_host.lift(*self.STEWARD, 0)
+    def test_an_interrupt_reaches_the_caller_after_the_decision(self):
+        written, interrupts = [], True
 
-    def test_every_path_that_finds_an_expiry_ends_it_in_rust(self):
-        def reserve(auth, handle):
-            auth.approve(self.owner, **dict(EXAMPLE, reads=1, request_key="next"))
+        def log(event):
+            if interrupts:
+                raise KeyboardInterrupt
+            written.append(event)
 
-        for name, find in {
-            "invoke": lambda auth, handle: auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke"),
-            "bind": lambda auth, handle: auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "bind"),
-            "status": lambda auth, handle: auth.status(self.a, handle, "r"),
-            "surrender": lambda auth, handle: auth.surrender(self.a, handle, "r"),
-            "close": lambda auth, handle: auth.close(self.owner, handle, "cancelled"),
-            "restrict": lambda auth, handle: auth.restrict(*self.STEWARD),
-            "pool": reserve,
-        }.items():
-            with self.subTest(name=name):
-                self.lab.now, auth = 0, self.authority("rust")
-                auth.organization_reads = 5
-                handle = auth.approve(self.owner, **dict(EXAMPLE, reads=1))
-                self.lab.now = EXAMPLE["duration"]
+        host = self.bare(log)
+        host.govern({self.STEWARD})
+        request = lambda key: astuple(Request(**dict(EXAMPLE, request_key=key)))
+        with self.assertRaises(KeyboardInterrupt):
+            host.approve(self.owner, None, request("one"))
+        interrupts, self.lab.now = False, None
+        with self.assertRaises(ValueError):  # Without a reading, the host can only repeat an approval it holds.
+            host.approve(self.owner, None, request("one"))
+        self.lab.now = 0
+        handles = [host.approve(self.owner, None, request(key))[0] for key in ("one", "two")]
+        interrupts = True
+        with self.assertRaises(KeyboardInterrupt):
+            host.restrict(*self.STEWARD, 0)
+        self.assertEqual([host.state(handle) for handle in handles], ["revoked"] * 2)
+        with self.assertRaises(KeyboardInterrupt):
+            host.close(self.owner, handles[0], "cancelled", 0)
+        interrupts = False
+        self.assertEqual(host.close(self.owner, handles[0], "cancelled", 0), "revoked")
+        self.assertEqual([event["phase"] for event in written], ["approve"] * 2 + ["restrict"] + ["revoked"] * 2)
+
+    def test_an_interrupted_provider_or_proof_reaches_the_caller_and_releases_nothing(self):
+        def stop(*_):
+            raise KeyboardInterrupt
+
+        for at in ("provider", "verify"):
+            with self.subTest(at=at):
+                auth = self.authority()
+                handle = auth.approve(self.owner, **EXAMPLE)
+                tool = MetadataTool(auth, lambda _: self.a, self.lab.metadata)
+                setattr(tool, at, stop)
+                with self.assertRaises(KeyboardInterrupt):
+                    tool.invoke(None, dict(READ, handle=handle))
+                reasons = [(event["phase"], event["reason"]) for event in auth.events[1:]]
+                self.assertEqual(reasons, [("invoke", "approved"), ("failed", "retry_permitted")] if at == "provider"
+                                 else [("invoke", "verifier_unavailable")])
+                self.assertEqual(auth._host.pending()["invoked"], [])
+
+    def test_two_clients_work_with_every_python_decision_disabled(self):
+        # Two real client processes. Any call that Python would decide fails this test.
+        def decided(*_, **__):
+            raise AssertionError("Python decided")
+
+        off = {name: decided for name in (
+            "_evaluate", "_since_invoke", "_implementation", "_narrower_required", "_mandatory_review", "_undecided",
+            "_reserve", "_memory_holdings", "_steward", "_narrow", "_drain", "_own", "_live_state", "_receivable",
+            "_sample", "_decision_time", "_event", "_record", "_audit", "_released", "_projection_for", "_definition")}
+        host = workers.Host(lambda alias: LocalWorker(), bindings=_ephemeral_authorization.Workers())
+        self.addCleanup(host.close)
+        with patch.multiple(Authority, **off), patch.object(workers.Host, "_prove", decided, create=True):
+            first, second = host.start(self.a), host.start(self.b)
+            tool = MetadataTool(self.auth, host.verify, self.lab.metadata, store=self.lab)
+            handle = self.auth.approve(self.owner, **EXAMPLE)
+            writer = self.auth.approve(self.owner, **dict(EXAMPLE, worker=self.b, recipient=self.b, request_key="w",
+                                                          action="metadata.write"))
+            self.assertEqual(first.invoke(tool, dict(READ, handle=handle)), {"region": "east"})
+            for client, resource in ((second, "alpha"), (first, "beta")):
+                with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                    client.invoke(tool, dict(READ, handle=handle, resource=resource))
+            self.assertEqual(tool.write(second.channel, dict(handle=writer, resource="alpha", value="held")),
+                             {"committed": True})
+            host.unbind(self.a)
+            with self.assertRaises(PermissionError):
+                first.invoke(tool, dict(READ, handle=handle))
+            with self.assertRaises(ValueError):  # A retired alias never names another worker.
+                host.start(self.a)
+            self.auth.close(self.owner, handle, "cancelled")
+        self.assertEqual((len(self.lab.calls), self.lab.statuses["alpha"]), (1, "held"))
+        self.assertEqual([(event["phase"], event["reason"]) for event in self.auth.events], [
+            ("approve", "approved"), ("approve", "approved"), ("invoke", "approved"), ("release", "approved"),
+            ("invoke", "wrong_worker"), ("invoke", "outside_assignment"), ("invoke", "approved"), ("release", "approved"),
+            ("invoke", "wrong_worker"), ("cancelled", "approved")])
+
+    def test_a_hung_store_blocks_neither_other_assignments_nor_the_ending(self):
+        tool = MetadataTool(self.auth, lambda channel: channel, self.lab.metadata, store=self.lab)
+        handle = self.auth.approve(self.owner, **dict(EXAMPLE, action="metadata.write"))
+        peer = self.auth.approve(self.owner, **dict(EXAMPLE, worker=self.b, recipient=self.b, request_key="peer"))
+        entered, resume = Event(), Event()
+        self.addCleanup(resume.set)
+
+        def commit(_):
+            entered.set()
+            resume.wait(10)
+            raise OSError("private-store-detail")
+
+        with patch.object(self.lab, "commit", commit), patch("authorization.COMMIT_WAIT", 0.2), \
+                ThreadPoolExecutor(1) as executor:
+            try:
+                write = executor.submit(tool.write, self.a, dict(handle=handle, resource="alpha", value="held"))
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(tool.invoke(self.b, dict(READ, handle=peer)), {"region": "east"})
+                self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+            finally:
+                resume.set()
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                write.result(5)
+
+    def test_every_provider_call_and_released_result_has_its_record(self):
+        # Reconcile the redacted records with what the provider saw and what the worker got.
+        auth, released, during = self.auth, [], [lambda: None]
+
+        def provider(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            during[0]()
+            return result
+
+        tool = MetadataTool(auth, lambda _: self.a, provider)
+        handles = {key: auth.approve(self.owner, **dict(EXAMPLE, request_key=key)) for key in ("private-one", "private-two")}
+
+        def read(key):
+            try:
+                released.append(tool.invoke(None, dict(READ, handle=handles[key])))
+            except PermissionError:
+                pass
+
+        read("private-one")
+        during[0] = lambda: auth.close(self.owner, handles["private-one"], "cancelled")
+        read("private-one")
+        during[0] = lambda: None
+        read("private-one")
+        read("private-two")
+        calls = [request_id for _, request_id in self.lab.calls]
+        allowed = lambda phase: [e["request_id"] for e in auth.events if (e["phase"], e["decision"]) == (phase, "allow")]
+        self.assertEqual((allowed("invoke"), len(calls)), (calls, 3))
+        self.assertEqual((allowed("release"), len(released)), ([calls[0], calls[2]], 2))
+        self.assertEqual([(e["phase"], e["reason"]) for e in auth.events if e["decision"] == "deny"],
+                         [("release", "cancelled"), ("invoke", "cancelled")])
+        text = json.dumps(auth.events)
+        for secret in (*handles, *handles.values(), *(str(value) for result in released for value in result.values())):
+            self.assertNotIn(secret, text)
+
+    def test_two_requests_for_the_last_pool_reads_admit_one(self):
+        for _ in range(40):
+            auth, start = self.authority(organization_reads=3), Barrier(2)
+
+            def ask(key):
+                start.wait()
                 try:
-                    find(auth, handle)
+                    return auth.approve(self.owner, **dict(EXAMPLE, reads=2, request_key=key))
                 except PermissionError:
-                    pass
-                self.assertEqual((auth._native_host.state(handle), auth._assignments[handle].state), ("expired",) * 2)
+                    return None
 
+            with ThreadPoolExecutor(2) as pool:
+                self.assertEqual(sorted(map(bool, pool.map(ask, ("one", "two")))), [False, True])
 
-class RustUseTests(unittest.TestCase):
-    """#127 and #128: Rust decides, counts and records every read from its own state. No Python check stands behind
-    these answers."""
+    def test_a_policy_rust_refuses_changes_neither(self):
+        auth = self.auth
+        auth.approve(self.owner, **EXAMPLE)  # Without a read limit, so no pool can count it.
+        changed = Capability("region", 1, ("region", "status"))
+        for name, value in {"organization_reads": 5, "owner_reads": {self.owner: 5}, "capabilities": (changed,)}.items():
+            before = getattr(auth, name)
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
+                    setattr(auth, name, value)
+                self.assertEqual(getattr(auth, name), before)
 
-    REGION = Capability("region", 1, ("region",))
-    GOOD = binding("good", {})
-    STEWARD = ("organization", "organization", "alpha")
-    TIMES = (0, 1, 5, 9, 10, 11, float("nan"), float("inf"), None)
-
-    def setUp(self):
-        self.lab = Scenario()
-        self.owner, (self.a, self.b) = self.lab.owner, self.lab.workers
-        self.owners = (self.owner, "backup")
-        self.permissions = {(o, w, r) for o in self.owners for w in (self.a, self.b) for r in ("alpha", "beta")}
+    def test_what_rust_does_not_decide_yet_is_refused(self):
+        with self.assertRaisesRegex(PermissionError, "^The Rust engine does not decide this yet$"):
+            self.authority(preapproved={(self.a, "alpha"): (self.owner, 5, 1)})
+        for name in ("request", "escalate", "escalations", "offer", "decline", "take"):
+            with self.subTest(name=name), self.assertRaises(PermissionError):
+                getattr(self.auth, name)()
 
     def pair(self):
         """A Python authority and a bare compiled host under the same policy, each with a log. Neither sees the other."""
         python = Authority(self.permissions, self.lab.clock, stewards=(self.STEWARD,), capabilities=(self.REGION,),
                            adapters={self.GOOD: {self.REGION.digest}})
         python.events, records = Log(), Log()
-        rust = _ephemeral_authorization.Host(self.permissions, records.append)
+        rust = self.bare(records.append)
+        python.projection = "region"
+        rust.project("region")
         rust.govern({self.STEWARD})
-        rust.define([(self.REGION.reference, self.REGION.digest)])
+        rust.define([(self.REGION.reference, self.REGION.digest, self.REGION.fields)])
         rust.adapt({(self.GOOD, self.REGION.digest)})
         return python, rust, records
 
     @staticmethod
     def told(log, ids):
-        """The records since the last call. Only random IDs are replaced, each by the order it first appeared in."""
+        """The records since the last call. Only random IDs are replaced, each by the order it first appeared in.
+        Failures that one ending keeps are independent, so their order says nothing."""
         events = [dict(event, assignment=event["assignment"] and ids.setdefault(event["assignment"], len(ids)),
                        request_id=event["request_id"] if (event["request_id"] or "").startswith("call") else None)
                   for event in log]
         log.clear()
-        return events
+        kept = iter(sorted((event for event in events if event["phase"] == "failed"), key=lambda e: e["request_id"]))
+        return [next(kept) if event["phase"] == "failed" else event for event in events]
 
     def step(self, pick, python, rust, pairs, calls):
         """One random call, made to both. Returns what it was and the two answers."""
-        now, owner, resource = self.lab.now, pick(self.owners), pick(("alpha", "alpha", "beta"))
+        owner, resource = pick(self.owners), pick(("alpha", "alpha", "beta"))
+        answers_outcome, rust_asks = lambda _: self.outcome, self.asked.append
         policy = {
             "recovery": ({"alpha": "review"}, {"alpha": "retry"}),
             "narrower": ({"alpha": "require"}, {"alpha": "recommend"}, {}),
@@ -709,8 +622,11 @@ class RustUseTests(unittest.TestCase):
             "capabilities": ((self.REGION,), (self.REGION,), ()),
             "organization_reads": (None, 2, 4),
             "owner_reads": ({}, {self.owner: 2}),
+            "discoverable": ((), {(self.a, "alpha", "region@1"), (self.b, "beta", "region@2")}),
+            "projection": ("region", "status"),
         }
-        act = pick((*("invoke",) * 12, *("release",) * 9, *("approve",) * 8, *("fail",) * 6, "review", "review",
+        act = pick((*("invoke",) * 12, *("release",) * 9, *("approve",) * 8, "launch", "bind", "discover",
+                    "fence", *("committed",) * 4, *("commit_failed",) * 3, *("answer",) * 4, *("fail",) * 6, "review", "review",
                     "settle", "suspend", "suspend", *("lift",) * 4, *("resume",) * 6, "restrict", "cancelled", "completed",
                     "surrender", "status", "status", *policy))
         ours, theirs = pick(pairs[-3:]) if pairs else ("unknown", "unknown")  # Mostly live ones.
@@ -721,42 +637,74 @@ class RustUseTests(unittest.TestCase):
         used = pick((*calls[-3:], "call"))
         if act == "approve":
             worker = pick((self.a, self.a, self.b))
-            request = Request(worker, pick(("metadata.read",) * 6 + ("metadata.write",)), resource, worker, 10,
+            request = Request(worker, pick(("metadata.read",) * 4 + ("metadata.write",) * 3), resource, worker, 10,
                               f"k{pick(range(12))}", pick((None, 1, 2, 3)), pick((None, None, "region@1")))
             requester, preapproved = pick(((None, False), (worker, True)))
             both = (lambda: python.approve(owner, requester=requester, preapproved=preapproved, **vars(request)),
-                    lambda: rust.approve(owner, requester, astuple(request), now, preapproved)[0])
-        elif act in ("invoke", "release"):
+                    lambda: rust.approve(owner, requester, astuple(request), preapproved)[0])
+        elif act in ("invoke", "release", "launch", "bind"):
             # Most calls are right, so the later rules decide them too.
             worker = pick((held.request.worker if held else self.a,) * 9 + (self.a, self.b, None))
             resource = pick((held.request.resource if held else resource,) * 9 + ("alpha", "beta", "raw message"))
-            action = pick(("metadata.read",) * 11 + ("metadata.write",))
+            action = pick((held.request.action if held else "metadata.read",) * 11 + ("metadata.read", "metadata.write"))
             adapter = pick((self.GOOD,) * 6 + ("other", None))
-            if held and held.request.action == "metadata.write":
-                action = "metadata.read"  # Rust refuses every write until #129. A write approval never reads.
             if act == "invoke":
                 calls.append(f"call-{len(calls)}")
                 used = calls[-1]
-            both = (lambda: python.authorize(worker, ours, action, resource, used, act, adapter) and None,
-                    lambda: self.allowed(rust.authorize(act, worker, theirs, action, resource, used, adapter, now)))
+                if action == "metadata.write" and pick((True, True, False)):
+                    python.fence(used, answers_outcome)
+                    rust.fence(used, rust_asks)
+            elif act != "release" or used in python._committing:  # A write has one commit check.
+                used = "call"
+
+
+            def by_python():
+                fields = python.authorize(worker, ours, action, resource, used, act, adapter)
+                return str(fields or (python._assignments[ours].projection,)) if act in ("invoke", "release") else None
+
+            def by_rust():
+                self.allowed(rust.authorize(act, worker, theirs, action, resource, used, adapter))
+                return str(tuple(rust.fields(theirs))) if act in ("invoke", "release") else None
+
+            both = by_python, by_rust
         elif act == "fail":
-            both = lambda: python.fail(ours, used), lambda: rust.fail(theirs, used, now)
+            both = lambda: python.fail(ours, used), lambda: rust.fail(theirs, used)
+        elif act == "fence":
+            stores = pick(((answers_outcome, rust_asks), (None, None)))
+            both = lambda: python.fence(used, stores[0]), lambda: rust.fence(used, stores[1])
+        elif act == "committed":
+            both = lambda: python.committed(used), lambda: rust.committed(used)
+        elif act == "commit_failed":
+            both = lambda: python.commit_failed(ours, used), lambda: rust.commit_failed(theirs, used, 0)
+        elif act == "answer":
+            self.outcome = outcome = pick(("revoked", "revoked", "committed", None))
+            if not self.questions:
+                return act, [None, None]
+            asked = pick(sorted(self.asked))
+            self.asked.remove(asked)
+            both = lambda: self.questions.pop(asked)(), lambda: rust.answered(asked, outcome)
+        elif act == "discover":
+            by = pick((self.a, self.b))
+            both = (lambda: str([tuple(found.values()) for found in python.discover(by, resource, "call")["capabilities"]]),
+                    lambda: str(rust.discover(by, resource, "call")))
         elif act in policy:
             value = pick(policy[act])
             both = lambda: setattr(python, act, value), {
                 "recovery": lambda: rust.require_review({r for r, mode in value.items() if mode == "review"}),
                 "narrower": lambda: rust.require_narrower({r for r, mode in value.items() if mode == "require"}),
                 "adapters": lambda: rust.adapt({(name, digest) for name in value for digest in value[name]}),
-                "capabilities": lambda: rust.define([(c.reference, c.digest) for c in value]),
+                "capabilities": lambda: rust.define([(c.reference, c.digest, c.fields) for c in value]),
                 "organization_reads": lambda: rust.pool(value, python.owner_reads),
                 "owner_reads": lambda: rust.pool(python.organization_reads, value),
+                "discoverable": lambda: rust.disclose(set(value)),
+                "projection": lambda: rust.project(value),
             }[act]
         elif act in ("settle", "review"):
             both = (lambda: getattr(python, act)(owner, resource if act == "settle" else ours),
-                    lambda: getattr(rust, act)(owner, resource if act == "settle" else theirs, now))
+                    lambda: getattr(rust, act)(owner, resource if act == "settle" else theirs))
         elif act in ("restrict", "suspend", "lift"):
             steward = pick((self.STEWARD,) * 9 + (("stranger", *self.STEWARD[1:]), (*self.STEWARD[:2], "raw message")))
-            both = lambda: getattr(python, act)(*steward), lambda: getattr(rust, act)(*steward, now)
+            both = lambda: getattr(python, act)(*steward), lambda: getattr(rust, act)(*steward, *(() if act == "lift" else (0,)))
         else:
             by = pick((self.a, self.b)) if act in ("surrender", "status") else owner
             both = {
@@ -764,10 +712,10 @@ class RustUseTests(unittest.TestCase):
                 "status": lambda: python.status(by, ours, "call")["active"],
                 "resume": lambda: python.resume(by, ours),
             }.get(act, lambda: python.close(by, ours, act)), {
-                "surrender": lambda: rust.surrender(by, theirs, "call", now) and None,
-                "status": lambda: rust.status(by, theirs, "call", now) == "active",
-                "resume": lambda: self.allowed(rust.resume(by, theirs, now)),
-            }.get(act, lambda: rust.close(by, theirs, act, now))
+                "surrender": lambda: rust.surrender(by, theirs, "call", 0) and None,
+                "status": lambda: rust.status(by, theirs, "call") == "active",
+                "resume": lambda: self.allowed(rust.resume(by, theirs)),
+            }.get(act, lambda: rust.close(by, theirs, act, 0))
         answers = []
         for call in both:
             try:
@@ -776,8 +724,7 @@ class RustUseTests(unittest.TestCase):
                 # Only an approval tells its owner why. Elsewhere the two hosts name an unusable time differently.
                 answers.append(ValueError if act == "approve" and isinstance(error, ValueError) else PermissionError)
             except RuntimeError as error:
-                self.assertRegex(str(error), "^Access ended, but its record is not written yet$")
-                answers.append(RuntimeError)
+                answers.append(str(error))
         return act, answers
 
     @staticmethod
@@ -785,12 +732,18 @@ class RustUseTests(unittest.TestCase):
         if answer not in ("approved", "active"):
             raise PermissionError
 
-    def test_the_compiled_host_alone_decides_and_records_like_python(self):
-        choose, seen, states, lost = random.Random(127), set(), set(), set()
+    def test_the_compiled_host_alone_decides_like_python(self):
+        choose, seen, states, lost, answered = random.Random(127), set(), set(), set(), set()
         logging.disable(logging.ERROR)  # Python reports each refused record to the operator.
         self.addCleanup(logging.disable, logging.NOTSET)
+        # Questions to a store wait here until a step answers them, so both hosts hear the same answer.
+        thread = lambda target, args, daemon: SimpleNamespace(
+            start=lambda: self.questions.update({args[0]: lambda: target(*args)}))
+        for changed in (patch("authorization.Thread", thread), patch("authorization.COMMIT_WAIT", 0)):
+            changed.start()
+            self.addCleanup(changed.stop)
         for round_ in range(8000):
-            self.lab.now, pairs, calls, ids = 0, [], [], ({}, {})
+            self.lab.now, pairs, calls, ids, self.questions, self.asked = 0, [], [], ({}, {}), {}, []
             python, rust, records = self.pair()
             logs = python.events, records
             for step in range(30):
@@ -807,10 +760,21 @@ class RustUseTests(unittest.TestCase):
                         pairs.append(answers)
                     answers = ["approved"] * 2
                 self.assertEqual(*answers, where)
+                answered.add((act, answers[0]) if type(answers[0]) in (bool, str) else act)
                 owed = len(python._owed)
+                issued = {theirs for _, theirs in pairs}
+                for event in records:  # Rust names every record, and never by a handle.
+                    self.assertTrue(event["request_id"] and event["request_id"] not in issued, where)
                 events, others = map(self.told, logs, ids)
                 self.assertEqual(events, others, where)
                 self.assertFalse(refuses and events)
+                # The same writes are unsettled, and the same questions went to their store.
+                unsettled = {name: sorted(ids) for name, ids in rust.pending().items()}
+                self.assertEqual(unsettled, {
+                    **{name: sorted(getattr(python, f"_{name}")) for name in unsettled if name != "owed"},
+                    "owed": sorted(event["phase"] for event in python._owed),
+                    "restrictions": sorted(map("/".join, python._restrictions))}, where)
+                self.assertEqual(sorted(self.asked), sorted(self.questions), where)
                 if refuses:
                     lost.add((act, answers[0], owed > 0))
                 seen |= {(event["phase"], event["reason"]) for event in events}
@@ -821,125 +785,36 @@ class RustUseTests(unittest.TestCase):
         # Guard against a run that never reaches a rule.
         use = ("approved", "untimed", "unknown_assignment", "outside_assignment", "invalid_time", "clock_unavailable",
                "expired", "suspended", "revoked", "cancelled", "completed", "surrendered", "capability_unverified",
-               "adapter_unapproved", "narrower_required")
+               "adapter_unapproved", "narrower_required", "outcome_unknown")
         own = ("approved", "untimed", "unknown_assignment", "wrong_worker", "invalid_time", "clock_unavailable",
                "expired", "revoked", "cancelled", "completed", "surrendered")
-        self.assertLessEqual({(phase, reason) for phase, reasons in {
+        self.assertEqual(set(), {(phase, reason) for phase, reasons in {
             "approve": ("approved",),
             "invoke": (*use, "wrong_worker", "review_required", "budget_exhausted"),
             "release": (*use, "wrong_recipient"),
             "failed": ("review_required", "retry_permitted", "untimed"),
             "review": ("approved", "nothing_to_review", "untimed"),
             "settle": ("approved", "untimed"),
+            "commit": ("revoked", "quarantined", "untimed"),
+            "launch": ("approved", "wrong_worker", "suspended"),
+            "bind": ("approved", "wrong_worker", "suspended"),
+            "discover": ("approved", "nothing_discoverable", "untimed"),
             "surrender": own,
             "status": (*own, "suspended"),
             "resume": ("approved", "not_resumable", "invalid_time", "restricted", "expired"),
             **dict.fromkeys(("restrict", "suspend", "lift"), ("approved", "not_steward", "invalid_time")),
             **dict.fromkeys(("cancelled", "completed", "expired", "revoked", "suspended"), ("approved",)),
-        }.items() for reason in reasons}, seen)
+        }.items() for reason in reasons} - seen)
         # What a refused record does: nothing is granted, and an ending is not confirmed.
-        self.assertLessEqual({(act, PermissionError, False) for act in (
-            "approve", "invoke", "release", "review", "settle", "lift", "resume", "status")}, lost)
-        self.assertLessEqual({(act, RuntimeError, True) for act in ("cancelled", "completed", "restrict", "suspend")}, lost)
+        self.assertEqual(set(), {(act, PermissionError, False) for act in (
+            "approve", "invoke", "release", "review", "settle", "lift", "resume", "status")} - lost)
+        endings = ("cancelled", "completed", "restrict", "suspend")
+        unwritten = "Access ended, but its record is not written yet"
+        self.assertEqual(set(), {(act, unwritten, True) for act in endings} - lost)
+        may_land = "Access ended, but a write may still land"
+        self.assertEqual(set(), {*product(("committed", "commit_failed"), (True, False)),
+                                 *((act, may_land) for act in endings)} - answered)
         self.assertGreater(len(states), 60)
-
-    def test_an_interrupt_in_the_log_reaches_the_caller_after_the_ending(self):
-        written = []
-
-        def log(event):
-            if interrupts:
-                raise KeyboardInterrupt
-            written.append(event)
-
-        host = _ephemeral_authorization.Host(self.permissions, log)
-        host.govern({self.STEWARD})
-        request = lambda key: astuple(Request(**dict(EXAMPLE, request_key=key)))
-        interrupts = True
-        with self.assertRaises(KeyboardInterrupt):
-            host.approve(self.owner, None, request("one"), 0)
-        interrupts = False
-        with self.assertRaises(ValueError):  # Without a reading, the host can only repeat an approval it holds.
-            host.approve(self.owner, None, request("one"), None)
-        handles = [host.approve(self.owner, None, request(key), 0)[0] for key in ("one", "two")]
-        interrupts = True
-        with self.assertRaises(KeyboardInterrupt):
-            host.restrict(*self.STEWARD, 0)
-        self.assertEqual([host.state(handle) for handle in handles], ["revoked"] * 2)
-        with self.assertRaises(KeyboardInterrupt):
-            host.close(self.owner, handles[0], "cancelled", 0)
-        interrupts = False
-        self.assertEqual(host.close(self.owner, handles[0], "cancelled", 0), "revoked")
-        self.assertEqual([event["phase"] for event in written], ["approve"] * 2 + ["restrict"] + ["revoked"] * 2)
-
-    def test_a_log_that_calls_the_deciding_host_back_is_refused(self):
-        # The host is deciding, so it cannot answer. The log fails and nothing is granted.
-        def log(event):
-            host.state("unknown")
-
-        host = _ephemeral_authorization.Host(self.permissions, log)
-        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
-            host.approve(self.owner, None, astuple(Request(**EXAMPLE)), 0)
-
-    def test_every_provider_call_and_released_result_has_its_record(self):
-        # Reconcile the redacted records with what the provider saw and what the worker got.
-        records, calls = Log(), []
-        host = _ephemeral_authorization.Host(self.permissions, records.append)
-        handles = {key: host.approve(self.owner, None, astuple(Request(**dict(EXAMPLE, request_key=key))), 0)[0]
-                   for key in ("private-one", "private-two")}
-        released = []
-
-        def read(key, request_id, during=lambda: None):
-            use = self.a, handles[key], "metadata.read", "alpha", request_id, None, 0
-            if host.authorize("invoke", *use) == "approved":
-                calls.append(request_id)
-                result = self.lab.metadata("alpha", request_id)
-                during()
-                if host.authorize("release", *use) == "approved":
-                    released.append((request_id, result))
-
-        read("private-one", "r1")
-        read("private-one", "r2", lambda: host.close(self.owner, handles["private-one"], "cancelled", 0))
-        read("private-one", "r3")
-        read("private-two", "r4")
-        allowed = lambda phase: [e["request_id"] for e in records if (e["phase"], e["decision"]) == (phase, "allow")]
-        self.assertEqual(allowed("invoke"), calls)
-        self.assertEqual([request_id for _, request_id in self.lab.calls], calls)
-        self.assertEqual((calls, allowed("release")), (["r1", "r2", "r4"], ["r1", "r4"]))
-        self.assertEqual([request_id for request_id, _ in released], ["r1", "r4"])
-        self.assertEqual([(e["request_id"], e["phase"], e["reason"]) for e in records if e["decision"] == "deny"],
-                         [("r2", "release", "cancelled"), ("r3", "invoke", "cancelled")])
-        self.assertEqual({e["assignment"] for e in records if e["request_id"] in ("r1", "r2", "r3")},
-                         {records[0]["assignment"]})
-        text = json.dumps(records)
-        for secret in (*handles, *handles.values(), *(str(value) for _, result in released for value in result.values())):
-            self.assertNotIn(secret, text)
-
-    def test_two_requests_for_the_last_pool_reads_admit_one(self):
-        for _ in range(40):
-            rust, start = _ephemeral_authorization.Host(self.permissions, None), Barrier(2)
-            rust.pool(3, {})
-
-            def ask(key):
-                start.wait()
-                try:
-                    return rust.approve(self.owner, None, astuple(Request(**dict(EXAMPLE, reads=2, request_key=key))), 0)
-                except PermissionError:
-                    return None
-
-            with ThreadPoolExecutor(2) as pool:
-                self.assertEqual(sorted(map(bool, pool.map(ask, ("one", "two")))), [False, True])
-
-    def test_a_policy_rust_refuses_changes_neither(self):
-        auth = Authority(self.permissions, self.lab.clock, engine="rust")
-        handle = auth.approve(self.owner, **dict(EXAMPLE, reads=1))
-        for name, value in {"organization_reads": 0, "owner_reads": {self.owner: 0}, "recovery": {"alpha": "review"},
-                            "narrower": {"alpha": "require"}, "adapters": {self.GOOD: {self.REGION.digest}}}.items():
-            before = getattr(auth, name)
-            with self.subTest(name=name), patch.object(auth, "_native_host", Mock(spec=[])):
-                with self.assertRaises(AttributeError):
-                    setattr(auth, name, value)
-                self.assertEqual(getattr(auth, name), before)
-        auth.authorize(self.a, handle, "metadata.read", "alpha", "r", "invoke")
 
 
 class ReferenceCoverageTests(unittest.TestCase):
@@ -953,4 +828,5 @@ class ReferenceCoverageTests(unittest.TestCase):
             (test_broken_sdk.PythonBrokenSDKTests, RustBrokenSDKTests),
         ):
             with self.subTest(native=native.__name__):
-                self.assertEqual(sorted(set(names(reference)) - set(names(native))), [])
+                named = {*getattr(native, "NOT_SHARED", ()), *getattr(native, "REFUSED", ())}
+                self.assertEqual(set(names(reference)) - set(names(native)), named)
