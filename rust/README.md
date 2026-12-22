@@ -132,6 +132,38 @@ With `engine="rust"`, `Authority` gives the host no log and keeps writing its ow
 
 Not in Rust yet: writes and their failures, specialist launch and bind, the choice of who is preapproved, discovery and the fields a definition releases. A release whose request ID has no recorded invoke is allowed, as in Python. The protected tool never makes one.
 
+## The Rust host as a process
+
+The [service](service/src/main.rs) runs the Rust host on its own, with no Python in the process. The supervisor that starts it owns its standard input and output. Every other channel is a Unix socket the service inherits, named by its descriptor on the command line. One of them leads to the provider. The supervisor binds each of the others to one worker alias, and from then on the channel is that worker's identity.
+
+```sh
+cargo build --manifest-path rust/service/Cargo.toml --locked
+python3 -B -m unittest discover -s tests -p rust_service_suite.py -v
+```
+
+All three channels carry one JSON object per line, with a fixed set of fields. A longer line is refused before it is decoded.
+
+| Channel | Limit | Request | Reply |
+| --- | ---: | --- | --- |
+| Worker, first line | 256 bytes | `{"versions": [1]}` | `{"version": 1}` |
+| Worker, every other line | 256 bytes | `{"serial", "handle", "action", "resource"}` | `{"serial", "result"}` or `{"serial", "error": "Access denied"}` |
+| Supervisor | 64 KiB | `{"serial", "op", ...}` | `{"serial", "result"}` or `{"serial", "error": reason}` |
+| Provider, asked by the host | 64 KiB | `{"serial", "resource", "request"}` | `{"serial", "result", "finding"}`, with a null result for a failure |
+
+A worker can only ask for a read. It has no way to name itself, an owner or a release.
+
+- **Undecodable lines.** A repeated or unknown field, a wrong type or text that is not strict JSON gets the generic error with a null serial. It is recorded as `malformed_request` without a principal and reaches no provider. The worker may go on.
+- **Broken framing.** A line that is too long or cut off, a second request before the first is answered, or no version in common gets the same error and ends the channel. Its alias is never used again.
+- **Host loss.** The channel closes without a reply. Handles, bindings and the log live only in the process, so a new host knows none of them.
+
+The supervisor first sends `open` with the versions it speaks, the permissions, stewards, reviewed resources, the one releasable field and the provider's descriptor. It then has `bind`, `retire`, `approve`, `cancel`, `restrict`, `review`, `publish` and `log`. `approve` needs a live channel for the worker. It returns the time that is left, because the host's clock means nothing in another process.
+
+A read checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` compares it with the claim and the request ID, uses it up and completes the assignment, unless an ending came first.
+
+The JSON decoder is [our own](service/src/json.rs), about 200 lines, because the locked offline dependencies have none. Its tests feed it malformed input.
+
+The service does not serve writes, capabilities, narrower requests, read pools, `suspend`, `lift`, `resume`, delegation, conversations or a durable store. It refuses the command or field instead of ignoring the rule.
+
 ## Decision contract
 
 The trusted host verifies the channel and supplies the caller, phase, requested action and exact resource. It resolves the handle to a current metadata read assignment or supplies `None` for an unknown handle. The host supplies finite seconds on the same clock for both time values. Verification or state outages must block access at the host.

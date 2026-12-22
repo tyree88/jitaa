@@ -499,6 +499,11 @@ impl Host {
         Ok(())
     }
 
+    /// Record a request that does not fit the protocol. It names nobody, because nothing in it was checked.
+    pub fn malformed(&mut self, now: Option<f64>) {
+        self.denied("", "invoke", "malformed_request", None, now);
+    }
+
     /// Drop an invoke that no release will follow.
     pub fn forget(&mut self, request_id: &str) {
         self.invoked.remove(request_id);

@@ -44,6 +44,12 @@ jobs:
       - run: cargo fmt --manifest-path host/Cargo.toml --check
       - run: cargo clippy --manifest-path host/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path host/Cargo.toml --locked
+      # The host as a process, with real workers and a real provider around it.
+      - run: cargo fmt --manifest-path service/Cargo.toml --check
+      - run: cargo clippy --manifest-path service/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path service/Cargo.toml --locked
+      - run: cargo build --manifest-path service/Cargo.toml --locked
+      - run: python3 -B -m unittest discover -s ../tests -p rust_service_suite.py -v
 
   rust-python-binding:
     runs-on: ubuntu-latest
