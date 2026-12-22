@@ -83,7 +83,7 @@ class Host:
         if self.tasks:
             self.permissions = {("owner", alias, task[0]) for alias, task in self.tasks.items()}
         self.clock = lambda: time.monotonic() if self.frozen is None else self.frozen
-        self.authority = LabAuthority(self.permissions, self.clock)
+        self.authority = LabAuthority(self.permissions, self.clock, projection=self.field)
         self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
 
     def open_recovery(self, path, conflict):
@@ -94,7 +94,7 @@ class Host:
             with closing(sqlite3.connect(path)) as db, db:
                 if db.execute("UPDATE assignments SET state='active' WHERE state='cancelled'").rowcount != 1:
                     raise ValueError("Missing cancelled fixture")
-        self.authority = _SQLiteApprovals(path, self.permissions, self.clock)
+        self.authority = _SQLiteApprovals(path, self.permissions, self.clock, projection=self.field)
         self.cleanup.callback(self.authority.shutdown)
         self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
 
@@ -226,8 +226,8 @@ class Host:
         # Only one tool turn runs at once. Concurrent owner events are not tool decisions.
         event = next((e for e in reversed(self.authority.events[prior_events:])
                       if e["phase"] in ("invoke", "release")), None)
-        if event is None:
-            # A fenced authority can deny before it can record a decision.
+        if event is None or getattr(self.authority, "_fenced", False):
+            # A fenced store denies every call. Its record is in memory only, never in the disputed journal.
             channel.sendall(b'{"denied":true}\n')
             return {"reads": len(self.reads) - before, "released": False, "blocked": True}
         admitted = event["phase"] == "release"
@@ -330,7 +330,7 @@ class Host:
         if op == "restart":
             self.evidence.clear()
             self.findings.clear()
-            self.authority = LabAuthority(self.permissions, self.clock)
+            self.authority = LabAuthority(self.permissions, self.clock, projection=self.field)
             self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
             return {}
         if op == "receipt" and hasattr(self.authority, "path"):

@@ -123,6 +123,10 @@ impl Host {
         self.0.define(definitions).map_err(refused)
     }
 
+    fn withdraw(&mut self, owner: &str, request_key: &str, handle: &str) {
+        self.0.withdraw(owner, request_key, handle);
+    }
+
     /// Returns (handle, reference, deadline, definition). `now` is unused by an identical retry.
     fn approve(
         &mut self,

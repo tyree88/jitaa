@@ -1,0 +1,7 @@
+INSERT INTO "assignments" VALUES('711911233e1010cbf8de2ffe','674fc9fa2268b25eb8ad655b9fa9b711','operator','worker-a','worker-a','metadata.read','alpha',60,60.0,'active',NULL,'operator',NULL,NULL,0);
+INSERT INTO "events" VALUES(1,'3a0ebece4ac44996c1b8dd3198d3c553',1,'approve','711911233e1010cbf8de2ffe',0.0,'{"reference": "711911233e1010cbf8de2ffe", "generation": "674fc9fa2268b25eb8ad655b9fa9b711", "owner": "operator", "worker": "worker-a", "recipient": "worker-a", "action": "metadata.read", "resource": "alpha", "duration": 60, "deadline": 60.0, "state": "active", "key_hash": "c49fea7425fa7f8699897a97c159c6690267d9003bb78c53fafa8fc15c325d84", "reads": null, "requester": "operator", "capability": null, "definition": null, "unreviewed": 0}',NULL,NULL,NULL,NULL);
+INSERT INTO "events" VALUES(2,'b95c66e9c89ca092b24072a8d05e294b',1,'suspended','711911233e1010cbf8de2ffe',0.0,'{"generation": "674fc9fa2268b25eb8ad655b9fa9b711", "state": "suspended"}',NULL,NULL,NULL,NULL);
+INSERT INTO "events" VALUES(3,'df174cd3c87b73ecfe999be69c2a5f87',1,'active','711911233e1010cbf8de2ffe',0.0,'{"generation": "674fc9fa2268b25eb8ad655b9fa9b711", "state": "active"}',NULL,NULL,NULL,NULL);
+INSERT INTO "restriction_events" VALUES(1,'suspend','organization','alpha','organization',0.0,NULL,NULL,NULL,NULL);
+INSERT INTO "restriction_events" VALUES(2,'lift','organization','alpha','organization',0.0,NULL,NULL,NULL,NULL);
+INSERT INTO "retries" VALUES('operator','c49fea7425fa7f8699897a97c159c6690267d9003bb78c53fafa8fc15c325d84','711911233e1010cbf8de2ffe');

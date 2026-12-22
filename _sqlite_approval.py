@@ -258,6 +258,11 @@ class _SQLiteApprovals(Authority):
             db.commit()  # Only the dispute was written. Keep it across denial.
             raise PermissionError("Access denied")
 
+    def _audit(self, event, *, stands=False):
+        # The journal has already committed these changes, so their records are owed, not required first.
+        super()._audit(event, stands=stands or event["decision"] == "allow"
+                       and event["phase"] in ("approve", "lift", "resume", "review"))
+
     def discover(self, worker, resource, request_id):
         """A fenced or stopped host lists nothing, as it grants nothing."""
         with self._lock:
@@ -344,16 +349,16 @@ class _SQLiteApprovals(Authority):
                 if not math.isfinite(deadline) or deadline <= now:
                     raise ValueError("Invalid deadline")
                 assignment = Assignment(owner, request, secrets.token_hex(12), deadline, definition=definition,
-                                        requester=asked)
+                                        requester=asked, projection=self._projection)
                 self._insert(db, assignment, digest, now)
 
             for ended in lapsed:
                 ended.state = "expired"
                 self._record(ended, owner, "expired", "approved", secrets.token_hex(12), now=now)
-            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
             handle = secrets.token_urlsafe()
             self._assignments[handle] = assignment
             self._handles[assignment.reference] = handle
+            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
             return handle
 
     def _holdings(self, db, now, lapsed):
@@ -529,7 +534,11 @@ class _SQLiteApprovals(Authority):
         """, (state, assignment.reference, self.generation, assignment.state))
         if changed.rowcount != 1:
             raise sqlite3.IntegrityError("Conflicting terminal state")
-        self._append(db, assignment, state, now, {"generation": self.generation, "state": state})
+        snapshot = {"generation": self.generation, "state": state}
+        if state == "active":
+            # Tie resumption to the restriction history visible in this transaction.
+            snapshot["restrictions"] = db.execute("SELECT MAX(revision) FROM restriction_events").fetchone()[0]
+        self._append(db, assignment, state, now, snapshot)
 
     def close(self, owner, handle, outcome):
         if outcome not in ("cancelled", "completed"):
@@ -753,6 +762,7 @@ class _SQLiteApprovals(Authority):
     def _own(self, phase, worker, handle, request_id, step):
         with self._lock:
             bound, now = self._assignments.get(handle), None
+            before = bound and bound.state
             # Check identity before reading the store or the clock.
             if not self._live() or self._fenced:
                 reason = "authority_unavailable"
@@ -781,7 +791,8 @@ class _SQLiteApprovals(Authority):
                 else:
                     # Publish a transition only after it commits.
                     assignment.state = state
-            self._record(bound, worker, phase, reason, request_id, now=now)
+            self._record(bound, worker, phase, reason, request_id, now=now,
+                         stands=bool(bound) and bound.state != before)
             return reason
 
     def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
@@ -789,8 +800,9 @@ class _SQLiteApprovals(Authority):
         # receipt by a worker is a separate observation, never inferred here.
         with self._lock:
             if not self._live() or self._fenced:
+                self.record_denial(phase, "authority_unavailable", request_id, worker, resource)
                 raise PermissionError("Access denied")
-            assignment = None
+            assignment, changed = None, False
             try:
                 with closing(self._connect()) as db, db:
                     self._begin(db)
@@ -818,10 +830,11 @@ class _SQLiteApprovals(Authority):
                                     request_id, resource, None, adapter)
             else:
                 if assignment:
+                    changed = candidate.state != assignment.state
                     assignment.state, assignment.charges = candidate.state, candidate.charges
             if event["decision"] != "allow" and phase == "release":
                 self._invoked.pop(request_id, None)  # A denied release ends its invoke, so nothing waits on it.
-            self.events.append(event)
+            self._audit(event, stands=changed)
             if event["decision"] != "allow":
                 # A write whose commit decision did not commit has no commit to wait for.
                 if self._committing.pop(request_id, None):

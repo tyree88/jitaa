@@ -60,3 +60,17 @@ A missing tail can leave a valid prefix if the sequence and rows roll back toget
 ## Limits of the evidence
 
 The [optional Rust binding](../rust/README.md) evaluates individual decisions under Python supervision. For a supported SQLite migration, [#139](https://github.com/tyree88/ephemeral-agents/issues/139) requires #112, #114, #128 and #135. Repeat the shared contract, crash and contention cases and this browser walkthrough against the Rust host before switching. The local experiment offers neither automatic resumption nor distributed recovery.
+
+## Check compatibility before opening a v1 store
+
+Stop the host. Preserve the database, WAL, registry and trusted configuration together. Run this read-only preflight on a consistent offline copy before starting the upgraded host, which records disputes when replay fails.
+
+```sh
+sqlite3 -readonly copy.db "SELECT revision FROM events WHERE phase='active' AND link IS NULL AND json_type(snapshot,'$.restrictions') IS NULL;"
+```
+
+Any returned revision is an unsigned resumption without proof of restriction order. The host fences the store. A query error also needs investigation. Empty output only rules out this legacy format. Signed v1 resumes use verified chain order. [Restart tests](../tests/test_sqlite_authorization.py) use exports made by 544e364 with both formats.
+
+Keep affected originals offline. Do not edit snapshots, infer order from timestamps or erase disputes. Have the operator verify restriction history, revocations, spent and uncertain reads, and used approval keys against independent records. Restore a separately verified compatible copy only after accounting for all subsequent decisions and testing recovery in isolation. If evidence is insufficient, keep access blocked. Starting an empty store would lose restrictions and budget history.
+
+Do not open a store with an earlier version after the upgraded host has recorded a resumption. The earlier version does not know the new field, records a dispute, and both versions then keep the store fenced.

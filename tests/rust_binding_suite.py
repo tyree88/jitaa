@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import astuple
 from inspect import isbuiltin
 from itertools import product
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import _ephemeral_authorization
 import test_authorization
@@ -227,6 +227,9 @@ class HostTrace:
         self.approvals.append((args, receipt))
         return receipt
 
+    def withdraw(self, *args):
+        self.native.withdraw(*args)
+
 
 class RustApprovalTests(unittest.TestCase):
     """#126: Rust checks the approval, issues the handle and sets the deadline."""
@@ -317,14 +320,31 @@ class RustApprovalTests(unittest.TestCase):
         self.assertTrue(handle == self.auth.approve("Alice Example", **EXAMPLE), "retry changed handle")
         self.assertEqual([(e["principal"], e["requester"]) for e in self.auth.events], [("Alice Example",) * 2])
 
-    def test_an_approval_that_could_not_be_recorded_is_never_reissued(self):
-        # Rust keeps the receipt until it also owns the record (#128). A retry must not mint a second approval.
-        with patch.object(self.auth, "_record", side_effect=OSError), self.assertRaises(OSError):
+    def test_a_retry_after_the_log_refused_an_approval_gets_a_fresh_deadline(self):
+        # Rust stores the approval before Python records it, so a refused record must remove it from both.
+        self.auth._native_host = trace = HostTrace(self.auth._native_host)
+        with patch.object(self.auth, "events", Mock(append=Mock(side_effect=OSError))), \
+                self.assertLogs("authorization", "ERROR"), self.assertRaises(PermissionError):
             self.auth.approve(self.owner, **EXAMPLE)
-        with self.assertRaises(PermissionError):
-            self.auth.approve(self.owner, **EXAMPLE)
-        self.assertEqual((len(self.auth._assignments), self.auth.events), (1, []))
-        self.assertTrue(self.auth.approve(self.owner, **dict(EXAMPLE, request_key="second")))
+        self.lab.now = 5
+        handle = self.auth.approve(self.owner, **EXAMPLE)
+        self.assertTrue(handle == self.auth.approve(self.owner, **EXAMPLE), "retry changed handle")
+        (refused, *_), granted, retry = (receipt for _, receipt in trace.approvals)
+        self.assertTrue(refused != handle and granted == retry, "the unrecorded approval came back")
+        self.assertEqual({h: a.deadline for h, a in self.auth._assignments.items()}, {handle: 5 + EXAMPLE["duration"]})
+        self.assertEqual([e["phase"] for e in self.auth.events], ["approve"])
+
+    def test_only_the_exact_approval_can_be_withdrawn(self):
+        host = _ephemeral_authorization.Host(self.permissions)
+        request = astuple(Request(**EXAMPLE))
+        first = host.approve(self.owner, None, request, 0)
+        for owner, key, handle in (("Alice Example", EXAMPLE["request_key"], first[0]), (self.owner, "other", first[0]),
+                                   (self.owner, EXAMPLE["request_key"], "stale")):
+            host.withdraw(owner, key, handle)
+        self.assertTrue(host.approve(self.owner, None, request, None) == first, "another approval was withdrawn")
+        host.withdraw(self.owner, EXAMPLE["request_key"], first[0])
+        with self.assertRaises(ValueError):
+            host.approve(self.owner, None, request, None)
 
     def test_a_faulty_or_disagreeing_host_leaves_no_usable_approval(self):
         native = self.auth._native_host

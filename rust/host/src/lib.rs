@@ -145,6 +145,19 @@ impl Host {
         self.approvals.insert(key, approval);
         Ok(receipt)
     }
+
+    /// Forget an approval whose record the log refused, before its handle reaches anyone, so a retry
+    /// is a new decision. Only the exact handle removes it.
+    pub fn withdraw(&mut self, owner: &str, request_key: &str, handle: &str) {
+        let key = (owner.into(), request_key.into());
+        if self
+            .approvals
+            .get(&key)
+            .is_some_and(|held| held.receipt.handle == handle)
+        {
+            self.approvals.remove(&key);
+        }
+    }
 }
 
 fn well_formed(request: &Request) -> bool {

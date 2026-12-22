@@ -76,10 +76,9 @@ cargo test --manifest-path rust/host/Cargo.toml --locked
 
 A receipt is kept for the life of the host, so a retry can never issue a second approval. Memory grows with the number of approvals, as in the Python host.
 
-Two results differ from the Python engine, and both refuse:
+If the audit log refuses the approval's record, both Python and Rust forget the approval. A retry is a new decision with its own handle and deadline. Until #128, Python writes the record and tells Rust to withdraw the approval.
 
-- If the approval event cannot be recorded, a retry with the same key is refused until restart. Python would issue a second assignment. #128 moves the record into Rust.
-- The host keeps time as a 64-bit float in seconds. An integer clock above 2^53 that loses precision is refused.
+One result differs from the Python engine, and it refuses. The host keeps time as a 64-bit float in seconds. An integer clock above 2^53 that loses precision is refused.
 
 ## Decision contract
 

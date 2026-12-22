@@ -170,6 +170,27 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
 }
 
 #[test]
+fn only_the_exact_approval_is_withdrawn() {
+    let mut host = host();
+    let approve = |host: &mut Host, now| {
+        host.approve("owner", None, request(), || Some(now))
+            .ok()
+            .unwrap()
+    };
+    let first = approve(&mut host, 0.0);
+    host.withdraw("backup", "review-1", &first.handle);
+    host.withdraw("owner", "review-2", &first.handle);
+    host.withdraw("owner", "review-1", "stale");
+    assert!(approve(&mut host, 5.0) == first);
+    host.withdraw("owner", "review-1", &first.handle);
+    let second = approve(&mut host, 5.0);
+    assert!(second.handle != first.handle && second.deadline == 15.0);
+    // A late withdrawal of the first approval cannot remove the second.
+    host.withdraw("owner", "review-1", &first.handle);
+    assert!(approve(&mut host, 9.0) == second);
+}
+
+#[test]
 fn a_handle_can_never_pass_as_an_alias() {
     let receipt = host()
         .approve("owner", None, request(), || Some(0.0))

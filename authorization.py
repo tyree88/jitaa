@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import logging
 import re
 import secrets
+from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
@@ -128,6 +130,7 @@ class Assignment:
     definition: str | None = None  # Digest of the capability definition pinned at approval
     unreviewed: bool = False  # A provider failure the owner has not reviewed yet (P30)
     requester: str | None = None  # Who asked for it, recorded apart from the approving owner (P23.3)
+    projection: str | None = None  # Host default at approval, or the first one configured after it
 
     def status(self, now):
         if self.state in OPEN and now >= self.deadline:
@@ -156,14 +159,16 @@ NARROWING = ("recommend", "require")
 
 
 class Unconfirmed(RuntimeError):
-    """The ending holds on this host, but a write it covers may still land. End it again to ask the store again."""
+    """The ending holds on this host, but a write it covers may still land or its record is not written yet.
+    End it again to ask the store, and write the record, again."""
 
 
 class Authority:
     """The host authenticates owners and workers. Workers can only call the protected tool."""
 
     def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=(),
-                 organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None):
+                 organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None,
+                 projection=None):
         if engine == "rust":
             from _ephemeral_authorization import Host, evaluate
 
@@ -198,6 +203,9 @@ class Authority:
         self._requests = {}      # (owner, request key) -> assignment
         self._handles = {}       # public reference -> live handle
         self._assignments = {}   # live handle -> assignment
+        self._projection = None
+        if projection is not None:
+            self.projection = projection
         self.organization_reads = organization_reads  # Shared read pool, or None for no limit
         self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
         self.preapproved = preapproved                # (worker, resource) -> (owner, duration, reads)
@@ -212,15 +220,61 @@ class Authority:
         self._settled = set()
         self._restrictions = set()  # (level, resource)
         self.events = []
+        self._owed = []  # Records of changes that stand but that the log has not taken yet, oldest first
 
-    def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None, adapter=None):
+    def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None, adapter=None,
+                stands=False):
         if reason == "approved" and not usable(now):
             # A grant is dated by the sample that decided it, read before the change (PFL-054).
             raise TypeError("An approved record needs its decision's time")
         if now is None:
             # A denial still needs an event when the clock fails, so it is recorded without a time.
             now = self._sample()
-        self.events.append(self._event(assignment, actor, phase, reason, request_id, target, now, adapter))
+        # These phases record a change that ended access or kept a failure, so it stands whatever the log does.
+        self._audit(self._event(assignment, actor, phase, reason, request_id, target, now, adapter),
+                    stands=stands or phase in (*TERMINAL, "suspended", "failed", "commit")
+                    or reason == "approved" and phase in ("restrict", "suspend"))
+
+    def _audit(self, event, *, stands=False):
+        """The one way into the log. A log that fails never shows its error to a caller (EA-REV-001).
+
+        The record of a change that stands is kept and written before any later one (EA-REV-010). Any other
+        allow needs its record, so without it the caller is denied. A denial stays the caller's own denial."""
+        with self._lock:
+            if stands:
+                self._owed.append(event)
+            if self._settled_log() and (stands or self._logged(event)):
+                return
+            logging.getLogger(__name__).error("Audit record not written: phase=%s reason=%s request=%s",
+                                              event["phase"], event["reason"], event["request_id"])
+            if stands:
+                return
+            self._invoked.pop(event["request_id"], None)
+            if self._committing.pop(event["request_id"], None):
+                self._commits_done.notify_all()
+            if event["decision"] == "allow":
+                raise PermissionError("Access denied")
+
+    def _logged(self, event):
+        try:
+            self.events.append(event)
+        except Exception:
+            return False
+        return True
+
+    def _settled_log(self):
+        """Write the records still owed, in order. False while the log refuses one."""
+        while self._owed:
+            event = self._owed.pop(0)  # Taken out first: a log may call back into this host while it appends.
+            logged = False
+            try:
+                logged = self._logged(event)
+            finally:  # Even when interrupted, the record is still owed.
+                if not logged:
+                    self._owed.insert(0, event)
+            if not logged:
+                return False
+        return True
 
     def _event(self, assignment, actor, phase, reason, request_id, target, now, adapter=None):
         # Only copy approved aliases. Raw messages and handles can contain secrets.
@@ -244,7 +298,10 @@ class Authority:
         }
 
     def record_denial(self, phase, reason, request_id, actor=None, target=None, *, now=None):
-        self._record(None, actor, phase, reason, request_id, target, now=now)
+        with self._lock:
+            if phase == "release":
+                self._invoked.pop(request_id, None)
+            self._record(None, actor, phase, reason, request_id, target, now=now)
 
     def _sample(self):
         """One clock reading, or None when the clock fails or returns something no comparison can use.
@@ -324,12 +381,20 @@ class Authority:
                     raise PermissionError("Approval denied")
             else:
                 handle, reference, deadline = secrets.token_urlsafe(), secrets.token_hex(12), now + request.duration
-            assignment = Assignment(owner, request, reference, deadline, definition=definition, requester=asked)
+            assignment = Assignment(owner, request, reference, deadline, definition=definition, requester=asked,
+                                    projection=self._projection)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
+            # Registered first, so a restriction the log makes as it takes the record finds this assignment.
             self._assignments[handle] = assignment
-            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
             self._handles[assignment.reference] = handle
             self._requests[key] = assignment
+            try:
+                self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
+            except BaseException:  # No record, no approval, and nothing for a retry to duplicate (EA-REV-010).
+                del self._assignments[handle], self._handles[assignment.reference], self._requests[key]
+                if self._engine == "rust":
+                    self._native_host.withdraw(owner, request.request_key, handle)
+                raise
             return handle
 
     def _rust_approval(self, owner, requester, request, now=None):
@@ -482,7 +547,7 @@ class Authority:
         with self._lock:
             self._settled.add((owner, resource))
             now = self._sample()  # Settling only narrows, so a clock fault only loses the timestamp.
-            self.events.append(self._event(None, owner, "settle", "approved", None, resource, now))
+            self._audit(self._event(None, owner, "settle", "approved", None, resource, now))
 
     def _narrower_required(self, owner, resource):
         """P29: whether current policy requires the narrower operation for this owner's commission."""
@@ -580,6 +645,8 @@ class Authority:
         """Caller holds the lock and has applied the ending. Never acknowledge one a write may still outrun."""
         if self._unknown(references):
             raise Unconfirmed("Access ended, but a write may still land")
+        if not self._settled_log():
+            raise Unconfirmed("Access ended, but its record is not written yet")
 
     def fence(self, request_id, revoke):
         """The tool registers how its store refuses this write before the commit check. None forgets it."""
@@ -647,8 +714,8 @@ class Authority:
                 self.record_denial("review", "nothing_to_review", secrets.token_hex(12), owner,
                                    now=UNDATED if now is None else now)
                 raise PermissionError("Review denied")
-            assignment.unreviewed = False
             self._record(assignment, owner, "review", "approved", secrets.token_hex(12), now=now)
+            assignment.unreviewed = False
 
     @property
     def discoverable(self):
@@ -678,7 +745,7 @@ class Authority:
         now = self._sample()  # Nothing is granted, so any clock fault only loses the timestamp.
         # P14: no permission, an unknown resource and nothing registered all look the same.
         reason = "approved" if listed else "nothing_discoverable"
-        self.events.append(self._event(None, worker, "discover", reason, request_id, resource if listed else None, now))
+        self._audit(self._event(None, worker, "discover", reason, request_id, resource if listed else None, now))
         return {"capabilities": listed}
 
     @property
@@ -719,8 +786,33 @@ class Authority:
         return "approved"
 
     def _released(self, assignment):
-        """The fields a pinned assignment may release, or None for the host's projection."""
-        return self._capabilities[assignment.request.capability].fields if assignment.definition else None
+        if assignment.definition:
+            return self._capabilities[assignment.request.capability].fields
+        return None  # Preserve authorize's unpinned result for existing callers.
+
+    @property
+    def projection(self):
+        return self._projection or "region"
+
+    @projection.setter
+    def projection(self, field):
+        """Trusted host default for future unpinned approvals only."""
+        if type(field) is not str or field not in FIELDS:
+            raise ValueError("Unsupported metadata field")
+        with self._lock:
+            if self._projection is None:  # Approvals made before any default take the first one, once.
+                for assignment in self._assignments.values():
+                    assignment.projection = field
+            self._projection = field
+
+    def _projection_for(self, handle, field):
+        with self._lock:
+            if self._projection is None:  # A tool moved to a new authority configures it, as when it was built.
+                self.projection = field
+            assignment = self._assignments.get(handle)
+            if not assignment or assignment.definition:
+                raise PermissionError("Access denied")
+            return (assignment.projection,)
 
     @property
     def preapproved(self):
@@ -764,7 +856,7 @@ class Authority:
                 raise PermissionError("Access denied") from None
             self._issued[(worker, resource)] = key
             # The assignment is committed. A clock fault now must not lose the handle.
-            self.events.append(self._event(self._assignments.get(handle), worker, "request", "approved",
+            self._audit(self._event(self._assignments.get(handle), worker, "request", "approved",
                                            request_id, resource, self._sample()))
             return {"handle": handle}
 
@@ -792,7 +884,7 @@ class Authority:
             self._escalations.setdefault(case, {"worker": worker, "resource": resource, "question": question,
                                                 "state": "pending", "offer": None, "key": None})
             self._references[reference] = case
-            self.record_denial("escalate", "pending", request_id, worker, resource)
+            self._record(None, worker, "escalate", "pending", request_id, resource, stands=True)
             return {"reference": reference}
 
     def _governs(self, owner, case):
@@ -816,8 +908,8 @@ class Authority:
             # Check the terms now; whether they may be granted is decided again when the worker takes them.
             Request(case["worker"], "metadata.read", case["resource"], case["worker"], duration, "check", reads)
             now = self._decision_time()
-            case["state"], case["offer"] = "offered", (owner, duration, reads)
             self.record_denial("offer", "approved", None, owner, case["resource"], now=now)
+            case["state"], case["offer"] = "offered", (owner, duration, reads)
 
     def decline(self, owner, reference):
         """An owner who could grant the case declines it, or withdraws its own offer. The worker is never told
@@ -829,10 +921,10 @@ class Authority:
             if case["offer"] and case["offer"][0] != owner:
                 raise PermissionError("Decline denied")
             now = self._decision_time()
+            self.record_denial("decline", "approved", None, owner, case["resource"], now=now)
             del self._escalations[reference]
             for given in [given for given, named in self._references.items() if named == reference]:
                 del self._references[given]
-            self.record_denial("decline", "approved", None, owner, case["resource"], now=now)
 
     def take(self, worker, reference, request_key, request_id):
         """The worker takes an offer. A fresh approval under current policy decides; nothing carries over."""
@@ -866,7 +958,7 @@ class Authority:
                 raise PermissionError("Access denied")
             case["state"], case["key"] = "accepted", key
             # The assignment is committed. A clock fault now must not lose the handle.
-            self.events.append(self._event(None, worker, "take", "approved", request_id, case["resource"],
+            self._audit(self._event(None, worker, "take", "approved", request_id, case["resource"],
                                            self._sample()))
             return {"handle": handle}
 
@@ -997,7 +1089,12 @@ class Authority:
                 resource == assignment.request.resource for _, resource in self._restrictions))
             if assignment.state == "expired":
                 self._record(assignment, owner, "expired", "approved", secrets.token_hex(12), now=now)
-            self._record(assignment, owner, "resume", reason, secrets.token_hex(12), now=now)
+            try:
+                self._record(assignment, owner, "resume", reason, secrets.token_hex(12), now=now)
+            except BaseException:
+                if assignment.state == "active":
+                    assignment.state = "suspended"  # No record, no resumption.
+                raise
             if reason != "approved":
                 raise PermissionError("Resumption denied")
 
@@ -1017,8 +1114,13 @@ class Authority:
         self._steward("lift", actor, level, resource)
         with self._lock:
             now = self._restriction_time("lift", actor, resource)
-            self._restrictions.discard((level, resource))
-            self._record(None, actor, "lift", "approved", secrets.token_hex(12), resource, now=now)
+            before = {(level, resource)} & self._restrictions
+            self._restrictions -= before
+            try:
+                self._record(None, actor, "lift", "approved", secrets.token_hex(12), resource, now=now)
+            except BaseException:
+                self._restrictions |= before  # No record, no lift.
+                raise
 
     def _restriction_time(self, phase, actor, resource):
         # A change that cannot be dated is refused without fencing, so both stores agree. See PFL-071.
@@ -1032,6 +1134,7 @@ class Authority:
         """One call by the assigned worker about its own assignment."""
         with self._lock:
             assignment = self._assignments.get(handle)
+            before = assignment and assignment.state
             now = self._sample()
             # Compare time only after the handle and worker match, so a peer
             # cannot trigger lazy expiry. The sample itself is taken first.
@@ -1043,7 +1146,8 @@ class Authority:
                 reason = "clock_unavailable"
             else:
                 reason, assignment.state = step(assignment, now)
-            self.events.append(self._event(assignment, worker, phase, reason, request_id, None, now))
+            self._audit(self._event(assignment, worker, phase, reason, request_id, None, now),
+                        stands=bool(assignment) and assignment.state != before)
             return reason
 
     @staticmethod
@@ -1175,7 +1279,7 @@ class Authority:
         return reason
 
     def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
-        """Return the fields a pinned assignment may release, or None for the host's projection."""
+        """Return pinned fields, or None for the approval-time host projection."""
         with self._lock:
             assignment = self._assignments.get(handle)
             now = self._sample()
@@ -1183,23 +1287,116 @@ class Authority:
                 # EA-REV-001: deny a clock that cannot be read, and record it without sampling again.
                 if phase == "release":
                     self._invoked.pop(request_id, None)
-                self.events.append(self._event(assignment, worker, phase, "clock_unavailable", request_id,
+                self._audit(self._event(assignment, worker, phase, "clock_unavailable", request_id,
                                                resource, None, adapter))
                 raise PermissionError("Access denied")
+            before = assignment and assignment.state
             reason = self._evaluate(assignment, worker, action, resource, phase, now, adapter)
             reason = self._since_invoke(assignment, phase, reason, request_id)
-            self._record(assignment, worker, phase, reason, request_id, resource, now=now, adapter=adapter)
+            self._audit(self._event(assignment, worker, phase, reason, request_id, resource, now, adapter),
+                        stands=bool(assignment) and assignment.state != before)  # Only an expiry changes it here.
             if reason != "approved":
                 raise PermissionError("Access denied")
             return self._released(assignment)
 
+    def approve_read(self, owner, *, worker, resource, duration, request_key):
+        """Approve one host-defined read, returned only to the named worker."""
+        return self.approve(owner, worker=worker, recipient=worker, action="metadata.read",
+                            resource=resource, duration=duration, request_key=request_key)
+
+    @contextmanager
+    def bind_read(self, slot, handle, verify, *, resource=None, request_slot=None):
+        """Install a task-local guard in a trusted ContextVar for a lexical scope.
+
+        Pass the actual target at tool entry, or fix it here for a single-resource
+        host. A copied context cannot start or release a read after this scope.
+        Never hold it across a yield: a generator would read under its caller's binding.
+        """
+        active = True
+
+        @contextmanager
+        def guard(context, target=resource):
+            def resolve():
+                if not active or (resource is not None and target != resource):
+                    raise PermissionError("Access denied")
+                return verify(context)
+
+            with self.reading(resolve, handle, target) as request_id:
+                if request_slot is None:
+                    yield request_id
+                else:
+                    marker = request_slot.set(request_id)
+                    try:
+                        yield request_id
+                    finally:
+                        request_slot.reset(marker)
+
+        token = slot.set(guard)
+        try:
+            yield
+        finally:
+            active = False
+            if slot.get(None) is guard:  # Closed out of order: leave the newer binding, never restore an outer one.
+                slot.reset(token)
+
+    def read_trace(self, *, request_id=None):
+        """Trusted diagnostics only. Return detached records without handles or payloads."""
+        with self._lock:
+            return [{key: event[key] for key in ("assignment", "request_id", "phase", "decision", "reason")}
+                    for event in self.events if event["phase"] in ("invoke", "release", "failed")
+                    and event["request_id"] is not None
+                    and (request_id is None or event["request_id"] == request_id)]
+
+    @contextmanager
+    def reading(self, verify, handle, resource):
+        """Trusted host only. Use a dedicated authority for one existing read contract.
+
+        Resolve the channel twice. Keep provider data inside the block until exit
+        succeeds. The host owns validation and filtering. Pinned adapters use MetadataTool.
+        """
+        request_id = secrets.token_hex(12)
+        if type(handle) is not str or type(resource) is not str or not IDENTIFIER.fullmatch(resource):
+            self.record_denial("invoke", "malformed_request", request_id)
+            raise PermissionError("Access denied")
+
+        def check(phase):
+            _decide(self, verify, phase, request_id, lambda worker: self.authorize(
+                worker, handle, "metadata.read", resource, request_id, phase), resource)
+
+        check("invoke")
+        try:
+            yield request_id
+        except BaseException:
+            self.fail(handle, request_id)
+            raise
+        check("release")
+
+
+def _decide(authority, verify, phase, request_id, decide, target=None):
+    try:
+        worker = verify()
+    except BaseException as error:  # An interrupted check must not leave its request pending either.
+        authority.record_denial(phase, "verifier_unavailable", request_id)
+        if not isinstance(error, Exception):
+            raise
+        raise PermissionError("Access denied") from None
+    try:
+        return decide(worker)
+    except (ConnectionError, TimeoutError):
+        authority.record_denial(phase, "authority_unavailable", request_id, worker, target)
+        raise PermissionError("Access denied") from None
+
 
 class MetadataTool:
-    def __init__(self, authority, verify, provider, *, field="region", adapter=None, configuration=None, store=None):
-        # The host fixes the one releasable field when wiring the provider.
-        if field not in ("region", "status"):
-            raise ValueError("Unsupported metadata field")
-        self.field = field
+    def __init__(self, authority, verify, provider, *, field=None, adapter=None, configuration=None, store=None):
+        # Legacy hosts configure the first tool instead of Authority. Bind once,
+        # including an omitted field. Later tools can only assert the same default.
+        with authority._lock:
+            if authority._projection is None:
+                authority.projection = "region" if field is None else field
+            elif field is not None and (type(field) is not str or field != authority.projection):
+                raise ValueError("Tool field conflicts with Authority projection")
+            self.field = authority.projection
         self.adapter = adapter  # The implementation the host approved for pinned capabilities
         # What the provider runs with. Each check names the adapter by it, so a change needs a new approval (P46.5).
         self.configuration = {} if configuration is None else configuration
@@ -1220,16 +1417,7 @@ class MetadataTool:
             raise PermissionError("Access denied")
 
     def _decide(self, channel, phase, request_id, decide, target=None):
-        try:
-            worker = self.verify(channel)
-        except OSError:
-            self.authority.record_denial(phase, "verifier_unavailable", request_id)
-            raise PermissionError("Access denied") from None
-        try:
-            return decide(worker)
-        except (ConnectionError, TimeoutError):
-            self.authority.record_denial(phase, "authority_unavailable", request_id, worker, target)
-            raise PermissionError("Access denied") from None
+        return _decide(self.authority, lambda: self.verify(channel), phase, request_id, decide, target)
 
     def discover(self, channel, message):
         """The verified worker lists the capabilities policy lets it discover for one resource."""
@@ -1289,7 +1477,7 @@ class MetadataTool:
                 worker, handle, action, resource, request_id, phase, binding(self.adapter, self.configuration)),
                 resource)
 
-        fields = check("invoke") or (self.field,)
+        fields = check("invoke") or self.authority._projection_for(handle, self.field)
         # Never hold the authority lock across I/O. Cancellation may win before release.
         try:
             metadata = self.provider(resource, request_id)
@@ -1300,7 +1488,7 @@ class MetadataTool:
             self.authority.fail(handle, request_id)
             raise
         # A pinned definition fixes the fields. The adapter's extra output never passes.
-        fields = check("release") or (self.field,)
+        check("release")
         return {field: metadata[field] for field in fields}
 
     def write(self, channel, message):
