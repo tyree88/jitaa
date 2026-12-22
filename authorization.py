@@ -129,7 +129,7 @@ class Assignment:
     definition: str | None = None  # Digest of the capability definition pinned at approval
     unreviewed: bool = False  # A provider failure the owner has not reviewed yet (P30)
     requester: str | None = None  # Who asked for it, recorded apart from the approving owner (P23.3)
-    projection: str = "region"  # Host default at approval, valid for this live generation only
+    projection: str | None = None  # Host default at approval, or the first one configured after it
 
     def status(self, now):
         if self.state in OPEN and now >= self.deadline:
@@ -189,9 +189,6 @@ class Authority:
         self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
         self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
         self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
-        self._projection = None
-        if projection is not None:
-            self.projection = projection
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -202,6 +199,9 @@ class Authority:
         self._requests = {}      # (owner, request key) -> assignment
         self._handles = {}       # public reference -> live handle
         self._assignments = {}   # live handle -> assignment
+        self._projection = None
+        if projection is not None:
+            self.projection = projection
         self.organization_reads = organization_reads  # Shared read pool, or None for no limit
         self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
         self.preapproved = preapproved                # (worker, resource) -> (owner, duration, reads)
@@ -324,7 +324,7 @@ class Authority:
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
-                                    definition=definition, requester=asked, projection=self.projection)
+                                    definition=definition, requester=asked, projection=self._projection)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
             self._assignments[handle] = assignment
             self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
@@ -720,10 +720,15 @@ class Authority:
         if type(field) is not str or field not in FIELDS:
             raise ValueError("Unsupported metadata field")
         with self._lock:
+            if self._projection is None:  # Approvals made before any default take the first one, once.
+                for assignment in self._assignments.values():
+                    assignment.projection = field
             self._projection = field
 
-    def _projection_for(self, handle):
+    def _projection_for(self, handle, field):
         with self._lock:
+            if self._projection is None:  # A tool moved to a new authority configures it, as when it was built.
+                self.projection = field
             assignment = self._assignments.get(handle)
             if not assignment or assignment.definition:
                 raise PermissionError("Access denied")
@@ -1228,8 +1233,10 @@ class Authority:
 def _decide(authority, verify, phase, request_id, decide, target=None):
     try:
         worker = verify()
-    except Exception:
+    except BaseException as error:  # An interrupted check must not leave its request pending either.
         authority.record_denial(phase, "verifier_unavailable", request_id)
+        if not isinstance(error, Exception):
+            raise
         raise PermissionError("Access denied") from None
     try:
         return decide(worker)
@@ -1328,7 +1335,7 @@ class MetadataTool:
                 worker, handle, action, resource, request_id, phase, binding(self.adapter, self.configuration)),
                 resource)
 
-        fields = check("invoke") or self.authority._projection_for(handle)
+        fields = check("invoke") or self.authority._projection_for(handle, self.field)
         # Never hold the authority lock across I/O. Cancellation may win before release.
         try:
             metadata = self.provider(resource, request_id)

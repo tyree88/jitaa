@@ -12,7 +12,7 @@ from threading import Barrier, Event, Timer
 import unittest.mock
 from unittest.mock import Mock
 
-from _sqlite_history import ALGORITHM, signature
+from _sqlite_history import ALGORITHM, replay, signature
 from _sqlite_approval import _SQLiteApprovals
 from scenario import LocalWorker
 from workers import Host
@@ -545,6 +545,55 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         self.read(handle)
         self.change("UPDATE events SET snapshot=json_set(snapshot, '$.restrictions', 3) WHERE phase='active'")
         self.assert_disputed()
+
+    # principle P32.2
+    def test_a_resumption_moved_out_of_order_is_disputed(self):
+        self.auth.stewards = self.STEWARDS | {("organization", "organization", "beta")}
+        alpha, beta = self.approval(), self.approval(request_key="beta", resource="beta")
+        for resource in ("alpha", "beta"):  # Every record shares one timestamp. Revisions 1 to 4.
+            self.auth.suspend("organization", "organization", resource)
+            self.auth.lift("organization", "organization", resource)
+        self.auth.resume(self.owner, beta)
+        self.auth.resume(self.owner, alpha)
+        self.auth.suspend("organization", "organization", "alpha")  # Revisions 5 and 6
+        self.auth.lift("organization", "organization", "alpha")
+        self.auth.resume(self.owner, alpha)
+        self.assertEqual(self.read(alpha), {"region": "east"})
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute("SELECT revision, json_extract(snapshot, '$.restrictions') FROM events "
+                              "WHERE phase='active' ORDER BY revision").fetchall()
+        self.assertEqual([position for _, position in rows], [4, 4, 6])
+        for event, position in ((rows[1][0], 2),   # before a resumption already recorded
+                                (rows[2][0], 4),   # before the suspension it lifts
+                                (rows[2][0], 7)):  # after the last restriction change
+            with self.subTest(event=event, position=position), closing(sqlite3.connect(self.path)) as db:
+                db.row_factory = sqlite3.Row
+                replay(db, self.auth._keys, self.auth._store)
+                db.execute("UPDATE events SET snapshot=json_set(snapshot, '$.restrictions', ?) WHERE revision=?",
+                           (position, event))
+                with self.assertRaises((ValueError, sqlite3.Error)):
+                    replay(db, self.auth._keys, self.auth._store)
+
+    # principle P32.2
+    def test_a_host_that_resumes_under_a_restriction_is_disputed(self):
+        # A faulty host signs its own record, so only the order check can object.
+        self.auth.stewards = self.STEWARDS
+        handle, order = self.approval(), self.auth._resumption
+        self.auth.suspend("organization", "organization", "alpha")
+        with unittest.mock.patch.object(self.auth, "_resumption", lambda bound, now, _: order(bound, now, False)):
+            self.auth.resume(self.owner, handle)
+        self.assert_disputed()
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertNotIn("invalid signature", db.execute("SELECT evidence FROM disputes").fetchone()[0])
+
+    def test_a_release_on_a_fenced_host_is_recorded_and_keeps_nothing_pending(self):
+        handle = self.approval()
+        with self.assertRaises(PermissionError):
+            with self.auth.reading(lambda: self.a, handle, "alpha"):
+                self.auth._fenced = True
+        self.assertFalse(self.auth._invoked)
+        self.assertEqual([(event["phase"], event["reason"]) for event in self.auth.events[-2:]],
+                         [("invoke", "approved"), ("release", "authority_unavailable")])
 
     def test_legacy_resumption_at_restart(self):
         # Data rows exported from 544e364 after suspend, lift and resume at time zero.

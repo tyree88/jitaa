@@ -139,6 +139,15 @@ class AuthorizationCases:
                 pass
         self.assertEqual(self.auth.events[-1]["reason"], "verifier_unavailable")
         self.assertFalse(self.auth._invoked)
+        for error, seen in ((RuntimeError("private"), PermissionError), (KeyboardInterrupt(), KeyboardInterrupt)):
+            with self.subTest(error=type(error).__name__), self.assertRaises(seen) as caught:
+                with self.auth.reading(Mock(side_effect=[self.a, error]), handle, "alpha"):
+                    pass
+            self.assertNotIn("private", str(caught.exception))
+            self.assertEqual(self.auth.events[-1]["reason"], "verifier_unavailable")
+            self.assertFalse(self.auth._invoked)
+        with patch.object(self.tool, "verify", side_effect=RuntimeError("private")):
+            self.denied(handle)
         with self.assertRaises(ZeroDivisionError):
             with self.auth.reading(verify, handle, "alpha") as request:
                 1 / 0
@@ -3337,14 +3346,22 @@ class ExistingAgentTests(unittest.TestCase):
         with patch.object(worker.control, "send_bytes", wraps=worker.control.send_bytes) as commands, \
                 patch.object(worker.channel, "send_bytes", wraps=worker.channel.send_bytes) as replies:
             message = dict(handle=handle, action="metadata.read", resource="alpha")
-            self.assertEqual(worker.invoke(tool, message), {"region": "east"})
+            # Approved before any field was configured, so it takes the first one. The host never chose region.
+            self.assertEqual(worker.invoke(tool, message), {"status": "private"})
             frames = [json.loads(call.args[0]) for pipe in (commands, replies) for call in pipe.call_args_list]
-            self.assertEqual(frames, [message, {"region": "east"}])
+            self.assertEqual(frames, [message, {"status": "private"}])
             self.assertNotIn(secret, json.dumps([frames, auth.events]))
         fresh = auth.approve(lab.owner, **dict(EXAMPLE, request_key="status"))
         with self.assertRaises(ValueError):
             MetadataTool(auth, tool.verify, provider, field="region")
         self.assertEqual(worker.invoke(tool, dict(message, handle=fresh)), {"status": "private"})
+        # A tool moved to a new authority keeps its own field until that authority names another default.
+        tool.authority = moved = Authority({(lab.owner, "worker-a", "alpha")}, lab.clock)
+        handle = moved.approve(lab.owner, **EXAMPLE)
+        self.assertEqual(worker.invoke(tool, dict(message, handle=handle)), {"status": "private"})
+        moved.projection = "region"
+        self.assertEqual(worker.invoke(tool, dict(message, handle=handle)), {"status": "private"})
+        self.assertEqual(Authority({(lab.owner, "worker-a", "alpha")}, lab.clock, projection="status").projection, "status")
 
     # principle P25.1 P28
     def test_receipt_alone_cannot_reissue_a_handle(self):

@@ -344,7 +344,7 @@ class _SQLiteApprovals(Authority):
                 if not math.isfinite(deadline) or deadline <= now:
                     raise ValueError("Invalid deadline")
                 assignment = Assignment(owner, request, secrets.token_hex(12), deadline, definition=definition,
-                                        requester=asked, projection=self.projection)
+                                        requester=asked, projection=self._projection)
                 self._insert(db, assignment, digest, now)
 
             for ended in lapsed:
@@ -793,6 +793,7 @@ class _SQLiteApprovals(Authority):
         # receipt by a worker is a separate observation, never inferred here.
         with self._lock:
             if not self._live() or self._fenced:
+                self.record_denial(phase, "authority_unavailable", request_id, worker, resource)
                 raise PermissionError("Access denied")
             assignment = None
             try:
