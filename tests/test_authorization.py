@@ -3511,7 +3511,8 @@ class MemoryClockCases:
         self.fail_next_read()
         with self.refusing():
             self.denied_without_detail(lambda: self.auth.review(self.owner, handle))
-        self.assertTrue(self.auth._assignments[handle].unreviewed)
+        self.denied(handle)  # The failure is still unreviewed.
+        self.assertEqual(self.auth.events[-1]["reason"], "review_required")
         self.auth.review(self.owner, handle)
         with self.refusing():
             case = self.escalate()["reference"]  # It grants nothing, so it stands and its record is owed.

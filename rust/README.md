@@ -50,6 +50,12 @@ tool = MetadataTool(authority, host.verify, provider)
 
 The [binding suite](../tests/rust_binding_suite.py) runs the shared authorization cases with two local worker processes and a synthetic provider. It also records what the compiled host was asked and what it answered. A successful read must reach Rust twice and return only the selected field. In the paused read, Rust sees an active assignment on invocation and a cancelled assignment on release. The provider runs once and the worker gets a generic denial.
 
+A green suite is not the coverage. [`tests/rust_coverage.py`](../tests/rust_coverage.py) runs each shared case alone and counts the compiled decisions in it. A case without one is uncovered, never passing. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table, the cases Rust refuses and the rules it still lacks.
+
+```sh
+PYTHONPATH=. .venv/bin/python -B tests/rust_coverage.py
+```
+
 For each phase Python passes only the request: the phase, the verified alias or `None`, the handle, the requested action and resource, the request ID, the adapter's name and the current time. Rust answers with one restricted reason, [from its own state](#reads-in-the-rust-host). It never receives credentials or provider output.
 
 The suite fails if a case in the local Python authorization or broken SDK class is missing from its Rust counterpart. It compares names, so a case that never asks for a protected read decision passes without calling Rust. Rust also checks each approval, for reads and writes ([below](#approvals-in-the-rust-host)). Decisions on the use of a write assignment and discovery stay on Python under either engine. The [decision packet](../docs/rust-m4-decision.md) counts which cases reached the evaluator before Rust issued approvals. SQLite and Docker have separate suites and use the Python authority.
