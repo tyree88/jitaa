@@ -13,7 +13,13 @@ All work goes to `dev` by pull request. `main` holds releases and accepts only `
 4. A release is a pull request from `dev` to `main`. It also runs the Docker and SPIRE suites (`release-docker`, `release-spire`). Only the maintainer, `tyree88`, approves and merges it. Agents never merge into `main`, even when every check passes. Use a merge commit, so `dev` and `main` keep one history.
 5. `Closes #N` closes an issue only when the change reaches `main`.
 
-GitHub refuses direct pushes, force pushes and deletion on both branches, and merges without the required checks. It cannot tell agents from the maintainer, or a reviewer from an author, because all use one account. Never set the review mark on your own work, and never change or bypass the branch rules.
+GitHub refuses direct pushes, force pushes and deletion on both branches, and merges without the required checks. These parts rest on you, because agents and the maintainer share one account:
+
+- GitHub would let an agent merge a release once its checks pass. Rule 4 is the only thing that stops it.
+- GitHub cannot tell a reviewer from an author. Never set the review mark on your own work.
+- A pull request can edit the workflows that check it. The reviewer reads every change under `.github/workflows` and confirms that no check became weaker.
+- Checks do not rerun when `dev` moves. If another merge touched the same code, merge `dev` into your branch first. If the checks on `dev` fail after a merge, fix that before merging anything else.
+- Never change or bypass the branch rules.
 
 ## Agent skills
 
