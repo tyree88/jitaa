@@ -8,7 +8,7 @@ Ephemeral Agents is an authorization layer that you run beside your agents. It i
 - **Python SDK.** Install the [core](docs/python.md) to guard your own reads, or the [gateway client](sdk/python/README.md) to connect an agent to the local dashboard.
 - **UI.** In the [Operations dashboard and Playground](examples/example-app/README.md), an owner approves access, watches the calls that go through the host and revokes access.
 
-Experiments on the product, such as the live red team, are in [ephemeral-agents-lab](https://github.com/tyree88/ephemeral-agents-lab), a separate repository that is private for now.
+Experiments on the product, such as the live red team, are in [ephemeral-agents-lab](https://github.com/tyree88/ephemeral-agents-lab), a separate repository.
 
 [Product requirements](PRD.md) · [Principles](docs/architecture-principles.md) · [Architecture](ARD.md) · [Implementation spec](SPEC.md) · [Build plan](BUILD_PLAN.md)
 
