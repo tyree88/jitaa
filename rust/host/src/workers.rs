@@ -10,24 +10,27 @@ pub struct Unavailable;
 /// A worker the trusted host started.
 pub trait Worker {
     type Channel: ?Sized;
+    type Instance;
     /// The instance it is now. A replacement has another.
-    fn instance(&self) -> Result<String, Unavailable>;
+    fn instance(&self) -> Result<Self::Instance, Unavailable>;
+    /// Whether it still is that instance. Its own comparison decides: two instances can look the same as text.
+    fn is(&self, instance: &Self::Instance) -> Result<bool, Unavailable>;
     /// Whether this channel is the live instance's own. It may ask a container runtime, so nothing is locked.
     fn proves(&self, channel: &Self::Channel) -> Result<bool, Unavailable>;
 }
 
-struct Bound<W> {
-    instance: String,
-    worker: Arc<W>,
+struct Bound<W: Worker> {
+    instance: W::Instance,
+    worker: W,
 }
 
 /// Aliases and the one instance each was bound to. An alias is never used again, not even after its worker is gone.
-pub struct Workers<W> {
+pub struct Workers<W: Worker> {
     /// `None` once its worker is unbound.
-    bound: Mutex<HashMap<String, Option<Bound<W>>>>,
+    bound: Mutex<HashMap<String, Option<Arc<Bound<W>>>>>,
 }
 
-impl<W> Default for Workers<W> {
+impl<W: Worker> Default for Workers<W> {
     fn default() -> Self {
         let bound = Mutex::default();
         Workers { bound }
@@ -35,7 +38,7 @@ impl<W> Default for Workers<W> {
 }
 
 impl<W: Worker> Workers<W> {
-    fn bound(&self) -> MutexGuard<'_, HashMap<String, Option<Bound<W>>>> {
+    fn bound(&self) -> MutexGuard<'_, HashMap<String, Option<Arc<Bound<W>>>>> {
         // Each change is one insert, so a panic elsewhere leaves nothing half done.
         self.bound.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -43,11 +46,11 @@ impl<W: Worker> Workers<W> {
     /// Bind an alias to the worker that is running now. False if the alias was ever used.
     pub fn bind(&self, alias: &str, worker: W) -> Result<bool, Unavailable> {
         let instance = worker.instance()?;
-        let worker = Arc::new(worker);
+        let entry = Arc::new(Bound { instance, worker });
         let mut bound = self.bound();
         let fresh = !bound.contains_key(alias);
         if fresh {
-            bound.insert(alias.into(), Some(Bound { instance, worker }));
+            bound.insert(alias.into(), Some(entry));
         }
         Ok(fresh)
     }
@@ -68,26 +71,25 @@ impl<W: Worker> Workers<W> {
         let bound: Vec<_> = {
             let bound = self.bound();
             let live = bound.iter().filter_map(|(alias, entry)| {
-                let entry = entry.as_ref()?;
-                let worker = Arc::clone(&entry.worker);
-                Some((alias.clone(), entry.instance.clone(), worker))
+                let entry = Arc::clone(entry.as_ref()?);
+                Some((alias.clone(), entry))
             });
             live.collect()
         };
         let mut proven = None;
-        for (alias, instance, worker) in bound {
-            if worker.instance()? == instance && worker.proves(channel)? {
+        for (alias, entry) in bound {
+            if entry.worker.is(&entry.instance)? && entry.worker.proves(channel)? {
                 if proven.is_some() {
                     return Ok(None);
                 }
-                proven = Some((alias, worker));
+                proven = Some((alias, entry));
             }
         }
         // It may have been unbound while it was asked.
         let current = self.bound();
-        Ok(proven.and_then(|(alias, worker)| {
-            let entry = current.get(&alias)?.as_ref()?;
-            Arc::ptr_eq(&entry.worker, &worker).then_some(alias)
+        Ok(proven.and_then(|(alias, entry)| {
+            let held = current.get(&alias)?.as_ref()?;
+            Arc::ptr_eq(held, &entry).then_some(alias)
         }))
     }
 }
