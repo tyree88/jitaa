@@ -115,7 +115,7 @@ for name in ("invoked", "committing", "late", "failing", "fences"):
 # (`refuse`, `fail`, `committed`, `commit_failed`), so a case that reaches only those proves no decision by Rust.
 DECISIONS = {"approve", "read", "write", "authorize", "close", "surrender", "status", "resume", "restrict", "suspend",
              "lift", "review", "settle", "discover", "worker_status", "worker_surrender", "worker_discover",
-             "request", "escalate", "offer", "decline", "take"}
+             "request", "escalate", "offer", "decline", "take", "worker_request", "worker_escalate", "worker_take"}
 
 
 def python_decided(*_, **__):
@@ -311,7 +311,7 @@ class RustHostTests(unittest.TestCase):
 
     def test_a_subclass_cannot_replace_a_decision_that_rust_never_asks_for(self):
         # Rust runs the whole read, so an `authorize` of a subclass would never be called: a rule skipped silently.
-        for name in ("authorize", "status", "surrender", "discover"):
+        for name in ("authorize", "status", "surrender", "discover", "request", "escalate", "take"):
             with self.subTest(name=name), self.assertRaisesRegex(TypeError, f"^Rust decides {name}, "):
                 type("Extra", (RustAuthority,), {name: lambda self, *args: None})
 

@@ -691,6 +691,19 @@ impl Host {
         })
     }
 
+    /// A worker's own request for the one assignment under its preapproval. Rust reads the message, proves the
+    /// worker and decides.
+    fn worker_request(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let [resource, key] = self.admitted(py, "request", message, ["resource", "request_key"])?;
+        let (worker, id) = self.caller(py, "request", &verify)?;
+        worker_hears(py, self.request(py, Some(&worker), &resource, &key, &id))
+    }
+
     /// Returns a fresh reference, whatever becomes of the case.
     fn escalate(
         &self,
@@ -704,6 +717,22 @@ impl Host {
         self.given(py, |host, now| {
             host.escalate(worker, resource, question, request_id, now)
         })
+    }
+
+    /// A worker's own case for broader authority.
+    fn worker_escalate(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let [resource, question] =
+            self.admitted(py, "escalate", message, ["resource", "question"])?;
+        let (worker, id) = self.caller(py, "escalate", &verify)?;
+        worker_hears(
+            py,
+            self.escalate(py, Some(&worker), &resource, &question, &id),
+        )
     }
 
     /// Returns (reference, worker, resource, question) of each open case, oldest first.
@@ -755,6 +784,18 @@ impl Host {
         self.given(py, |host, now| {
             host.take(worker, reference, request_key, request_id, now)
         })
+    }
+
+    /// A worker's own taking of the offer that answered its case.
+    fn worker_take(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let [reference, key] = self.admitted(py, "take", message, ["reference", "request_key"])?;
+        let (worker, id) = self.caller(py, "take", &verify)?;
+        worker_hears(py, self.take(py, Some(&worker), &reference, &key, &id))
     }
 
     /// The owner answers a proposal, given as (requester, specialist, resource, recipient). Returns (worker, handle,

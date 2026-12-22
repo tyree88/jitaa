@@ -61,7 +61,7 @@ tool = MetadataTool(authority, host.verify, provider)
 
 **One engine decides each call** ([#129](https://github.com/tyree88/ephemeral-agents/issues/129)). `Authority(..., engine="rust")` returns a [`RustAuthority`](../_rust_authority.py). It holds no assignment, no state and no count, so no Python check can stand in for one that Rust lacks. The Python engine in [`authorization.py`](../authorization.py) stays the default and is the reference in the tests. No call is decided by both.
 
-A green suite is not the coverage. [`tests/rust_coverage.py`](../tests/rust_coverage.py) runs each shared case alone and counts the compiled decisions in it. A case without one is uncovered, never passing. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table, the cases Rust refuses and the rules it still lacks.
+A green suite is not the coverage. [`tests/rust_coverage.py`](../tests/rust_coverage.py) runs each shared case alone and counts the compiled decisions in it. A case without one is uncovered, never passing. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table, the cases that are not shared and the rules it still lacks.
 
 ```sh
 PYTHONPATH=.:tests .venv/bin/python -B tests/rust_coverage.py
@@ -184,6 +184,8 @@ A worker can ask for access itself ([#131](https://github.com/tyree88/ephemeral-
 
 A worker's request key never becomes a key of the approval, so it cannot reach an approval that its owner made.
 
+**The worker's own call.** For `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, proves the worker and decides, in one compiled call, as it does for `status`, `surrender` and `discover`. `MetadataTool` runs no Python check for them. A malformed message, a verifier that fails and a caller that no channel proves get `Access denied` and the record that the Python engine writes. A subclass of `RustAuthority` cannot replace `request`, `escalate` or `take`, because the tool would never call it.
+
 ## Specialists in the Rust host
 
 The [host](host/src/commission.rs) also decides how a commissioned specialist starts:
@@ -301,7 +303,6 @@ Open:
 | 232.2 Generated request IDs are not compared | Python's `settle` record has no request ID and Rust's has a generated one. The comparison does not see it. |
 | 232.3 Four weakened guards on request IDs | The comparison now requires a request ID that is not empty and not a handle. The four changes were not run again. |
 | The 2^53 limit | No test reads a clock between 2^53 and 2^63. Reproduce it with a clock that returns `2**53 + 1`. |
-| `authority.preapproved` assigned after construction | It fails with `AttributeError`, not with the error for #131. |
 
 ## Messages between agents in the Rust host
 

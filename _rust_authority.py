@@ -57,7 +57,7 @@ class RustAuthority(Authority):
     def __init_subclass__(cls, **options):
         super().__init_subclass__(**options)
         # Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently.
-        for name in ("authorize", "status", "surrender", "discover"):
+        for name in ("authorize", "status", "surrender", "discover", "request", "escalate", "take"):
             if getattr(cls, name) is not getattr(RustAuthority, name):
                 raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
 
@@ -209,6 +209,15 @@ class RustAuthority(Authority):
 
     def mediate_discover(self, tool, channel, message):
         return _listing(self._host.worker_discover(lambda: tool.verify(channel), message))
+
+    def mediate_request(self, tool, channel, message):
+        return {"handle": self._host.worker_request(lambda: tool.verify(channel), message)}
+
+    def mediate_escalate(self, tool, channel, message):
+        return {"reference": self._host.worker_escalate(lambda: tool.verify(channel), message)}
+
+    def mediate_take(self, tool, channel, message):
+        return {"handle": self._host.worker_take(lambda: tool.verify(channel), message)}
 
     def mediate_write(self, tool, channel, message):
         self._configure(tool)

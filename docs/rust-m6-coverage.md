@@ -8,6 +8,66 @@ This is the coverage evidence for [#130](https://github.com/tyree88/ephemeral-ag
 
 A green suite does not answer them ([PFL-177](../PITFALLS.md#local-authorization)). The table below counts the compiled calls in each case. A case without a compiled decision is **uncovered**. It is never reported as passing under Rust.
 
+## After #131: no case is refused
+
+The sections below this one record `e285324`, before [#131](https://github.com/tyree88/ephemeral-agents/issues/131). At that revision Rust refused a worker's `request`, `escalate` and `take` and the `preapproved` policy, and 23 shared cases stopped at such a call. [PR 236](https://github.com/tyree88/ephemeral-agents/pull/236) lets Rust decide them. This section records that state. Where it differs from a section below, this section is the current one.
+
+| Item | Value |
+| --- | --- |
+| Revision | `claude/rust-specialists-131`, with `claude/rust-reads-129` at `7cf3af9` merged in. The extension was built from `rust/` at that head. |
+| Command | `PYTHONPATH=<extension directory>:.:tests python -B tests/rust_coverage.py > table.md` |
+| Result | Exit 0. 187 cases, one row each. No case failed. |
+| Environment | Python 3.12.3, rustc 1.97.0, macOS on arm64. The machine ran other builds. No time here is a measurement. |
+
+| Class | Status | Cases |
+| --- | --- | ---: |
+| `RustAuthorizationTests` | decided by Rust | 156 |
+| `RustAuthorizationTests` | not shared | 17 |
+| `RustAuthorizationTests` | uncovered | 7 |
+| `RustBrokenSDKTests` | decided by Rust | 5 |
+| `RustBrokenSDKTests` | not shared | 2 |
+| all | all | 187 |
+
+Compiled decisions in the cases that Rust decides: approve 301, authorize 14, close 106, decline 28, lift 43, offer 26, read 311, restrict 42, resume 30, review 26, settle 12, status 2, surrender 7, suspend 28, worker_discover 17, worker_escalate 30, worker_request 28, worker_status 26, worker_surrender 29, worker_take 18, write 107. Total 1231.
+
+What changed since the record below:
+
+- **No case is refused.** The list `REFUSED`, the harness that ran a case up to a refused call (`Refused`, `Seen`, `run`) and `test_a_refused_case_fails_only_at_a_call_that_rust_lacks` are gone, because nothing uses them. `tests/rust_coverage.py` exits 1 only when a case fails.
+- **19 of the 23 cases run as shared cases, and Rust decides each one.** The first table below gives their counts. `RustCases.tearDown` fails any of them that passes without a compiled decision.
+- **4 of the 23 cases are not shared.** Each steers the Python engine from inside, so on Rust it fails, or passes without the fault it is about. The second table below names the Rust check of the same rule.
+- **Rust reads, proves and decides the worker's own call.** `MetadataTool.request`, `.escalate` and `.take` give the worker's message to the compiled `worker_request`, `worker_escalate` and `worker_take`. `MetadataTool._admit` does not run for them. `test_a_worker_asks_for_its_own_access_with_no_python_check` in [`tests/rust_replay_suite.py`](../tests/rust_replay_suite.py) sends them from two client processes with every Python decision disabled, and compares the 24 records and the compiled counts. It failed first with `Python decided: _admit`.
+- **Both [defects](#defects-found) are fixed.** A worker's request, case or take that is denied gets `Access denied` and its record. `preapproved` can be read, and a new policy can be assigned.
+- **The seven uncovered cases are the same.**
+
+| Case that was refused, now shared | Compiled decisions |
+| --- | --- |
+| `test_a_case_for_more_authority_grants_nothing_until_an_offer_is_freshly_approved` | close 1, offer 1, read 2, worker_escalate 1, worker_take 5 |
+| `test_a_change_that_restores_access_needs_its_record_first` | approve 1, decline 2, lift 2, offer 2, read 2, resume 2, review 2, suspend 1, worker_escalate 1 |
+| `test_a_recommended_narrower_operation_leaves_the_choice_to_the_agent` | approve 1, read 2, settle 1, worker_request 1 |
+| `test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call` | approve 6, read 5, settle 2, worker_request 1, worker_surrender 1 |
+| `test_a_taken_offer_cannot_step_around_a_mandatory_review` | approve 1, offer 1, read 1, worker_escalate 1, worker_take 1 |
+| `test_a_withdrawn_or_overtaken_offer_restores_nothing` | decline 1, offer 5, restrict 1, worker_escalate 3, worker_take 2 |
+| `test_an_explanation_alone_never_makes_an_exception` | approve 1, offer 2, settle 2, worker_escalate 2, worker_take 2 |
+| `test_an_owner_decision_reads_the_clock_once_and_any_fault_changes_nothing` | approve 22, close 33, decline 22, offer 11, worker_escalate 11 |
+| `test_discovery_grants_nothing_and_reads_nothing` | worker_discover 1, worker_request 1 |
+| `test_discovery_keeps_its_policy_and_issues_nothing` | worker_discover 4, worker_request 1 |
+| `test_eligibility_is_not_a_grant` | close 1, read 2, worker_request 6 |
+| `test_every_outcome_short_of_a_grant_looks_the_same` | decline 1, offer 1, worker_escalate 9, worker_take 7 |
+| `test_malformed_or_unverified_requests_are_denied` | worker_request 5 |
+| `test_naming_a_requester_changes_the_record_not_the_decision` | approve 4, read 1, worker_request 1 |
+| `test_one_preapproval_issues_one_assignment` | worker_request 5 |
+| `test_only_an_owner_who_governs_a_case_sees_or_answers_it` | decline 2, offer 3, worker_escalate 2, worker_take 1 |
+| `test_preapproved_request_obeys_restrictions_and_budgets` | read 2, restrict 1, worker_request 3 |
+| `test_preapproved_worker_requests_a_bounded_assignment` | read 2, worker_request 2 |
+| `test_worker_request_keys_never_reach_the_owner_keys` | approve 1, read 1, worker_request 2 |
+
+| Case that is not shared | Why it cannot run on Rust | Rust check of the same rule |
+| --- | --- | --- |
+| `test_a_clock_fault_after_a_grant_commits_keeps_the_handle` | It expects the second clock reading of the Python engine. Rust reads the clock once for a decision. | `test_one_reading_decides_and_dates_a_grant` |
+| `test_request_survives_a_clock_fault_after_approval` | It replaces the Python `approve`, which Rust never calls. It would pass without the fault. | `test_one_reading_decides_and_dates_a_grant` |
+| `test_a_worker_cannot_flood_the_owner_queue` | It reads the Python `_references`. | `host/src/requests_tests.rs: a_worker_holds_at_most_32_references` |
+| `test_withdrawal_waits_for_a_request_in_progress` | It holds the Python `approve` open. Rust never calls it. | `test_a_withdrawal_waits_for_a_request_in_progress_and_stops_the_next` |
+
 ## Revision and environment
 
 | Item | Value |
