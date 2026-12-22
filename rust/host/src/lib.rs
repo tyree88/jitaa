@@ -553,6 +553,14 @@ impl Host {
         ask: Use<'_>,
         now: Option<f64>,
     ) -> Result<(), Denied> {
+        // Only a run's own `launch` and `bind` start it, each once and in turn.
+        if matches!(ask.phase, Phase::Launch | Phase::Bind) && self.commissioned(handle) {
+            return Err(self.stopped(handle, ask.worker, ask.phase.name(), "out_of_turn", now));
+        }
+        self.used(handle, ask, now)
+    }
+
+    fn used(&mut self, handle: &str, ask: Use<'_>, now: Option<f64>) -> Result<(), Denied> {
         let invoked = match ask.phase {
             Phase::Release => self.invoked.remove(ask.request_id),
             _ => None,

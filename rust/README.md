@@ -186,24 +186,33 @@ A worker's request key never becomes a key of the approval, so it cannot reach a
 
 **The worker's own call.** For `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, proves the worker and decides, in one compiled call, as it does for `status`, `surrender` and `discover`. `MetadataTool` runs no Python check for them. A malformed message, a verifier that fails and a caller that no channel proves get `Access denied` and the record that the Python engine writes. A subclass of `RustAuthority` cannot replace `request`, `escalate` or `take`, because the tool would never call it.
 
+**Who may answer comes first.** An owner who cannot answer a case gets `Offer denied` whatever terms it sends, as in Python. Terms that are no whole numbers are refused only after that check.
+
 ## Specialists in the Rust host
 
 The [host](host/src/commission.rs) also decides how a commissioned specialist starts:
 
-1. An owner answers a proposal once per request key. Whoever proposes or does the work cannot approve it. A denial is final for its key.
+1. An owner answers a proposal once per request key. Whoever proposes or does the work cannot approve it. A denial is final for its key. It stands while the log is down: its record is owed, and it is written before any later record or when the owner answers again.
 2. The approval mints one worker alias and reserves one launch. Time runs from the approval, so a slow start spends it.
 3. The started worker's private channel goes to that run. A channel serves one run ever.
 4. The identity that the channel proves is bound. Until then the host refuses every read and release of that run.
 
 A refusal in step 3 or 4 ends the assignment. Without a usable time nothing can date that ending, so the assignment stays open until its deadline, but it never binds or reads. The caller starts and stops the process and must close it after any refusal.
 
-The binding suite gives a Python authority and a bare compiled host the same random requests, cases, offers and starts. Replies, records, open cases and states must match. Rust alone records a denied proposal, a second launch, a reused channel and a start by someone other than the owner.
+Only `launch` and `bind` take steps 2 and 4. The general `authorize` refuses both phases for a commissioned run, with the reason `out_of_turn`, so it cannot allow a second launch or a bind before the channel is claimed.
+
+The binding suite gives a Python authority and a bare compiled host the same random requests, cases, offers and starts. Replies, records, open cases and states must match. Rust alone records a denied proposal, a second launch, a reused channel and a start by someone other than the owner. A successful `claim` leaves no record: the `launch` before it and the `bind` after it do.
 
 ```sh
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -v
 ```
 
 `Authority(engine="rust")` sends every request, case and offer to the host and adds no check of its own.
+
+Limits of a commissioned run in this host ([PFL-211](../PITFALLS.md#rust-authorization-core)):
+
+- **No read pool.** A run has no read limit and pins no capability. A host with a read pool therefore approves no run, and a host with an open run accepts no pool.
+- **No Python caller yet.** Nothing commissions through this host on this branch. The delegation example and `test_independent_reviews` run on the Python engine, and Rust is not the default.
 
 ## Errors a developer sees
 

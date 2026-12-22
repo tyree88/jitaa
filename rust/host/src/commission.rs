@@ -84,6 +84,7 @@ impl Host {
         let named = (owner.to_string(), request_key.to_string());
         let answer = (proposal, allow, seconds);
         if let Some((given, run)) = self.commissions.answers.get(&named) {
+            self.audit.settled(); // Asking again writes the record of a no that is still owed.
             return if *given == answer {
                 Ok(run.clone())
             } else {
@@ -92,8 +93,14 @@ impl Host {
         }
         let proposal = &answer.0;
         if !allow {
-            self.denied(owner, "approve", "declined", Some(&proposal.resource), now);
+            // A no grants nothing, so it stands whatever the log does. Its record is owed until the log takes it.
+            let declined = Event {
+                requested_resource: self.known(&proposal.resource),
+                ..event(None, owner, "approve", "declined", now)
+            };
             self.commissions.answers.insert(named, (answer, None));
+            self.audit.owe(declined);
+            self.audit.settled();
             return Ok(None);
         }
         // Policy names the role, not this run. The alias is permitted for this one approval only.
@@ -185,7 +192,12 @@ impl Host {
             request_id: &request.worker,
             adapter: None,
         };
-        self.authorize(handle, ask, now)
+        self.used(handle, ask, now)
+    }
+
+    /// Whether an owner approved this assignment as a specialist's run.
+    pub(crate) fn commissioned(&self, handle: &str) -> bool {
+        self.stage(handle).is_some()
     }
 
     /// End a run whose start failed. Without a usable time it stays open until its deadline, but never reads.
@@ -209,7 +221,7 @@ impl Host {
     }
 
     /// Record why a step did not happen.
-    fn stopped(
+    pub(crate) fn stopped(
         &mut self,
         handle: &str,
         principal: &str,

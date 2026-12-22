@@ -755,10 +755,11 @@ impl Host {
         duration: Bound<'_, PyAny>,
         reads: Option<Bound<'_, PyAny>>,
     ) -> PyResult<()> {
+        // A term that is no whole number goes to the host as one it refuses, after it checks who may answer.
         let terms = Terms {
             owner,
-            duration: count(&duration)?,
-            reads: reads.as_ref().map(count).transpose()?,
+            duration: count(&duration).unwrap_or(0),
+            reads: reads.as_ref().map(|reads| count(reads).unwrap_or(0)),
         };
         self.timed(py, "Offer denied", |host, now| {
             host.offer(reference, terms, now)
