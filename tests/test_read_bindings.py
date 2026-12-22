@@ -60,6 +60,7 @@ class ReadBindingTests(unittest.IsolatedAsyncioTestCase):
         for rid in calls:
             rows = self.ea.read_trace(request_id=rid)
             self.assertEqual([r["phase"] for r in rows], ["invoke", "release"])
+            self.assertEqual(set(rows[0]), {"assignment", "request_id", "phase", "decision", "reason"})
             rows[0].clear()
             self.assertEqual(self.ea.read_trace(request_id=rid)[0]["decision"], "allow")
 
@@ -73,6 +74,11 @@ class ReadBindingTests(unittest.IsolatedAsyncioTestCase):
                     with self.slot.get()("channel", "other"):
                         self.fail("wrong target")
             self.assertIs(self.slot.get(), outer)
+            # The assignment covers "item", but this binding is fixed to another target.
+            with self.ea.bind_read(self.slot, self.handle, self.channels.get, resource="other"):
+                with self.assertRaises(PermissionError):
+                    with self.slot.get()("channel", "item"):
+                        self.fail("changed target")
             with self.assertRaises(PermissionError):
                 with outer("channel"):
                     self.channels.clear()
