@@ -2,8 +2,10 @@ import hashlib
 import json
 import sys
 import time
+import traceback
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -421,6 +423,126 @@ class AuthorizationCases:
 
     def writer(self, **changes):
         return self.approval(action="metadata.write", request_key="write-1", **changes)
+
+    @contextmanager
+    def refusing(self, refuses=lambda event: True):
+        """The audit log refuses events inside the block. Yields the operator's log lines."""
+        self.auth.events = RefusingLog(self.auth.events, refuses)
+        try:
+            with self.assertLogs("authorization", "ERROR") as logged:
+                yield logged.output
+        finally:
+            self.auth.events.refuses = lambda event: False
+        self.assertNotIn("private-audit-detail", "".join(logged.output))
+
+    def denied_without_detail(self, call):
+        with self.assertRaises(PermissionError) as denied:
+            call()
+        error = denied.exception
+        self.assertEqual(str(error), "Access denied")
+        self.assertIsNone(error.__cause__ or error.__context__, "the audit error travels with the denial")
+
+    # principle P20.2
+    def test_a_refused_decision_record_denies_without_its_detail(self):
+        # EA-REV-001: the log itself fails, at either check. The caller sees a denial, the operator a signal.
+        handle = self.approval()
+        for phase in ("invoke", "release"):
+            with self.subTest(phase=phase):
+                calls = len(self.lab.calls)
+                with self.refusing(lambda event: event["phase"] == phase) as logged:
+                    self.denied_without_detail(lambda: self.read(handle))
+                self.assertEqual(len(self.lab.calls) - calls, int(phase == "release"))
+                self.assertIn(phase, "".join(logged))
+                self.assertEqual(self.auth._invoked, {})
+                self.assertEqual(self.read(handle), {"region": "east"})
+
+    # principle P22.1
+    def test_a_cancellation_holds_and_is_recorded_once_the_log_recovers(self):
+        # EA-REV-010: the ending never waits for the log, and repeating it writes the missing record once.
+        handle = self.approval()
+        with self.refusing():
+            for _ in range(2):
+                with self.assertRaises(Unconfirmed) as unconfirmed:
+                    self.auth.close(self.owner, handle, "cancelled")
+                self.assertNotIn("private", str(unconfirmed.exception))
+            self.assertEqual(self.auth._assignments[handle].state, "cancelled")
+            self.denied_without_detail(lambda: self.read(handle))
+        for _ in range(2):
+            self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+        self.assertEqual([e["phase"] for e in self.auth.events].count("cancelled"), 1)
+        self.assertEqual(self.lab.calls, [])
+
+    # principle P22.1
+    def test_an_expiry_the_log_refuses_is_final_and_recorded_later(self):
+        handle = self.approval(duration=5)
+        with patch.object(self.auth, "clock", return_value=6), self.refusing():
+            self.denied_without_detail(lambda: self.read(handle))
+        self.denied_without_detail(lambda: self.read(handle))  # The clock steps back; the expiry holds.
+        self.assertEqual([e["reason"] for e in self.auth.events], ["approved", "expired", "expired"])
+        self.assertEqual(self.lab.calls, [])
+
+    # principle P22.1
+    def test_a_surrender_the_log_refuses_holds_and_is_recorded_later(self):
+        handle = self.approval()
+        with self.refusing():
+            self.assertEqual(self.surrender(handle), {"active": False})
+        self.assertEqual(self.auth._assignments[handle].state, "surrendered")
+        self.surrender(handle)
+        self.assertEqual([(e["phase"], e["reason"]) for e in self.auth.events[1:]],
+                         [("surrender", "approved"), ("surrender", "surrendered")])
+
+    # principle P22.1
+    def test_a_write_whose_commit_check_is_unrecorded_leaves_no_commit_to_wait_for(self):
+        handle = self.approval(action="metadata.write", request_key="write")
+        with self.refusing(lambda event: event["phase"] == "release"):
+            self.denied_without_detail(lambda: self.write(handle))
+        self.assertEqual((self.auth._committing, self.auth._invoked), ({}, {}))
+        self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+
+    # principle P14.1
+    def test_a_refused_denial_record_keeps_the_original_denial(self):
+        # Nothing underneath may surface, and an interrupt is never turned into a denial.
+        handle = self.approval()
+        for fault in (OSError("private-verifier-detail"), KeyboardInterrupt()):
+            with self.subTest(fault=type(fault).__name__), self.refusing(), \
+                    patch.object(self.tool, "verify", side_effect=fault):
+                with self.assertRaises((PermissionError, KeyboardInterrupt)) as raised:
+                    self.tool.invoke(None, {"handle": handle, "action": "metadata.read", "resource": "alpha"})
+                shown = "".join(traceback.format_exception(raised.exception))
+                self.assertNotIn("private-", shown)
+                self.assertEqual(type(raised.exception), PermissionError if type(fault) is OSError else type(fault))
+        write = self.writer()
+        with self.refusing(lambda event: event["phase"] == "abort"), \
+                patch.object(self.tool.store, "abort", side_effect=OSError("private-store-detail")), \
+                patch.object(self.tool.store, "prepare", side_effect=lambda *args: self.auth.close(
+                    self.owner, write, "cancelled")), self.assertRaises(PermissionError) as raised:
+            self.tool.write(self.host.worker(self.a).channel, {"handle": write, "resource": "alpha", "value": "held"})
+        self.assertNotIn("private-", "".join(traceback.format_exception(raised.exception)))
+
+    def test_only_a_change_that_stands_is_owed_a_record(self):
+        with self.refusing():
+            for _ in range(3):
+                with self.assertRaises(PermissionError):
+                    self.auth.restrict("nobody", "owner", "alpha")
+        self.assertEqual(self.auth._owed, [])
+
+    # principle P22.1
+    def test_a_log_that_calls_back_into_the_host_records_an_ending_once(self):
+        handle = self.approval()
+        self.auth.events = RefusingLog(self.auth.events, lambda event: event["phase"] == "cancelled" and self.auth.settle(
+            self.owner, "alpha"))
+        self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
+        self.assertEqual([e["phase"] for e in self.auth.events].count("cancelled"), 1)
+
+    # principle P22.1
+    def test_a_restriction_ends_every_assignment_while_the_log_is_down(self):
+        self.auth.stewards = self.STEWARDS
+        handles = [self.approval(request_key=key) for key in ("one", "two")]
+        with self.refusing(), self.assertRaises(Unconfirmed):
+            self.auth.restrict("organization", "organization", "alpha")
+        self.assertEqual([self.auth._assignments[handle].state for handle in handles], ["revoked"] * 2)
+        self.auth.restrict("organization", "organization", "alpha")
+        self.assertEqual([e["phase"] for e in self.auth.events].count("revoked"), 2)
 
     # principle P07.2
     def test_write_commits_once_after_two_checks(self):
@@ -3125,6 +3247,19 @@ def reading(fault):
     return fault if isinstance(fault, BaseException) else (lambda: fault)
 
 
+class RefusingLog(list):
+    """An audit log that refuses the chosen events. Its error carries a detail nobody else may see."""
+
+    def __init__(self, events, refuses=lambda event: True):
+        super().__init__(events)
+        self.refuses = refuses
+
+    def append(self, event):
+        if self.refuses(event):
+            raise OSError("private-audit-detail")
+        super().append(event)
+
+
 class MemoryClockCases:
     """EA-REV-001: the memory host denies and records a clock it cannot read, then resumes. SQLite fences on a clock
     that raises and records invalid_time for a reading it cannot use (test_sqlite_authorization)."""
@@ -3216,6 +3351,66 @@ class MemoryClockCases:
                                  [("review", "nothing_to_review", None)])
         self.auth.review(self.owner, handle)
         self.assertEqual(self.read(handle), {"region": "east"})
+
+    # principle P20.2
+    def test_a_clock_fault_and_a_refused_record_together_expose_nothing(self):
+        # EA-REV-001: both fail at once. The denial stays generic and the operator learns which phase went unrecorded.
+        handle = self.approval()
+        for fault in (OSError("synthetic-clock-detail"), ValueError("synthetic-clock-detail")):
+            for phase in ("invoke", "release"):
+                with self.subTest(fault=repr(fault)[:12], phase=phase):
+                    calls = len(self.lab.calls)
+                    samples = [0] * (phase == "release") + [fault]
+                    with patch.object(self.auth, "clock", side_effect=samples), \
+                            self.refusing(lambda event: event["reason"] == "clock_unavailable") as logged:
+                        self.denied_without_detail(lambda: self.read(handle))
+                    self.assertEqual(len(self.lab.calls) - calls, int(phase == "release"))
+                    self.assertIn(phase, "".join(logged))
+                    self.assertNotIn("synthetic-clock-detail", "".join(logged))
+                    self.assertEqual(self.auth._invoked, {})
+                    self.assertEqual(self.read(handle), {"region": "east"})
+
+    # principle P20.2
+    def test_an_approval_the_log_refuses_grants_nothing_and_its_retry_grants_one(self):
+        # EA-REV-010: the record comes first, so a retry cannot leave a second live assignment.
+        with self.refusing():
+            self.denied_without_detail(self.approval)
+        self.assertEqual((self.auth._assignments, self.auth._requests, self.auth._handles), ({}, {}, {}))
+        handle = self.approval()
+        self.assertEqual(self.approval(), handle)
+        self.assertEqual(len(self.auth._assignments), 1)
+        self.assertEqual([e["phase"] for e in self.auth.events], ["approve"])
+
+    # principle P20.2
+    def test_a_change_that_restores_access_needs_its_record_first(self):
+        self.auth.stewards = self.STEWARDS
+        self.auth.recovery = {"alpha": "review"}
+        handle = self.approval()
+        self.auth.suspend("organization", "organization", "alpha")
+        with self.refusing():
+            self.denied_without_detail(lambda: self.auth.lift("organization", "organization", "alpha"))
+        self.assertEqual(len(self.auth._restrictions), 1)
+        self.auth.lift("organization", "organization", "alpha")
+        with self.refusing():
+            self.denied_without_detail(lambda: self.auth.resume(self.owner, handle))
+        self.assertEqual(self.auth._assignments[handle].state, "suspended")
+        self.auth.resume(self.owner, handle)
+        self.failing_handle = handle
+        self.fail_next_read()
+        with self.refusing():
+            self.denied_without_detail(lambda: self.auth.review(self.owner, handle))
+        self.assertTrue(self.auth._assignments[handle].unreviewed)
+        self.auth.review(self.owner, handle)
+        with self.refusing():
+            case = self.escalate()["reference"]  # It grants nothing, so it stands and its record is owed.
+        self.assertEqual([e["phase"] for e in self.auth._owed], ["escalate"])
+        for answer in (lambda: self.auth.offer(self.owner, case, duration=10, reads=1),
+                       lambda: self.auth.decline(self.owner, case)):
+            pending = self.auth.escalations(self.owner)
+            with self.refusing():
+                self.denied_without_detail(answer)
+            self.assertEqual(self.auth.escalations(self.owner), pending)
+            answer()
 
     def test_a_grant_cannot_be_recorded_without_a_usable_time(self):
         for now in (None, UNDATED, float("inf"), True):

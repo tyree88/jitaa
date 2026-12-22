@@ -1395,6 +1395,27 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
     def test_a_suspension_still_outranks_a_requirement_at_release(self):
         super().test_a_suspension_still_outranks_a_requirement_at_release()
 
+    # principle P20.2
+    def test_a_change_the_journal_holds_stands_and_its_record_follows(self):
+        # EA-REV-010: the transaction commits first, so a refused record may not hide or half undo the change.
+        self.auth.stewards = self.STEWARDS
+        self.auth.recovery = {"alpha": "review"}
+        with self.refusing():
+            handle = self.approval()
+        self.assertEqual(self.approval(), handle)
+        self.assertEqual(len(self.auth._assignments), 1)
+        self.auth.suspend("organization", "organization", "alpha")
+        with self.refusing():
+            self.auth.lift("organization", "organization", "alpha")
+            self.auth.resume(self.owner, handle)
+        self.failing_handle = handle
+        self.fail_next_read()
+        with self.refusing():
+            self.auth.review(self.owner, handle)
+        self.assertEqual(self.read(handle), {"region": "east"})
+        phases = [e["phase"] for e in self.auth.events if e["decision"] == "allow"]
+        self.assertEqual([phases.count(p) for p in ("approve", "lift", "resume", "review")], [1, 1, 1, 1])
+
 
 K1, K2 = b"1" * 32, b"2" * 32
 
