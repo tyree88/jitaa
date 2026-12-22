@@ -2,7 +2,7 @@
 
 use ephemeral_authorization::{Phase, State};
 use ephemeral_host::{
-    name, Denied, Ending, Event, Narrowing, Proposal, Refusal, Request, Terms, Use,
+    name, Denied, Ending, Event, Finding, Narrowing, Proposal, Refusal, Request, Terms, Use,
 };
 use pyo3::exceptions::{PyException, PyPermissionError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -456,6 +456,32 @@ impl Host {
     ) -> PyResult<&'static str> {
         let bound = self.host.bind(handle, worker.unwrap_or_default(), now);
         self.reason(bound)
+    }
+
+    /// Releases one finding and completes its assignment. `computed` is the one claim the result supports, as the
+    /// trusted adapter worked it out.
+    #[allow(clippy::too_many_arguments)] // The positional call Python makes.
+    fn publish(
+        &mut self,
+        handle: &str,
+        worker: Option<&str>,
+        recipient: &str,
+        request_id: &str,
+        adapter: Option<&str>,
+        claim: &str,
+        computed: &str,
+        now: Option<f64>,
+    ) -> PyResult<&'static str> {
+        let finding = Finding {
+            worker: worker.unwrap_or_default(),
+            recipient,
+            request_id,
+            adapter,
+            claim,
+            computed,
+        };
+        let published = self.host.publish(handle, finding, now);
+        self.reason(published)
     }
 
     fn withdraw(&mut self, owner: &str, request_key: &str) {

@@ -90,7 +90,7 @@ class Commissioner:
 
 
 class PublicationDenied(PermissionError):
-    """The assignment closed before the publication decision."""
+    """Current authority no longer supports publishing the released result."""
 
 
 class UnsupportedFinding(PermissionError):
@@ -121,10 +121,29 @@ class Review:
     def cancel(self, actor):
         return self.authority.close(actor, self._handle, "cancelled")
 
-    def complete(self):
-        # The authority lock orders publication against cancellation and expiry.
-        if self.authority.close("owner", self._handle, "completed") != "completed":
-            raise PublicationDenied("Publication denied")
+    def suspensions(self):
+        return self.authority._assignments[self._handle].suspensions
+
+    def complete(self, suspensions):
+        """Check every rule of a release again and complete the assignment, as one decision (PFL-191)."""
+        authority = self.authority
+        # The authority lock orders publication against cancellation, expiry and every other change.
+        with authority._lock:
+            assignment, now = authority._assignments[self._handle], authority._sample()
+            before, reason = assignment.state, "clock_unavailable"
+            if now is not None:
+                reason = authority._evaluate(assignment, self.alias, "metadata.read", self.resource, "release", now)
+            if reason == "approved" and assignment.suspensions != suspensions:
+                reason = "suspended"  # Resuming does not bring back what was released before it.
+            elif reason == "approved" and authority._mandatory_review(assignment):
+                reason = "review_required"
+            authority._audit(authority._event(assignment, self.alias, "publish", reason, secrets.token_hex(12),
+                                              self.resource, now), stands=assignment.state != before)
+            if reason != "approved":
+                raise PublicationDenied("Publication denied")
+            # Dated by the reading that decided, so a deadline cannot pass in between.
+            assignment.state = "completed"
+            authority._record(assignment, "owner", "completed", "approved", secrets.token_hex(12), now=now)
 
     @contextmanager
     def start(self, actor, provider, launch=Specialist):
@@ -192,10 +211,11 @@ class Execution:
             raise PermissionError("Wrong recipient")
         # Only one exchange at a time on this private stream.
         with self._delivery:
+            suspensions = self.review.suspensions()  # Before the read, so no later suspension is missed.
             finding = self._assess()
             if self.tool.verify(self.worker.channel) != self.review.alias:
                 raise PermissionError("Worker exited")
-            self.review.complete()
+            self.review.complete(suspensions)
             return finding
 
 

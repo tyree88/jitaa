@@ -1,4 +1,4 @@
-"""Commissioned specialists, decided by the compiled host alone. rust_binding_suite.py loads these cases."""
+"""Commissioned specialists and their findings, decided by the compiled host alone. rust_binding_suite.py loads these cases."""
 
 import random
 import unittest
@@ -73,7 +73,7 @@ class RustCommissionTests(unittest.TestCase):
 
     @staticmethod
     def allowed(reason):
-        if reason != "approved":
+        if reason not in ("approved", "active"):  # A resumption answers with the state.
             raise PermissionError
 
     def step(self, pick, python, rust, runs, channels, calls):
@@ -120,14 +120,7 @@ class RustCommissionTests(unittest.TestCase):
             actor = pick(("owner", "owner", "discovery"))
             both = (lambda: run.review.authority.close(actor, run.review._handle, act),
                     lambda: rust.close(actor, run.handle, act, now))
-        answers = []
-        for call in both:
-            self.now = now
-            try:
-                answers.append(call())
-            except (PermissionError, ValueError) as error:
-                answers.append(ValueError if isinstance(error, ValueError) else PermissionError)
-        return act, answers
+        return act, self.answers(now, *both)
 
     def test_a_bool_is_no_number_of_seconds(self):
         _, rust, _ = self.pair()
@@ -138,6 +131,115 @@ class RustCommissionTests(unittest.TestCase):
         """Records with this run's random names replaced."""
         return [{key: "alias" if value == alias else value for key, value in event.items()
                  if key not in ("request_id", "assignment")} for event in events]
+
+    def test_the_compiled_host_alone_publishes_like_python(self):
+        """#132: a random change between the release and the finding, with the same answers and records."""
+        choose, seen, counts = random.Random(132), set(), set()
+        steward = ("steward", "owner", "alpha")
+        for round_ in range(4000):
+            self.now, runs, calls = 0, [], []
+            python, rust, records = self.pair()
+            rust.govern({steward})
+            for key in ("one", "peer"):
+                review = python.decide("owner", key, Proposal("alpha"), allow=True, seconds=10)
+                review.authority.stewards = {steward}
+                worker, handle, reference, _ = rust.commission(
+                    "owner", key, ("discovery", ROLE, "alpha", "reviewer"), True, 10, 0)
+                run = SimpleNamespace(review=review, worker=worker, handle=handle, reference=reference,
+                                      resource="alpha", context=None, since=0, held=None, read=None)
+                context = review.start("owner", None, lambda alias, c=Channel(): Worker(c, True, "ready"))
+                context.__enter__()
+                run.context = context
+                self.start(rust, run, "owner", "runs", key)
+                runs.append(run)
+
+            for step in range(choose.randint(4, 14)):
+                self.now = choose.choice((0,) * 12 + (1, 9, 10, float("nan"), None))
+                run, act = choose.choice(runs), choose.choice(("read",) * 6 + ("publish",) * 5 + (
+                    "suspend", "restrict", "lift", "resume", "settle", "require", "fail", "review", "mandatory",
+                    "cancelled", "completed"))
+                if act not in ("read", "publish") and self.now not in (0, 1, 9, 10):
+                    self.now = 0  # RustUseTests compares the other calls on a broken clock.
+                now, authority, own = self.now, run.review.authority, run.review._handle
+                everyone = [peer.review.authority for peer in runs]
+                both = {
+                    # One policy covers every run in Rust. The Python example keeps one authority per run.
+                    "suspend": (lambda: [a.suspend(*steward) for a in everyone] and None, lambda: rust.suspend(*steward, now)),
+                    "restrict": (lambda: [a.restrict(*steward) for a in everyone] and None, lambda: rust.restrict(*steward, now)),
+                    "lift": (lambda: [a.lift(*steward) for a in everyone] and None, lambda: rust.lift(*steward, now)),
+                    "resume": (lambda: authority.resume("owner", own), lambda: self.allowed(rust.resume("owner", run.handle, now))),
+                    "review": (lambda: authority.review("owner", own), lambda: rust.review("owner", run.handle, now)),
+                    "settle": (lambda: [a.settle("owner", "alpha") for a in everyone] and None,
+                               lambda: rust.settle("owner", "alpha", now)),
+                    "require": (lambda: [setattr(a, "narrower", {"alpha": "require"}) for a in everyone] and None,
+                                lambda: rust.require_narrower({"alpha"})),
+                    "mandatory": (lambda: [setattr(a, "recovery", {"alpha": "review"}) for a in everyone] and None,
+                                  lambda: rust.require_review({"alpha"})),
+                    "cancelled": (lambda: authority.close("owner", own, "cancelled"),
+                                  lambda: rust.close("owner", run.handle, "cancelled", now)),
+                    "completed": (lambda: authority.close("owner", own, "completed"),
+                                  lambda: rust.close("owner", run.handle, "completed", now)),
+                }.get(act)
+                if act == "read":
+                    calls.append(f"call-{len(calls)}")
+                    used, since = calls[-1], run.review.suspensions()
+                    both = [lambda phase=phase: authority.authorize(
+                        run.review.alias, own, "metadata.read", "alpha", used, phase) and None
+                        for phase in ("invoke", "release")]
+                    theirs = [lambda phase=phase: self.allowed(rust.authorize(
+                        phase, run.worker, run.handle, "metadata.read", "alpha", used, None, now))
+                        for phase in ("invoke", "release")]
+                    for ours, other in zip(both, theirs):
+                        answers = self.answers(now, ours, other)
+                        self.assertEqual(*answers, (round_, step, act))
+                        if answers[0]:
+                            break
+                    else:
+                        run.read, run.since = used, since
+                    continue
+                if act == "fail":
+                    calls.append(f"call-{len(calls)}")
+                    used = calls[-1]
+                    both = (lambda: (authority.authorize(run.review.alias, own, "metadata.read", "alpha", used, "invoke"),
+                                     authority.fail(own, used)) and None,
+                            lambda: (self.allowed(rust.authorize("invoke", run.worker, run.handle, "metadata.read",
+                                                                 "alpha", used, None, now)),
+                                     rust.fail(run.handle, used, now)) and None)
+                elif act == "publish":
+                    if run.read is None:
+                        continue  # Python cannot ask without a release. commission_tests.rs asks Rust.
+                    since, used = run.since, run.read
+                    both = (lambda: run.review.complete(since),
+                            lambda: self.allowed(rust.publish(run.handle, run.worker, "reviewer", used, None, "e", "e", now)))
+                answers = self.answers(now, *both)
+                self.assertEqual(*answers, (round_, step, act, now))
+                for peer in runs:
+                    mine = [event for event in records if event["assignment"] == peer.reference]
+                    theirs = [event for event in peer.review.authority.events if event["assignment"]]
+                    self.assertEqual(self.told(theirs, peer.review.alias), self.told(mine, peer.worker),
+                                     (round_, step, act, now))
+                    seen |= {(event["phase"], event["reason"]) for event in theirs}
+                    counts.add(tuple(sum((event["phase"], event["decision"]) == (phase, "allow") for event in mine) > 0
+                                     for phase in ("invoke", "release", "publish")))
+            self.now = 0
+            for run in runs:
+                run.context.__exit__(None, None, None)
+        self.assertEqual({("publish", reason) for reason in (
+            "approved", "suspended", "revoked", "cancelled", "completed", "expired", "narrower_required",
+            "review_required", "clock_unavailable", "invalid_time")} - seen, set())
+        # Reads, releases and findings: nothing, a read only, a release only, all three. Never a finding alone.
+        self.assertEqual(counts, {(False, False, False), (True, False, False), (True, True, False), (True, True, True)})
+
+    def answers(self, now, *calls):
+        answers = []
+        for call in calls:
+            self.now = now
+            try:
+                answers.append(call())
+            except (PermissionError, ValueError) as error:
+                answers.append(ValueError if isinstance(error, ValueError) else PermissionError)
+        self.now = now
+        return answers
 
     def test_the_compiled_host_alone_starts_like_python(self):
         choose, seen, only = random.Random(131), set(), set()

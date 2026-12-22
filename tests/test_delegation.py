@@ -5,7 +5,7 @@ from threading import Event
 from unittest.mock import Mock, patch
 import unittest
 
-from examples.delegation.review import Commissioner, Finding, Proposal, Specialist, discover
+from examples.delegation.review import Commissioner, Finding, Proposal, PublicationDenied, Specialist, discover
 from scenario import Scenario
 
 
@@ -269,6 +269,51 @@ input()
                     result.result(timeout=5)
         self.assertEqual(len(self.lab.calls), before + 1)
         self.assertEqual(review.cancel("owner"), end)
+
+    # principle P13
+    def test_a_change_after_the_release_stops_the_finding_and_not_its_peer(self):
+        steward = ("steward", "owner", "alpha")
+
+        def suspend(authority, handle):
+            authority.suspend(*steward)
+
+        def resume(authority, handle):
+            authority.suspend(*steward)
+            authority.lift(*steward)
+            authority.resume("owner", handle)
+
+        def narrow(authority, handle):
+            authority.narrower = {"alpha": "require"}
+            authority.settle("owner", "alpha")
+
+        def fail(authority, handle):
+            authority.recovery = {"alpha": "review"}
+            worker = next(iter(authority._assignments.values())).request.worker
+            authority.authorize(worker, handle, "metadata.read", "alpha", "retry", "invoke")
+            authority.fail(handle, "retry")
+
+        for name, reason, change in (("a", "suspended", suspend), ("b", "suspended", resume),
+                                     ("c", "revoked", lambda authority, _: authority.restrict(*steward)),
+                                     ("d", "narrower_required", narrow), ("e", "review_required", fail)):
+            with self.subTest(reason=reason, change=name):
+                review, peer = self.approve(name), self.approve(name + "-peer")
+                review.authority.stewards = {steward}
+                with (review.start("owner", self.lab.metadata) as run,
+                      peer.start("owner", self.lab.metadata) as other):
+                    assess = run._assess
+
+                    def then_change():
+                        finding = assess()
+                        change(review.authority, review._handle)
+                        return finding
+
+                    run._assess = then_change
+                    with self.assertRaises(PublicationDenied):
+                        run.deliver("reviewer")
+                    self.assertEqual(len(review.releases()), 1)
+                    self.assertEqual(review.authority.events[-1]["phase"], "publish")
+                    self.assertEqual(review.authority.events[-1]["reason"], reason)
+                    self.assertEqual(other.deliver("reviewer"), Finding(True))
 
     def test_exit_and_cleanup_error(self):
         with self.assertRaisesRegex(PermissionError, "Worker exited") as failure:

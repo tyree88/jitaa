@@ -156,6 +156,17 @@ A refusal in step 3 or 4 ends the assignment. Without a usable time nothing can 
 
 The binding suite gives a Python authority and a bare compiled host the same random requests, cases, offers and starts. Replies, records, open cases and states must match. Rust alone records a denied proposal, a second launch, a reused channel and a start by someone other than the owner.
 
+### Publishing a finding
+
+A result released to the specialist is not yet a finding for the reviewer ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). `publish` is a separate decision, and it completes the assignment in the same call:
+
+- The recipient, the worker that the channel proves now and the request ID must match one read that this run invoked and got released.
+- Every rule of a release applies again, with the current time and policy. A suspension since the read's invoke stops the finding, even after a resumption. So does a failure that waits for a mandatory review.
+- The trusted Python adapter says which one claim the result supports. A claim that differs spends the evidence, so the opposite claim cannot follow it. Neither claim is recorded.
+- The record is written before anything is published. Each finding uses its evidence once, and a refusal never touches another run.
+
+Trace provider reads, releases and findings apart. A cancellation before the read leaves 0/0/0, during the read 1/0/0, after the release 1/1/0, and a finished run leaves 1/1/1.
+
 ```sh
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -v
 ```
