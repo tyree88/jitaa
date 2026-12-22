@@ -18,6 +18,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m unittest discover -s tests -v
+      - name: Install the Python core and run the guide outside the checkout
+        run: |
+          python3 -m pip install .
+          python3 -I -c 'from pathlib import Path; exec(Path("docs/python.md").read_text().split("```python")[1].split("```")[0])'
       - run: python3 -B -m unittest discover -s rust/bench -v
 
   rust-decisions:

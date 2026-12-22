@@ -126,7 +126,9 @@ The owner approves scope under policy. The trusted host enforces it independentl
 
 ### P06 · Recheck authority at invocation and release of protected reads — Implemented
 
-Existing trusted tools can use [Authority.reading](../authorization.py) with a dedicated authority. The [host read checks](../tests/test_authorization.py) cover failed verification, deadlines, mandatory review and a broken clock. The host must validate and filter its own result, refrain from sending anything during the block and prevent alternate access. Pinned adapter approvals require MetadataTool.
+[Python task bindings](python.md) use the same invocation and release checks, including when the provider awaits other work. Exiting a binding restores the parent context and disables guards inherited by unfinished tasks. The trusted host must require the guard on every protected path. [Tests](../tests/test_read_bindings.py) cover cancellation, lost identity, wrong targets, copied contexts and task interruption.
+
+[Existing trusted tools](../quickstart.py) can use Authority.reading with a dedicated authority. The [host read checks](../tests/test_authorization.py) cover failed verification, deadlines, mandatory review and a broken clock. The host must validate and filter its own result, refrain from sending anything during the block and prevent alternate access. Pinned adapter approvals require MetadataTool.
 
 The [protected tool](../authorization.py) checks before provider access and again before releasing filtered data. Deny when identity or authority is uncertain. Cancellation before invocation means zero reads. Cancellation after an admitted lookup but before the release decision can mean one read and zero releases. A delivery authorized before cancellation may finish. Already disclosed data cannot be recalled. See [T4, T6 and T7](../SPEC.md) and the [broken-client control](../tests/test_broken_sdk.py). A deliberately unprotected control delivers a synthetic marker. The protected path withholds it after cancellation, even when the client trusts a cached allow.
 
@@ -396,7 +398,7 @@ For disconnected events, use trusted time bounds and verifiable causal relations
 
 Correlate authorization events across systems using interoperable standards where appropriate. Trace context must never establish authority. Preserve required security evidence independently of telemetry sampling, filtering, transport and availability.
 
-**Local evidence.** The [local authority](../authorization.py) records structured decisions in memory. Request IDs correlate invocation and release. Assignment references connect related decisions without exposing usable handles. The [redaction tests](../tests/test_authorization.py) check what the journal contains. This journal has no durability guarantee.
+**Local evidence.** The [local authority](../authorization.py) records structured decisions in memory. The trusted host can use read_trace to inspect detached copies of request, assignment, phase, decision and reason fields. The [binding tests](../tests/test_read_bindings.py) check that editing a copy leaves the original events unchanged. Request IDs correlate invocation and release. Assignment references connect related decisions without exposing usable handles. The [redaction tests](../tests/test_authorization.py) check what the journal contains. This journal has no durability guarantee.
 
 For identified assignments the [SQLite fixture](../_sqlite_approval.py) commits authorization decisions before invoking the provider or releasing a result. The [fault tests](../tests/test_sqlite_authorization.py) cover skipped inserts, failed commits and an interrupted withdrawal. Early refusals can lack durable records. Compare observed effects separately. A recorded allow cannot prove a provider call, worker receipt or publication.
 

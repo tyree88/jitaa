@@ -66,7 +66,7 @@ export function classes(dir = root + 'tests') {
   for (const file of readdirSync(dir).filter(f => f.endsWith('.py')).sort()) {
     let cls, test
     for (const line of readFileSync(dir + '/' + file, 'utf8').split('\n')) {
-      const head = /^class (\w+)(?:\((.*)\))?:/.exec(line), def = /^    def (\w+)\(/.exec(line)
+      const head = /^class (\w+)(?:\((.*)\))?:/.exec(line), def = /^    (?:async )?def (\w+)\(/.exec(line)
       if (line.startsWith('class ') && !head) throw new Error(file + ': keep a class header on one line')
       if (head) {
         all.push(cls = { file, name: head[1], bases: (head[2] ?? '').split(/,\s*/), tests: {} })
@@ -131,7 +131,7 @@ export function tagged(path, table, id = module) {
       if (!pending.length) throw new Error(where + ': a principle tag names no principle')
       if (!pending.every(id => /^P\d\d(\.\d+)?$/.test(id))) throw new Error(where + ': a principle tag names P04 or P04.2')
     } else if (pending && !(python && /^\s+@/.test(line))) {
-      const test = python ? /^\s+def (test_\w+)\(/.exec(line) : /^test\('([^']+)'/.exec(line)
+      const test = python ? /^\s+(?:async )?def (test_\w+)\(/.exec(line) : /^test\('([^']+)'/.exec(line)
       if (!test) throw new Error(where + ': a principle tag must sit directly above a test')
       tags.push({ cls, name: test[1], ids: pending, where })
       pending = null

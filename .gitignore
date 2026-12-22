@@ -29,3 +29,7 @@ traces/
 credentials.json
 service_account*.json
 *.trace
+
+/build/
+/dist/
+/*.egg-info/

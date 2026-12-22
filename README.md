@@ -2,9 +2,90 @@
 
 **Task-scoped authorization for AI agents.** Give an agent access to one resource for one task, and revoke it while the agent keeps running.
 
-Ephemeral Agents is a **local reference implementation and interactive lab** (not a hosted service or packaged SDK). It enforces live task permissions at the **tool**—the gatekeeper between an AI agent and a database or storage bucket.
+Ephemeral Agents is a **local reference implementation and interactive lab** with an installable Python core. It is not a hosted service. It enforces live task permissions at the **tool**—the gatekeeper between an AI agent and a database or storage bucket.
 
 [Product requirements](PRD.md) · [Principles](docs/architecture-principles.md) · [Architecture](ARD.md) · [Implementation spec](SPEC.md) · [Build plan](BUILD_PLAN.md)
+
+## Use the Python library
+
+From a source checkout, use Python 3.12 or newer. The Python core runs locally without a cloud account, database or model. Installation from source needs setuptools 77+ at build time. These commands use a new environment on macOS or Linux.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+python -I -c "from authorization import Authority; print(Authority.__name__)"
+python quickstart.py
+```
+
+On Windows use `py -3.12 -m venv .venv` and activate with `.venv\Scripts\Activate.ps1` in PowerShell. The isolated import prints `Authority` and verifies the installation outside the source import path. The quickstart runs the local checkout. Expect one withheld result, zero calls on retry and a successful independent read.
+
+For an offline install, run `python -m pip install --no-index path/to/the-wheel.whl` with the actual wheel path. The [Python guide](docs/python.md) covers direct async reads, framework bindings and decision traces. The package name is `ephemeral-agents` and the import name is `authorization`. The [gateway client](sdk/python/README.md) is a separate package, `ephemeral-agents-local`, that connects an agent to the local dashboard.
+
+### Adapt a real tool
+
+Save the following as `example.py` and run `python example.py`. The program reads once, revokes the assignment and prints `Access denied` on retry. In your app, replace the channel lookup with live identity verification and the dictionary lookup with your existing provider call. Keep the provider’s own permission checks. Validate the returned resource and filter its fields inside the guard. Deliver only after the guard exits. This example uses an in-memory authority. Revoking access cannot retract data already delivered.
+
+One trusted host owns one read operation. Use a distinct authority for each contract. Policy tuples are (owner, worker, resource). Use stable opaque aliases of 1–64 lowercase letters, digits, underscores or hyphens, starting with a letter or digit. Never use secrets or personal data. The host chooses the identity from an authenticated channel, never from tool input.
+
+```python
+from time import monotonic
+from authorization import Authority
+
+ea = Authority({("owner", "agent", "item")}, monotonic)
+handle = ea.approve_read("owner", worker="agent", resource="item",
+                         duration=60, request_key="job-1")
+
+def read(channel, target):
+    with ea.reading(lambda: channels.get(channel), handle, target) as request_id:
+        row = storage[target]
+        return {"region": row["region"]}
+
+channel = object()
+channels = {channel: "agent"}
+storage = {"item": {"region": "east", "private": "omit"}}
+assert read(channel, "item") == {"region": "east"}
+ea.close("owner", handle, "cancelled")
+try:
+    read(channel, "item")
+except PermissionError:
+    print("Access denied")
+else:
+    raise AssertionError("Expected cancellation")
+assert ea.read_trace()[-1]["reason"] == "cancelled"
+```
+
+Duration is in seconds. Reuse the request key for a retry of the same approval. Use different keys for independent assignments. The helper fixes the operation to metadata.read and the recipient to the worker. The equivalent explicit call is `ea.approve("owner", worker="agent", recipient="agent", action="metadata.read", resource="item", duration=60, request_key="job-1")`. Never share this authority with another tool. Keep approval, cancellation, handles and traces private to the host.
+
+## Test the product
+
+From the checkout root, run the focused tests with the same environment. They exercise the documented examples, simultaneous reads, cancellation, session loss and task cleanup.
+
+```sh
+python -m unittest discover -s tests -p "test_read_bindings.py"
+python -m unittest discover -s tests -p "test_quickstart.py"
+```
+
+Run `python -m unittest discover -s tests` for the full Python suite. You can also run [quickstart.py](quickstart.py) directly from the checkout with just Python. Compare the observed calls with this table.
+
+| Attempt | Finding | New provider calls |
+|---|---|---|
+| A, cancelled inside the provider | Withheld | 1 |
+| A, same handle again | Withheld | 0 |
+| B, same resource | Region east | 1 |
+
+Four concepts carry the example. The **owner** chooses the scope. A **worker** proves its identity on a trusted channel. The **assignment** binds that worker to a resource and a deadline. The **tool** controls both storage and delivery.
+
+1. Create one `Authority` for the existing read operation. Give it the allowed owner, worker and resource tuples and a trusted clock.
+2. Call `approve_read` as the authenticated owner. Use the same key for a retry. Keep the handle in the trusted host and pass only public arguments to the worker.
+3. Put the provider call and output validation inside `with authority.reading(verify, handle, resource)`. The verifier resolves the current channel on entry and exit. A return inside the block waits for the release check.
+4. Call `close` with `"cancelled"` or `"completed"`. Other assignments remain usable. The worker can stay running.
+
+To adapt [protect](quickstart.py), replace the synthetic channel lookup and provider. Keep the owner controls private. Pass the checked resource directly to storage. Filter to your approved schema before returning. Never stream, publish or cache results inside the block. Map exceptions to a generic denial at your worker boundary. An admitted call can still finish.
+
+The guard is for one trusted, host-defined read contract per authority. It cannot inspect an arbitrary tool’s output. Use [MetadataTool](authorization.py) for built-in message validation, field filtering and versioned adapters. Set `Authority(..., projection="status")` to select status explicitly. Otherwise the first tool sets the default once, and approvals made before it take that field. Later tools can omit the field or assert the same default. A policy change affects only fresh approvals.
+
+See the [22-story acceptance record](docs/issue-1.md) and the [SQLite compatibility check](docs/sqlite-recovery.md#check-compatibility-before-opening-a-v1-store).
 
 ![Playground showing Agent A revoked with zero new reads while Agent B completes its read](docs/playground-comparison.png)
 
