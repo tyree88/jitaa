@@ -51,7 +51,21 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
             self.host.start(alias)
         self.tool.verify = self.host.verify
 
-    def retiring(self):
+    # SQLITE API REQUIRED: these shared cases run here once the store records a retirement (#139, #142). Each override
+    # replaces its case in the SQLite classes, so no principle counts a skipped run as evidence.
+    def test_a_retired_authority_admits_nothing_and_no_handle_revives(self):
+        self.skipTest("SQLite retirement API required (#139)")
+
+    def test_a_read_in_flight_when_its_authority_retires_blocks_it_and_no_other_authority_decides_it(self):
+        self.skipTest("SQLite retirement API required (#139)")
+
+    def test_a_commit_in_flight_when_its_authority_retires_blocks_it_until_the_store_reports(self):
+        self.skipTest("SQLite retirement API required (#139)")
+
+    def test_a_retirement_asks_the_store_to_refuse_a_write_that_has_not_reported(self):
+        self.skipTest("SQLite retirement API required (#139)")
+
+    def test_a_retirement_waits_for_its_records_and_keeps_an_abandoned_call_as_a_failure(self):
         self.skipTest("SQLite retirement API required (#139)")
 
     def test_retirement_is_refused_until_the_store_records_it(self):

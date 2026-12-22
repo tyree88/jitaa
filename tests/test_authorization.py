@@ -302,10 +302,6 @@ class AuthorizationCases:
         self.denied(active)
         self.denied(cancelled)
 
-    def retiring(self):
-        """The authority that a case retires. A host on a store overrides this until its store records retirement."""
-        return self.auth
-
     def held_read(self):
         """Hold the next read inside the provider, after it was called, until the returned event is set."""
         entered, resume = Event(), Event()
@@ -327,7 +323,7 @@ class AuthorizationCases:
     # principle P22 P25.4
     def test_a_retired_authority_admits_nothing_and_no_handle_revives(self):
         # 142: stop admission, invalidate every handle, and require a fresh approval on the next authority.
-        old = self.retiring()
+        old = self.auth
         reader, writer, lapsed = self.approval(), self.writer(), self.approval(request_key="short", duration=1)
         with patch.object(self.lab, "now", float("nan")), self.assertRaises(ValueError):
             old.retire()  # A retirement that cannot be dated changes nothing.
@@ -359,7 +355,7 @@ class AuthorizationCases:
 
     # principle P06.2 P21.1
     def test_a_read_in_flight_when_its_authority_retires_blocks_it_and_no_other_authority_decides_it(self):
-        old, handle = self.retiring(), self.approval()
+        old, handle = self.auth, self.approval()
         entered, resume = self.held_read()
         with ThreadPoolExecutor(1) as executor:
             read = executor.submit(self.read, handle)
@@ -382,7 +378,7 @@ class AuthorizationCases:
 
     # principle P20.3 P22.2
     def test_a_commit_in_flight_when_its_authority_retires_blocks_it_until_the_store_reports(self):
-        old, handle = self.retiring(), self.writer()
+        old, handle = self.auth, self.writer()
         paused, entered, resume = self.paused_commit()
         self.addCleanup(resume.set)
         with paused, ThreadPoolExecutor(1) as executor:
@@ -405,7 +401,7 @@ class AuthorizationCases:
 
     # principle P07 P22
     def test_a_retirement_asks_the_store_to_refuse_a_write_that_has_not_reported(self):
-        old, handle, asked = self.retiring(), self.writer(), []
+        old, handle, asked = self.auth, self.writer(), []
 
         def revoke(request_id):
             asked.append(request_id)
@@ -435,7 +431,7 @@ class AuthorizationCases:
 
     # principle P21 P22.2
     def test_a_retirement_waits_for_its_records_and_keeps_an_abandoned_call_as_a_failure(self):
-        old, handle = self.retiring(), self.approval()
+        old, handle = self.auth, self.approval()
         entered, resume = self.held_read()
         with ThreadPoolExecutor(1) as executor:
             read = executor.submit(self.read, handle)
