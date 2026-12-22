@@ -1,5 +1,7 @@
 //! Private adapter for the trusted Python host. Approvals stay in memory. No provider access.
 
+mod disclosure;
+
 use ephemeral_authorization::{Phase, State};
 use ephemeral_host::{name, Denied, Ending, Event, Narrowing, Refusal, Request, Use};
 use pyo3::exceptions::{PyException, PyPermissionError, PyRuntimeError, PyValueError};
@@ -56,18 +58,23 @@ struct Host {
     interrupt: Interrupt,
 }
 
-/// Give the log one record. Any error means it is not written, and none is shown to the caller.
+/// What Python answered while the host decides. No error is shown to the caller. An interrupt is kept for it.
+fn answered<T>(py: Python<'_>, answer: PyResult<T>, interrupt: &Interrupt) -> Option<T> {
+    answer
+        .map_err(|error| {
+            if !error.is_instance_of::<PyException>(py) {
+                let mut held = interrupt.lock().unwrap_or_else(PoisonError::into_inner);
+                held.get_or_insert(error);
+            }
+        })
+        .ok()
+}
+
+/// Give the log one record. Any error means it is not written.
 fn write(log: &Py<PyAny>, event: &Event, interrupt: &Interrupt) -> bool {
     Python::attach(|py| {
         let written = entry(py, event).and_then(|entry| log.call1(py, (entry,)));
-        let Err(error) = written else {
-            return true;
-        };
-        if !error.is_instance_of::<PyException>(py) {
-            let mut held = interrupt.lock().unwrap_or_else(PoisonError::into_inner);
-            held.get_or_insert(error);
-        }
-        false
+        answered(py, written, interrupt).is_some()
     })
 }
 
@@ -331,5 +338,6 @@ impl Host {
 
 #[pymodule]
 fn _ephemeral_authorization(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<disclosure::Declassifier>()?;
     module.add_class::<Host>()
 }

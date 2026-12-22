@@ -132,6 +132,27 @@ With `engine="rust"`, `Authority` gives the host no log and keeps writing its ow
 
 Not in Rust yet: writes and their failures, specialist launch and bind, the choice of who is preapproved, discovery and the fields a definition releases. A release whose request ID has no recorded invoke is allowed, as in Python. The protected tool never makes one.
 
+## Disclosure in the Rust host
+
+`Declassifier(..., engine="rust")` lets the compiled [disclosure gate](host/src/disclosure.rs) alone decide what one agent may tell another ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). Rust holds the evidence, decisions, delivered answers and findings, computes the answer and writes each record. Python verifies the channel, checks the message shape, reads the clock, makes the host's own release check when Rust asks for it, and formats the reply. The Python engine stays the default.
+
+The rules are the ones in [`Declassifier`](../authorization.py), in the same order. Four things differ:
+
+- **An approval waits for its record.** If the log refuses it, nothing is proposed, delivered or recalled, and the caller gets the generic denial. A withheld or expired answer stays closed, and its record is written before any later one. The Python engine still changes state first and shows the log's error ([PFL-188](../PITFALLS.md#rust-authorization-core)).
+- **Numbers are 64-bit.** A larger value, parameter or bound is refused with `ValueError`. Nothing is rounded.
+- **A clock reading of 2^53 seconds or more is unusable.** Past it a float skips whole seconds, so old evidence could pass as fresh.
+- **Times come back as floats**, so `observed_at` is `0.0` where an integer clock gave `0`.
+
+A release check or log that calls the same gate back gets an error, which counts as a refusal. Only `True` from the release check releases the answer. Everything is in memory, so a restart loses the history that the inference limit counts.
+
+The binding suite runs every shared case with Rust, makes any Python rule fail the test if it runs, and compares both engines over 240,000 random calls with broken clocks and changing policy. After you build the extension [as above](#run-the-protected-tool-with-rust):
+
+```sh
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustDisclosure -k RustDeclassification -k RustCollaboration
+```
+
+Not here yet: publishing findings from the delegation example, facts that span several sources, and storage.
+
 ## Decision contract
 
 The trusted host verifies the channel and supplies the caller, phase, requested action and exact resource. It resolves the handle to a current metadata read assignment or supplies `None` for an unknown handle. The host supplies finite seconds on the same clock for both time values. Verification or state outages must block access at the host.

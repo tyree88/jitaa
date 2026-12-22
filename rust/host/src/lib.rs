@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod audit;
+pub mod disclosure;
 #[cfg(test)]
 mod tests;
 
