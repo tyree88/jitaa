@@ -3493,6 +3493,29 @@ class MemoryClockCases:
                 self.auth.settle(self.owner, "beta")  # Any later record writes the owed ones first, in order.
                 self.assertEqual([e["phase"] for e in self.auth.events[2:]], [call, state, state, "settle"])
 
+    # principle P22.1
+    def test_an_interrupt_between_the_endings_of_a_restriction_loses_no_record(self):
+        for call, state in (("restrict", "revoked"), ("suspend", "suspended")):
+            with self.subTest(call=call):
+                self.setUp()
+                self.auth.stewards = self.STEWARDS
+                live = [self.auth._assignments[self.approval(request_key=str(key))] for key in range(4)]
+
+                def interrupted(assignment, state, apply=self.auth._apply):
+                    if assignment is live[3]:
+                        raise KeyboardInterrupt
+                    apply(assignment, state)
+
+                with patch.object(self.auth, "_apply", interrupted), self.assertRaises(KeyboardInterrupt):
+                    getattr(self.auth, call)("organization", "organization", "alpha")
+                self.assertEqual([assignment.state for assignment in live], [state] * 3 + ["active"])
+                getattr(self.auth, call)("organization", "organization", "alpha")  # Repeating it ends the rest.
+                self.assertEqual([assignment.state for assignment in live], [state] * 4)
+                # The next record writes the owed ones first: the first call's own, then one for each ending it made.
+                self.assertEqual([(e["phase"], e["assignment"]) for e in self.auth.events[4:]], [
+                    (call, None), *((state, assignment.reference) for assignment in live[:3]),
+                    (call, None), (state, live[3].reference)])
+
     # principle P20.2
     def test_a_change_that_restores_access_needs_its_record_first(self):
         self.auth.stewards = self.STEWARDS
