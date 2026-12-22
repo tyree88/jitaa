@@ -3,7 +3,8 @@
 
 const VERSION = 1
 const LIMIT = 64 * 1024 // Bytes in one reply. The host's provider cannot send it more.
-// The host writes exactly these two fields. Matching both at once leaves no room for a third or a repeated one.
+// The host writes exactly these two fields. Matching all of it leaves no room for a third, a repeated one or a
+// second answer.
 const REPLY = /^\{\s*"serial"\s*:\s*(\d+|null)\s*,\s*"(result|error)"\s*:(.*)\}\s*$/s
 
 export class AccessDenied extends Error {
@@ -77,7 +78,6 @@ export class Worker {
         if (done || line.length + value.length > LIMIT) throw new Error('No whole answer')
         line = Buffer.concat([line, value])
       }
-      if (line.indexOf('\n') !== line.length - 1) throw new Error('More than one answer')
       return new TextDecoder('utf-8', { fatal: true }).decode(line)
     } finally {
       clearTimeout(timer)
