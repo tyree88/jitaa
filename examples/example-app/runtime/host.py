@@ -226,8 +226,8 @@ class Host:
         # Only one tool turn runs at once. Concurrent owner events are not tool decisions.
         event = next((e for e in reversed(self.authority.events[prior_events:])
                       if e["phase"] in ("invoke", "release")), None)
-        if event is None:
-            # A fenced authority can deny before it can record a decision.
+        if event is None or getattr(self.authority, "_fenced", False):
+            # A fenced store denies every call. Its record is in memory only, never in the disputed journal.
             channel.sendall(b'{"denied":true}\n')
             return {"reads": len(self.reads) - before, "released": False, "blocked": True}
         admitted = event["phase"] == "release"
