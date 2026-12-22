@@ -4,18 +4,18 @@
 
 **Status: waiting for the maintainer.** This packet is evidence. It does not decide #125 or permit work on M5, and Python stays the default.
 
-**Recommendation: keep the Python host and hold M5 until its issues cover the current policy.** No tested behavior differed between the engines. The obstacle is scope. Since M4 was timed, the host gained rules that Rust never evaluates, and no migration issue names them. A Rust host could meet #126–#130 as written and still omit them.
+**Recommendation: option A now, which keeps the Python host and holds M5. Choose option B if an independent Rust host remains the goal.** No tested behavior differed between the engines. The obstacle is scope. Since M4 was timed, the host gained rules that Rust never evaluates, and no migration issue names them. A Rust host could meet #126–#130 as written and still omit them.
 
 ## What changed since M4 was timed
 
-`authorization.py` had 256 lines at the timed revision `bd66a49` and has 2,045 at `cb875da`, 61 commits later. The Rust evaluator still decides one thing: a metadata read at invocation and release. Under `engine="rust"`, Python alone decides:
+`authorization.py` had 256 lines at the timed revision `bd66a49` and has 2,045 at `cb875da`, after 61 commits to that file. The Rust evaluator still decides one thing: a metadata read at invocation and release. Under `engine="rust"`, Python alone decides:
 
-- every write, at invocation and commit
+- every decision on a write assignment, at invocation and commit
 - specialist launch and binding
-- after a native allow: the approved definition and adapter, a required narrower operation, an undecided write, a mandatory review and the read budget
-- approvals, shared read pools, preapproved requests, offers, discovery, and every change of state except expiry, including restriction, suspension and surrender
+- after a native allow: the approved definition and adapter, a required narrower operation, an undecided write, a mandatory review, the read budget, and a suspension since the invocation even if the assignment was resumed
+- approvals, shared read pools, preapproved requests, offers, discovery, and every change of state, including restriction, suspension and surrender, except an expiry found by a read decision
 
-Issues #126–#130 name owner permissions, handles, deadlines, retry keys, closure, audit and worker binding. #131 covers launch and binding. The scope and acceptance text of #126–#143 does not mention writes, budgets, suspension, mandatory review, pinned adapters, narrower operations, preapproval or offers.
+Issues #126–#130 name owner permissions, handles, deadlines, retry keys, closure, audit and worker binding. #131 covers launch and binding. The scope and acceptance text of #126–#143 does not mention writes, read budgets, suspension, mandatory review, pinned adapters, narrower operations, preapproval or offers.
 
 ## Coverage of the native suite (#217)
 
@@ -90,9 +90,11 @@ Median of five paired ratios, binding divided by Python. Numbers in parentheses 
 
 - **One worker, read p95.** The added time was 9.4, 8.8 and 4.8 µs in the pairs that missed, and 1.5 and −1.5 µs in the others. The median ratio at p50 was 1.022. Python's own p95 varied by 1.18× between pairs, more than the 10% the rule allows.
 - **Ten workers, cancel p99.** The ratio was 1.000 at p50 and 1.017 at p95. The gap appears only at p99, where Rust varied by 1.20× between pairs and Python by 1.03×.
-- **Reading.** Both splits are in the tail, and neither recurred. A different tail comparison split instead, by about 2 µs. This is consistent with scheduling noise near the limit, but five pairs cannot prove it. A small cost from the binding remains possible: at one worker the current cancel p99 was slower with Rust in all five pairs.
+- **Reading.** Both splits are mostly in the tail, and neither recurred in the current run. A different tail comparison split instead, by about 2 µs. This is consistent with scheduling noise near the limit, but five pairs cannot prove it. A small cost from the binding remains possible: at one worker the current cancel p99 was slower with Rust in all five pairs.
 
-The current run shared the machine with other work. The load average was 5.3 on 10 cores before it started, and the archived run recorded no load figure. The binding shows no speed advantage in either run. Neither run predicts an independent Rust host, which adds a process boundary and transport.
+**The current run is less stable, so treat its passes with care.** Ratios ranged from 0.47 to 1.02 for read p95 at one worker, 0.61 to 1.03 for cancel p99 at 100 workers and 0.97 to 1.25 for peak RSS at 100 workers. Python itself varied by 2.47× and 2.05× between pairs on the first two. `report.py` prints every range.
+
+The current run shared the machine with other work. The load average was 5.3 on 10 cores before it started, and the archived run recorded no load figure. The binding shows no consistent speed advantage in either run. Neither run predicts an independent Rust host, which adds a process boundary and transport.
 
 ## Installation and operational cost
 
@@ -107,8 +109,8 @@ The binding needs a Rust toolchain to build and has no published wheel. The Pyth
 
 | Option | Gains | Risks |
 | --- | --- | --- |
-| **A. Keep Python, hold M5.** | One enforcement implementation today, with full policy. No new process. | Other languages still depend on a Python host. |
-| **B. Amend the M5–M6 scope, then approve a bounded trial. Recommended path if the Rust host remains the goal.** | Tests the language-independent boundary with every current rule either ported or refused. | More work than #126–#130 describe. Policy keeps moving in Python meanwhile. |
+| **A. Keep Python, hold M5. Recommended now.** | One enforcement implementation today, with full policy. No new process. | Other languages still depend on a Python host. |
+| **B. Amend the M5–M6 scope, then approve a bounded trial. Recommended if the Rust host remains the goal.** | Tests the language-independent boundary with every current rule either ported or refused. | More work than #126–#130 describe. Policy keeps moving in Python meanwhile. |
 | **C. Approve M5 as written.** | Fastest start. | The Rust host can pass its issues while omitting current rules. |
 
 **Proposed bounds for B.** In-memory authority, synthetic data, metadata reads only, #126–#130, then stop. First add a rule inventory to #126. The trial host must refuse any assignment that needs a rule it does not implement. Python stays the default, with no dual dispatch and no fallback.
