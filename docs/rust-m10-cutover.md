@@ -102,7 +102,7 @@ Do not start the other engine while `retire` raises. Access has already ended on
 
 ## Recorded runs
 
-Revision: this change on base `978bb6b`. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. The extension was built from this change in release mode. The machine ran other work throughout: the one-minute load average was 9 and 18 at the two rehearsal runs on this revision. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
+Revision: this change on base `7cf3af9`. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. Each extension was built in release mode from the revision it ran on. The machine ran other work throughout: the one-minute load average was between 9 and 58 at the three rehearsal runs after the base was merged. The last of them ran on this revision, at 58. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
 
 ### Both directions
 
@@ -152,7 +152,7 @@ The [M4 benchmark](rust-m4-comparison.md) ran unchanged: `rust/bench/run.py 1 <p
 Both pairs ran twice, on 10 cores:
 
 - **Set A** ran on base `c85a5b2` with this change, before the later commits of the base were merged. The one-minute load average was between 41 and 53.
-- **Set B** ran on this revision. The load average was between 20 and 28.
+- **Set B** ran on base `978bb6b` with this change, one commit of the base before this revision. The load average was between 20 and 28.
 
 Every trial of both sets passed the benchmark's own validation, with equal work on both engines: the mixed run made 6,500 provider reads, delivered 6,000, refused 3,500 early and withheld 500; the cancellation run made 10,000 reads and withheld them all. Rust decided 16,500 and 20,000 calls in the compiled host, and Python none.
 
