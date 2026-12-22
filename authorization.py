@@ -180,6 +180,8 @@ class Authority:
     def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=(),
                  organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None,
                  projection=None):
+        if engine != "python":  # Only __new__ selects an engine, so a subclass that passes one on gets no silent Python.
+            raise ValueError("This authority has no Rust engine" if engine == "rust" else "Unknown authorization engine")
         # Reentrant: a preapproved request approves while holding it.
         self._lock = RLock()
         self._issued = {}  # (worker, resource) -> derived key of the one assignment its preapproval issued

@@ -14,20 +14,12 @@ from unittest.mock import patch
 
 import _ephemeral_authorization
 import authorization
-import test_broken_sdk
-import workers
 from _rust_authority import RustAuthority
 from authorization import Assignment, Authority, MetadataTool, Request
-from rust_binding_suite import DECISIONS, Counted
+from rust_binding_suite import DECISIONS, PYTHON, Counted
 from scenario import IssuanceSnapshot, LocalWorker
 from test_authorization import EXAMPLE, AuthorizationCases, RefusingLog
 from test_broken_sdk import BrokenSDKCases
-
-# Construction, and the one shape check `RustAuthority.approve` calls. Every other function that `Authority` defines
-# decides something or is a step of a decision, so one added later is off without a change here.
-KEPT = {"__new__", "__init__", "_requester"}
-PYTHON = sorted(name for name, value in vars(Authority).items() if name not in KEPT
-                and (inspect.isfunction(value) or isinstance(value, (staticmethod, classmethod))))
 
 EAST, DENIED = ({"region": "east"}, 1), ("Access denied", 0)  # (the reply the client got, provider calls added)
 
@@ -72,8 +64,8 @@ class RustOnly:
         auth._host = Counted(auth._host)
         return auth
 
-    def open_authority(self):
-        return self.counted(Authority(self.permissions, self.lab.clock, engine="rust"))
+    def open_authority(self, permissions=None):
+        return self.counted(Authority(permissions or self.permissions, self.lab.clock, engine="rust"))
 
     def bindings(self):
         self.proofs = Counted(_ephemeral_authorization.Workers())
@@ -366,10 +358,7 @@ class BrokenClientReplay(RustOnly, BrokenSDKCases, unittest.TestCase):
     OUTAGES = {"verifier": "verifier_unavailable", "clock": "clock_unavailable", "log": None}
 
     def scene(self):
-        # The shared fixture builds its own host. Give it the compiled worker bindings.
-        with patch.object(test_broken_sdk, "Host", lambda launch: workers.Host(launch, bindings=self.bindings())):
-            BrokenSDKCases.setUp(self)
-        self.counted(self.auth)
+        BrokenSDKCases.setUp(self)  # It opens the counted authority and takes the compiled worker bindings.
 
     def tearDown(self):
         self.assertTrue(self.auth._host.decided["read"], "the compiled host decided no read")
