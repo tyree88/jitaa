@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import re
 import secrets
 from contextlib import contextmanager
@@ -158,7 +159,8 @@ NARROWING = ("recommend", "require")
 
 
 class Unconfirmed(RuntimeError):
-    """The ending holds on this host, but a write it covers may still land. End it again to ask the store again."""
+    """The ending holds on this host, but a write it covers may still land or its record is not written yet.
+    End it again to ask the store, and write the record, again."""
 
 
 class Authority:
@@ -216,15 +218,61 @@ class Authority:
         self._settled = set()
         self._restrictions = set()  # (level, resource)
         self.events = []
+        self._owed = []  # Records of changes that stand but that the log has not taken yet, oldest first
 
-    def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None, adapter=None):
+    def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None, adapter=None,
+                stands=False):
         if reason == "approved" and not usable(now):
             # A grant is dated by the sample that decided it, read before the change (PFL-054).
             raise TypeError("An approved record needs its decision's time")
         if now is None:
             # A denial still needs an event when the clock fails, so it is recorded without a time.
             now = self._sample()
-        self.events.append(self._event(assignment, actor, phase, reason, request_id, target, now, adapter))
+        # These phases record a change that ended access or kept a failure, so it stands whatever the log does.
+        self._audit(self._event(assignment, actor, phase, reason, request_id, target, now, adapter),
+                    stands=stands or phase in (*TERMINAL, "suspended", "failed", "commit")
+                    or reason == "approved" and phase in ("restrict", "suspend"))
+
+    def _audit(self, event, *, stands=False):
+        """The one way into the log. A log that fails never shows its error to a caller (EA-REV-001).
+
+        The record of a change that stands is kept and written before any later one (EA-REV-010). Any other
+        allow needs its record, so without it the caller is denied. A denial stays the caller's own denial."""
+        with self._lock:
+            if stands:
+                self._owed.append(event)
+            if self._settled_log() and (stands or self._logged(event)):
+                return
+            logging.getLogger(__name__).error("Audit record not written: phase=%s reason=%s request=%s",
+                                              event["phase"], event["reason"], event["request_id"])
+            if stands:
+                return
+            self._invoked.pop(event["request_id"], None)
+            if self._committing.pop(event["request_id"], None):
+                self._commits_done.notify_all()
+            if event["decision"] == "allow":
+                raise PermissionError("Access denied")
+
+    def _logged(self, event):
+        try:
+            self.events.append(event)
+        except Exception:
+            return False
+        return True
+
+    def _settled_log(self):
+        """Write the records still owed, in order. False while the log refuses one."""
+        while self._owed:
+            event = self._owed.pop(0)  # Taken out first: a log may call back into this host while it appends.
+            logged = False
+            try:
+                logged = self._logged(event)
+            finally:  # Even when interrupted, the record is still owed.
+                if not logged:
+                    self._owed.insert(0, event)
+            if not logged:
+                return False
+        return True
 
     def _event(self, assignment, actor, phase, reason, request_id, target, now, adapter=None):
         # Only copy approved aliases. Raw messages and handles can contain secrets.
@@ -326,10 +374,15 @@ class Authority:
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
                                     definition=definition, requester=asked, projection=self._projection)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
+            # Registered first, so a restriction the log makes as it takes the record finds this assignment.
             self._assignments[handle] = assignment
-            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
             self._handles[assignment.reference] = handle
             self._requests[key] = assignment
+            try:
+                self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
+            except BaseException:  # No record, no approval, and nothing for a retry to duplicate (EA-REV-010).
+                del self._assignments[handle], self._handles[assignment.reference], self._requests[key]
+                raise
             return handle
 
     def close(self, owner, handle, outcome):
@@ -469,7 +522,7 @@ class Authority:
         with self._lock:
             self._settled.add((owner, resource))
             now = self._sample()  # Settling only narrows, so a clock fault only loses the timestamp.
-            self.events.append(self._event(None, owner, "settle", "approved", None, resource, now))
+            self._audit(self._event(None, owner, "settle", "approved", None, resource, now))
 
     def _narrower_required(self, owner, resource):
         """P29: whether current policy requires the narrower operation for this owner's commission."""
@@ -567,6 +620,8 @@ class Authority:
         """Caller holds the lock and has applied the ending. Never acknowledge one a write may still outrun."""
         if self._unknown(references):
             raise Unconfirmed("Access ended, but a write may still land")
+        if not self._settled_log():
+            raise Unconfirmed("Access ended, but its record is not written yet")
 
     def fence(self, request_id, revoke):
         """The tool registers how its store refuses this write before the commit check. None forgets it."""
@@ -634,8 +689,8 @@ class Authority:
                 self.record_denial("review", "nothing_to_review", secrets.token_hex(12), owner,
                                    now=UNDATED if now is None else now)
                 raise PermissionError("Review denied")
-            assignment.unreviewed = False
             self._record(assignment, owner, "review", "approved", secrets.token_hex(12), now=now)
+            assignment.unreviewed = False
 
     @property
     def discoverable(self):
@@ -665,7 +720,7 @@ class Authority:
         now = self._sample()  # Nothing is granted, so any clock fault only loses the timestamp.
         # P14: no permission, an unknown resource and nothing registered all look the same.
         reason = "approved" if listed else "nothing_discoverable"
-        self.events.append(self._event(None, worker, "discover", reason, request_id, resource if listed else None, now))
+        self._audit(self._event(None, worker, "discover", reason, request_id, resource if listed else None, now))
         return {"capabilities": listed}
 
     @property
@@ -776,7 +831,7 @@ class Authority:
                 raise PermissionError("Access denied") from None
             self._issued[(worker, resource)] = key
             # The assignment is committed. A clock fault now must not lose the handle.
-            self.events.append(self._event(self._assignments.get(handle), worker, "request", "approved",
+            self._audit(self._event(self._assignments.get(handle), worker, "request", "approved",
                                            request_id, resource, self._sample()))
             return {"handle": handle}
 
@@ -804,7 +859,7 @@ class Authority:
             self._escalations.setdefault(case, {"worker": worker, "resource": resource, "question": question,
                                                 "state": "pending", "offer": None, "key": None})
             self._references[reference] = case
-            self.record_denial("escalate", "pending", request_id, worker, resource)
+            self._record(None, worker, "escalate", "pending", request_id, resource, stands=True)
             return {"reference": reference}
 
     def _governs(self, owner, case):
@@ -828,8 +883,8 @@ class Authority:
             # Check the terms now; whether they may be granted is decided again when the worker takes them.
             Request(case["worker"], "metadata.read", case["resource"], case["worker"], duration, "check", reads)
             now = self._decision_time()
-            case["state"], case["offer"] = "offered", (owner, duration, reads)
             self.record_denial("offer", "approved", None, owner, case["resource"], now=now)
+            case["state"], case["offer"] = "offered", (owner, duration, reads)
 
     def decline(self, owner, reference):
         """An owner who could grant the case declines it, or withdraws its own offer. The worker is never told
@@ -841,10 +896,10 @@ class Authority:
             if case["offer"] and case["offer"][0] != owner:
                 raise PermissionError("Decline denied")
             now = self._decision_time()
+            self.record_denial("decline", "approved", None, owner, case["resource"], now=now)
             del self._escalations[reference]
             for given in [given for given, named in self._references.items() if named == reference]:
                 del self._references[given]
-            self.record_denial("decline", "approved", None, owner, case["resource"], now=now)
 
     def take(self, worker, reference, request_key, request_id):
         """The worker takes an offer. A fresh approval under current policy decides; nothing carries over."""
@@ -878,7 +933,7 @@ class Authority:
                 raise PermissionError("Access denied")
             case["state"], case["key"] = "accepted", key
             # The assignment is committed. A clock fault now must not lose the handle.
-            self.events.append(self._event(None, worker, "take", "approved", request_id, case["resource"],
+            self._audit(self._event(None, worker, "take", "approved", request_id, case["resource"],
                                            self._sample()))
             return {"handle": handle}
 
@@ -1009,7 +1064,12 @@ class Authority:
                 resource == assignment.request.resource for _, resource in self._restrictions))
             if assignment.state == "expired":
                 self._record(assignment, owner, "expired", "approved", secrets.token_hex(12), now=now)
-            self._record(assignment, owner, "resume", reason, secrets.token_hex(12), now=now)
+            try:
+                self._record(assignment, owner, "resume", reason, secrets.token_hex(12), now=now)
+            except BaseException:
+                if assignment.state == "active":
+                    assignment.state = "suspended"  # No record, no resumption.
+                raise
             if reason != "approved":
                 raise PermissionError("Resumption denied")
 
@@ -1029,8 +1089,13 @@ class Authority:
         self._steward("lift", actor, level, resource)
         with self._lock:
             now = self._restriction_time("lift", actor, resource)
-            self._restrictions.discard((level, resource))
-            self._record(None, actor, "lift", "approved", secrets.token_hex(12), resource, now=now)
+            before = {(level, resource)} & self._restrictions
+            self._restrictions -= before
+            try:
+                self._record(None, actor, "lift", "approved", secrets.token_hex(12), resource, now=now)
+            except BaseException:
+                self._restrictions |= before  # No record, no lift.
+                raise
 
     def _restriction_time(self, phase, actor, resource):
         # A change that cannot be dated is refused without fencing, so both stores agree. See PFL-071.
@@ -1044,6 +1109,7 @@ class Authority:
         """One call by the assigned worker about its own assignment."""
         with self._lock:
             assignment = self._assignments.get(handle)
+            before = assignment and assignment.state
             now = self._sample()
             # Compare time only after the handle and worker match, so a peer
             # cannot trigger lazy expiry. The sample itself is taken first.
@@ -1055,7 +1121,8 @@ class Authority:
                 reason = "clock_unavailable"
             else:
                 reason, assignment.state = step(assignment, now)
-            self.events.append(self._event(assignment, worker, phase, reason, request_id, None, now))
+            self._audit(self._event(assignment, worker, phase, reason, request_id, None, now),
+                        stands=bool(assignment) and assignment.state != before)
             return reason
 
     @staticmethod
@@ -1195,12 +1262,14 @@ class Authority:
                 # EA-REV-001: deny a clock that cannot be read, and record it without sampling again.
                 if phase == "release":
                     self._invoked.pop(request_id, None)
-                self.events.append(self._event(assignment, worker, phase, "clock_unavailable", request_id,
+                self._audit(self._event(assignment, worker, phase, "clock_unavailable", request_id,
                                                resource, None, adapter))
                 raise PermissionError("Access denied")
+            before = assignment and assignment.state
             reason = self._evaluate(assignment, worker, action, resource, phase, now, adapter)
             reason = self._since_invoke(assignment, phase, reason, request_id)
-            self._record(assignment, worker, phase, reason, request_id, resource, now=now, adapter=adapter)
+            self._audit(self._event(assignment, worker, phase, reason, request_id, resource, now, adapter),
+                        stands=bool(assignment) and assignment.state != before)  # Only an expiry changes it here.
             if reason != "approved":
                 raise PermissionError("Access denied")
             return self._released(assignment)
