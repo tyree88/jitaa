@@ -8,7 +8,7 @@ from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from threading import Barrier, Event, Thread, Timer
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from authorization import UNDATED, Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from workers import Host
@@ -121,6 +121,59 @@ class AuthorizationCases:
             self.read(*args, **kwargs)
         self.assertEqual(len(self.lab.calls), before)
 
+    def test_host_read_checks_both_boundaries_and_recovers(self):
+        handle = self.approval(duration=10)
+        channel = self.host.worker(self.a).channel
+
+        def verify():
+            return self.host.verify(channel)
+
+        for proof, target in ((lambda: self.b, "alpha"), (verify, "beta"), (verify, {}),
+                              (lambda: None, "alpha")):
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                with self.auth.reading(proof, handle, target):
+                    self.fail("provider reached")
+
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            with self.auth.reading(Mock(side_effect=[self.a, OSError()]), handle, "alpha"):
+                pass
+        self.assertEqual(self.auth.events[-1]["reason"], "verifier_unavailable")
+        self.assertFalse(self.auth._invoked)
+        for error, seen in ((RuntimeError("private"), PermissionError), (KeyboardInterrupt(), KeyboardInterrupt)):
+            with self.subTest(error=type(error).__name__), self.assertRaises(seen) as caught:
+                with self.auth.reading(Mock(side_effect=[self.a, error]), handle, "alpha"):
+                    pass
+            self.assertNotIn("private", str(caught.exception))
+            self.assertEqual(self.auth.events[-1]["reason"], "verifier_unavailable")
+            self.assertFalse(self.auth._invoked)
+        with patch.object(self.tool, "verify", side_effect=RuntimeError("private")):
+            self.denied(handle)
+        with self.assertRaises(ZeroDivisionError):
+            with self.auth.reading(verify, handle, "alpha") as request:
+                1 / 0
+        self.assertEqual(self.auth.events[-1]["request_id"], request)
+        self.auth.recovery = {"alpha": "review"}
+        with self.assertRaises(PermissionError):
+            with self.auth.reading(verify, handle, "alpha"):
+                self.fail("review required")
+        self.auth.recovery = {"alpha": "retry"}
+        with self.assertRaises(PermissionError):
+            with self.auth.reading(verify, handle, "alpha"):
+                self.lab.now = 10
+        self.assertEqual(self.auth.events[-1]["reason"], "expired")
+
+    def test_host_read_refuses_clock_fault_and_pinned_or_write_grants(self):
+        self.wire(self.REGION)
+        for handle in (self.approval(capability="metadata-region@1"), self.writer()):
+            with self.assertRaises(PermissionError):
+                with self.auth.reading(lambda: self.a, handle, "alpha"):
+                    self.fail("wrong adapter")
+        handle = self.approval(request_key="plain")
+        with self.assertRaises(PermissionError):
+            with self.auth.reading(lambda: self.a, handle, "alpha"):
+                self.lab.now = float("nan")
+        self.assertFalse(self.auth._invoked)
+
     # principle P17.1 P21.1
     def test_shared_read_contract(self):
         handle = self.approval(duration=10)
@@ -159,12 +212,42 @@ class AuthorizationCases:
         def provider(resource, request_id):
             return {"status": 2, "region": "east", "private": "hidden"}
 
+        self.auth.projection = "status"
         self.tool = MetadataTool(self.auth, self.host.verify, provider, field="status")
         handle = self.approval()
         self.denied(handle, field="region")
         self.assertEqual(self.read(handle), {"status": 2})
         with self.assertRaises(ValueError):
             MetadataTool(self.auth, self.host.verify, provider, field="private")
+
+    # principle P46.2
+    def test_unpinned_projection_follows_approval_across_rewiring(self):
+        original = self.approval()
+
+        def both(resource, request_id):
+            self.tool.field = "status"
+            return {**self.lab.metadata(resource, request_id), "status": "ready"}
+
+        self.tool.provider = both
+        self.assertEqual(self.read(original), {"region": "east"})
+        first = self.tool
+        with self.assertRaises(ValueError):
+            MetadataTool(self.auth, self.host.verify, both, field="status")
+        second = MetadataTool(self.auth, self.host.verify, both, field="region")
+        unchanged = self.approval(request_key="unchanged")
+        self.assertEqual(self.read(unchanged), {"region": "east"})
+        self.auth.projection = "status"
+        self.tool = MetadataTool(self.auth, self.host.verify, both, field="status")
+        self.assertEqual(self.read(unchanged), {"region": "east"})
+        self.assertEqual(self.approval(), original)
+        self.assertEqual(self.read(original), {"region": "east"})
+        fresh = self.approval(request_key="fresh")
+        with self.assertRaises(ValueError):
+            MetadataTool(self.auth, self.host.verify, both, field="region")
+        self.auth.projection = "region"
+        for self.tool in (first, second):
+            self.assertEqual(self.read(fresh), {"status": "ready"})
+        self.assertEqual(self.read(original), {"region": "east"})
 
     # principle P04.2 P12.1
     def test_scope_and_filter(self):
@@ -3246,6 +3329,40 @@ class EngineSelectionTests(unittest.TestCase):
 
 
 class ExistingAgentTests(unittest.TestCase):
+    def test_worker_input_excludes_provider_credentials(self):
+        secret = "synthetic-provider-credential"
+        lab = Scenario()
+        worker = LocalWorker()
+        self.addCleanup(worker.close)
+        auth = Authority({(lab.owner, "worker-a", "alpha")}, lab.clock)
+        handle = auth.approve(lab.owner, **EXAMPLE)
+
+        def provider(resource, request_id):
+            return {**lab.metadata(resource, request_id), "credential": secret, "status": "private"}
+
+        tool = MetadataTool(auth, lambda channel: "worker-a" if worker.proves(channel) else None,
+                            provider, field="status")
+        # Capture both actual inputs to the process, including the filtered response.
+        with patch.object(worker.control, "send_bytes", wraps=worker.control.send_bytes) as commands, \
+                patch.object(worker.channel, "send_bytes", wraps=worker.channel.send_bytes) as replies:
+            message = dict(handle=handle, action="metadata.read", resource="alpha")
+            # Approved before any field was configured, so it takes the first one. The host never chose region.
+            self.assertEqual(worker.invoke(tool, message), {"status": "private"})
+            frames = [json.loads(call.args[0]) for pipe in (commands, replies) for call in pipe.call_args_list]
+            self.assertEqual(frames, [message, {"status": "private"}])
+            self.assertNotIn(secret, json.dumps([frames, auth.events]))
+        fresh = auth.approve(lab.owner, **dict(EXAMPLE, request_key="status"))
+        with self.assertRaises(ValueError):
+            MetadataTool(auth, tool.verify, provider, field="region")
+        self.assertEqual(worker.invoke(tool, dict(message, handle=fresh)), {"status": "private"})
+        # A tool moved to a new authority keeps its own field until that authority names another default.
+        tool.authority = moved = Authority({(lab.owner, "worker-a", "alpha")}, lab.clock)
+        handle = moved.approve(lab.owner, **EXAMPLE)
+        self.assertEqual(worker.invoke(tool, dict(message, handle=handle)), {"status": "private"})
+        moved.projection = "region"
+        self.assertEqual(worker.invoke(tool, dict(message, handle=handle)), {"status": "private"})
+        self.assertEqual(Authority({(lab.owner, "worker-a", "alpha")}, lab.clock, projection="status").projection, "status")
+
     # principle P25.1 P28
     def test_receipt_alone_cannot_reissue_a_handle(self):
         lab = Scenario()

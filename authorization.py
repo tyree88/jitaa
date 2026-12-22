@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import secrets
+from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
@@ -128,6 +129,7 @@ class Assignment:
     definition: str | None = None  # Digest of the capability definition pinned at approval
     unreviewed: bool = False  # A provider failure the owner has not reviewed yet (P30)
     requester: str | None = None  # Who asked for it, recorded apart from the approving owner (P23.3)
+    projection: str | None = None  # Host default at approval, or the first one configured after it
 
     def status(self, now):
         if self.state in OPEN and now >= self.deadline:
@@ -163,7 +165,8 @@ class Authority:
     """The host authenticates owners and workers. Workers can only call the protected tool."""
 
     def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=(),
-                 organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None):
+                 organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None,
+                 projection=None):
         if engine == "rust":
             from _ephemeral_authorization import evaluate
 
@@ -196,6 +199,9 @@ class Authority:
         self._requests = {}      # (owner, request key) -> assignment
         self._handles = {}       # public reference -> live handle
         self._assignments = {}   # live handle -> assignment
+        self._projection = None
+        if projection is not None:
+            self.projection = projection
         self.organization_reads = organization_reads  # Shared read pool, or None for no limit
         self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
         self.preapproved = preapproved                # (worker, resource) -> (owner, duration, reads)
@@ -242,7 +248,10 @@ class Authority:
         }
 
     def record_denial(self, phase, reason, request_id, actor=None, target=None, *, now=None):
-        self._record(None, actor, phase, reason, request_id, target, now=now)
+        with self._lock:
+            if phase == "release":
+                self._invoked.pop(request_id, None)
+            self._record(None, actor, phase, reason, request_id, target, now=now)
 
     def _sample(self):
         """One clock reading, or None when the clock fails or returns something no comparison can use.
@@ -315,7 +324,7 @@ class Authority:
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle = secrets.token_urlsafe()
             assignment = Assignment(owner, request, secrets.token_hex(12), now + request.duration,
-                                    definition=definition, requester=asked)
+                                    definition=definition, requester=asked, projection=self._projection)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
             self._assignments[handle] = assignment
             self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
@@ -697,8 +706,33 @@ class Authority:
         return "approved"
 
     def _released(self, assignment):
-        """The fields a pinned assignment may release, or None for the host's projection."""
-        return self._capabilities[assignment.request.capability].fields if assignment.definition else None
+        if assignment.definition:
+            return self._capabilities[assignment.request.capability].fields
+        return None  # Preserve authorize's unpinned result for existing callers.
+
+    @property
+    def projection(self):
+        return self._projection or "region"
+
+    @projection.setter
+    def projection(self, field):
+        """Trusted host default for future unpinned approvals only."""
+        if type(field) is not str or field not in FIELDS:
+            raise ValueError("Unsupported metadata field")
+        with self._lock:
+            if self._projection is None:  # Approvals made before any default take the first one, once.
+                for assignment in self._assignments.values():
+                    assignment.projection = field
+            self._projection = field
+
+    def _projection_for(self, handle, field):
+        with self._lock:
+            if self._projection is None:  # A tool moved to a new authority configures it, as when it was built.
+                self.projection = field
+            assignment = self._assignments.get(handle)
+            if not assignment or assignment.definition:
+                raise PermissionError("Access denied")
+            return (assignment.projection,)
 
     @property
     def preapproved(self):
@@ -1153,7 +1187,7 @@ class Authority:
         return reason
 
     def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
-        """Return the fields a pinned assignment may release, or None for the host's projection."""
+        """Return pinned fields, or None for the approval-time host projection."""
         with self._lock:
             assignment = self._assignments.get(handle)
             now = self._sample()
@@ -1171,13 +1205,56 @@ class Authority:
                 raise PermissionError("Access denied")
             return self._released(assignment)
 
+    @contextmanager
+    def reading(self, verify, handle, resource):
+        """Trusted host only. Use a dedicated authority for one existing read contract.
+
+        Resolve the channel twice. Keep provider data inside the block until exit
+        succeeds. The host owns validation and filtering. Pinned adapters use MetadataTool.
+        """
+        request_id = secrets.token_hex(12)
+        if type(handle) is not str or type(resource) is not str or not IDENTIFIER.fullmatch(resource):
+            self.record_denial("invoke", "malformed_request", request_id)
+            raise PermissionError("Access denied")
+
+        def check(phase):
+            _decide(self, verify, phase, request_id, lambda worker: self.authorize(
+                worker, handle, "metadata.read", resource, request_id, phase), resource)
+
+        check("invoke")
+        try:
+            yield request_id
+        except BaseException:
+            self.fail(handle, request_id)
+            raise
+        check("release")
+
+
+def _decide(authority, verify, phase, request_id, decide, target=None):
+    try:
+        worker = verify()
+    except BaseException as error:  # An interrupted check must not leave its request pending either.
+        authority.record_denial(phase, "verifier_unavailable", request_id)
+        if not isinstance(error, Exception):
+            raise
+        raise PermissionError("Access denied") from None
+    try:
+        return decide(worker)
+    except (ConnectionError, TimeoutError):
+        authority.record_denial(phase, "authority_unavailable", request_id, worker, target)
+        raise PermissionError("Access denied") from None
+
 
 class MetadataTool:
-    def __init__(self, authority, verify, provider, *, field="region", adapter=None, configuration=None, store=None):
-        # The host fixes the one releasable field when wiring the provider.
-        if field not in ("region", "status"):
-            raise ValueError("Unsupported metadata field")
-        self.field = field
+    def __init__(self, authority, verify, provider, *, field=None, adapter=None, configuration=None, store=None):
+        # Legacy hosts configure the first tool instead of Authority. Bind once,
+        # including an omitted field. Later tools can only assert the same default.
+        with authority._lock:
+            if authority._projection is None:
+                authority.projection = "region" if field is None else field
+            elif field is not None and (type(field) is not str or field != authority.projection):
+                raise ValueError("Tool field conflicts with Authority projection")
+            self.field = authority.projection
         self.adapter = adapter  # The implementation the host approved for pinned capabilities
         # What the provider runs with. Each check names the adapter by it, so a change needs a new approval (P46.5).
         self.configuration = {} if configuration is None else configuration
@@ -1198,16 +1275,7 @@ class MetadataTool:
             raise PermissionError("Access denied")
 
     def _decide(self, channel, phase, request_id, decide, target=None):
-        try:
-            worker = self.verify(channel)
-        except OSError:
-            self.authority.record_denial(phase, "verifier_unavailable", request_id)
-            raise PermissionError("Access denied") from None
-        try:
-            return decide(worker)
-        except (ConnectionError, TimeoutError):
-            self.authority.record_denial(phase, "authority_unavailable", request_id, worker, target)
-            raise PermissionError("Access denied") from None
+        return _decide(self.authority, lambda: self.verify(channel), phase, request_id, decide, target)
 
     def discover(self, channel, message):
         """The verified worker lists the capabilities policy lets it discover for one resource."""
@@ -1267,7 +1335,7 @@ class MetadataTool:
                 worker, handle, action, resource, request_id, phase, binding(self.adapter, self.configuration)),
                 resource)
 
-        fields = check("invoke") or (self.field,)
+        fields = check("invoke") or self.authority._projection_for(handle, self.field)
         # Never hold the authority lock across I/O. Cancellation may win before release.
         try:
             metadata = self.provider(resource, request_id)
@@ -1278,7 +1346,7 @@ class MetadataTool:
             self.authority.fail(handle, request_id)
             raise
         # A pinned definition fixes the fields. The adapter's extra output never passes.
-        fields = check("release") or (self.field,)
+        check("release")
         return {field: metadata[field] for field in fields}
 
     def write(self, channel, message):
