@@ -126,7 +126,7 @@ The owner approves scope under policy. The trusted host enforces it independentl
 
 ### P06 · Recheck authority at invocation and release of protected reads — Implemented
 
-Existing trusted tools can use [Authority.reading](../authorization.py) with a dedicated authority. The [host read checks](../tests/test_authorization.py) cover failed verification, deadlines, mandatory review and a broken clock. The host must validate and filter its own result, refrain from sending anything during the block and prevent alternate access. Pinned adapter approvals require MetadataTool.
+[Existing trusted tools](../quickstart.py) can use Authority.reading with a dedicated authority. The [host read checks](../tests/test_authorization.py) cover failed verification, deadlines, mandatory review and a broken clock. The host must validate and filter its own result, refrain from sending anything during the block and prevent alternate access. Pinned adapter approvals require MetadataTool.
 
 The [protected tool](../authorization.py) checks before provider access and again before releasing filtered data. Deny when identity or authority is uncertain. Cancellation before invocation means zero reads. Cancellation after an admitted lookup but before the release decision can mean one read and zero releases. A delivery authorized before cancellation may finish. Already disclosed data cannot be recalled. See [T4, T6 and T7](../SPEC.md) and the [broken-client control](../tests/test_broken_sdk.py). A deliberately unprotected control delivers a synthetic marker. The protected path withholds it after cancellation, even when the client trusts a cached allow.
 
