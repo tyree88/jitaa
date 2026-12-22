@@ -65,6 +65,8 @@ class ServiceTests(unittest.TestCase):
             json.dumps({"serial": 1, "op": "cancel", "owner": OWNER, "handle": self.peer}),
             json.dumps({"serial": 1, "op": "log", "after": 0}),
             json.dumps({"versions": [1]}),  # Agreed once and for all
+            json.dumps({"serial": 1, "handle": self.handle}),  # A status question or a surrender: not served
+            json.dumps({"serial": 1, "resource": "alpha"}),  # A discovery: not served
             json.dumps({key: value for key, value in good.items() if key != "action"}),
             json.dumps({**good, "handle": None}),
             json.dumps({**good, "resource": ["alpha"]}),
@@ -252,6 +254,21 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(
             self.lab.command("bind", alias="worker-b", channel=self.lab.unused[1]), "alias_used")
         self.one_lookup(self.a, self.handle)
+
+    def test_a_replacement_proves_nothing_of_the_instance_it_replaces(self):
+        # The channel is the instance. A new process gets neither the old alias nor anything the old one held.
+        self.one_lookup(self.a, self.handle)
+        self.assertEqual(self.lab.command("retire", alias="worker-a"), {"retired": True})
+        self.assertEqual(self.a.send(self.a.request(self.handle)), "")
+        spare, end = self.lab.unused.pop(0), self.lab.free.pop(0)
+        self.addCleanup(end.close)
+        self.assertEqual(self.lab.command("bind", alias="worker-a", channel=spare), "alias_used")
+        self.assertEqual(self.lab.approve("worker-a", key="again"), "unbound")
+        later = self.lab.worker("worker-c")
+        later.agree()
+        self.assertEqual(later.read(self.handle), {"serial": 1, "error": DENIED})
+        self.assertEqual(self.lab.calls(), [])
+        self.one_lookup(later, self.lab.approve("worker-c")["handle"])
 
     def test_nothing_is_served_before_the_policy(self):
         lab = Lab({"field": None})
