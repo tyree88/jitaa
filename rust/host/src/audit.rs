@@ -73,3 +73,9 @@ impl<E> Audit<E> {
         self.owed.push_back(event);
     }
 }
+
+impl Audit {
+    pub fn owed(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.owed.iter().map(|event| event.phase)
+    }
+}

@@ -1,0 +1,457 @@
+//! Whole protected calls on threads. The provider, the store and the workers are small test parts.
+
+use super::tests::{host, request};
+use super::*;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const LONG: Duration = Duration::from_secs(5);
+const SHORT: Duration = Duration::from_millis(50);
+
+/// A gate on a clock the test sets, with everything its log took.
+struct Lab {
+    gate: Arc<Gate>,
+    now: Arc<AtomicU64>,
+    events: Arc<Mutex<Vec<Event>>>,
+}
+
+fn lab() -> Lab {
+    let events: Arc<Mutex<Vec<Event>>> = Arc::default();
+    let kept = Arc::clone(&events);
+    let mut host = host();
+    host.audit = Audit::new(Box::new(move |event| {
+        kept.lock().unwrap().push(event.clone());
+        true
+    }));
+    host.govern([("security".into(), "owner".into(), "alpha".into())]);
+    host.project("region");
+    let now: Arc<AtomicU64> = Arc::default();
+    let clock = Arc::clone(&now);
+    let clock = Box::new(move || Some(clock.load(SeqCst) as f64));
+    let gate = Arc::new(Gate::new(host, clock));
+    Lab { gate, now, events }
+}
+
+impl Lab {
+    fn approve(&self, key: &str, action: &str) -> String {
+        let request = Request {
+            action: action.into(),
+            request_key: key.into(),
+            ..request()
+        };
+        let approved = self.gate.approve("owner", None, false, request);
+        approved.ok().unwrap().handle
+    }
+
+    fn told(&self) -> Vec<(&'static str, &'static str)> {
+        let events = self.events.lock().unwrap();
+        let told = events.iter().map(|event| (event.phase, event.reason));
+        told.filter(|(phase, _)| *phase != "approve").collect()
+    }
+
+    fn cancel(&self, handle: &str, patience: Duration) -> Result<State, Refusal> {
+        self.gate.close("owner", handle, Ending::Cancel, patience)
+    }
+
+    fn read(
+        &self,
+        handle: &str,
+        provider: impl FnOnce() -> Result<HashMap<String, &'static str>, ()>,
+    ) -> Result<Vec<(String, &'static str)>, Failed<()>> {
+        let provider = |_: &str, _: &str| provider();
+        self.gate
+            .read(proven, || None, handle, "metadata.read", "alpha", provider)
+    }
+
+    fn write(&self, handle: &str, store: &Shelf) -> Result<(), Failed<()>> {
+        self.gate
+            .write(proven, || None, handle, "alpha", "ready", store, SHORT)
+    }
+}
+
+fn proven() -> Result<Option<String>, Unavailable> {
+    Ok(Some("worker-a".into()))
+}
+
+fn metadata() -> Result<HashMap<String, &'static str>, ()> {
+    let fields = [("region", "east"), ("private", "canary")];
+    Ok(fields.map(|(name, value)| (name.into(), value)).into())
+}
+
+/// A store that commits when the test lets it, and answers questions as told.
+struct Shelf {
+    gate: Arc<Gate>,
+    entered: Sender<()>,
+    resume: Mutex<Receiver<Result<(), ()>>>,
+    /// `None` for a store that cannot be asked.
+    answer: Option<Arc<Mutex<Option<Landed>>>>,
+}
+
+impl Store for Shelf {
+    type Staged = ();
+    type Error = ();
+    fn prepare(&self, _: &str, _: &str, _: &str) -> Result<(), ()> {
+        Ok(())
+    }
+    fn commit(&self, (): ()) -> Result<(), ()> {
+        self.entered.send(()).unwrap();
+        self.resume.lock().unwrap().recv_timeout(LONG).unwrap()
+    }
+    fn abort(&self, (): ()) -> Result<(), ()> {
+        Err(())
+    }
+    fn ask(&self) -> Option<Ask> {
+        let (gate, answer) = (Arc::clone(&self.gate), Arc::clone(self.answer.as_ref()?));
+        Some(Arc::new(move |id| {
+            let (gate, answer, id) = (Arc::clone(&gate), Arc::clone(&answer), id.to_string());
+            thread::spawn(move || {
+                let answer = *answer.lock().unwrap();
+                gate.timed(|host, now| host.answered(&id, answer, now))
+            });
+            true
+        }))
+    }
+}
+
+type Shelved = (Shelf, Receiver<()>, Sender<Result<(), ()>>);
+
+fn shelf(lab: &Lab, answer: Option<Arc<Mutex<Option<Landed>>>>) -> Shelved {
+    let ((entered, waits), (go, resume)) = (channel(), channel());
+    let shelf = Shelf {
+        gate: Arc::clone(&lab.gate),
+        entered,
+        resume: Mutex::new(resume),
+        answer,
+    };
+    (shelf, waits, go)
+}
+
+#[test]
+fn a_read_releases_only_the_approved_fields_and_only_while_it_is_live() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.read");
+    let released = lab.read(&handle, metadata);
+    assert_eq!(released, Ok(vec![("region".into(), "east")]));
+    let ended = lab.read(&handle, || {
+        assert_eq!(lab.cancel(&handle, SHORT), Ok(State::Cancelled));
+        metadata()
+    });
+    assert_eq!(ended, Err(Failed::Denied));
+    let after = lab.read(&handle, || panic!("a denied read reached the provider"));
+    assert_eq!(after, Err(Failed::Denied));
+    let approved = ("invoke", APPROVED);
+    let told = [
+        approved,
+        ("release", APPROVED),
+        approved,
+        ("cancelled", APPROVED),
+        ("release", "cancelled"),
+        ("invoke", "cancelled"),
+    ];
+    assert_eq!(lab.told(), told);
+}
+
+#[test]
+fn every_provider_failure_is_kept_for_review() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.read");
+    assert_eq!(lab.read(&handle, || Err(())), Err(Failed::Provider(())));
+    let partial = lab.read(&handle, || {
+        Ok(HashMap::from([("private".into(), "canary")]))
+    });
+    assert_eq!(partial, Err(Failed::Malformed));
+    let panicked = AssertUnwindSafe(|| lab.read(&handle, || panic!("the provider died")));
+    assert!(catch_unwind(panicked).is_err());
+    let failed = [("invoke", APPROVED), ("failed", "retry_permitted")];
+    assert_eq!(lab.told(), failed.repeat(3));
+    // A panic outside the host leaves it able to decide.
+    assert!(lab.read(&handle, metadata).is_ok());
+}
+
+/// A worker known by the channel number it was started with.
+struct Peer {
+    channel: u8,
+    instance: Arc<Mutex<Result<String, Unavailable>>>,
+}
+
+impl Worker for Peer {
+    type Channel = u8;
+    fn instance(&self) -> Result<String, Unavailable> {
+        self.instance.lock().unwrap().clone()
+    }
+    fn proves(&self, channel: &u8) -> Result<bool, Unavailable> {
+        Ok(self.channel == *channel)
+    }
+}
+
+fn peer(channel: u8, instance: &str) -> Peer {
+    let instance = Arc::new(Mutex::new(Ok(instance.into())));
+    Peer { channel, instance }
+}
+
+#[test]
+fn a_channel_proves_one_live_instance_or_nobody() {
+    let workers = Workers::default();
+    let first = peer(1, "pod-1");
+    let instance = Arc::clone(&first.instance);
+    assert_eq!(workers.bind("worker-a", first), Ok(true));
+    assert_eq!(workers.bind("worker-b", peer(2, "pod-2")), Ok(true));
+    assert_eq!(workers.verify(&1), Ok(Some("worker-a".into())));
+    assert_eq!(workers.verify(&3), Ok(None));
+    // Two aliases behind one channel prove neither.
+    assert_eq!(workers.bind("worker-c", peer(2, "pod-2")), Ok(true));
+    assert_eq!(workers.verify(&2), Ok(None));
+    // A replacement is another instance, and its alias is spent even after it is unbound.
+    *instance.lock().unwrap() = Ok("pod-9".into());
+    assert_eq!(workers.verify(&1), Ok(None));
+    *instance.lock().unwrap() = Err(Unavailable);
+    assert_eq!(workers.verify(&1), Err(Unavailable));
+    workers.unbind("worker-a");
+    assert_eq!(workers.verify(&1), Ok(None));
+    assert_eq!(workers.bind("worker-a", peer(1, "pod-1")), Ok(false));
+    assert_eq!(workers.verify(&1), Ok(None));
+}
+
+#[test]
+fn unbinding_the_worker_during_the_read_gives_one_read_and_no_result() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.read");
+    let workers = Workers::default();
+    assert_eq!(workers.bind("worker-a", peer(1, "pod-1")), Ok(true));
+    let mut reads = 0;
+    let provider = |_: &str, _: &str| {
+        reads += 1;
+        workers.unbind("worker-a");
+        metadata()
+    };
+    let prove = || workers.verify(&1);
+    let read = lab
+        .gate
+        .read(prove, || None, &handle, "metadata.read", "alpha", provider);
+    assert_eq!((read, reads), (Err(Failed::Denied), 1));
+    assert_eq!(
+        lab.told(),
+        [("invoke", APPROVED), ("release", "wrong_recipient")]
+    );
+    let lost = || Err(Unavailable);
+    let provider = |_: &str, _: &str| -> Result<HashMap<String, ()>, ()> { unreachable!() };
+    let read = lab
+        .gate
+        .read(lost, || None, &handle, "metadata.read", "alpha", provider);
+    assert_eq!(read, Err(Failed::Denied));
+    assert_eq!(lab.told().last(), Some(&("invoke", "verifier_unavailable")));
+}
+
+#[test]
+fn an_ending_waits_for_a_commit_already_allowed_and_nothing_else_does() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    let peer = lab.approve("two", "metadata.read");
+    let (shelf, entered, go) = shelf(&lab, None);
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let write = scope.spawn(|| lab.write(&handle, &shelf));
+        entered.recv_timeout(LONG).unwrap();
+        let ending = scope.spawn(|| {
+            let ended = lab.cancel(&handle, LONG);
+            assert!(done.load(SeqCst), "the ending overtook the commit");
+            ended
+        });
+        thread::sleep(SHORT);
+        assert!(lab.read(&peer, metadata).is_ok());
+        done.store(true, SeqCst);
+        go.send(Ok(())).unwrap();
+        assert_eq!(write.join().unwrap(), Ok(()));
+        assert_eq!(ending.join().unwrap(), Ok(State::Cancelled));
+    });
+}
+
+#[test]
+fn a_commit_that_outlasts_the_ending_gives_no_receipt() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    let (shelf, entered, go) = shelf(&lab, None);
+    thread::scope(|scope| {
+        let write = scope.spawn(|| lab.write(&handle, &shelf));
+        entered.recv_timeout(LONG).unwrap();
+        let started = Instant::now();
+        assert_eq!(lab.cancel(&handle, SHORT), Ok(State::Cancelled));
+        assert!(started.elapsed() < LONG);
+        go.send(Ok(())).unwrap();
+        assert_eq!(write.join().unwrap(), Err(Failed::Denied));
+    });
+    let told = [
+        ("invoke", APPROVED),
+        ("release", APPROVED),
+        ("failed", "retry_permitted"),
+        ("cancelled", APPROVED),
+        ("commit", "quarantined"),
+    ];
+    assert_eq!(lab.told(), told);
+}
+
+#[test]
+fn an_ending_is_unconfirmed_until_the_store_says_what_became_of_the_write() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    let answer = Arc::new(Mutex::new(None));
+    let (shelf, entered, go) = shelf(&lab, Some(Arc::clone(&answer)));
+    thread::scope(|scope| {
+        let write = scope.spawn(|| lab.write(&handle, &shelf));
+        entered.recv_timeout(LONG).unwrap();
+        assert_eq!(lab.cancel(&handle, SHORT), Err(Refusal::MayLand));
+        let state = lab.gate.with(|host| host.state(&handle));
+        assert_eq!(state, Ok(Some(State::Cancelled)));
+        *answer.lock().unwrap() = Some(Landed::Revoked);
+        assert_eq!(lab.cancel(&handle, LONG), Ok(State::Cancelled));
+        go.send(Err(())).unwrap();
+        // Its assignment had ended, so the worker never sees the store's error.
+        assert_eq!(write.join().unwrap(), Err(Failed::Denied));
+    });
+    assert_eq!(lab.told().last(), Some(&("commit", "revoked")));
+}
+
+#[test]
+fn an_unknown_outcome_blocks_the_next_use_of_that_assignment_only() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    let answer = Arc::new(Mutex::new(None));
+    let (shelf, _entered, go) = shelf(&lab, Some(Arc::clone(&answer)));
+    go.send(Err(())).unwrap();
+    assert_eq!(lab.write(&handle, &shelf), Err(Failed::Provider(())));
+    assert_eq!(lab.write(&handle, &shelf), Err(Failed::Denied));
+    assert_eq!(lab.told().last(), Some(&("invoke", "outcome_unknown")));
+    *answer.lock().unwrap() = Some(Landed::Committed);
+    let settled = Instant::now();
+    while lab.gate.with(|host| host.undecided(1)) != Ok(false) {
+        assert!(settled.elapsed() < LONG);
+        thread::sleep(Duration::from_millis(1));
+    }
+    go.send(Ok(())).unwrap();
+    assert_eq!(lab.write(&handle, &shelf), Ok(()));
+}
+
+#[test]
+fn an_ending_asks_again_when_an_older_question_fails() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&asked);
+    let ask: Ask = Arc::new(move |id| {
+        kept.lock().unwrap().push(id.to_string());
+        true
+    });
+    let written = |phase| Use {
+        phase,
+        worker: "worker-a",
+        action: "metadata.write",
+        resource: "alpha",
+        request_id: "w",
+        adapter: None,
+    };
+    let started = lab.gate.with(|host| {
+        host.authorize(&handle, written(Phase::Invoke), Some(0.0))?;
+        host.fence("w", Some(ask));
+        host.authorize(&handle, written(Phase::Release), Some(0.0))?;
+        host.ask("w"); // An older question is still running.
+        Ok::<_, Denied>(())
+    });
+    assert_eq!(started, Ok(Ok(())));
+    let answer = |landed| lab.gate.timed(|host, now| host.answered("w", landed, now));
+    thread::scope(|scope| {
+        let ending = scope.spawn(|| lab.cancel(&handle, LONG));
+        thread::sleep(SHORT);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!(answer(None), Ok(()));
+        let waited = Instant::now();
+        while asked.lock().unwrap().len() < 2 {
+            assert!(waited.elapsed() < LONG, "the ending never asked");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(answer(Some(Landed::Revoked)), Ok(()));
+        assert_eq!(ending.join().unwrap(), Ok(State::Cancelled));
+    });
+}
+
+#[test]
+fn a_write_started_while_an_ending_waits_is_waited_for_too() {
+    let lab = lab();
+    let handles = ["one", "two"].map(|key| lab.approve(key, "metadata.write"));
+    let (first, first_entered, first_go) = shelf(&lab, None);
+    let (second, second_entered, second_go) = shelf(&lab, None);
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let one = scope.spawn(|| lab.write(&handles[0], &first));
+        first_entered.recv_timeout(LONG).unwrap();
+        let ending = scope.spawn(|| {
+            let narrow = Narrowing::Restrict;
+            let ended = lab.gate.narrow(narrow, "security", "owner", "alpha", LONG);
+            assert!(done.load(SeqCst), "the ending overtook the second commit");
+            ended
+        });
+        thread::sleep(SHORT); // The ending has chosen what to wait for.
+        let two = scope.spawn(|| lab.write(&handles[1], &second));
+        second_entered.recv_timeout(LONG).unwrap();
+        first_go.send(Ok(())).unwrap();
+        assert_eq!(one.join().unwrap(), Ok(()));
+        thread::sleep(SHORT);
+        done.store(true, SeqCst);
+        second_go.send(Ok(())).unwrap();
+        assert_eq!(two.join().unwrap(), Ok(()));
+        assert_eq!(ending.join().unwrap(), Ok(()));
+    });
+}
+
+#[test]
+fn a_write_whose_assignment_ends_before_the_commit_check_is_aborted() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    let (shelf, _entered, _go) = shelf(&lab, None);
+    let asked = AtomicU64::new(0);
+    let prove = || {
+        if asked.fetch_add(1, SeqCst) == 1 {
+            lab.now.store(10, SeqCst);
+        }
+        proven()
+    };
+    let write = lab
+        .gate
+        .write(prove, || None, &handle, "alpha", "ready", &shelf, SHORT);
+    assert_eq!(write, Err(Failed::Denied));
+    let told = [
+        ("invoke", APPROVED),
+        ("release", "expired"),
+        ("abort", "abort_failed"),
+    ];
+    assert_eq!(lab.told(), told);
+}
+
+#[test]
+fn a_clock_or_log_that_calls_the_host_back_is_refused() {
+    let slot: Arc<Mutex<Option<Arc<Gate>>>> = Arc::default();
+    let called = Arc::clone(&slot);
+    let clock = Box::new(move || {
+        let gate = called.lock().unwrap().clone()?;
+        gate.with(|host| host.state("unknown")).err().map(|_| 0.0)
+    });
+    let gate = Arc::new(Gate::new(host(), clock));
+    *slot.lock().unwrap() = Some(Arc::clone(&gate));
+    // The call back failed, so the clock answered.
+    assert!(gate.approve("owner", None, false, request()).is_ok());
+    *slot.lock().unwrap() = None;
+}
+
+#[test]
+fn a_decision_cut_short_leaves_a_host_that_allows_nothing() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.read");
+    let cut = AssertUnwindSafe(|| lab.gate.with(|_| panic!("a fault in the host")));
+    assert!(catch_unwind(cut).is_err());
+    let read = lab.read(&handle, || panic!("a denied read reached the provider"));
+    assert_eq!(read, Err(Failed::Denied));
+    assert_eq!(lab.cancel(&handle, SHORT), Err(Refusal::Unavailable));
+}

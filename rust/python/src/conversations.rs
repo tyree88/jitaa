@@ -1,12 +1,13 @@
 //! The compiled mediator for messages between workers. No Python rule stands behind it.
 
-use crate::{count, decided, refused, write, Interrupt};
-use ephemeral_host::{Exchange, Kind, Refusal, Terms};
+use crate::{ask, count, readings, refused, run};
+use ephemeral_host::{Exchange, Gate, Kind, Refusal, Terms};
 use pyo3::exceptions::{PyPermissionError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 use std::collections::HashSet;
-use std::sync::Arc;
+
+type Talk = ephemeral_host::Conversations;
 
 fn malformed<E>(_: E) -> PyErr {
     PyValueError::new_err("Invalid conversation")
@@ -16,10 +17,8 @@ fn malformed<E>(_: E) -> PyErr {
 fn denied(what: &'static str) -> impl Fn(Refusal) -> PyErr {
     move |refusal| match refusal {
         Refusal::Malformed => malformed(()),
-        Refusal::NotPermitted | Refusal::NoRandomness | Refusal::Unrecorded => {
-            PyPermissionError::new_err(what)
-        }
-        refusal => refused(refusal),
+        Refusal::Unrecorded => PyPermissionError::new_err(what),
+        refusal => refused(refusal, what),
     }
 }
 
@@ -81,149 +80,176 @@ fn two(message: &Option<(String, String)>) -> Option<(&str, &str)> {
 }
 
 /// Every worker's call takes the alias its channel proved, or `None`, then a tuple of what it sent, or `None` when
-/// the message did not have exactly these text fields. Rust checks what the fields hold.
-#[pyclass]
+/// the message did not have exactly these text fields. Rust checks what the fields hold. One call decides at a
+/// time, from any thread.
+#[pyclass(frozen)]
 pub struct Conversations {
-    talk: ephemeral_host::Conversations,
-    interrupt: Interrupt,
+    talk: Gate<Talk>,
 }
 
 impl Conversations {
-    fn told<T>(&self, answer: Result<T, Refusal>, what: &'static str) -> PyResult<T> {
-        decided(&self.interrupt, answer)?.map_err(denied(what))
+    /// One step that reads no clock, such as a change of policy.
+    fn with<T: Send>(
+        &self,
+        py: Python<'_>,
+        step: impl FnOnce(&mut Talk) -> T + Send,
+    ) -> PyResult<T> {
+        run(py, || self.talk.with(step))?.map_err(|refusal| refused(refusal, ""))
+    }
+
+    /// One decision at one reading of the clock. `what` is what a caller hears when it is not allowed.
+    fn timed<T: Send>(
+        &self,
+        py: Python<'_>,
+        what: &'static str,
+        step: impl FnOnce(&mut Talk, Option<f64>) -> Result<T, Refusal> + Send,
+    ) -> PyResult<T> {
+        run(py, || self.talk.timed(step))?
+            .and_then(|answer| answer)
+            .map_err(denied(what))
     }
 }
 
 #[pymethods]
 impl Conversations {
-    /// `log` is called with each record while the mediator decides, so it cannot call it back. It refuses a record
-    /// by raising.
+    /// `log` is called with each record and `clock` for each reading while the mediator decides, so neither can
+    /// call it back. The log refuses a record by raising.
     #[new]
-    fn new(log: Py<PyAny>) -> Self {
-        let interrupt = Interrupt::default();
-        let raised = Arc::clone(&interrupt);
-        let log = Box::new(move |event: &Exchange| write(&log, &raised, |py| entry(py, event)));
-        let talk = ephemeral_host::Conversations::new(log);
-        Conversations { talk, interrupt }
+    fn new(log: Py<PyAny>, clock: Py<PyAny>) -> Self {
+        let log = Box::new(move |event: &Exchange| {
+            ask(|py| log.call1(py, (entry(py, event)?,))).is_some()
+        });
+        let talk = Gate::new(Talk::new(log), readings(clock));
+        Conversations { talk }
     }
 
-    fn allow(&mut self, scopes: HashSet<(String, String, String)>) {
-        self.talk.allow(scopes);
+    fn allow(&self, py: Python<'_>, scopes: HashSet<(String, String, String)>) -> PyResult<()> {
+        self.with(py, |talk| talk.allow(scopes))
     }
 
-    fn preapprove(&mut self, entries: Vec<Bound<'_, PyAny>>) -> PyResult<()> {
+    fn preapprove(&self, py: Python<'_>, entries: Vec<Bound<'_, PyAny>>) -> PyResult<()> {
         let invalid = || PyValueError::new_err("Invalid preapproval");
         let entries = entries.iter().map(terms).collect::<PyResult<_>>();
         let entries = entries.map_err(|_| invalid())?;
-        self.talk.preapprove(entries).map_err(|_| invalid())
+        self.with(py, |talk| talk.preapprove(entries))?
+            .map_err(|_| invalid())
     }
 
     /// (conversations, undelivered messages) it holds.
-    fn sizes(&self) -> (usize, usize) {
-        self.talk.sizes()
+    fn sizes(&self, py: Python<'_>) -> PyResult<(usize, usize)> {
+        self.with(py, |talk| talk.sizes())
     }
 
-    fn permit(&mut self, terms: &Bound<'_, PyAny>, now: Option<f64>) -> PyResult<String> {
-        let permitted = self.talk.permit(self::terms(terms)?, now);
-        self.told(permitted, "Conversation denied")
+    fn permit(&self, py: Python<'_>, terms: &Bound<'_, PyAny>) -> PyResult<String> {
+        let terms = self::terms(terms)?;
+        self.timed(py, "Conversation denied", |talk, now| {
+            talk.permit(terms, now)
+        })
     }
 
-    fn revoke(&mut self, owner: &str, reference: &str, now: Option<f64>) -> PyResult<()> {
-        let revoked = self.talk.revoke(owner, reference, now);
-        self.told(revoked, "Revocation denied")
+    fn revoke(&self, py: Python<'_>, owner: &str, reference: &str) -> PyResult<()> {
+        self.timed(py, "Revocation denied", |talk, now| {
+            talk.revoke(owner, reference, now)
+        })
     }
 
-    fn retire(&mut self, worker: &str, now: Option<f64>) -> bool {
-        self.talk.retire(worker, now)
+    fn retire(&self, py: Python<'_>, worker: &str) -> PyResult<bool> {
+        self.timed(py, "", |talk, now| Ok(talk.retire(worker, now)))
     }
 
     /// `replacement` is the alias its channel proved, or `None`.
     fn handoff(
-        &mut self,
+        &self,
+        py: Python<'_>,
         owner: &str,
         reference: &str,
         previous: &str,
         replacement: Option<&str>,
-        now: Option<f64>,
     ) -> PyResult<()> {
-        let moved = self
-            .talk
-            .handoff(owner, reference, previous, replacement, now);
-        self.told(moved, "Handoff denied")
+        self.timed(py, "Handoff denied", |talk, now| {
+            talk.handoff(owner, reference, previous, replacement, now)
+        })
     }
 
-    fn disclose(&mut self, owner: &str, reference: &str, now: Option<f64>) -> PyResult<()> {
-        let disclosed = self.talk.disclose(owner, reference, now);
-        self.told(disclosed, "Disclosure denied")
+    fn disclose(&self, py: Python<'_>, owner: &str, reference: &str) -> PyResult<()> {
+        self.timed(py, "Disclosure denied", |talk, now| {
+            talk.disclose(owner, reference, now)
+        })
     }
 
     /// The message is (recipient, purpose).
     fn invite(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: Option<&str>,
         message: Option<(String, String)>,
-        now: Option<f64>,
     ) -> PyResult<String> {
-        let invited = self.talk.invite(worker, two(&message), now);
-        self.told(invited, "Access denied")
+        self.timed(py, "Access denied", |talk, now| {
+            talk.invite(worker, two(&message), now)
+        })
     }
 
     /// The message is (reference,).
     fn accept(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: Option<&str>,
         message: Option<(String,)>,
-        now: Option<f64>,
     ) -> PyResult<()> {
         let reference = message.as_ref().map(|(reference,)| &**reference);
-        let accepted = self.talk.accept(worker, reference, now);
-        self.told(accepted, "Access denied")
+        self.timed(py, "Access denied", |talk, now| {
+            talk.accept(worker, reference, now)
+        })
     }
 
     /// The message is (reference,).
     fn leave(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: Option<&str>,
         message: Option<(String,)>,
-        now: Option<f64>,
     ) -> PyResult<()> {
         let reference = message.as_ref().map(|(reference,)| &**reference);
-        let left = self.talk.leave(worker, reference, now);
-        self.told(left, "Access denied")
+        self.timed(py, "Access denied", |talk, now| {
+            talk.leave(worker, reference, now)
+        })
     }
 
     /// The message is (reference, text).
     fn ask(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: Option<&str>,
         message: Option<(String, String)>,
-        now: Option<f64>,
     ) -> PyResult<()> {
-        let asked = self.talk.ask(worker, two(&message), now);
-        self.told(asked, "Access denied")
+        self.timed(py, "Access denied", |talk, now| {
+            talk.ask(worker, two(&message), now)
+        })
     }
 
     /// The message is (reference, text).
     fn reply(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: Option<&str>,
         message: Option<(String, String)>,
-        now: Option<f64>,
     ) -> PyResult<()> {
-        let replied = self.talk.reply(worker, two(&message), now);
-        self.told(replied, "Access denied")
+        self.timed(py, "Access denied", |talk, now| {
+            talk.reply(worker, two(&message), now)
+        })
     }
 
     /// The message is (). Returns (reference, kind, sender, text), or `None` when nothing waits.
     fn receive(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: Option<&str>,
         message: Option<Bound<'_, PyTuple>>,
-        now: Option<f64>,
     ) -> PyResult<Option<(String, &'static str, String, String)>> {
         let formed = message.is_some_and(|message| message.is_empty());
-        let received = self.talk.receive(worker, formed, now);
-        let received = self.told(received, "Access denied")?;
+        let received = self.timed(py, "Access denied", |talk, now| {
+            talk.receive(worker, formed, now)
+        })?;
         Ok(received.map(|message| {
             let kind = match message.kind {
                 Kind::Question => "question",

@@ -73,7 +73,7 @@ class RustMediatorTests(unittest.TestCase):
         public = {name for name in vars(Conversations) if not name.startswith("_")} - {"LIMIT", "REFERENCE"}
         self.assertEqual(public - set(vars(rust)), set())
 
-    def step(self, pick, talk, rust, pairs, now):
+    def step(self, pick, talk, rust, pairs):
         """One random call, made to both. Returns what it was and the two answers."""
         ours, theirs = pick(pairs[-4:] + [("0" * 24,) * 2]) if pairs else ("0" * 24,) * 2
         held = talk._conversations.get(ours)
@@ -91,7 +91,7 @@ class RustMediatorTests(unittest.TestCase):
                 place, value = pick(((3, "Bad"), (4, 0), (4, 301), (4, True), (5, 0), (5, 11), (6, -1), (6, 11), (1, None)))
                 terms[place] = value
             terms = tuple(terms)
-            both = lambda: talk.permit(*terms), lambda: rust.permit(terms, now)
+            both = lambda: talk.permit(*terms), lambda: rust.permit(terms)
         elif act in ("policy", "preapproved"):
             value = pick((self.POLICY,) * 4 + (self.POLICY - {("operator", self.A, self.B)}, set()) if act == "policy"
                          else (self.PREAPPROVED, self.PREAPPROVED, self.PREAPPROVED[:1], self.PREAPPROVED * 2,
@@ -100,14 +100,14 @@ class RustMediatorTests(unittest.TestCase):
                     lambda: rust.allow(value) if act == "policy" else rust.preapprove(list(value)))
         elif act == "retire":
             worker = pick(self.WORKERS)
-            both = lambda: talk.retire(worker), lambda: rust.retire(worker, now)
+            both = lambda: talk.retire(worker), lambda: rust.retire(worker)
         elif act == "handoff":
             previous = pick((held.sender, held.recipient) * 4 + self.WORKERS if held else self.WORKERS)
             worker = pick(self.WORKERS * 3 + (None,))
             both = (lambda: talk.handoff(owner, ours, previous, worker),
-                    lambda: rust.handoff(owner, theirs, previous, worker, now))
+                    lambda: rust.handoff(owner, theirs, previous, worker))
         elif act in ("revoke", "disclose"):
-            both = lambda: getattr(talk, act)(owner, ours), lambda: getattr(rust, act)(owner, theirs, now)
+            both = lambda: getattr(talk, act)(owner, ours), lambda: getattr(rust, act)(owner, theirs)
         else:
             right = {"ask": "sender", "reply": "recipient", "accept": "recipient", "leave": "recipient"}.get(act)
             likely = getattr(held, right) if held and right else pick(waits or self.WORKERS)
@@ -126,7 +126,7 @@ class RustMediatorTests(unittest.TestCase):
                     message["text"], fields = text, [(*one, text) for one in fields]
             if not pick(range(25)):  # The wrong keys, which Python sees.
                 message, fields = {**message, "extra": "x"}, (None, None)
-            both = lambda: getattr(talk, act)(worker, message), lambda: getattr(rust, act)(worker, fields[1], now)
+            both = lambda: getattr(talk, act)(worker, message), lambda: getattr(rust, act)(worker, fields[1])
         answers = []
         for call in both:
             try:
@@ -157,13 +157,12 @@ class RustMediatorTests(unittest.TestCase):
         for round_ in range(1500):
             now, pairs, ids, records = 0, [], ({}, {}), []
             talk = Conversations(self.POLICY, clock, verify, preapproved=self.PREAPPROVED)
-            rust = _ephemeral_authorization.Conversations(records.append)
+            rust = _ephemeral_authorization.Conversations(records.append, clock)  # Both read this one clock.
             rust.allow(self.POLICY)
             rust.preapprove(list(self.PREAPPROVED))
             for step in range(40):
                 now = choose.choice(self.TIMES[:3] * 14 + self.TIMES)
-                usable = None if now in (None, 10 ** 400) else now
-                act, (ours, theirs) = self.step(choose.choice, talk, rust, pairs, usable)
+                act, (ours, theirs) = self.step(choose.choice, talk, rust, pairs)
                 where = (round_, step, act, now)
                 if act in ("permit", "invite") and type(theirs) is str:
                     pairs.append((ours if act == "permit" else ours["conversation"], theirs))
@@ -206,11 +205,13 @@ class RustMediatorTests(unittest.TestCase):
         self.assertLessEqual({("retire", True), ("retire", False)}, answered)
 
     def pair(self, log):
-        """A bare mediator with one permitted conversation, for `log` to accept or refuse from now on."""
-        rust = _ephemeral_authorization.Conversations(log)
+        """A bare mediator with one permitted conversation, for `log` to accept or refuse from now on. It reads
+        `self.now`."""
+        self.now = 0
+        rust = _ephemeral_authorization.Conversations(log, lambda: self.now)
         rust.allow(self.POLICY)
         rust.preapprove(list(self.PREAPPROVED))
-        return rust, rust.permit(("operator", self.A, self.B, "check", 30, 3, 3), 0)
+        return rust, rust.permit(("operator", self.A, self.B, "check", 30, 3, 3))
 
     def test_a_refused_record_grants_nothing_loses_nothing_and_shows_no_log_error(self):
         written, refuses = [], False
@@ -221,18 +222,18 @@ class RustMediatorTests(unittest.TestCase):
             written.append(event)
 
         talk, one = self.pair(log)
-        invited = talk.invite(self.A, (self.B, "check"), 0)
-        talk.ask(self.A, (one, "canary"), 0)
+        invited = talk.invite(self.A, (self.B, "check"))
+        talk.ask(self.A, (one, "canary"))
         grants = (
-            lambda: talk.permit(("operator", self.A, self.C, "check", 30, 1, 1), 0),
-            lambda: talk.invite(self.B, (self.C, "check"), 0),
-            lambda: talk.receive(self.B, (), 0),  # The invitation, then the question.
-            lambda: talk.accept(self.B, (invited,), 0),
-            lambda: talk.receive(self.B, (), 0),
-            lambda: talk.reply(self.B, (one, "canary"), 0),
-            lambda: talk.handoff("operator", one, self.A, self.C, 0),
-            lambda: talk.disclose("operator", one, 0),
-            lambda: talk.receive(self.C, (), 0),
+            lambda: talk.permit(("operator", self.A, self.C, "check", 30, 1, 1)),
+            lambda: talk.invite(self.B, (self.C, "check")),
+            lambda: talk.receive(self.B, ()),  # The invitation, then the question.
+            lambda: talk.accept(self.B, (invited,)),
+            lambda: talk.receive(self.B, ()),
+            lambda: talk.reply(self.B, (one, "canary")),
+            lambda: talk.handoff("operator", one, self.A, self.C),
+            lambda: talk.disclose("operator", one),
+            lambda: talk.receive(self.C, ()),
         )
         for number, grant in enumerate(grants):
             with self.subTest(grant=number):
@@ -248,10 +249,10 @@ class RustMediatorTests(unittest.TestCase):
                 grant()
                 self.assertEqual((written[-1]["decision"], len(written)), ("allow", count + 1))
         # A withheld message stays until its record is written, so no obligation disappears.
-        talk.ask(self.C, (one, "canary"), 0)
-        refuses = OSError
+        talk.ask(self.C, (one, "canary"))
+        refuses, self.now = OSError, 30
         with self.assertRaises(PermissionError):
-            talk.receive(self.B, (), 30)
+            talk.receive(self.B, ())
         self.assertEqual(talk.sizes()[1], 2)  # This question, and the invitation for C from above.
         self.assertNotIn("canary", json.dumps(written))
 
@@ -264,31 +265,65 @@ class RustMediatorTests(unittest.TestCase):
             written.append(event)
 
         talk, one = self.pair(log)
-        invited = talk.invite(self.A, (self.B, "check"), 0)
-        talk.ask(self.A, (one, "canary"), 0)
+        invited = talk.invite(self.A, (self.B, "check"))
+        talk.ask(self.A, (one, "canary"))
         self.assertEqual(talk.sizes(), (2, 2))
         refuses, count = True, len(written)
         for _ in range(2):
             with self.assertRaisesRegex(RuntimeError, "^Access ended, but its record is not written yet$"):
-                talk.revoke("operator", one, 0)
-        talk.leave(self.B, (invited,), None)
+                talk.revoke("operator", one)
+        self.now = None  # An ending needs no reading.
+        talk.leave(self.B, (invited,))
         self.assertEqual((talk.sizes(), len(written)), ((2, 0), count))
-        refuses = False
-        self.assertIsNone(talk.receive(self.B, (), 0))  # Nothing waits, so nothing is written yet.
+        refuses, self.now = False, 0
+        self.assertIsNone(talk.receive(self.B, ()))  # Nothing waits, so nothing is written yet.
         with self.assertRaises(PermissionError):
-            talk.ask(self.A, (one, "late"), 0)
+            talk.ask(self.A, (one, "late"))
         self.assertEqual([(event["phase"], event["reason"], event.get("withheld")) for event in written[count:]],
                          [("revoke", "approved", 1), ("leave", "approved", 1), ("ask", "closed", None)])
 
     def test_a_time_too_large_to_count_seconds_is_no_time(self):
         # Past 2**53 a float skips seconds, so a deadline could round late.
         talk, one = self.pair([].append)
-        for now in (2.0 ** 53, -(2.0 ** 53), 1e300):
-            with self.subTest(now=now), self.assertRaises(PermissionError):
-                talk.ask(self.A, (one, "hi"), now)
-            with self.subTest(now=now), self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
-                talk.permit(("operator", self.A, self.B, "check", 30, 1, 1), now)
-        talk.ask(self.A, (one, "hi"), 0)
+        for self.now in (2.0 ** 53, -(2.0 ** 53), 1e300, 2 ** 53, 2 ** 53 + 1):
+            with self.subTest(now=self.now), self.assertRaises(PermissionError):
+                talk.ask(self.A, (one, "hi"))
+            with self.subTest(now=self.now), self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
+                talk.permit(("operator", self.A, self.B, "check", 30, 1, 1))
+        self.now = 0
+        talk.ask(self.A, (one, "hi"))
+
+    def test_the_mediator_reads_its_own_clock_once_for_each_decision(self):
+        written, ticks = [], iter(range(9))
+        talk = _ephemeral_authorization.Conversations(written.append, lambda: next(ticks))
+        talk.allow(self.POLICY)  # A change of policy is not dated.
+        one = talk.permit(("operator", self.A, self.B, "check", 30, 1, 1))
+        talk.ask(self.A, (one, "hi"))
+        self.assertEqual((talk.receive(self.B, ())[3], talk.sizes()), ("hi", (1, 0)))
+        self.assertEqual([(event["phase"], event["time"]) for event in written],
+                         [("permit", 0), ("ask", 1), ("deliver", 2)])
+        self.assertEqual(written[0]["deadline"], 30)
+
+    def test_a_log_or_clock_that_calls_the_mediator_back_gets_no_answer(self):
+        # It would wait for its own caller. The call it interrupts is decided without it.
+        refused, terms = [], ("operator", self.A, self.B, "check", 30, 1, 1)
+
+        def back(*event):
+            try:
+                talk.sizes()
+            except ConnectionError as error:
+                refused.append(str(error))
+                raise
+
+        talk = _ephemeral_authorization.Conversations(back, lambda: 0)
+        talk.allow(self.POLICY)
+        with self.assertRaisesRegex(PermissionError, "^Conversation denied$"):
+            talk.permit(terms)
+        talk = _ephemeral_authorization.Conversations([].append, back)
+        talk.allow(self.POLICY)
+        with self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
+            talk.permit(terms)
+        self.assertEqual((refused, talk.sizes()), (["The host cannot decide"] * 2, (0, 0)))
 
     def test_a_dropped_mediator_is_freed(self):
         talk = Conversations(set(), lambda: 0, lambda channel: None, engine="rust")

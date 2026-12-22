@@ -140,7 +140,7 @@ With `engine="rust"`, `Conversations` lets a [compiled mediator](host/src/conver
 - **Nothing waiting is lost.** A message leaves the inbox only after its delivery, or the reason it was withheld, is on record. A broken clock, a verifier fault or a refused record leaves it there.
 - **Differences from the Python engine.** A time of 2<sup>53</sup> seconds or more counts as a broken clock, because a float that large skips seconds. Replace `policy` or `preapproved` to change it, since a set edited in place does not reach Rust. With a refused record, the Python engine raises the log's own error after the change, and a message it was delivering is gone.
 
-The mediator has its own state and lock. It lives in memory, so a restart ends every conversation. The binding suite runs every shared conversation case with both engines and compares them over 60,000 random calls, with broken clocks and verifier faults mixed in.
+The mediator has its own state behind the same [gate](host/src/gate.rs) as the host. One call decides at a time, at one reading of the clock the mediator is given, and a log or clock that calls it back gets no answer. It lives in memory, so a restart ends every conversation. The binding suite runs every shared conversation case with both engines and compares them over 60,000 random calls, with broken clocks and verifier faults mixed in.
 
 ## Decision contract
 
