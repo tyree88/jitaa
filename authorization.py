@@ -170,11 +170,7 @@ class Authority:
                  organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None,
                  projection=None):
         if engine == "rust":
-            from _ephemeral_authorization import Host, evaluate
-
-            if not callable(evaluate):
-                raise RuntimeError("Invalid Rust authorization binding")
-            self._native_evaluate = evaluate
+            from _ephemeral_authorization import Host
         elif engine != "python":
             raise ValueError("Unknown authorization engine")
         self._engine = engine
@@ -206,6 +202,7 @@ class Authority:
         self._projection = None
         if projection is not None:
             self.projection = projection
+        self._owner_reads = {}
         self.organization_reads = organization_reads  # Shared read pool, or None for no limit
         self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
         self.preapproved = preapproved                # (worker, resource) -> (owner, duration, reads)
@@ -249,7 +246,7 @@ class Authority:
                                               event["phase"], event["reason"], event["request_id"])
             if stands:
                 return
-            self._invoked.pop(event["request_id"], None)
+            self._forget(event["request_id"])
             if self._committing.pop(event["request_id"], None):
                 self._commits_done.notify_all()
             if event["decision"] == "allow":
@@ -300,7 +297,7 @@ class Authority:
     def record_denial(self, phase, reason, request_id, actor=None, target=None, *, now=None):
         with self._lock:
             if phase == "release":
-                self._invoked.pop(request_id, None)
+                self._forget(request_id)
             self._record(None, actor, phase, reason, request_id, target, now=now)
 
     def _sample(self):
@@ -364,7 +361,8 @@ class Authority:
                 handle = self._handles.get(assignment.reference)
                 if handle is None or self._assignments.get(handle) is not assignment:
                     raise PermissionError("Approval denied")
-                if self._engine == "rust" and self._rust_approval(owner, requester, request)[0] != handle:
+                if self._engine == "rust" and self._rust_approval(
+                        owner, requester, request, None, preapproved)[0] != handle:
                     raise PermissionError("Approval denied")
                 return handle
 
@@ -378,7 +376,7 @@ class Authority:
                 raise ValueError("Invalid authority time")
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             if self._engine == "rust":
-                handle, reference, deadline, pinned = self._rust_approval(owner, requester, request, now)
+                handle, reference, deadline, pinned = self._rust_approval(owner, requester, request, now, preapproved)
                 # The checks above stay until Rust covers every rule (#130), so the two must agree.
                 if handle in self._assignments or (deadline, pinned) != (now + request.duration, definition):
                     raise PermissionError("Approval denied")
@@ -400,10 +398,11 @@ class Authority:
                 raise
             return handle
 
-    def _rust_approval(self, owner, requester, request, now=None):
+    def _rust_approval(self, owner, requester, request, now, preapproved):
         """The compiled host's (handle, reference, deadline, definition). A retry gives it no reading."""
         try:
-            handle, reference, deadline, definition = self._native_host.approve(owner, requester, astuple(request), now)
+            handle, reference, deadline, definition = self._native_host.approve(
+                owner, requester, astuple(request), now, preapproved)
         except (PermissionError, ValueError):
             raise
         except Exception:
@@ -422,6 +421,11 @@ class Authority:
             return getattr(self._native_host, call)(*args)
         except Exception:  # Never show a native error.
             return None
+
+    def _forget(self, request_id):
+        """No release will follow this invoke."""
+        self._invoked.pop(request_id, None)
+        self._rust("forget", request_id)
 
     def _in_step(self, assignment, handle):
         return self._engine != "rust" or assignment is None or self._rust("state", handle) == assignment.state
@@ -486,9 +490,12 @@ class Authority:
     def organization_reads(self, reads):
         if reads is not None and (type(reads) is not int or reads < 0):
             raise ValueError("Invalid read pool")
-        if reads is not None:
-            self._no_unbudgeted_assignments()
-        self._organization_reads = reads
+        with self._lock:
+            if reads is not None:
+                self._no_unbudgeted_assignments()
+            if self._engine == "rust":
+                self._native_host.pool(reads, self._owner_reads)
+            self._organization_reads = reads
 
     @property
     def owner_reads(self):
@@ -499,9 +506,12 @@ class Authority:
         pools = dict(pools or {})
         if not all(type(reads) is int and reads >= 0 for reads in pools.values()):
             raise ValueError("Invalid read pool")
-        if pools:
-            self._no_unbudgeted_assignments()
-        self._owner_reads = pools
+        with self._lock:
+            if pools:
+                self._no_unbudgeted_assignments()
+            if self._engine == "rust":
+                self._native_host.pool(self._organization_reads, pools)
+            self._owner_reads = pools
 
     def _no_unbudgeted_assignments(self):
         # A pool cannot count an assignment that has no read limit.
@@ -548,6 +558,8 @@ class Authority:
         if not all(resource in self.resources and mode in ("retry", "review") for resource, mode in checked.items()):
             raise ValueError("Invalid recovery policy")
         with self._lock:
+            if self._engine == "rust":
+                self._native_host.require_review({r for r, mode in checked.items() if mode == "review"})
             self._recovery = checked
 
     @property
@@ -560,6 +572,8 @@ class Authority:
         if not all(resource in self.resources and mode in NARROWING for resource, mode in checked.items()):
             raise ValueError("Invalid narrowing policy")
         with self._lock:
+            if self._engine == "rust":
+                self._native_host.require_narrower({r for r, mode in checked.items() if mode == "require"})
             self._narrower = checked
 
     def settle(self, owner, resource):
@@ -569,6 +583,7 @@ class Authority:
             raise ValueError("Invalid context")
         with self._lock:
             self._settled.add((owner, resource))
+            self._rust("settle", owner, resource)
             now = self._sample()  # Settling only narrows, so a clock fault only loses the timestamp.
             self._audit(self._event(None, owner, "settle", "approved", None, resource, now))
 
@@ -714,6 +729,7 @@ class Authority:
         The host's own request ID identifies the invoke, so the caller is not verified again: a worker
         whose credential lapses during the failure still has its failure kept."""
         with self._lock:
+            self._rust("fail", handle, request_id)
             assignment = self._failed(handle, request_id)
             if not assignment:
                 return
@@ -739,6 +755,7 @@ class Authority:
                 raise PermissionError("Review denied")
             self._record(assignment, owner, "review", "approved", secrets.token_hex(12), now=now)
             assignment.unreviewed = False
+            self._rust("review", owner, handle, now)
 
     @property
     def discoverable(self):
@@ -786,6 +803,8 @@ class Authority:
                 raise ValueError("Invalid adapter approval")
             checked[adapter] = frozenset(digests)
         with self._lock:
+            if self._engine == "rust":
+                self._native_host.adapt({(adapter, digest) for adapter, digests in checked.items() for digest in digests})
             self._adapters = checked
 
     def _definition(self, request):
@@ -1227,58 +1246,9 @@ class Authority:
             raise PermissionError("Access denied")
         return {"active": False, **({"reason": reason} if reason in self.disclosed else {})}
 
-    def _rust_reason(self, phase, worker, action, resource, assignment, now):
-        facts = None
-        if assignment:
-            request = assignment.request
-            facts = (request.worker, request.recipient, request.resource,
-                     assignment.state, assignment.deadline)
-        try:
-            result = self._native_evaluate(phase, worker, action, resource, now, facts)
-        except Exception:
-            # Never retry through another engine or copy native errors into the trace.
-            return "authority_unavailable"
-        if type(result) is not tuple or len(result) != 2:
-            return "authority_unavailable"
-        reason, expire = result
-        if type(reason) is not str or type(expire) is not bool:
-            return "authority_unavailable"
-        if not expire and reason in {
-            "unknown_assignment", "wrong_recipient", "wrong_worker",
-            "outside_assignment", "invalid_time", "invalid_assignment",
-        }:
-            return reason
-        if not expire and reason in (*TERMINAL, "suspended"):
-            # Only the host can confirm that authority has already ended.
-            return reason if assignment and assignment.state == reason else "authority_unavailable"
-
-        # Only these two results can enable a read or change live state.
-        # Reject contradictory facts without retrying the decision in Python.
-        if result not in (("approved", False), ("expired", True)):
-            return "authority_unavailable"
-        # Only expiry may come from a suspended assignment. A native allow needs an active one.
-        if not assignment or assignment.state not in (OPEN if expire else ("active",)) \
-                or phase not in ("invoke", "release"):
-            return "authority_unavailable"
-        if worker != request.worker or request.recipient != worker:
-            return "authority_unavailable"
-        if not (isfinite(now) and isfinite(assignment.deadline)):
-            return "authority_unavailable"
-        if expire != (now >= assignment.deadline):
-            return "authority_unavailable"
-        if expire:
-            assignment.state = "expired"
-        elif action != request.action or resource != request.resource:
-            return "authority_unavailable"
-        return reason
-
     def _evaluate(self, assignment, worker, action, resource, phase, now, adapter=None):
         """Caller serializes the decision and any lazy expiry with its journal."""
-        # Specialist launch and bind, and every write decision, still use the Python reference.
-        if self._engine == "rust" and phase not in ("launch", "bind") and not (
-                assignment and assignment.request.action == "metadata.write"):
-            reason = self._rust_reason(phase, worker, action, resource, assignment, now)
-        elif not assignment:
+        if not assignment:
             reason = "unknown_assignment"
         elif phase == "release" and worker != assignment.request.recipient:
             reason = "wrong_recipient"
@@ -1321,18 +1291,26 @@ class Authority:
             if now is None:
                 # EA-REV-001: deny a clock that cannot be read, and record it without sampling again.
                 if phase == "release":
-                    self._invoked.pop(request_id, None)
+                    self._forget(request_id)
                 self._audit(self._event(assignment, worker, phase, "clock_unavailable", request_id,
                                                resource, None, adapter))
                 raise PermissionError("Access denied")
             before = assignment and assignment.state
-            if self._in_step(assignment, handle):
+            # Rust decides every read from its own state. Specialist launch and bind, and writes, are still Python's.
+            read = (self._engine == "rust" and phase in ("invoke", "release")
+                    and not (assignment and assignment.request.action == "metadata.write"))
+            if read or self._in_step(assignment, handle):
                 reason = self._evaluate(assignment, worker, action, resource, phase, now, adapter)
-                if assignment and assignment.state != before:
+                if not read and assignment and assignment.state != before:
                     self._rust("act", assignment.request.worker, handle, "status", now)
             else:
                 reason = "authority_unavailable"
             reason = self._since_invoke(assignment, phase, reason, request_id)
+            if read and self._rust("authorize", phase, worker, handle, action, resource, request_id, adapter,
+                                   now) != reason:
+                # Either one can deny. Python kept any expiry it saw, so a fault in Rust cannot revive the read.
+                self._forget(request_id)
+                reason = "authority_unavailable"
             self._audit(self._event(assignment, worker, phase, reason, request_id, resource, now, adapter),
                         stands=bool(assignment) and assignment.state != before)  # Only an expiry changes it here.
             if reason != "approved":
