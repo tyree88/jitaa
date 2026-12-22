@@ -9,6 +9,7 @@
 ## Revision and environment
 
 - **Revision.** The commit that adds this file, on `f60526e` (`claude/rust-reads-129`). The compiled extension was built from that branch at `f0999eb`. The later commits change one lint attribute and one comment in Rust, so the compiled code is the same. The latency trials ran on `c85a5b2`. The suites ran again on `f60526e`.
+- **Since then.** The race suite and the latency runner are unchanged at `7cf3af9`. The compiled code is not: `1044411` added a worker's own requests to the host, and `7cf3af9` changed how the worker table compares an instance. The session that made `7cf3af9` reports that the 6 race cases pass on its build, and CI runs them. The latency trials were not repeated on that build.
 - **Machine.** Apple M5, 10 logical cores, 32 GiB, macOS 26.6.2 (25G83), arm64, CPython 3.12.3, rustc 1.97.0, Cargo 1.97.0, locked release build. Measured 2026-12-22, 22:35 to 22:55 UTC.
 - **Load.** Other work ran on the machine the whole time. The one-minute load average was 18 to 53 on 10 cores.
 - **Setup.** In-memory authority, `Authority(..., engine="rust")`, `MetadataTool`, the compiled `Workers` binding and one spawned client process per worker. No model, network, SQLite or Docker.
@@ -17,7 +18,7 @@
 
 ```sh
 python3 -m pip install --no-deps ./rust/python
-python3 -B -m unittest discover -s tests -p rust_race_suite.py -v      # the races; CI can run this line
+python3 -B -m unittest discover -s tests -p rust_race_suite.py -v      # the races; CI runs this line
 python3 -B rust/bench/revocation.py | tee m6-revocation.txt            # the latency run, about 4 minutes
 python3 -B rust/bench/revocation.py --table < rust/bench/m6-revocation-loaded.jsonl   # the tables below
 ```
@@ -158,7 +159,7 @@ The smallest reproduction is `python3 -B rust/bench/revocation.py 10`, about 50 
 ## Defects
 
 - **Authorization.** None found. Every case matches the expected result and the Python reference engine.
-- **Latency.** The finding above is open. It needs a quiet run and a decision, and a `PITFALLS.md` row once it is confirmed.
+- **Latency.** The finding above is open ([PFL-207](../PITFALLS.md#rust-authorization-core)). It needs a quiet run and a decision.
 
 ## Seen on both engines, not changed here
 
