@@ -143,6 +143,16 @@ class RustAuthorizationTests(NativeTrace, LocalWorkerCases, MemoryClockCases, Au
             ("Access denied", 1), ("Access denied", 1),
         ])
 
+    def test_a_clock_that_steps_back_cannot_revive_an_expired_assignment(self):
+        with self.trace_native() as trace:
+            super().test_a_clock_that_steps_back_cannot_revive_an_expired_assignment()
+        # Status already committed expiry. Neither read may request a second transition.
+        self.assertEqual(
+            [(args[0], args[-1][3], result) for args, result in trace],
+            [("invoke", "expired", ("expired", False))] * 2,
+        )
+        self.assertEqual(len(self.lab.calls), 0)
+
     def test_failed_decision_never_retries_or_discloses(self):
         handle = self.approval()
         evaluate = self.auth._native_evaluate
@@ -151,7 +161,7 @@ class RustAuthorizationTests(NativeTrace, LocalWorkerCases, MemoryClockCases, Au
                 RuntimeError("sensitive-error"), None, "approved", ("approved", 0),
                 ("approved", True), ("expired", True), ("sensitive-error", False),
                 ("cancelled", False), ("completed", False), ("expired", False),
-                ("surrendered", False),
+                ("surrendered", False), ("revoked", False), ("suspended", False),
             ):
                 with self.subTest(phase=phase, bad=bad):
                     def faulty(current, *facts):

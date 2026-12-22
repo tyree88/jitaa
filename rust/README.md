@@ -14,11 +14,11 @@ cargo test --manifest-path rust/Cargo.toml --locked --offline --test parity
 python3 -B -m unittest discover -s tests -v
 ```
 
-The [parity test](tests/parity.rs) compares the outcome, restricted reason and change to assignment state for all **1,344 Python scenarios**. It separately checks the **1,128 distinct inputs** passed to Rust after parsing the [reference rows](tests/reference.py). The matrix covers invocation and release, five assignment conditions, two workers, two buckets, changed operations, an ambiguous target and the adjacent floating-point values around the deadline.
+The [parity test](tests/parity.rs) compares the outcome, restricted reason and change to assignment state for all **2,304 Python scenarios**. It separately checks the **2,088 distinct inputs** passed to Rust after parsing the [reference rows](tests/reference.py). The matrix covers invocation and release, eight assignment conditions, including an expiry seen before the clock steps back, two workers, two buckets, changed operations, an ambiguous target and the adjacent floating-point values around the deadline.
 
 | Assignment | Python scenarios | Distinct Rust inputs | Comparisons per input |
 | --- | ---: | ---: | ---: |
-| Present | 1,056 | 1,056 | 1 |
+| Present | 2,016 | 2,016 | 1 |
 | Missing | 288 | 72 | 4 |
 
 When the handle is unknown, Rust receives `None`. The two approved workers and two approved resources in the Python setup produce the same decision input for each fixed request. All four comparisons still run. Run `python3 -B rust/tests/reference.py` to inspect the rows without handles or provider data.
@@ -27,7 +27,7 @@ To challenge the comparison, change `>=` to `>` at the deadline in a disposable 
 
 Check each coverage guard in a fresh disposable copy and rerun the parity test.
 
-- Replace the target `"alpha "` with `"alpha"` in the Python generator. The 1,344 rows now contain only 896 distinct scenarios. The test must reject a duplicate reference input.
+- Replace the target `"alpha "` with `"alpha"` in the Python generator. The 2,304 rows now contain only 1,536 distinct scenarios. The test must reject a duplicate reference input.
 - In the Rust test's `Input` construction, replace `resource: target,` with `resource: if assignment.is_none() { "alpha" } else { target },`. All reference rows remain distinct and all decisions still agree. The test must detect only 24 distinct missing-assignment inputs where it expects 72.
 
 ## Run the protected tool with Rust
