@@ -160,7 +160,7 @@ The binding suite gives a Python authority and a bare compiled host the same ran
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -v
 ```
 
-`Authority(engine="rust")` does not call these methods yet. [_rust_requests.py](../_rust_requests.py) holds its wiring for requests, cases and offers.
+`Authority(engine="rust")` sends every request, case and offer to the host and adds no check of its own.
 
 ## Decision contract
 

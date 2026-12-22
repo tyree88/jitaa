@@ -12,9 +12,6 @@ mod tests;
 pub enum Phase {
     Invoke,
     Release,
-    /// Before a specialist's worker starts, and before it may use its channel. Neither reads.
-    Launch,
-    Bind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

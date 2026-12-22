@@ -2,7 +2,16 @@ use super::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
-fn host() -> Host {
+/// Version 1 of the definition that releases the region.
+fn region(digest: &str) -> Vec<Definition> {
+    vec![Definition {
+        reference: "region@1".into(),
+        digest: digest.into(),
+        fields: vec!["region".into()],
+    }]
+}
+
+pub(crate) fn host() -> Host {
     host_with(Box::new(|_| true))
 }
 
@@ -76,7 +85,7 @@ const STATUS: Act = ("worker-a", |host, by, handle, now| {
     host.status(by, handle, "s1", now).ok()
 });
 
-fn request() -> Request {
+pub(crate) fn request() -> Request {
     Request {
         worker: "worker-a".into(),
         action: "metadata.read".into(),
@@ -211,13 +220,12 @@ fn an_unusable_time_leaves_no_approval() {
 #[test]
 fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
     let mut host = host();
-    let entry = |digest: &str| vec![("region@1".to_string(), digest.to_string())];
     let pinned = |key: &str| Request {
         capability: Some("region@1".into()),
         request_key: key.into(),
         ..request()
     };
-    host.define(entry("first")).unwrap();
+    host.define(region("first")).unwrap();
     let receipt = host
         .approve("owner", None, false, pinned("one"), || Some(0.0))
         .ok();
@@ -227,8 +235,8 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
         .approve("owner", None, false, pinned("two"), no_clock)
         .err();
     assert_eq!(removed, Some(Refusal::UnknownCapability));
-    assert_eq!(host.define(entry("second")), Err(Refusal::Redefined));
-    host.define(entry("first")).unwrap();
+    assert_eq!(host.define(region("second")), Err(Refusal::Redefined));
+    host.define(region("first")).unwrap();
     assert!(host
         .approve("owner", None, false, pinned("two"), || Some(0.0))
         .is_ok());
@@ -240,26 +248,11 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
         "Region@1",
         "region@1@1",
     ] {
-        let malformed = host.define(vec![(bad.into(), "first".into())]);
+        let mut entry = region("first");
+        entry[0].reference = bad.into();
+        let malformed = host.define(entry);
         assert_eq!(malformed, Err(Refusal::Malformed), "{bad}");
     }
-}
-
-#[test]
-fn a_withdrawn_request_is_decided_again() {
-    let mut host = host();
-    let approve = |host: &mut Host, now| {
-        host.approve("owner", None, false, request(), || Some(now))
-            .ok()
-            .unwrap()
-    };
-    let first = approve(&mut host, 0.0);
-    host.withdraw("backup", "review-1");
-    host.withdraw("owner", "review-2");
-    assert!(approve(&mut host, 5.0) == first);
-    host.withdraw("owner", "review-1");
-    let second = approve(&mut host, 5.0);
-    assert!(second.handle != first.handle && second.deadline == 15.0);
 }
 
 #[test]
@@ -339,14 +332,8 @@ fn a_restriction_stops_its_resource_until_every_level_is_lifted() {
     }
     assert_eq!(host.state(&handle), Some(State::Suspended));
     assert_eq!(host.resume("owner", &handle, Some(2.0)), Ok(State::Active));
-    host.undo_resume("backup", &handle);
-    assert_eq!(host.state(&handle), Some(State::Active));
-    host.undo_resume("owner", &handle);
-    assert_eq!(host.state(&handle), Some(State::Suspended));
 
     narrow(&mut host, Narrowing::Restrict, "owner", Some(3.0)).unwrap();
-    assert_eq!(host.state(&handle), Some(State::Revoked));
-    host.undo_resume("owner", &handle);
     assert_eq!(host.state(&handle), Some(State::Revoked));
 }
 
@@ -389,8 +376,6 @@ fn narrowing_moves_only_what_it_may() {
             .unwrap();
         assert_eq!(host.state(&handle), Some(State::Suspended));
     }
-    host.withdraw("owner", "review-1");
-    assert!(host.state(&handle).is_none() && host.handles.is_empty());
 }
 
 #[test]
@@ -448,7 +433,7 @@ fn a_read_is_spent_before_the_provider_call_whatever_comes_of_it() {
 }
 
 #[test]
-fn a_write_approval_never_reads_and_no_write_is_allowed() {
+fn an_approval_allows_only_its_own_operation() {
     let mut host = host();
     let outside = Err(Denied::Decision(Denial::OutsideAssignment));
     let write = approved(&mut host, |r| r.action = "metadata.write".into()).unwrap();
@@ -456,14 +441,9 @@ fn a_write_approval_never_reads_and_no_write_is_allowed() {
     for ask in [READ, RELEASE] {
         let action = "metadata.write";
         assert_eq!(host.authorize(&write, ask, Some(0.0)), outside);
-        assert_eq!(
-            host.authorize(&write, Use { action, ..ask }, Some(0.0)),
-            outside
-        );
-        assert_eq!(
-            host.authorize(&read, Use { action, ..ask }, Some(0.0)),
-            outside
-        );
+        let writing = Use { action, ..ask };
+        assert_eq!(host.authorize(&read, writing, Some(0.0)), outside);
+        assert_eq!(host.authorize(&write, writing, Some(0.0)), Ok(()));
     }
 }
 
@@ -511,9 +491,8 @@ fn resuming_does_not_release_a_read_that_was_suspended() {
 #[test]
 fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
     let mut host = host();
-    let entry = || vec![("region@1".to_string(), "digest".to_string())];
     let pair = |adapter: &str, digest: &str| (adapter.to_string(), digest.to_string());
-    host.define(entry()).unwrap();
+    host.define(region("digest")).unwrap();
     host.adapt([pair("adapter", "digest"), pair("other", "another")]);
     let handle = approved(&mut host, |r| {
         (r.capability, r.reads) = (Some("region@1".into()), Some(1))
@@ -537,7 +516,7 @@ fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
     host.define(vec![]).unwrap();
     let removed = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(removed, Err(Denied::CapabilityUnverified));
-    host.define(entry()).unwrap();
+    host.define(region("digest")).unwrap();
     host.adapt([]);
     let withdrawn = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(withdrawn, Err(Denied::AdapterUnapproved));
@@ -858,7 +837,7 @@ fn an_interrupted_log_leaves_no_usable_approval_and_no_lost_ending() {
 fn a_record_carries_aliases_and_no_secret() {
     let (mut host, book) = recorded();
     let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
-    host.define(vec![pair("region@1", "digest")]).unwrap();
+    host.define(region("digest")).unwrap();
     host.adapt([pair("adapter", "digest")]);
     let secret = "request-key";
     let request = Request {

@@ -46,21 +46,21 @@ class RustCommissionTests(unittest.TestCase):
 
     def pair(self):
         records = []
-        rust = _ephemeral_authorization.Host({("owner", ROLE, name) for name in ("alpha", "beta")}, records.append)
+        rust = _ephemeral_authorization.Host({("owner", ROLE, name) for name in ("alpha", "beta")}, records.append, self.clock)
         return Commissioner(self.clock), rust, records
 
     def start(self, rust, run, actor, mode, name):
         """The calls a trusted host makes to start one run, with the same faults as the Python one gets."""
-        handle, now = run.handle, lambda: self.now
-        self.allowed(rust.launch(actor, handle, now()))
+        handle = run.handle
+        self.allowed(rust.launch(actor, handle))
         try:
-            self.interfere(mode, lambda: rust.close("owner", handle, "cancelled", now()))
-            self.allowed(rust.claim(handle, name, now()))
+            self.interfere(mode, lambda: rust.close("owner", handle, "cancelled", 0))
+            self.allowed(rust.claim(handle, name))
             if mode == "failed":
                 raise PermissionError
-            self.allowed(rust.bind(handle, None if mode == "exited" else run.worker, now()))
+            self.allowed(rust.bind(handle, None if mode == "exited" else run.worker))
         except BaseException:
-            rust.close("owner", handle, "cancelled", now())
+            rust.close("owner", handle, "cancelled", 0)
             raise
 
     def interfere(self, mode, cancel):
@@ -85,7 +85,7 @@ class RustCommissionTests(unittest.TestCase):
             key, resource, allow, seconds = pick(("k0", "k1", "k2")), pick(("alpha", "alpha", "beta")), pick(
                 (True,) * 5 + (False,)), pick((10, 10, 10, 11, 0, 301))
             ours = lambda: python.decide(actor, key, Proposal(resource), allow=allow, seconds=seconds)
-            theirs = lambda: rust.commission(actor or "", key, ("discovery", ROLE, resource, "reviewer"), allow, seconds, now)
+            theirs = lambda: rust.commission(actor or "", key, ("discovery", ROLE, resource, "reviewer"), allow, seconds)
             both, act = (ours, theirs), "decide"
         elif act == "start":
             actor, mode = pick(("owner",) * 9 + ("discovery",)), pick(
@@ -110,16 +110,16 @@ class RustCommissionTests(unittest.TestCase):
             used, phase, scope = calls[-1], pick(("invoke", "release")), pick((run.resource,) * 9 + ("gamma",))
             alias = worker and run.review.alias
             both = (lambda: run.review.authority.authorize(alias, run.review._handle, "metadata.read", scope, used, phase)
-                    and None, lambda: self.allowed(rust.authorize(phase, worker, run.handle, "metadata.read", scope, used, None, now)))
+                    and None, lambda: self.allowed(rust.authorize(phase, worker, run.handle, "metadata.read", scope, used, None)))
         elif act == "exit" and run.context:
             context, run.context = run.context, None
             both = lambda: context.__exit__(None, None, None) or None, lambda: rust.close(
-                "owner", run.handle, "cancelled", now) and None
+                "owner", run.handle, "cancelled", 0) and None
         else:
             act = act if act in ("cancelled", "completed") else "cancelled"
             actor = pick(("owner", "owner", "discovery"))
             both = (lambda: run.review.authority.close(actor, run.review._handle, act),
-                    lambda: rust.close(actor, run.handle, act, now))
+                    lambda: rust.close(actor, run.handle, act, 0))
         answers = []
         for call in both:
             self.now = now
@@ -132,7 +132,7 @@ class RustCommissionTests(unittest.TestCase):
     def test_a_bool_is_no_number_of_seconds(self):
         _, rust, _ = self.pair()
         with self.assertRaises(ValueError):
-            rust.commission("owner", "k", ("discovery", ROLE, "alpha", "reviewer"), True, True, 0)
+            rust.commission("owner", "k", ("discovery", ROLE, "alpha", "reviewer"), True, True)
 
     def told(self, events, alias):
         """Records with this run's random names replaced."""

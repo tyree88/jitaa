@@ -183,7 +183,9 @@ impl Host {
     pub fn escalations(&self, owner: &str) -> Vec<Case> {
         let cases = self.asked.cases.values();
         cases
-            .filter(|(case, answer)| matches!(answer, Answer::Pending) && self.governs(owner, case))
+            .filter(|(case, answer)| {
+                matches!(answer, Answer::Pending) && self.may_grant(owner, case)
+            })
             .map(|(case, _)| case.clone())
             .collect()
     }
@@ -198,7 +200,7 @@ impl Host {
         let shown = self.asked.shown(reference);
         let (number, (case, _)) = shown
             .filter(|(_, (case, answer))| {
-                matches!(answer, Answer::Pending) && self.governs(&terms.owner, case)
+                matches!(answer, Answer::Pending) && self.may_grant(&terms.owner, case)
             })
             .ok_or(Refusal::NotPermitted)?;
         // Whether these terms may be granted is decided again when the worker takes them.
@@ -206,7 +208,7 @@ impl Host {
             return Err(Refusal::Malformed);
         }
         let resource = case.resource.clone();
-        self.answered(&terms.owner, "offer", &resource, now)?;
+        self.replied(&terms.owner, "offer", &resource, now)?;
         if let Some((_, answer)) = self.asked.cases.get_mut(&number) {
             *answer = Answer::Offered(terms);
         }
@@ -224,7 +226,7 @@ impl Host {
         let shown = self.asked.shown(reference);
         let (number, (case, _)) = shown
             .filter(|(_, (case, answer))| {
-                self.governs(owner, case)
+                self.may_grant(owner, case)
                     && match answer {
                         Answer::Pending => true,
                         Answer::Offered(terms) => terms.owner == owner,
@@ -233,7 +235,7 @@ impl Host {
             })
             .ok_or(Refusal::NotPermitted)?;
         let resource = case.resource.clone();
-        self.answered(owner, "decline", &resource, now)?;
+        self.replied(owner, "decline", &resource, now)?;
         self.asked.cases.remove(&number);
         self.asked.references.retain(|_, named| *named != number);
         Ok(())
@@ -309,13 +311,13 @@ impl Host {
     }
 
     /// Whether policy lets this owner approve what the case asks for.
-    fn governs(&self, owner: &str, case: &Case) -> bool {
+    fn may_grant(&self, owner: &str, case: &Case) -> bool {
         let scope = (owner.into(), case.worker.clone(), case.resource.clone());
         self.permissions.contains(&scope)
     }
 
     /// Date and record an owner's answer before it takes effect.
-    fn answered(
+    fn replied(
         &mut self,
         owner: &str,
         phase: &'static str,

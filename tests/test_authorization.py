@@ -34,6 +34,9 @@ class AuthorizationCases:
         """Backends override this to open a host generation on the same store."""
         return Authority(self.permissions, self.lab.clock)
 
+    def bindings(self):
+        """Engines override this to decide which worker a channel proves."""
+
     def restart_authority(self):
         self.auth = self.open_authority()
         self.tool.authority = self.auth
@@ -49,7 +52,7 @@ class AuthorizationCases:
             ("backup", self.a, "alpha"),
         }
         self.auth = self.open_authority()
-        self.host = Host(self.launch)
+        self.host = Host(self.launch, bindings=self.bindings())
         self.addCleanup(self.host.close)
         for alias in self.lab.workers:
             self.host.start(alias)
@@ -1003,17 +1006,20 @@ class AuthorizationCases:
         def lost(staged):
             raise TimeoutError("reply lost")
 
-        def silent(request_id):
-            raise TimeoutError("store unreachable")
+        def revoke(request_id):
+            if not reachable:
+                raise TimeoutError("store unreachable")
+            return "revoked"
 
-        with patch.object(self.lab, "revoke", silent, create=True), patch.object(self.lab, "commit", lost), \
+        reachable = False
+        with patch.object(self.lab, "revoke", revoke, create=True), patch.object(self.lab, "commit", lost), \
                 patch("authorization.COMMIT_WAIT", 0.2):
             with self.assertRaises(TimeoutError):
                 self.write(handle)
             # The write is over for the host, yet the store may still land it.
             with self.assertRaises(Unconfirmed):
                 self.auth.close(self.owner, handle, "cancelled")
-        self.auth._fences.update(dict.fromkeys(self.auth._fences, lambda request_id: "revoked"))  # It recovers.
+        reachable = True
         self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
         self.assertEqual((self.auth._fences, self.auth._late), ({}, {}))
 
@@ -3505,7 +3511,8 @@ class MemoryClockCases:
         self.fail_next_read()
         with self.refusing():
             self.denied_without_detail(lambda: self.auth.review(self.owner, handle))
-        self.assertTrue(self.auth._assignments[handle].unreviewed)
+        self.denied(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "review_required")
         self.auth.review(self.owner, handle)
         with self.refusing():
             case = self.escalate()["reference"]  # It grants nothing, so it stands and its record is owed.

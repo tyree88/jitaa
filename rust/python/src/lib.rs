@@ -1,16 +1,26 @@
-//! Private adapter for the trusted Python host. Approvals stay in memory. No provider access.
+//! Private adapter for the trusted Python host. Rust decides, and runs each protected call. Python supplies the
+//! clock, the log, the worker checks, the provider and the store, and is called only from here.
 
-use ephemeral_authorization::{Phase, State};
 use ephemeral_host::{
-    name, Denied, Ending, Event, Narrowing, Proposal, Refusal, Request, Terms, Use,
+    name, Ask, Definition, Denied, Ending, Event, Failed, Gate, Landed, Narrowing, Phase, Proposal,
+    Refusal, Request, State, Store, Terms, Unavailable, Use, Worker,
 };
-use pyo3::exceptions::{PyException, PyPermissionError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{
+    PyConnectionError, PyException, PyOSError, PyPermissionError, PyRuntimeError, PyValueError,
+};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyInt};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyString};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::time::Duration;
 
-fn refused(refusal: Refusal) -> PyErr {
+fn denied() -> PyErr {
+    PyPermissionError::new_err("Access denied")
+}
+
+/// `denial` is what this call tells a caller that policy does not allow.
+fn refused(refusal: Refusal, denial: &'static str) -> PyErr {
     match refusal {
         Refusal::Malformed => PyValueError::new_err("Invalid request"),
         Refusal::KeyReused => {
@@ -19,22 +29,22 @@ fn refused(refusal: Refusal) -> PyErr {
         Refusal::UnknownCapability => PyValueError::new_err("Unknown capability"),
         Refusal::InvalidTime => PyValueError::new_err("Invalid authority time"),
         Refusal::Redefined => PyValueError::new_err("Capability definitions are immutable"),
-        Refusal::NotPermitted | Refusal::NoRandomness => {
-            PyPermissionError::new_err("Approval denied")
-        }
-        Refusal::Unrecorded => PyPermissionError::new_err("Access denied"),
+        Refusal::NotPermitted | Refusal::NoRandomness => PyPermissionError::new_err(denial),
+        Refusal::Unrecorded => denied(),
         Refusal::Unconfirmed => {
             PyRuntimeError::new_err("Access ended, but its record is not written yet")
         }
+        Refusal::MayLand => PyRuntimeError::new_err("Access ended, but a write may still land"),
+        Refusal::Unavailable => PyConnectionError::new_err("The host cannot decide"),
     }
 }
 
 /// An exact Python int. A bool converts to an i64 too, so it is refused here.
 fn count(value: &Bound<'_, PyAny>) -> PyResult<i64> {
     if !value.is_exact_instance_of::<PyInt>() {
-        return Err(refused(Refusal::Malformed));
+        return Err(refused(Refusal::Malformed, ""));
     }
-    value.extract().map_err(|_| refused(Refusal::Malformed))
+    value.extract().map_err(|_| refused(Refusal::Malformed, ""))
 }
 
 /// The fields of the Python `Request`, in order.
@@ -49,31 +59,38 @@ type Fields<'py> = (
     Option<String>,
 );
 
-/// The owner, seconds and reads of a preapproval.
+/// (owner, seconds, reads) that a preapproval gives (worker, resource).
 type Preapproval<'py> = (String, Bound<'py, PyAny>, Bound<'py, PyAny>);
 
-/// The first interrupt the log raised, such as Ctrl-C. The decision takes it as a refusal, then the caller gets it.
-type Interrupt = Arc<Mutex<Option<PyErr>>>;
-
-#[pyclass]
-struct Host {
-    host: ephemeral_host::Host,
-    interrupt: Interrupt,
+thread_local! {
+    /// The first interrupt, such as Ctrl-C, that Python code raised while this thread's call ran. The host takes it
+    /// as a failure of that code. The caller gets it once the host is done.
+    static INTERRUPT: RefCell<Option<PyErr>> = const { RefCell::new(None) };
 }
 
-/// Give the log one record. Any error means it is not written, and none is shown to the caller.
-fn write(log: &Py<PyAny>, event: &Event, interrupt: &Interrupt) -> bool {
-    Python::attach(|py| {
-        let written = entry(py, event).and_then(|entry| log.call1(py, (entry,)));
-        let Err(error) = written else {
-            return true;
-        };
-        if !error.is_instance_of::<PyException>(py) {
-            let mut held = interrupt.lock().unwrap_or_else(PoisonError::into_inner);
+/// Keep an interrupt for the caller. An ordinary error is only a failure, and none is shown to the worker.
+fn failed(py: Python<'_>, error: PyErr) {
+    if !error.is_instance_of::<PyException>(py) {
+        INTERRUPT.with_borrow_mut(|held| {
             held.get_or_insert(error);
-        }
-        false
-    })
+        });
+    }
+}
+
+/// Call Python code that the host depends on. `None` when it failed.
+fn ask<T>(call: impl FnOnce(Python<'_>) -> PyResult<T>) -> Option<T> {
+    Python::attach(|py| call(py).map_err(|error| failed(py, error)).ok())
+}
+
+/// One reading. Only an exact float or an int that a float can hold dates a decision. Infinity and NaN pass, and
+/// the host refuses them.
+fn reading(now: &Bound<'_, PyAny>) -> Option<f64> {
+    if now.is_exact_instance_of::<PyFloat>() {
+        return now.extract().ok();
+    }
+    let whole: i64 = count(now).ok()?;
+    // Beyond 2^53 a float skips integers, so a deadline could move.
+    (whole.unsigned_abs() <= 1 << 53).then_some(whole as f64)
 }
 
 /// The record with the fields and names of the Python host's own.
@@ -96,75 +113,195 @@ fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
     Ok(entry)
 }
 
-impl Host {
-    /// What the host decided, unless the log was interrupted while it did.
-    fn decided<T>(&self, answer: T) -> PyResult<T> {
-        let mut held = self
-            .interrupt
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        held.take().map_or(Ok(answer), Err)
+/// Run one call on the host without the interpreter lock, because the host may wait for a thread that needs it.
+fn run<T: Send>(py: Python<'_>, call: impl FnOnce() -> T + Send) -> PyResult<T> {
+    let answer = py.detach(call);
+    INTERRUPT.take().map_or(Ok(answer), Err)
+}
+
+/// The restricted reason, for the trusted host only.
+fn reason(answer: Result<(), Denied>) -> &'static str {
+    answer.map_or_else(Denied::reason, |()| "approved")
+}
+
+fn told(answer: Result<State, Denied>) -> PyResult<&'static str> {
+    answer.map(name).map_err(|_| denied())
+}
+
+fn patience(seconds: f64) -> PyResult<Duration> {
+    Duration::try_from_secs_f64(seconds).map_err(|_| PyValueError::new_err("Invalid wait"))
+}
+
+/// The one name from a fixed list, so a record never copies a caller's text.
+fn listed(known: &[&'static str], value: &str) -> PyResult<&'static str> {
+    let found = known.iter().find(|name| **name == value);
+    found
+        .copied()
+        .ok_or_else(|| PyValueError::new_err("Unknown record name"))
+}
+
+const PHASES: &[&str] = &[
+    "invoke",
+    "release",
+    "launch",
+    "bind",
+    "discover",
+    "surrender",
+    "status",
+    "request",
+    "escalate",
+    "take",
+    "abort",
+];
+const REASONS: &[&str] = &[
+    "malformed_request",
+    "verifier_unavailable",
+    "authority_unavailable",
+    "outside_assignment",
+    "unverified",
+    "abort_failed",
+];
+
+/// The exact text fields of a worker's message, in the order of `keys`. Anything more, less or other is refused,
+/// and so is text that is not valid Unicode.
+fn admit<const N: usize>(message: &Bound<'_, PyAny>, keys: [&str; N]) -> Option<[String; N]> {
+    let message = message.cast::<PyDict>().ok()?;
+    let mut fields = [const { String::new() }; N];
+    for (field, key) in fields.iter_mut().zip(keys) {
+        let value = message.get_item(key).ok()??;
+        if !value.is_exact_instance_of::<PyString>() {
+            return None;
+        }
+        *field = value.extract().ok()?;
+    }
+    (message.len() == N).then_some(fields)
+}
+
+/// The worker that `verify` names now.
+fn proof(verify: &Py<PyAny>) -> Result<Option<String>, Unavailable> {
+    ask(|py| verify.call0(py)?.extract(py)).ok_or(Unavailable)
+}
+
+/// The adapter as configured now. One that cannot be named is not approved.
+fn adapter(named: &Py<PyAny>) -> Option<String> {
+    ask(|py| named.call0(py)?.extract(py))?
+}
+
+fn worker_gets<T>(answer: Result<T, Failed<PyErr>>) -> PyResult<T> {
+    answer.map_err(|why| match why {
+        Failed::Denied => denied(),
+        Failed::Malformed => PyValueError::new_err("Malformed provider result"),
+        Failed::Provider(error) => error,
+    })
+}
+
+struct Writer {
+    store: Py<PyAny>,
+    ask: Option<Py<PyAny>>,
+}
+
+impl Store for Writer {
+    type Staged = Py<PyAny>;
+    type Error = PyErr;
+
+    fn prepare(&self, resource: &str, value: &str, id: &str) -> PyResult<Py<PyAny>> {
+        let staged = (resource, value, id);
+        Python::attach(|py| self.store.call_method1(py, "prepare", staged))
     }
 
-    fn changed<T>(&self, answer: Result<T, Refusal>) -> PyResult<T> {
-        self.decided(answer)?.map_err(refused)
+    fn commit(&self, staged: Py<PyAny>) -> PyResult<()> {
+        Python::attach(|py| {
+            let committed = self.store.call_method1(py, "commit", (staged,));
+            committed.map(drop).inspect_err(|error| {
+                // An interrupt reaches the caller even when the worker gets only a denial.
+                failed(py, error.clone_ref(py));
+            })
+        })
     }
 
-    /// What a worker is told of a refusal, whatever the reason.
-    fn given<T>(&self, answer: Result<T, Refusal>) -> PyResult<T> {
-        let denied = |_| PyPermissionError::new_err("Access denied");
-        self.decided(answer)?.map_err(denied)
+    fn abort(&self, staged: Py<PyAny>) -> PyResult<()> {
+        ask(|py| self.store.call_method1(py, "abort", (staged,)))
+            .map(drop)
+            .ok_or_else(denied)
     }
 
-    /// The restricted reason for the host, or "approved".
-    fn reason(&self, answer: Result<(), Denied>) -> PyResult<&'static str> {
-        self.decided(answer.map_or_else(Denied::reason, |()| "approved"))
+    fn ask(&self) -> Option<Ask> {
+        let ask = Python::attach(|py| Some(self.ask.as_ref()?.clone_ref(py)))?;
+        Some(asking(ask))
     }
+}
 
-    fn told(&self, answer: Result<State, Denied>) -> PyResult<&'static str> {
-        let denied = |_| PyPermissionError::new_err("Access denied");
-        self.decided(answer)?.map(name).map_err(denied)
-    }
+/// `question` starts to ask the store about a request ID and returns at once. `Host.answered` takes the answer.
+fn asking(question: Py<PyAny>) -> Ask {
+    Arc::new(move |id| ask(|py| question.call1(py, (id,))).is_some())
+}
+
+/// The approval, use and lifecycle decisions, one at a time from any thread.
+#[pyclass(frozen)]
+struct Host {
+    gate: Gate,
 }
 
 #[pymethods]
 impl Host {
-    /// `log` is called with each record while the host decides, so it cannot call the host back. It refuses a
-    /// record by raising. `None` is for a caller that writes every record itself, as `Authority` does until #130.
+    /// `log` is called with each record and `clock` for each reading while the host decides, so neither can call the
+    /// host back. The log refuses a record by raising.
     #[new]
-    fn new(permissions: HashSet<(String, String, String)>, log: Option<Py<PyAny>>) -> Self {
-        let interrupt = Interrupt::default();
-        let raised = Arc::clone(&interrupt);
-        let log: ephemeral_host::Log = match log {
-            Some(log) => Box::new(move |event| write(&log, event, &raised)),
-            None => Box::new(|_| true),
-        };
+    fn new(
+        permissions: HashSet<(String, String, String)>,
+        log: Py<PyAny>,
+        clock: Py<PyAny>,
+    ) -> Self {
+        let log =
+            Box::new(move |event: &Event| ask(|py| log.call1(py, (entry(py, event)?,))).is_some());
+        let clock = Box::new(move || ask(|py| Ok(reading(clock.bind(py).call0()?.as_any())))?);
         let host = ephemeral_host::Host::new(permissions, log);
-        Host { host, interrupt }
+        let gate = Gate::new(host, clock);
+        Host { gate }
     }
 
-    fn define(&mut self, definitions: Vec<(String, String)>) -> PyResult<()> {
-        self.host.define(definitions).map_err(refused)
+    /// Each definition is (reference, digest, fields).
+    fn define(
+        &self,
+        py: Python<'_>,
+        definitions: Vec<(String, String, Vec<String>)>,
+    ) -> PyResult<()> {
+        let define = |(reference, digest, fields)| Definition {
+            reference,
+            digest,
+            fields,
+        };
+        let definitions = definitions.into_iter().map(define).collect();
+        self.changed(py, "", |host| host.define(definitions))
     }
 
-    fn govern(&mut self, stewards: HashSet<(String, String, String)>) {
-        self.host.govern(stewards);
+    fn govern(&self, py: Python<'_>, stewards: HashSet<(String, String, String)>) -> PyResult<()> {
+        self.set(py, |host| host.govern(stewards))
     }
 
-    fn adapt(&mut self, approved: HashSet<(String, String)>) {
-        self.host.adapt(approved);
+    fn adapt(&self, py: Python<'_>, approved: HashSet<(String, String)>) -> PyResult<()> {
+        self.set(py, |host| host.adapt(approved))
     }
 
-    fn require_narrower(&mut self, resources: HashSet<String>) {
-        self.host.require_narrower(resources);
+    fn require_narrower(&self, py: Python<'_>, resources: HashSet<String>) -> PyResult<()> {
+        self.set(py, |host| host.require_narrower(resources))
     }
 
-    fn require_review(&mut self, resources: HashSet<String>) {
-        self.host.require_review(resources);
+    fn require_review(&self, py: Python<'_>, resources: HashSet<String>) -> PyResult<()> {
+        self.set(py, |host| host.require_review(resources))
+    }
+
+    fn disclose(&self, py: Python<'_>, entries: HashSet<(String, String, String)>) -> PyResult<()> {
+        self.set(py, |host| host.disclose(entries))
+    }
+
+    fn project(&self, py: Python<'_>, field: &str) -> PyResult<()> {
+        self.set(py, |host| host.project(field))
     }
 
     fn pool(
-        &mut self,
+        &self,
+        py: Python<'_>,
         organization: Option<Bound<'_, PyAny>>,
         owners: HashMap<String, Bound<'_, PyAny>>,
     ) -> PyResult<()> {
@@ -173,18 +310,21 @@ impl Host {
             .into_iter()
             .map(|(owner, reads)| Ok((owner, count(&reads)?)))
             .collect::<PyResult<_>>()?;
-        self.host.pool(organization, owners).map_err(refused)
+        self.changed(py, "", |host| host.pool(organization, owners))
     }
 
-    fn settle(&mut self, owner: &str, resource: &str, now: Option<f64>) -> PyResult<()> {
-        let settled = self.host.settle(owner, resource, now);
-        self.changed(settled)
+    fn settle(&self, py: Python<'_>, owner: &str, resource: &str) -> PyResult<()> {
+        self.timed(py, "Access denied", |host, now| {
+            host.settle(owner, resource, now)
+        })
     }
 
-    /// Decides one read and returns the restricted reason, or "approved".
+    /// Decides one use and returns the restricted reason, or "approved".
     #[allow(clippy::too_many_arguments)] // The positional call Python makes.
+    #[pyo3(signature = (phase, worker, handle, action, resource, request_id, adapter=None))]
     fn authorize(
-        &mut self,
+        &self,
+        py: Python<'_>,
         phase: &str,
         worker: Option<&str>,
         handle: &str,
@@ -192,16 +332,11 @@ impl Host {
         resource: &str,
         request_id: &str,
         adapter: Option<&str>,
-        now: Option<f64>,
     ) -> PyResult<&'static str> {
+        let phases = [Phase::Launch, Phase::Bind, Phase::Invoke, Phase::Release];
+        let phase = phases.into_iter().find(|known| known.name() == phase);
         let ask = Use {
-            phase: match phase {
-                "invoke" => Phase::Invoke,
-                "release" => Phase::Release,
-                "launch" => Phase::Launch,
-                "bind" => Phase::Bind,
-                _ => return Err(PyValueError::new_err("Invalid metadata phase")),
-            },
+            phase: phase.ok_or_else(|| PyValueError::new_err("Invalid metadata phase"))?,
             // A missing proof cannot match any valid worker or recipient alias.
             worker: worker.unwrap_or_default(),
             action,
@@ -209,209 +344,354 @@ impl Host {
             request_id,
             adapter,
         };
-        let answer = self.host.authorize(handle, ask, now);
-        self.reason(answer)
+        self.timed(py, "", |host, now| Ok(host.authorize(handle, ask, now)))
+            .map(reason)
     }
 
-    fn forget(&mut self, request_id: &str) {
-        self.host.forget(request_id);
+    /// One protected read. `verify` and `adapter` are called before the provider and again before the release.
+    fn read(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        adapter: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+        provider: Py<PyAny>,
+    ) -> PyResult<HashMap<String, Py<PyAny>>> {
+        let Some([handle, action, resource]) = admit(message, ["handle", "action", "resource"])
+        else {
+            run(py, || self.gate.malformed("invoke"))?;
+            return Err(denied());
+        };
+        let fetch = |resource: &str, id: &str| {
+            Python::attach(|py| {
+                let found = provider.bind(py).call1((resource, id))?;
+                // Anything but a mapping releases nothing.
+                let Ok(found) = found.cast::<PyDict>() else {
+                    return Ok(HashMap::new());
+                };
+                let named = found.iter().filter_map(|(field, value)| {
+                    let field: String = field.extract().ok()?;
+                    Some((field, value.unbind()))
+                });
+                Ok(named.collect())
+            })
+        };
+        let released = run(py, || {
+            let (prove, named) = (|| proof(&verify), || self::adapter(&adapter));
+            let gate = &self.gate;
+            gate.read(prove, named, &handle, &action, &resource, fetch)
+        })?;
+        worker_gets(released).map(|fields| fields.into_iter().collect())
     }
 
-    fn fail(&mut self, handle: &str, request_id: &str, now: Option<f64>) -> PyResult<()> {
-        self.host.fail(handle, request_id, now);
-        self.decided(())
+    /// One protected write. `ask` starts to ask the store to refuse a request ID, if the store can.
+    #[allow(clippy::too_many_arguments)] // The positional call Python makes.
+    fn write(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        adapter: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+        store: Py<PyAny>,
+        ask: Option<Py<PyAny>>,
+        wait: f64,
+    ) -> PyResult<()> {
+        let wait = patience(wait)?;
+        let admitted = admit(message, ["handle", "resource", "value"]);
+        let Some([handle, resource, value]) = admitted.filter(|_| !store.is_none(py)) else {
+            run(py, || self.gate.malformed("invoke"))?;
+            return Err(denied());
+        };
+        let store = Writer { store, ask };
+        let written = run(py, || {
+            let (prove, named) = (|| proof(&verify), || self::adapter(&adapter));
+            let gate = &self.gate;
+            gate.write(prove, named, &handle, &resource, &value, &store, wait)
+        })?;
+        worker_gets(written)
     }
 
-    fn review(&mut self, owner: &str, handle: &str, now: Option<f64>) -> PyResult<()> {
-        let reviewed = self.host.review(owner, handle, now);
-        self.changed(reviewed)
+    /// The fields an allowed read of this assignment may release.
+    fn fields(&self, py: Python<'_>, handle: &str) -> PyResult<Vec<String>> {
+        self.set(py, |host| host.fields(handle))
     }
 
-    fn state(&self, handle: &str) -> Option<&'static str> {
-        self.host.state(handle).map(name)
+    /// What policy lets this worker discover, as (reference, fields).
+    fn discover(
+        &self,
+        py: Python<'_>,
+        worker: &str,
+        resource: &str,
+        request_id: &str,
+    ) -> PyResult<Vec<(String, Vec<String>)>> {
+        self.timed(py, "", |host, now| {
+            Ok(host.discover(worker, resource, request_id, now))
+        })?
+        .map_err(|_| denied())
     }
 
-    /// Returns the state it is left in. `now` is unused once the assignment has ended.
+    /// Record a call that was refused before the host could decide it.
+    fn refuse(
+        &self,
+        py: Python<'_>,
+        phase: &str,
+        reason: &str,
+        request_id: &str,
+        worker: Option<&str>,
+        resource: Option<&str>,
+    ) -> PyResult<()> {
+        let (phase, reason) = (listed(PHASES, phase)?, listed(REASONS, reason)?);
+        run(py, || {
+            self.gate
+                .refuse(phase, reason, request_id, worker, resource)
+        })
+    }
+
+    fn fail(&self, py: Python<'_>, handle: &str, request_id: &str) -> PyResult<()> {
+        self.timed(py, "", |host, now| {
+            host.fail(handle, request_id, now);
+            Ok(())
+        })
+    }
+
+    fn fence(&self, py: Python<'_>, request_id: &str, ask: Option<Py<PyAny>>) -> PyResult<()> {
+        self.set(py, |host| host.fence(request_id, ask.map(asking)))
+    }
+
+    /// `outcome` is "revoked", "committed" or `None` for unknown.
+    fn answered(&self, py: Python<'_>, request_id: &str, outcome: Option<&str>) -> PyResult<()> {
+        let outcome = match outcome {
+            Some("revoked") => Some(Landed::Revoked),
+            Some("committed") => Some(Landed::Committed),
+            _ => None,
+        };
+        self.timed(py, "", |host, now| {
+            host.answered(request_id, outcome, now);
+            Ok(())
+        })
+    }
+
+    fn committed(&self, py: Python<'_>, request_id: &str) -> PyResult<bool> {
+        run(py, || self.gate.committed(request_id))
+    }
+
+    fn commit_failed(
+        &self,
+        py: Python<'_>,
+        handle: &str,
+        request_id: &str,
+        wait: f64,
+    ) -> PyResult<bool> {
+        let wait = patience(wait)?;
+        run(py, || self.gate.commit_failed(handle, request_id, wait))
+    }
+
+    fn review(&self, py: Python<'_>, owner: &str, handle: &str) -> PyResult<()> {
+        self.timed(py, "Review denied", |host, now| {
+            host.review(owner, handle, now)
+        })
+    }
+
+    fn state(&self, py: Python<'_>, handle: &str) -> PyResult<Option<&'static str>> {
+        self.set(py, |host| host.state(handle).map(name))
+    }
+
+    /// What is not settled yet. For the trusted host only.
+    fn pending(&self, py: Python<'_>) -> PyResult<HashMap<&'static str, Vec<String>>> {
+        self.set(py, |host| host.pending().into_iter().collect())
+    }
+
+    /// Returns the state it is left in.
     fn close(
-        &mut self,
+        &self,
+        py: Python<'_>,
         owner: &str,
         handle: &str,
         outcome: &str,
-        now: Option<f64>,
+        wait: f64,
     ) -> PyResult<&'static str> {
         let how = match outcome {
             "cancelled" => Ending::Cancel,
             "completed" => Ending::Complete,
             _ => return Err(PyValueError::new_err("Invalid outcome")),
         };
-        let closed = self.host.close(owner, handle, how, now);
-        self.changed(closed).map(name)
+        let wait = patience(wait)?;
+        run(py, || self.gate.close(owner, handle, how, wait))?
+            .map(name)
+            .map_err(|refusal| refused(refusal, "Closure denied"))
     }
 
     fn surrender(
-        &mut self,
-        worker: &str,
+        &self,
+        py: Python<'_>,
+        worker: Option<&str>,
         handle: &str,
         request_id: &str,
-        now: Option<f64>,
+        wait: f64,
     ) -> PyResult<&'static str> {
-        let state = self.host.surrender(worker, handle, request_id, now);
-        self.told(state)
+        let wait = patience(wait)?;
+        told(run(py, || {
+            self.gate
+                .surrender(worker.unwrap_or_default(), handle, request_id, wait)
+        })?)
     }
 
     fn status(
-        &mut self,
-        worker: &str,
+        &self,
+        py: Python<'_>,
+        worker: Option<&str>,
         handle: &str,
         request_id: &str,
-        now: Option<f64>,
     ) -> PyResult<&'static str> {
-        let state = self.host.status(worker, handle, request_id, now);
-        self.told(state)
+        told(self.timed(py, "", |host, now| {
+            Ok(host.status(worker.unwrap_or_default(), handle, request_id, now))
+        })?)
     }
 
-    fn resume(&mut self, owner: &str, handle: &str, now: Option<f64>) -> PyResult<&'static str> {
-        let resumed = self.host.resume(owner, handle, now);
-        self.changed(resumed).map(name)
-    }
-
-    fn undo_resume(&mut self, owner: &str, handle: &str) {
-        self.host.undo_resume(owner, handle);
+    fn resume(&self, py: Python<'_>, owner: &str, handle: &str) -> PyResult<&'static str> {
+        self.timed(py, "Resumption denied", |host, now| {
+            host.resume(owner, handle, now).map_err(undated)
+        })
+        .map(name)
     }
 
     fn restrict(
-        &mut self,
+        &self,
+        py: Python<'_>,
         actor: &str,
         level: &str,
         resource: &str,
-        now: Option<f64>,
+        wait: f64,
     ) -> PyResult<()> {
-        let how = Narrowing::Restrict;
-        let narrowed = self.host.narrow(how, actor, level, resource, now);
-        self.changed(narrowed)
+        self.narrow(py, Narrowing::Restrict, [actor, level, resource], wait)
     }
 
     fn suspend(
-        &mut self,
+        &self,
+        py: Python<'_>,
         actor: &str,
         level: &str,
         resource: &str,
-        now: Option<f64>,
+        wait: f64,
     ) -> PyResult<()> {
-        let how = Narrowing::Suspend;
-        let narrowed = self.host.narrow(how, actor, level, resource, now);
-        self.changed(narrowed)
+        self.narrow(py, Narrowing::Suspend, [actor, level, resource], wait)
     }
 
-    fn lift(&mut self, actor: &str, level: &str, resource: &str, now: Option<f64>) -> PyResult<()> {
-        let lifted = self.host.lift(actor, level, resource, now);
-        self.changed(lifted)
+    fn lift(&self, py: Python<'_>, actor: &str, level: &str, resource: &str) -> PyResult<()> {
+        self.timed(py, "Restriction denied", |host, now| {
+            host.lift(actor, level, resource, now).map_err(undated)
+        })
     }
 
     /// Replace the preapprovals, given as {(worker, resource): (owner, seconds, reads)}.
-    fn preapprove(&mut self, policy: HashMap<(String, String), Preapproval<'_>>) -> PyResult<()> {
-        let policy = policy
-            .into_iter()
-            .map(|(pair, (owner, duration, reads))| {
-                let terms = Terms {
-                    owner,
-                    duration: count(&duration)?,
-                    reads: Some(count(&reads)?),
-                };
-                Ok((pair, terms))
-            })
-            .collect::<PyResult<_>>()?;
-        self.host.preapprove(policy).map_err(refused)
+    fn preapprove(
+        &self,
+        py: Python<'_>,
+        policy: HashMap<(String, String), Preapproval<'_>>,
+    ) -> PyResult<()> {
+        let policy = policy.into_iter().map(|(pair, (owner, duration, reads))| {
+            let terms = Terms {
+                owner,
+                duration: count(&duration)?,
+                reads: Some(count(&reads)?),
+            };
+            Ok((pair, terms))
+        });
+        let policy = policy.collect::<PyResult<_>>()?;
+        self.changed(py, "", |host| host.preapprove(policy))
     }
 
     /// Returns the handle of the one assignment under this preapproval.
     fn request(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: Option<&str>,
         resource: &str,
         request_key: &str,
         request_id: &str,
-        now: Option<f64>,
     ) -> PyResult<String> {
         let worker = worker.unwrap_or_default();
-        let given = self
-            .host
-            .request(worker, resource, request_key, request_id, now);
-        self.given(given)
+        self.given(py, |host, now| {
+            host.request(worker, resource, request_key, request_id, now)
+        })
     }
 
     /// Returns a fresh reference, whatever becomes of the case.
     fn escalate(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: Option<&str>,
         resource: &str,
         question: &str,
         request_id: &str,
-        now: Option<f64>,
     ) -> PyResult<String> {
         let worker = worker.unwrap_or_default();
-        let given = self
-            .host
-            .escalate(worker, resource, question, request_id, now);
-        self.given(given)
+        self.given(py, |host, now| {
+            host.escalate(worker, resource, question, request_id, now)
+        })
     }
 
     /// Returns (reference, worker, resource, question) of each open case, oldest first.
-    fn escalations(&self, owner: &str) -> Vec<(String, String, String, String)> {
-        let cases = self.host.escalations(owner).into_iter();
-        cases
+    fn escalations(
+        &self,
+        py: Python<'_>,
+        owner: &str,
+    ) -> PyResult<Vec<(String, String, String, String)>> {
+        let cases = self.set(py, |host| host.escalations(owner))?.into_iter();
+        Ok(cases
             .map(|case| (case.reference, case.worker, case.resource, case.question))
-            .collect()
+            .collect())
     }
 
     fn offer(
-        &mut self,
+        &self,
+        py: Python<'_>,
         owner: String,
         reference: &str,
         duration: Bound<'_, PyAny>,
         reads: Option<Bound<'_, PyAny>>,
-        now: Option<f64>,
     ) -> PyResult<()> {
         let terms = Terms {
             owner,
             duration: count(&duration)?,
             reads: reads.as_ref().map(count).transpose()?,
         };
-        let offered = self.host.offer(reference, terms, now);
-        self.changed(offered)
+        self.timed(py, "Offer denied", |host, now| {
+            host.offer(reference, terms, now)
+        })
     }
 
-    fn decline(&mut self, owner: &str, reference: &str, now: Option<f64>) -> PyResult<()> {
-        let declined = self.host.decline(owner, reference, now);
-        self.changed(declined)
+    fn decline(&self, py: Python<'_>, owner: &str, reference: &str) -> PyResult<()> {
+        self.timed(py, "Decline denied", |host, now| {
+            host.decline(owner, reference, now)
+        })
     }
 
     /// Returns the handle of the one assignment under this offer.
     fn take(
-        &mut self,
+        &self,
+        py: Python<'_>,
         worker: Option<&str>,
         reference: &str,
         request_key: &str,
         request_id: &str,
-        now: Option<f64>,
     ) -> PyResult<String> {
         let worker = worker.unwrap_or_default();
-        let given = self
-            .host
-            .take(worker, reference, request_key, request_id, now);
-        self.given(given)
+        self.given(py, |host, now| {
+            host.take(worker, reference, request_key, request_id, now)
+        })
     }
 
     /// The owner answers a proposal, given as (requester, specialist, resource, recipient). Returns (worker, handle,
-    /// reference, deadline) of the approved run, or None when the owner said no.
+    /// reference, deadline) of the approved run, or `None` when the owner said no.
     fn commission(
-        &mut self,
+        &self,
+        py: Python<'_>,
         owner: &str,
         request_key: &str,
         proposal: (String, String, String, String),
         allow: bool,
         seconds: Bound<'_, PyAny>,
-        now: Option<f64>,
     ) -> PyResult<Option<(String, String, String, f64)>> {
         let (requester, specialist, resource, recipient) = proposal;
         let proposal = Proposal {
@@ -421,10 +701,9 @@ impl Host {
             recipient,
         };
         let seconds = count(&seconds)?;
-        let answered = self
-            .host
-            .commission(owner, request_key, proposal, allow, seconds, now);
-        let run = self.changed(answered)?;
+        let run = self.timed(py, "Approval denied", |host, now| {
+            host.commission(owner, request_key, proposal, allow, seconds, now)
+        })?;
         Ok(run.map(|run| {
             let receipt = run.receipt;
             (
@@ -437,39 +716,31 @@ impl Host {
     }
 
     /// Reserves the one launch of an approval. Returns the restricted reason, or "approved", as `authorize` does.
-    fn launch(&mut self, owner: &str, handle: &str, now: Option<f64>) -> PyResult<&'static str> {
-        let launched = self.host.launch(owner, handle, now);
-        self.reason(launched)
+    fn launch(&self, py: Python<'_>, owner: &str, handle: &str) -> PyResult<&'static str> {
+        self.timed(py, "", |host, now| Ok(host.launch(owner, handle, now)))
+            .map(reason)
     }
 
     /// `channel` is the caller's own name for one private channel, never used for another.
-    fn claim(&mut self, handle: &str, channel: &str, now: Option<f64>) -> PyResult<&'static str> {
-        let claimed = self.host.claim(handle, channel, now);
-        self.reason(claimed)
+    fn claim(&self, py: Python<'_>, handle: &str, channel: &str) -> PyResult<&'static str> {
+        self.timed(py, "", |host, now| Ok(host.claim(handle, channel, now)))
+            .map(reason)
     }
 
-    fn bind(
-        &mut self,
-        handle: &str,
-        worker: Option<&str>,
-        now: Option<f64>,
-    ) -> PyResult<&'static str> {
-        let bound = self.host.bind(handle, worker.unwrap_or_default(), now);
-        self.reason(bound)
+    fn bind(&self, py: Python<'_>, handle: &str, worker: Option<&str>) -> PyResult<&'static str> {
+        let worker = worker.unwrap_or_default();
+        self.timed(py, "", |host, now| Ok(host.bind(handle, worker, now)))
+            .map(reason)
     }
 
-    fn withdraw(&mut self, owner: &str, request_key: &str) {
-        self.host.withdraw(owner, request_key);
-    }
-
-    /// Returns (handle, reference, deadline, definition). `now` is unused by an identical retry.
-    #[pyo3(signature = (owner, requester, request, now, preapproved=false))]
+    /// Returns (handle, reference, deadline, definition). An identical retry reads no clock.
+    #[pyo3(signature = (owner, requester, request, preapproved=false))]
     fn approve(
-        &mut self,
+        &self,
+        py: Python<'_>,
         owner: &str,
         requester: Option<&str>,
         request: Fields<'_>,
-        now: Option<f64>,
         preapproved: bool,
     ) -> PyResult<(String, String, f64, Option<String>)> {
         let (worker, action, resource, recipient, duration, request_key, reads, capability) =
@@ -484,10 +755,10 @@ impl Host {
             reads: reads.as_ref().map(count).transpose()?,
             capability,
         };
-        let approved = self
-            .host
-            .approve(owner, requester, preapproved, request, || now);
-        let receipt = self.changed(approved)?;
+        let receipt = run(py, || {
+            self.gate.approve(owner, requester, preapproved, request)
+        })?
+        .map_err(|refusal| refused(refusal, "Approval denied"))?;
         Ok((
             receipt.handle,
             receipt.reference,
@@ -497,7 +768,129 @@ impl Host {
     }
 }
 
+/// A steward or resuming owner is denied for a bad clock like for anything else.
+fn undated(refusal: Refusal) -> Refusal {
+    match refusal {
+        Refusal::InvalidTime => Refusal::NotPermitted,
+        other => other,
+    }
+}
+
+impl Host {
+    fn set<T: Send>(
+        &self,
+        py: Python<'_>,
+        step: impl FnOnce(&mut ephemeral_host::Host) -> T + Send,
+    ) -> PyResult<T> {
+        run(py, || self.gate.with(step))?.map_err(|refusal| refused(refusal, ""))
+    }
+
+    fn changed<T: Send>(
+        &self,
+        py: Python<'_>,
+        denial: &'static str,
+        step: impl FnOnce(&mut ephemeral_host::Host) -> Result<T, Refusal> + Send,
+    ) -> PyResult<T> {
+        self.set(py, step)?
+            .map_err(|refusal| refused(refusal, denial))
+    }
+
+    /// One step at one reading of the clock.
+    fn timed<T: Send>(
+        &self,
+        py: Python<'_>,
+        denial: &'static str,
+        step: impl FnOnce(&mut ephemeral_host::Host, Option<f64>) -> Result<T, Refusal> + Send,
+    ) -> PyResult<T> {
+        run(py, || self.gate.timed(step))?
+            .and_then(|answer| answer)
+            .map_err(|refusal| refused(refusal, denial))
+    }
+
+    /// What a worker asked for. It never learns why it got nothing.
+    fn given(
+        &self,
+        py: Python<'_>,
+        step: impl FnOnce(&mut ephemeral_host::Host, Option<f64>) -> Result<String, Refusal> + Send,
+    ) -> PyResult<String> {
+        self.timed(py, "", |host, now| Ok(step(host, now)))?
+            .map_err(|_| denied())
+    }
+
+    fn narrow(
+        &self,
+        py: Python<'_>,
+        how: Narrowing,
+        [actor, level, resource]: [&str; 3],
+        wait: f64,
+    ) -> PyResult<()> {
+        let wait = patience(wait)?;
+        run(py, || self.gate.narrow(how, actor, level, resource, wait))?
+            .map_err(|refusal| refused(undated(refusal), "Restriction denied"))
+    }
+}
+
+/// A worker object of the trusted host: it has an `instance_id` and `proves(channel)`.
+struct Client(Py<PyAny>);
+
+impl Worker for Client {
+    type Channel = Py<PyAny>;
+
+    fn instance(&self) -> Result<String, Unavailable> {
+        ask(|py| {
+            let instance = self.0.bind(py).getattr("instance_id")?;
+            Ok(instance.repr()?.to_string())
+        })
+        .ok_or(Unavailable)
+    }
+
+    fn proves(&self, channel: &Py<PyAny>) -> Result<bool, Unavailable> {
+        ask(|py| {
+            self.0
+                .bind(py)
+                .call_method1("proves", (channel,))?
+                .is_truthy()
+        })
+        .ok_or(Unavailable)
+    }
+}
+
+/// Which live worker each alias names.
+#[pyclass(frozen)]
+#[derive(Default)]
+struct Workers {
+    workers: ephemeral_host::Workers<Client>,
+}
+
+#[pymethods]
+impl Workers {
+    #[new]
+    fn new() -> Self {
+        Workers::default()
+    }
+
+    /// False if the alias was ever used.
+    fn bind(&self, py: Python<'_>, alias: &str, client: Py<PyAny>) -> PyResult<bool> {
+        let client = Client(client);
+        run(py, || self.workers.bind(alias, client))?.map_err(unverified)
+    }
+
+    fn unbind(&self, py: Python<'_>, alias: &str) -> PyResult<()> {
+        run(py, || self.workers.unbind(alias))
+    }
+
+    /// The one alias this channel proves, or `None`.
+    fn verify(&self, py: Python<'_>, channel: Py<PyAny>) -> PyResult<Option<String>> {
+        run(py, || self.workers.verify(&channel))?.map_err(unverified)
+    }
+}
+
+fn unverified(_: Unavailable) -> PyErr {
+    PyOSError::new_err("Worker verification unavailable")
+}
+
 #[pymodule]
 fn _ephemeral_authorization(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_class::<Host>()
+    module.add_class::<Host>()?;
+    module.add_class::<Workers>()
 }

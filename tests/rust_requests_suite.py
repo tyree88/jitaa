@@ -4,10 +4,11 @@ import logging
 import random
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier, RLock
+from threading import Barrier, Event
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import _ephemeral_authorization
-from _rust_requests import RustRequests
 
 
 class RustRequestTests(unittest.TestCase):
@@ -16,13 +17,20 @@ class RustRequestTests(unittest.TestCase):
     PAIRS = (("worker-a", "alpha"), ("worker-a", "beta"), ("worker-b", "alpha"), ("worker-a", "gamma"))
 
     def setUp(self):
-        from rust_binding_suite import RustUseTests  # That suite loads this one.
+        from rust_binding_suite import RustHostTests  # That suite loads this one.
 
-        self.uses = RustUseTests()  # The same two hosts, policy and random calls as for reads.
+        self.uses = RustHostTests()  # The same two hosts, policy and random calls as for reads.
         self.uses.setUp()
         self.lab = self.uses.lab
         logging.disable(logging.ERROR)  # Python reports each refused record to the operator.
         self.addCleanup(logging.disable, logging.NOTSET)
+        # Questions to a store wait here until a step answers them, so both hosts hear the same answer.
+        uses = self.uses
+        thread = lambda target, args, daemon: SimpleNamespace(
+            start=lambda: uses.questions.update({args[0]: lambda: target(*args)}))
+        for changed in (patch("authorization.Thread", thread), patch("authorization.COMMIT_WAIT", 0)):
+            changed.start()
+            self.addCleanup(changed.stop)
 
     def step(self, pick, python, rust, pairs, calls, cases, flood):
         """One random call, made to both. Returns what it was and the two answers."""
@@ -30,7 +38,7 @@ class RustRequestTests(unittest.TestCase):
             *("request",) * 6, *("escalate",) * 5, *("offer",) * 6, *("take",) * 9, "decline", "preapproved", *("use",) * 9))
         if act == "use":
             return self.uses.step(pick, python, rust, pairs, calls)
-        now, owner, resource = self.lab.now, pick(("operator",) * 3 + ("backup", "stranger")), pick(("alpha",) * 3 + ("beta",))
+        owner, resource = pick(("operator",) * 3 + ("backup", "stranger")), pick(("alpha",) * 3 + ("beta",))
         worker, key = pick(("worker-a",) * 6 + ("worker-b", None)), pick(("k0",) * 4 + ("k1", "any text\n"))
         ours, theirs = pick(cases[-4:]) if cases else ("unknown", "unknown")
         calls.append(f"call-{len(calls)}")
@@ -42,22 +50,22 @@ class RustRequestTests(unittest.TestCase):
         elif act == "request":
             resource = pick((resource,) * 7 + ("gamma", "raw message"))
             both = (lambda: python.request(worker, resource, key, used)["handle"],
-                    lambda: rust.request(worker, resource, key, used, now))
+                    lambda: rust.request(worker, resource, key, used))
         elif act == "escalate":
             worker = "worker-a" if flood else worker
             resource = pick((resource,) * 7 + ("gamma", "raw message"))
             question = pick(("May I?",) * 8 + ("é" * 200, "é" * 201, ""))
             both = (lambda: python.escalate(worker, resource, question, used)["reference"],
-                    lambda: rust.escalate(worker, resource, question, used, now))
+                    lambda: rust.escalate(worker, resource, question, used))
         elif act == "offer":
             terms = pick((5, 10, 10, 10, 0, 301)), pick((1, 1, 2, None, 0))
             both = (lambda: python.offer(owner, ours, duration=terms[0], reads=terms[1]),
-                    lambda: rust.offer(owner, theirs, *terms, now))
+                    lambda: rust.offer(owner, theirs, *terms))
         elif act == "decline":
-            both = lambda: python.decline(owner, ours), lambda: rust.decline(owner, theirs, now)
+            both = lambda: python.decline(owner, ours), lambda: rust.decline(owner, theirs)
         else:
             both = (lambda: python.take(worker, ours, key, used)["handle"],
-                    lambda: rust.take(worker, theirs, key, used, now))
+                    lambda: rust.take(worker, theirs, key, used))
         answers = []
         for call in both:
             try:
@@ -72,6 +80,7 @@ class RustRequestTests(unittest.TestCase):
         choose, seen, lost = random.Random(131), set(), set()
         for round_ in range(5000):
             self.lab.now, pairs, calls, cases, ids = 0, [], [], [], ({}, {})
+            self.uses.questions, self.uses.asked = {}, []
             python, rust, records = self.uses.pair()
             logs = python.events, records
             flood = not round_ % 40
@@ -113,66 +122,65 @@ class RustRequestTests(unittest.TestCase):
                               ("decline", PermissionError), ("escalate", "given")}, lost)
 
     def test_threads_get_one_assignment_from_a_preapproval_and_from_an_offer(self):
-        host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, None)
+        host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, [].append, lambda: 0)
         host.preapprove({("worker-a", "alpha"): ("owner", 10, 1)})
-        case = host.escalate("worker-a", "alpha", "May I?", "r", 0)
-        host.offer("owner", case, 10, 1, 0)
-        asks = {"request": lambda key: host.request("worker-a", "alpha", key, "r", 0),
-                "take": lambda key: host.take("worker-a", case, key, "r", 0)}
+        case = host.escalate("worker-a", "alpha", "May I?", "r")
+        host.offer("owner", case, 10, 1)
+        asks = {"request": lambda key: host.request("worker-a", "alpha", key, "r"),
+                "take": lambda key: host.take("worker-a", case, key, "r")}
         for name, ask in asks.items():
             barrier = Barrier(8)
 
             def attempt(number):
                 barrier.wait(5)
-                while True:
-                    try:
-                        return ask(f"key-{number}")
-                    except PermissionError:
-                        return None
-                    except RuntimeError as error:  # The bare object refuses a second borrow. Its caller holds a lock.
-                        self.assertEqual(str(error), "Already borrowed")
+                try:
+                    return ask(f"key-{number}")
+                except PermissionError:
+                    return None
 
             with self.subTest(name), ThreadPoolExecutor(8) as pool:
                 given = [handle for handle in pool.map(attempt, range(8)) if handle]
                 self.assertEqual(len(given), 1)
                 self.assertEqual(host.state(given[0]), "active")
 
-    def test_the_python_wiring_adds_no_decision(self):
-        records = []
+    def test_a_withdrawal_waits_for_a_request_in_progress_and_stops_the_next(self):
+        entered, release, withdrawn = Event(), Event(), Event()
 
-        class Wired(RustRequests):
-            _lock = RLock()
-            _native_host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, records.append)
+        def log(event):
+            if event["phase"] == "approve":
+                entered.set()
+                release.wait(5)
 
-            def _sample(self):
-                return 0
-
-        wired = Wired()
-        for policy in ({("worker-a", "alpha"): ("", 30, 1)}, {("worker-a", "alpha"): ("owner", 301, 1)},
-                       {("worker-a", "Alpha"): ("owner", 30, 1)}, {("worker-a", "alpha"): ("owner", 30, None)},
-                       {("worker-a", "alpha"): ("owner", 30, True)}, {"worker-a": "owner"}):
-            with self.subTest(policy=str(policy)), self.assertRaises(ValueError):
-                wired.preapproved = policy
-            self.assertEqual(dict(wired.preapproved), {})  # A refused policy changes nothing.
+        host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, log, lambda: 0)
+        host.preapprove({("worker-a", "alpha"): ("owner", 10, 1)})
+        with ThreadPoolExecutor(2) as pool:
+            asked = pool.submit(host.request, "worker-a", "alpha", "ask", "r")
+            self.assertTrue(entered.wait(5))
+            pool.submit(lambda: (host.preapprove({}), withdrawn.set()))
+            self.assertFalse(withdrawn.wait(0.2))
+            release.set()
+            self.assertEqual(host.state(asked.result(5)), "active")
+            self.assertTrue(withdrawn.wait(5))
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
-            wired.request("worker-a", "alpha", "ask", "r1")
-        wired.preapproved = {("worker-a", "alpha"): ("owner", 30, 1)}
-        self.assertEqual(wired.request("worker-a", "alpha", "ask", "r2"), wired.request("worker-a", "alpha", "ask", "r3"))
+            host.request("worker-a", "alpha", "later", "r")
 
-        case = wired.escalate("worker-a", "alpha", "why", "r4")["reference"]
-        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
-            wired.take("worker-a", case, "take", "r5")
-        self.assertEqual(wired.escalations("owner"),
-                         [{"reference": case, "worker": "worker-a", "resource": "alpha", "question": "why"}])
-        with self.assertRaises(PermissionError):
-            wired.offer("mallory", case, duration=10, reads=1)
-        with self.assertRaises(ValueError):
-            wired.offer("owner", case, duration=0, reads=1)
-        wired.offer("owner", case, duration=10, reads=1)
-        self.assertEqual(set(wired.take("worker-a", case, "take", "r6")), {"handle"})
-        other = wired.escalate("worker-a", "alpha", "again", "r7")["reference"]
-        wired.decline("owner", other)
-        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
-            wired.take("worker-a", other, "take", "r8")
-        self.assertEqual([event["reason"] for event in records if event["request_id"] in ("r1", "r5", "r8")],
-                         ["not_preapproved", "pending", "unknown_case"])  # A declined case is forgotten.
+    def test_one_reading_decides_and_dates_a_grant(self):
+        # Python reads the clock again for the record of the worker's call. Here no fault can come between them.
+        records, readings = [], []
+        host = _ephemeral_authorization.Host(
+            {("owner", "worker-a", "alpha")}, records.append, lambda: readings.append(None) or len(readings))
+        host.preapprove({("worker-a", "alpha"): ("owner", 10, 1)})
+        host.request("worker-a", "alpha", "ask", "r")
+        case = host.escalate("worker-a", "alpha", "May I?", "r")
+        host.offer("owner", case, 10, 1)
+        host.take("worker-a", case, "take", "r")
+        self.assertEqual([(event["phase"], event["time"]) for event in records], [
+            ("approve", 1), ("request", 1), ("escalate", 2), ("offer", 3), ("approve", 4), ("take", 4)])
+
+    def test_a_preapproval_rust_refuses_changes_nothing(self):
+        host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, [].append, lambda: 0)
+        host.preapprove({("worker-a", "alpha"): ("owner", 30, 1)})
+        for terms in (("", 30, 1), ("owner", 301, 1), ("owner", 30, None), ("owner", 30, True), ("owner", 30, 0)):
+            with self.subTest(terms=terms), self.assertRaises(ValueError):
+                host.preapprove({("worker-a", "alpha"): terms})
+        self.assertEqual(host.state(host.request("worker-a", "alpha", "ask", "r")), "active")
