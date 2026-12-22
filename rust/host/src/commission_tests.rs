@@ -467,7 +467,11 @@ fn a_withdrawn_adapter_stops_a_pinned_finding() {
     let run = released(&mut host, "one", "alpha");
     let handle = &run.receipt.handle;
     assert_eq!(
-        host.define(vec![("region@1".into(), "digest".into())]),
+        host.define(vec![Definition {
+            reference: "region@1".into(),
+            digest: "digest".into(),
+            fields: vec!["region".into()],
+        }]),
         Ok(())
     );
     let held = host.held_mut(handle).unwrap();
@@ -479,6 +483,48 @@ fn a_withdrawn_adapter_stops_a_pinned_finding() {
     assert_eq!(refused, Err(Denied::AdapterUnapproved));
     host.adapt([("good".into(), "digest".into())]);
     assert_eq!(host.publish(handle, pinned, NOW), Ok(()));
+}
+
+#[test]
+fn a_quarantined_write_supports_no_finding() {
+    let (mut host, book) = host();
+    let run = released(&mut host, "one", "alpha");
+    let handle = &run.receipt.handle;
+    let write = Request {
+        worker: run.worker.clone(),
+        action: "metadata.write".into(),
+        resource: "alpha".into(),
+        recipient: run.worker.clone(),
+        duration: 60,
+        request_key: "write".into(),
+        reads: None,
+        capability: None,
+    };
+    // The run's own alias carries no other permission, so the test gives it one for a write.
+    host.permissions
+        .insert(("owner".into(), run.worker.clone(), "alpha".into()));
+    let writer = host.approve("owner", None, false, write, || NOW).ok();
+    let writer = writer.unwrap().handle;
+    for phase in [Phase::Invoke, Phase::Release] {
+        let ask = Use {
+            phase,
+            worker: &run.worker,
+            action: "metadata.write",
+            resource: "alpha",
+            request_id: "w1",
+            adapter: None,
+        };
+        assert_eq!(host.authorize(&writer, ask, NOW), Ok(()));
+    }
+    assert!(host.close("owner", &writer, Ending::Cancel, NOW).is_ok());
+    assert!(!host.committed("w1", NOW));
+    assert_eq!(told(&book).last(), Some(&("commit", "quarantined")));
+    let refused = |reason| Err(Denied::Refused(reason));
+    let own = host.publish(&writer, finding(&run, "w1"), NOW);
+    assert_eq!(own, refused("not_commissioned"));
+    let borrowed = host.publish(handle, finding(&run, "w1"), NOW);
+    assert_eq!(borrowed, refused("unverified_evidence"));
+    assert_eq!(host.publish(handle, finding(&run, "one"), NOW), Ok(()));
 }
 
 #[test]

@@ -164,7 +164,7 @@ impl Host {
         }
         if !valid_alias(channel) || !self.commissions.channels.insert(channel.into()) {
             let refused = self.stopped(handle, "", PHASE, "channel_reused", now);
-            self.abandon(handle, now);
+            self.retire(handle, now);
             return Err(refused);
         }
         self.reach(handle, Stage::Claimed);
@@ -180,7 +180,7 @@ impl Host {
         if bound.is_ok() {
             self.reach(handle, Stage::Bound);
         } else {
-            self.abandon(handle, now);
+            self.retire(handle, now);
         }
         bound
     }
@@ -300,7 +300,7 @@ impl Host {
     }
 
     /// End a run whose start failed. Without a usable time it stays open until its deadline, but never reads.
-    fn abandon(&mut self, handle: &str, now: Option<f64>) {
+    fn retire(&mut self, handle: &str, now: Option<f64>) {
         self.reach(handle, Stage::Failed);
         if let Some(owner) = self.held(handle).map(|held| held.owner.clone()) {
             // It holds even while its record is owed, and the owner's own cancellation writes that later.

@@ -71,13 +71,17 @@ class Commissioner:
             self._channels.add(worker.channel)
         return worker
 
-    def decide(self, actor, key, proposal, *, allow, seconds=60):
-        if actor != "owner":
-            raise PermissionError("Owner required")
+    @staticmethod
+    def _check(proposal, allow, seconds):
         if (type(proposal) is not Proposal or proposal.resource not in ("alpha", "beta")
                 or proposal != Proposal(proposal.resource) or type(allow) is not bool
                 or type(seconds) is not int or not 1 <= seconds <= 300):
             raise ValueError("Invalid review scope")
+
+    def decide(self, actor, key, proposal, *, allow, seconds=60):
+        if actor != "owner":
+            raise PermissionError("Owner required")
+        self._check(proposal, allow, seconds)
         scope = (proposal, allow, seconds)
         with self._lock:
             if key not in self._decisions:
@@ -145,8 +149,7 @@ class Review:
             assignment.state = "completed"
             authority._record(assignment, "owner", "completed", "approved", secrets.token_hex(12), now=now)
 
-    @contextmanager
-    def start(self, actor, provider, launch=Specialist):
+    def _launch(self, actor):
         if actor != "owner":
             raise PermissionError("Owner required")
         with self._lock:
@@ -156,15 +159,26 @@ class Review:
                                      self.resource, self.alias, "launch")
             self._claimed = True
 
+    def _host(self, launch):
+        return Host(lambda alias: self._commissioner._claim_channel(launch(alias)))
+
+    def _bind(self, worker):
+        self.authority.authorize(worker, self._handle, "metadata.read", self.resource, self.alias, "bind")
+
+    def _execution(self, worker, tool):
+        return Execution(self, worker, tool)
+
+    @contextmanager
+    def start(self, actor, provider, launch=Specialist):
+        self._launch(actor)
         # Cancellation must remain possible while the worker starts or waits for I/O.
-        host = Host(lambda alias: self._commissioner._claim_channel(launch(alias)))
+        host = self._host(launch)
         try:
             worker = host.start(self.alias)
             if worker.exchange("ready", limit=MAX_REPLY) != "ready":
                 raise PermissionError("Unexpected worker")
-            self.authority.authorize(host.verify(worker.channel), self._handle, "metadata.read",
-                                     self.resource, self.alias, "bind")
-            yield Execution(self, worker, MetadataTool(self.authority, host.verify, provider))
+            self._bind(host.verify(worker.channel))
+            yield self._execution(worker, MetadataTool(self.authority, host.verify, provider))
         finally:
             try:
                 self.cancel("owner")
@@ -191,9 +205,10 @@ class Execution:
         args = self.worker.exchange({"resource": self.review.resource}, limit=MAX_REPLY)
         if type(args) is not dict or set(args) != {"resource"}:
             raise PermissionError("Invalid specialist request")
-        return self.tool.invoke(self.worker.channel, {
-            "handle": self.review._handle, "action": "metadata.read", **args,
-        })
+        return self._invoke({"handle": self.review._handle, "action": "metadata.read", **args})
+
+    def _invoke(self, message):
+        return self.tool.invoke(self.worker.channel, message)
 
     def _assess(self):
         result = self._read()
@@ -201,10 +216,13 @@ class Execution:
         if (type(reply) is not dict or set(reply) != {"matches_east"}
                 or type(reply["matches_east"]) is not bool):
             raise PermissionError("Invalid finding")
+        return self._supported(Finding(**reply), Finding(result["region"] == "east"))
+
+    def _supported(self, finding, computed):
         # Schema validation alone cannot catch a stale but well-formed answer.
-        if reply["matches_east"] != (result["region"] == "east"):
+        if finding != computed:
             raise UnsupportedFinding("Unsupported finding")
-        return Finding(**reply)
+        return finding
 
     def deliver(self, recipient):
         if recipient != self.review.recipient:

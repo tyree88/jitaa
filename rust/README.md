@@ -120,13 +120,13 @@ Python makes the same decisions and both must agree, so either one can deny. Pyt
 
 ## Records in the Rust host
 
-The host writes a restricted [record](host/src/audit.rs) of each decision in the same call that makes it ([#128](https://github.com/tyree88/ephemeral-agents/issues/128)). A record has the fields of a Python event: the time, the request ID, the public reference, the requested and approved aliases, the reason, the pinned definition, the adapter and the requester. It never holds a handle, a request key, message text, a resource name that policy does not know, or an error from the log. One clock reading decides and dates a change. A denial without a usable reading has no time.
+The host writes a restricted [record](host/src/audit.rs) of each decision in the same call that makes it ([#128](https://github.com/tyree88/ephemeral-agents/issues/128)). An approval or a closure that it refuses writes none, as in Python. A record has the fields of a Python event: the time, the request ID, the public reference, the requested and approved aliases, the reason, the pinned definition, the adapter and the requester. It never holds a handle, a request key, message text, a resource name that policy does not know, or an error from the log. One clock reading decides and dates a change. A denial without a usable reading has no time.
 
 - **What grants access waits for its record.** If the log refuses it, there is no approval, read, release, resumption, lift or review. A refused invoke still spends its read. A settled commission stays settled, because it only narrows, but the caller is told that the record failed.
-- **What ends access never waits.** The change is applied first, for every assignment it covers. A refused record is owed and written before any later one. Until then `close`, `restrict` and `suspend` raise an error that says access ended without its record. Repeating the call writes it.
+- **What ends access never waits.** The change is applied first, for every assignment it covers. A refused record is owed and written before any later one. Until then `close`, `restrict` and `suspend` raise an error that says access ended without its record. Repeating the call writes it. A surrender, a kept failure and an expiry that another call finds do not: they answer as usual while their record is owed.
 - **An interrupt** while the log writes counts as a refusal, and then reaches the caller. If the log had already taken the record, an approval can have a record but no assignment, and an ending can be recorded twice. No allow and no ending goes unrecorded.
 
-The log is a callable that raises to refuse a record. The host is deciding while it runs, so a log that calls the same host gets an error, and its record counts as refused. Keep it short: a slow log holds up every other decision. The log and what is owed live in memory, so a restart loses both, with every handle.
+The log is a callable that raises to refuse a record. The host is deciding while it runs, so a log that calls the same host gets an error, and its record counts as refused. Keep it short: nothing waits for a slow log. A call from another thread while the log runs is refused with `RuntimeError`, as the log's own call is, so a caller that shares the host needs its own lock. The log and what is owed live in memory, so a restart loses both, with every handle.
 
 With `engine="rust"`, `Authority` gives the host no log and keeps writing its own, because it still decides beside Rust. #130 switches it to the host's records. The binding suite compares every record of a bare host with Python's in the same 240,000 calls, with refused records and broken clocks mixed in.
 
@@ -168,10 +168,10 @@ A result released to the specialist is not yet a finding for the reviewer ([#132
 Trace provider reads, releases and findings apart. A cancellation before the read leaves 0/0/0, during the read 1/0/0, after the release 1/1/0, and a finished run leaves 1/1/1.
 
 ```sh
-.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -v
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -k RustLaunch -v
 ```
 
-`Authority(engine="rust")` does not call these methods yet. [_rust_requests.py](../_rust_requests.py) holds its wiring for requests, cases and offers.
+`Authority(engine="rust")` sends every request, case and offer to the host and adds no check of its own. [RustCommissioner](../examples/delegation/rust_review.py) runs the [delegation example](../examples/delegation/README.md) on the host. Python starts the worker processes, relays their messages and works out the supported claim. The shared delegation cases run on it with real processes. It is not the default, and the demo, the model runs and PostgreSQL still use Python.
 
 ## Decision contract
 
