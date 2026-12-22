@@ -9,6 +9,7 @@ from dataclasses import astuple
 from inspect import isbuiltin
 from itertools import product
 from threading import Barrier
+from time import sleep
 from unittest.mock import Mock, patch
 
 import _ephemeral_authorization
@@ -616,6 +617,37 @@ class RustLifecycleTests(unittest.TestCase):
         self.assertTrue(self.auth._restrictions)
         with self.assertRaises(PermissionError):
             self.auth._native_host.approve(self.owner, None, astuple(Request(**EXAMPLE)), 0)
+
+    def test_a_steward_removed_while_the_call_waits_changes_nothing(self):
+        # The wait for a write releases the lock, so policy is checked again after it.
+        for call in ("restrict", "suspend"):
+            with self.subTest(call=call), ThreadPoolExecutor(1) as pool:
+                auth = self.authority("rust")
+                read = auth.approve(self.owner, **EXAMPLE)
+                write = auth.approve(self.owner, **dict(EXAMPLE, action="metadata.write", request_key="write"))
+                for phase in ("invoke", "release"):
+                    auth.authorize(self.a, write, "metadata.write", "alpha", "w", phase)
+                waiting = pool.submit(getattr(auth, call), *self.STEWARD)
+                while not auth._commits_done._waiters:
+                    sleep(0.001)
+                auth.stewards = ()
+                self.assertTrue(auth.committed("w"))
+                with self.assertRaises(PermissionError):
+                    waiting.result(5)
+                self.assertEqual((auth._native_host.state(read), auth._assignments[read].state), ("active",) * 2)
+                self.assertFalse(auth._restrictions)
+                auth.authorize(self.a, read, "metadata.read", "alpha", "r", "invoke")
+
+    def test_steward_policy_changes_one_at_a_time(self):
+        with ThreadPoolExecutor(1) as pool:
+            with self.auth._lock:
+                change = pool.submit(setattr, self.auth, "stewards", ())
+                with self.assertRaises(TimeoutError):
+                    change.result(0.1)
+                self.auth.restrict(*self.STEWARD)
+            change.result(5)
+        with self.assertRaises(PermissionError):
+            self.auth._native_host.lift(*self.STEWARD)
 
     def test_every_path_that_finds_an_expiry_ends_it_in_rust(self):
         def reserve(auth, handle):

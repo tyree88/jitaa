@@ -78,7 +78,7 @@ A receipt is kept for the life of the host, so a retry of a finished approval ca
 
 If the audit log refuses the approval's record, both Python and Rust forget the approval. A retry is a new decision with its own handle and deadline. The same holds when Python and Rust disagree or an approval is interrupted: before Rust decides a request that Python has not registered, it forgets any unfinished attempt under that key. Until #128, Python writes the record and tells Rust to withdraw the approval.
 
-One result differs from the Python engine, and it refuses. The host keeps time as a 64-bit float in seconds. An integer clock above 2^53 that loses precision is refused, and the same request works once the clock gives a usable time.
+One result differs from the Python engine, and it only narrows access. The host keeps time as a 64-bit float in seconds. An integer clock above 2^53 that loses precision is refused, and the same request works once the clock gives a usable time. At a later check, such a reading can round up to the deadline. Rust then ends the assignment one reading early, and its use is denied.
 
 ## Assignment state in the Rust host
 

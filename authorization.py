@@ -473,9 +473,10 @@ class Authority:
                    and e[1] in ("owner", "organization") and type(e[2]) is str
                    and IDENTIFIER.fullmatch(e[2]) for e in entries):
             raise ValueError("Invalid steward policy")
-        if self._engine == "rust":
-            self._native_host.govern(entries)
-        self._stewards = entries
+        with self._lock:
+            if self._engine == "rust":
+                self._native_host.govern(entries)
+            self._stewards = entries
 
     @property
     def organization_reads(self):
@@ -1089,11 +1090,13 @@ class Authority:
         self._steward(phase, actor, level, resource)
         with self._lock:
             self._drain(lambda: self._on(resource))
+            self._steward(phase, actor, level, resource)  # The wait released the lock, so policy may have changed.
             now = self._restriction_time(phase, actor, resource)
             self._restrictions.add((level, resource))
             self._rust(phase, actor, level, resource, now)  # Before a record, which can call back into this host.
+            covered = list(self._assignments.values())  # The log can approve more as it takes a record.
             self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
-            for assignment in self._assignments.values():
+            for assignment in covered:
                 state = assignment.request.resource == resource and self._narrowed(assignment, now, ending)
                 if state:
                     self._apply(assignment, state)
