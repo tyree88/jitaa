@@ -28,7 +28,7 @@ pub enum State {
     Suspended,
 }
 
-/// The only operation the reference host can approve is metadata.read.
+/// Facts for a metadata.read assignment. The host handles write decisions separately.
 #[derive(Clone, Copy)]
 pub struct MetadataAssignment<'a> {
     pub worker: &'a str,

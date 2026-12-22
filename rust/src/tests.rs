@@ -63,6 +63,16 @@ fn exact_deadline_expires_once_before_scope_check() {
 }
 
 #[test]
+fn observed_expiry_is_final_when_the_clock_steps_back() {
+    let mut input = request();
+    input.assignment.as_mut().unwrap().state = State::Expired;
+    for phase in [Phase::Invoke, Phase::Release] {
+        input.phase = phase;
+        assert_eq!(evaluate(input), deny(Denial::Expired));
+    }
+}
+
+#[test]
 fn terminal_states_survive_later_deadlines() {
     let mut input = request();
     input.now = 61.0;
