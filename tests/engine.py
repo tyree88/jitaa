@@ -2,6 +2,7 @@
 
 import sys
 from collections import Counter
+from os import environ
 from unittest.mock import patch
 
 from authorization import Authority
@@ -42,6 +43,7 @@ class EngineProof:
     """Put this before the test class. Every authority that a test opens is watched, in any helper that opens it."""
 
     def setUp(self):
+        self.assertEqual(ENGINE, environ.get("EPHEMERAL_ENGINE", "python"), "The host ignored the engine it was given")
         self.opened = getattr(self, "opened", [])  # Some tests set up again for each of their cases.
 
         def opening(authority, *args, **options):
