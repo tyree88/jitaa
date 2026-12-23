@@ -4,17 +4,27 @@
 const VERSION = 1
 const LIMIT = 64 * 1024 // Bytes in one reply. The host's provider cannot send it more.
 
-// One frame as JSON and nothing looser. JSON.parse keeps the last of two equal names and reads 1e400 as Infinity.
+// One frame as JSON and nothing looser. JSON.parse keeps the last of two equal names, reads 1e400 as Infinity,
+// rounds an integer that a number cannot hold and reads 1.0 as the integer 1.
 function decode(text) {
   let fields = -1 // The reviver also visits the whole value, under an empty name.
-  const frame = JSON.parse(text, function (name, value) {
-    if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('No finite number')
+  const fractions = [] // Where a number is written with a fraction or an exponent
+  const frame = JSON.parse(text, function (name, value, { source }) {
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) throw new Error('No finite number')
+      if (!/^-?\d+$/.test(source)) fractions.push([this, name])
+      else if (BigInt(source) !== BigInt(value)) throw new Error('No exact number')
+    }
     fields += !Array.isArray(this)
     return value
   })
   // A repeated name, at any depth, leaves more names in the text than fields in the value.
   const names = [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(match => match[1]).length
   if (names !== fields) throw new Error('Repeated name')
+  // The serial and the version are integers. 1.0 equals 1 and is none.
+  if (fractions.some(([holder, name]) => holder === frame && ['serial', 'version'].includes(name))) {
+    throw new Error('No integer')
+  }
   return frame
 }
 
@@ -33,6 +43,7 @@ export class Worker {
   #timeout
   #serial = 0
   #last = Promise.resolve()
+  #rest = Buffer.alloc(0) // What came after the newline of the last reply
 
   static async open(channel, { timeout = 15_000 } = {}) {
     const worker = new Worker()
@@ -84,14 +95,17 @@ export class Worker {
     const timer = setTimeout(() => this.close(), this.#timeout)
     try {
       this.#channel.write(JSON.stringify(message) + '\n')
-      let line = Buffer.alloc(0)
+      let line = this.#rest
       while (!line.includes('\n')) {
         const { value, done } = await this.#chunks.next()
         if (done || line.length + value.length > LIMIT) throw new Error('No whole answer')
         line = Buffer.concat([line, value])
       }
+      // A reply ends at its newline. What follows is the next reply.
+      const end = line.indexOf('\n') + 1
+      this.#rest = line.subarray(end)
       // UTF-8 and nothing else: a byte that is not UTF-8 throws, and a byte order mark stays, where it is no JSON.
-      return decode(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line))
+      return decode(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line.subarray(0, end)))
     } finally {
       clearTimeout(timer)
     }

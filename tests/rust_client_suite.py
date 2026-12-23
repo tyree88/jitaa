@@ -18,6 +18,7 @@ LOST = {"lost": "Host unavailable"}
 
 class ClientCases:
     command, environment = None, {}  # The program that uses the client
+    client_number = None  # Which column of a table of differences is this client's
 
     def setUp(self):
         self.lab = Lab()
@@ -310,8 +311,8 @@ class ClientCases:
         self.assertEqual(client.ask({"name": "c"}), LOST)
         self.assertEqual(self.lab.calls(), [])
 
-    # In the next four the test plays the host. They are negatives of the client's parser on a scripted peer:
-    # the compiled service cannot send these replies.
+    # In the next six the test plays the host. They test the client's parser on a scripted peer. The compiled
+    # service cannot send these replies, but for a number of a record, which it passes on as its provider wrote it.
 
     def test_a_reply_outside_the_protocol_is_no_result(self):
         for reply in (
@@ -324,6 +325,10 @@ class ClientCases:
             b'{"serial": 1, "error": "private-detail"}\n',
             b'{"serial": 7, "error": "Access denied"}\n',  # A denial of some other request
             b'{"serial": true, "error": "Access denied"}\n',  # A denial names this request by its number, or none
+            b'{"serial": 1.0, "error": "Access denied"}\n',  # A serial is an integer. 1.0 equals 1 and is none
+            b'{"serial": 1.0, "result": {"region": "x"}}\n',
+            b'{"serial": 1e0, "result": {"region": "x"}}\n',
+            b'{"serial": 10e-1, "result": {"region": "x"}}\n',
             b'{"serial": null, "result": {"region": "x"}}\n',
             b'{"serial": true, "result": {"region": "x"}}\n',
             b'{"result": {"region": "x"}}\n',
@@ -354,6 +359,32 @@ class ClientCases:
                     self.assertEqual(client.hear(), LOST)
                     self.assertEqual(client.ask({"name": "c"}), LOST)
 
+    def test_the_replies_on_which_the_clients_differ(self):
+        # Each row: an integer in a reply, what the Python client makes of it, and what the JavaScript client
+        # makes of it. Python holds any integer. A JavaScript number cannot hold these two, and it would round them.
+        for whole in (2 ** 53 + 1, int("9" * 400)):
+            with self.subTest(str(whole)[:20]):
+                ours, theirs = socket.socketpair()
+                with ours:
+                    ours.sendall(b'{"version":1}\n')
+                    client = self.run_client(theirs)
+                    client.ask({"name": "c", "handle": "A" + "0" * 64})
+                    client.tell({"name": "c"})
+                    ours.sendall(b'{"serial": 1, "result": {"region": %d}}\n' % whole)
+                    self.assertEqual(client.hear(), ({"result": {"region": whole}}, LOST)[self.client_number])
+
+    def test_a_reply_ends_at_its_newline(self):
+        # Two answers in one write. What follows the first is read as the next reply, not as a part of this one.
+        ours, theirs = socket.socketpair()
+        with ours:
+            ours.sendall(b'{"version":1}\n')
+            client = self.run_client(theirs)
+            client.ask({"name": "c", "handle": "A" + "0" * 64})
+            client.tell({"name": "c"})
+            ours.sendall(b'{"serial": 1, "result": {"region": "x"}}\n{"serial": 2, "result": {"region": "y"}}\n')
+            self.assertEqual(client.hear(), {"result": {"region": "x"}})
+            self.assertEqual(client.ask({"name": "c"}), {"result": {"region": "y"}})
+
     def test_a_host_that_hangs_up_with_the_request_unread_is_no_result(self):
         ours, theirs = socket.socketpair()
         with ours:
@@ -374,6 +405,7 @@ class ClientCases:
     def test_no_common_version_starts_no_client(self):
         for reply in (b'{"version": 2}\n', b'{"version": true}\n', b'{"version":2,"version":1}\n',
                       b'{"version":1,"extra":1}\n', b'\xef\xbb\xbf{"version":1}\n',
+                      b'{"version": 1.0}\n', b'{"version": 1e0}\n',
                       b'{"serial": null, "error": "Access denied"}\n', b""):
             with self.subTest(reply):
                 ours, theirs = socket.socketpair()
@@ -399,6 +431,7 @@ class ClientCases:
 class PythonClientTests(ClientCases, unittest.TestCase):
     command = [sys.executable, "-B", str(ROOT / "tests/rust_client.py")]
     environment = {"PYTHONPATH": str(ROOT / "sdk/python")}
+    client_number = 0
 
     def test_a_program_the_worker_starts_does_not_hold_its_channel(self):
         self.assertEqual(self.a.ask({"child": True}), {"child": "refused"})
@@ -428,20 +461,10 @@ class PythonClientTests(ClientCases, unittest.TestCase):
             ours.sendall(b'{"serial": 1, "result": {"region": ' + b"[" * 10_000 + b"]" * 10_000 + b"}}\n")
             self.assertEqual(client.hear(), LOST)
 
-    def test_a_denial_under_a_serial_that_is_no_integer_is_no_denial(self):
-        # The test plays the host, as above. JavaScript reads 1.0 as 1, so only this client can tell them apart.
-        ours, theirs = socket.socketpair()
-        with ours:
-            ours.sendall(b'{"version":1}\n')
-            client = self.run_client(theirs)
-            client.ask({"name": "c", "handle": "A" + "0" * 64})
-            client.tell({"name": "c"})
-            ours.sendall(b'{"serial": 1.0, "error": "Access denied"}\n')
-            self.assertEqual(client.hear(), LOST)
-
 
 class JavaScriptClientTests(ClientCases, unittest.TestCase):
     command = ["node", str(ROOT / "examples/example-app/test/rust-client.mjs")]
+    client_number = 1
 
 
 class ParityTests(unittest.TestCase):
