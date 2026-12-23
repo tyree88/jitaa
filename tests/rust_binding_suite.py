@@ -379,6 +379,26 @@ class RustHostTests(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "^Rust decides authorize, "):
             type("Extra", (Mixed, RustAuthority), {})
 
+    def test_the_permissions_rust_copied_cannot_be_replaced_afterwards(self):
+        # Rust took its copy when the host was built. A change here would decide nothing: with the permissions
+        # emptied, Python refuses the next approval and Rust went on approving (PFL-226).
+        authority = Authority(self.permissions, self.lab.clock, engine="rust")
+        for name in ("permissions", "resources"):
+            with self.subTest(name=name), self.assertRaises(AttributeError):
+                setattr(authority, name, frozenset())
+        self.assertEqual(authority.permissions, frozenset(self.permissions))
+        self.assertIs(type(authority.resources), frozenset)  # No edit in place either.
+
+    def test_a_read_pool_that_was_read_back_cannot_be_edited_in_place(self):
+        # The read-back was the host's own dict. An edit in place reached Python's next approval and never Rust:
+        # with a pool emptied this way Python refused and Rust approved (PFL-226).
+        for engine in ("python", "rust"):
+            with self.subTest(engine=engine):
+                authority = Authority(self.permissions, self.lab.clock, engine=engine, owner_reads={self.owner: 2})
+                with self.assertRaises(TypeError):
+                    authority.owner_reads[self.owner] = 0
+                self.assertEqual(dict(authority.owner_reads), {self.owner: 2})
+
     def test_a_replaced_instance_proves_nobody_whatever_its_name_looks_like(self):
         # The instance is compared as Python compares it. Its text can be the same for two instances (PFL-220).
         class Named:
@@ -1038,7 +1058,7 @@ class RustHostTests(unittest.TestCase):
                 "narrower": lambda: rust.require_narrower({r for r, mode in value.items() if mode == "require"}),
                 "adapters": lambda: rust.adapt({(name, digest) for name in value for digest in value[name]}),
                 "capabilities": lambda: rust.define([(c.reference, c.digest, c.fields) for c in value]),
-                "organization_reads": lambda: rust.pool(value, python.owner_reads),
+                "organization_reads": lambda: rust.pool(value, dict(python.owner_reads)),
                 "owner_reads": lambda: rust.pool(python.organization_reads, value),
                 "discoverable": lambda: rust.disclose(set(value)),
                 "projection": lambda: rust.project(value),
