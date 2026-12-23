@@ -27,8 +27,9 @@ fn lab() -> Lab {
         kept.lock().unwrap().push(event.clone());
         true
     }));
-    host.govern([("security".into(), "owner".into(), "alpha".into())]);
-    host.project("region");
+    host.govern([("security".into(), "owner".into(), "alpha".into())])
+        .unwrap();
+    host.project("region").unwrap();
     let now: Arc<AtomicU64> = Arc::default();
     let clock = Arc::clone(&now);
     let clock = Box::new(move || Some(clock.load(SeqCst) as f64));

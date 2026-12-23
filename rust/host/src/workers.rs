@@ -61,6 +61,11 @@ impl<W: Worker> Workers<W> {
         drop(gone); // With nothing locked, because the worker's own cleanup may call back.
     }
 
+    /// Whether the alias names a worker now.
+    pub fn live(&self, alias: &str) -> bool {
+        matches!(self.bound().get(alias), Some(Some(_)))
+    }
+
     /// The one alias this channel proves, or `None` for no proof or more than one.
     pub fn verify(&self, channel: &W::Channel) -> Result<Option<String>, Unavailable> {
         let bound: Vec<_> = {

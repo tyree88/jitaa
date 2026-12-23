@@ -376,7 +376,10 @@ def main(path):
         host.port = port
         if "--north" in sys.argv:
             host.storage.lab.admin("UPDATE records SET region='north' WHERE resource='alpha'")
-        print(json.dumps({"ready": True, "probe": host.storage.address if host.storage else None}), flush=True)
+        # The engine that decides, read from the authority and not from what was asked for.
+        engine = "rust" if any(base.__name__ == "RustAuthority" for base in LabAuthority.__mro__) else "python"
+        print(json.dumps({"ready": True, "engine": engine,
+                          "probe": host.storage.address if host.storage else None}), flush=True)
         # Only automatic reads leave the control loop. The worker socket, model and
         # provider stay single-owner. Only owner cancellation can overlap a turn.
         output = Lock()

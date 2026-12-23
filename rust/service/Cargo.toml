@@ -1,0 +1,15 @@
+[package]
+name = "ephemeral-service"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ephemeral-host = { path = "../host" }
+
+# A thread that panicked could leave a change half made. Losing the whole host denies everything instead.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

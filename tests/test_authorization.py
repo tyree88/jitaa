@@ -3369,6 +3369,17 @@ class AuthorizationCases:
         self.denied(handle)
         self.assertEqual(self.auth.events[-1]["reason"], "capability_unverified")
 
+    def test_a_definition_that_gives_the_digest_of_another_is_refused(self):
+        """A subclass of `Capability` can give any digest. Each engine computes the digest itself (PFL-236)."""
+        self.wire(self.REGION)
+        handle = self.approval(capability="metadata-region@1")
+        region = self.REGION
+        wider = type("Wider", (Capability,), {"digest": property(lambda _: region.digest)})
+        with self.assertRaises(ValueError):
+            self.auth.capabilities = (wider("metadata-region", 1, ("region", "status")),)
+        self.assertEqual(self.auth.capabilities, (region,))
+        self.assertEqual(self.read(handle), {"region": "east"})
+
     # principle P46.3
     def test_capabilities_must_be_registered_and_well_formed(self):
         self.wire(self.REGION)

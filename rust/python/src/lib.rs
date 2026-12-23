@@ -302,27 +302,27 @@ impl Host {
     }
 
     fn govern(&self, py: Python<'_>, stewards: HashSet<(String, String, String)>) -> PyResult<()> {
-        self.set(py, |host| host.govern(stewards))
+        self.changed(py, "", |host| host.govern(stewards))
     }
 
     fn adapt(&self, py: Python<'_>, approved: HashSet<(String, String)>) -> PyResult<()> {
-        self.set(py, |host| host.adapt(approved))
+        self.changed(py, "", |host| host.adapt(approved))
     }
 
     fn require_narrower(&self, py: Python<'_>, resources: HashSet<String>) -> PyResult<()> {
-        self.set(py, |host| host.require_narrower(resources))
+        self.changed(py, "", |host| host.require_narrower(resources))
     }
 
     fn require_review(&self, py: Python<'_>, resources: HashSet<String>) -> PyResult<()> {
-        self.set(py, |host| host.require_review(resources))
+        self.changed(py, "", |host| host.require_review(resources))
     }
 
     fn disclose(&self, py: Python<'_>, entries: HashSet<(String, String, String)>) -> PyResult<()> {
-        self.set(py, |host| host.disclose(entries))
+        self.changed(py, "", |host| host.disclose(entries))
     }
 
     fn project(&self, py: Python<'_>, field: &str) -> PyResult<()> {
-        self.set(py, |host| host.project(field))
+        self.changed(py, "", |host| host.project(field))
     }
 
     /// The endings whose name the assigned worker may be told.

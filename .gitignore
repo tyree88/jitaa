@@ -24,6 +24,7 @@ traces/
 /rust/target/
 /rust/host/target/
 /rust/python/target/
+/rust/service/target/
 # Local provider credentials and test artifacts
 *.pfx
 *.tfvars

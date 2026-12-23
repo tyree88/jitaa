@@ -511,7 +511,7 @@ fn a_change_between_release_and_publication_stops_the_finding_and_not_its_peer()
             assert_eq!(restricted, Ok(()));
         }),
         ("narrower_required", |host, _| {
-            host.require_narrower(["alpha".into()]);
+            host.require_narrower(["alpha".into()]).unwrap();
             assert_eq!(host.settle("owner", "alpha", NOW), Ok(()));
         }),
         ("cancelled", |host, handle| {
@@ -521,7 +521,7 @@ fn a_change_between_release_and_publication_stops_the_finding_and_not_its_peer()
             assert!(host.close("owner", handle, Ending::Complete, NOW).is_ok());
         }),
         ("review_required", |host, handle| {
-            host.require_review(["alpha".into()]);
+            host.require_review(["alpha".into()]).unwrap();
             let worker = host.held(handle).unwrap().request.worker.clone();
             let retry = Use {
                 phase: Phase::Invoke,
@@ -541,7 +541,7 @@ fn a_change_between_release_and_publication_stops_the_finding_and_not_its_peer()
     ];
     for (reason, change) in changes {
         let (mut host, book) = host();
-        host.govern([steward.clone()]);
+        host.govern([steward.clone()]).unwrap();
         let run = released(&mut host, "one", "alpha");
         let peer = released(&mut host, "peer", "beta");
         change(&mut host, &run.receipt.handle);
@@ -559,22 +559,26 @@ fn a_withdrawn_adapter_stops_a_pinned_finding() {
     let (mut host, _) = host();
     let run = released(&mut host, "one", "alpha");
     let handle = &run.receipt.handle;
+    // `define` takes a definition only with its own digest, and `adapt` an adapter that is named by its digest.
+    let fields = vec!["region".to_string()];
+    let digest = digest_of("region@1", &fields).unwrap();
+    let good = format!("good@{digest}");
     assert_eq!(
         host.define(vec![Definition {
             reference: "region@1".into(),
-            digest: "digest".into(),
-            fields: vec!["region".into()],
+            digest: digest.clone(),
+            fields,
         }]),
         Ok(())
     );
     let held = host.held_mut(handle).unwrap();
     held.request.capability = Some("region@1".into());
-    held.receipt.definition = Some("digest".into());
+    held.receipt.definition = Some(digest.clone());
     let mut pinned = finding(&run, "one");
-    pinned.adapter = Some("good");
+    pinned.adapter = Some(&good);
     let refused = host.publish(handle, pinned, NOW);
     assert_eq!(refused, Err(Denied::AdapterUnapproved));
-    host.adapt([("good".into(), "digest".into())]);
+    host.adapt([(good.clone(), digest)]).unwrap();
     assert_eq!(host.publish(handle, pinned, NOW), Ok(()));
 }
 

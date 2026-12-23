@@ -36,6 +36,12 @@ from test_broken_sdk import BrokenSDKCases
 READ = dict(action="metadata.read", resource="alpha")
 
 
+def digest_of(reference, fields):
+    """The digest by the rule of `authorization.py`, also for a definition that `Capability` refuses to build."""
+    name, version = reference.split("@")
+    return Capability.digest.fget(SimpleNamespace(name=name, version=int(version), fields=tuple(fields)))
+
+
 class Log(list):
     """A log that can refuse records."""
 
@@ -901,6 +907,131 @@ class RustHostTests(unittest.TestCase):
         budgeted = auth.approve(self.owner, **dict(EXAMPLE, request_key="budgeted", reads=2))
         tool = MetadataTool(auth, lambda channel: channel, self.lab.metadata)
         self.assertEqual(tool.invoke(self.a, dict(READ, handle=budgeted)), {"region": "east"})
+
+    def test_the_compiled_host_refuses_the_policy_that_python_refuses(self):
+        """Each rule of a Python setter, asked of the compiled host with no Python check before it (PFL-235)."""
+        digest, good = self.REGION.digest, self.GOOD
+        refused = {
+            "govern": ({("", "owner", "alpha")}, {("security", "platform", "alpha")}, {("security", "Owner", "alpha")},
+                       {("security", "owner", "Alpha")}, {self.STEWARD, ("security", "", "beta")}),
+            "project": ("private", "Region", "region ", ""),
+            # Each has the digest of its own fields, so only the fields can refuse it.
+            "define": tuple([("leak@1", digest_of("leak@1", fields), fields)] for fields in (
+                ["private"], ["region", "private"], ["status", "region"], ["region", "region"], [])),
+            "require_review": ({"gamma"}, {"alpha", "Alpha"}, {""}),
+            "require_narrower": ({"gamma"}, {"alpha", "Alpha"}, {""}),
+            "disclose": ({(self.a, "Alpha", "region@1")}, {("Worker A", "alpha", "region@1")},
+                         {(self.a, "alpha", "region")}, {(self.a, "alpha", "region@01")}),
+            "adapt": ({("good", digest)}, {("Bad Name", digest)}, {(good.upper(), digest)}, {(good, "nonsense")},
+                      {(good, digest.upper())}, {(good, digest), (good, digest[:-1])}),
+        }
+        for call, policies in refused.items():
+            for policy in policies:
+                with self.subTest(call=call, policy=policy):
+                    with self.assertRaisesRegex(ValueError, "^Invalid request$"):
+                        getattr(self.bare([].append), call)(policy)
+        # A refused policy changes nothing: the steward and the field from before it still decide.
+        rust = self.bare([].append)
+        rust.govern({self.STEWARD})
+        rust.project("region")
+        for call, policy in (("govern", {("", "owner", "alpha")}), ("project", "private")):
+            with self.assertRaises(ValueError):
+                getattr(rust, call)(policy)
+        handle = rust.approve(self.owner, None, astuple(Request(**EXAMPLE)), False)[0]
+        read = dict(READ, handle=handle)
+        self.assertEqual(rust.read(lambda: self.a, lambda: good, read, self.lab.metadata), {"region": "east"})
+        with self.assertRaises(PermissionError):
+            rust.restrict("", "owner", "alpha", 0)
+        rust.restrict(*self.STEWARD, 0)
+        self.assertEqual(rust.state(handle), "revoked")
+
+    def test_the_compiled_host_takes_a_definition_only_with_its_own_digest(self):
+        """An owner approves a definition by its digest, so the compiled host computes it. No Python check comes
+        before it here (PFL-236)."""
+        region, other = self.REGION, Capability("other", 1, ("region",))
+        self.assertEqual(digest_of(region.reference, region.fields), region.digest)
+        rust, entry = self.bare([].append), lambda given: (given.reference, given.digest, given.fields)
+        rust.define([entry(region)])
+        rust.adapt({(self.GOOD, region.digest)})
+        request = Request(**dict(EXAMPLE, capability=region.reference))
+        handle = rust.approve(self.owner, None, astuple(request), False)[0]
+        read = lambda: rust.read(lambda: self.a, lambda: self.GOOD, dict(READ, handle=handle), self.lab.metadata)
+        self.assertEqual(read(), {"region": "east"})
+        for reference, digest, fields in (
+                # The approved version with other fields under the approved digest.
+                (region.reference, region.digest, ("region", "status")), (region.reference, region.digest, ("status",)),
+                # The digest of another name, and of another version.
+                (other.reference, region.digest, other.fields), ("region@2", region.digest, region.fields),
+                # A text in the right form that is the digest of nothing, and texts in no form.
+                (other.reference, "sha256:" + "0" * 64, other.fields),
+                (other.reference, other.digest.upper(), other.fields),
+                (other.reference, other.digest[len("sha256:"):], other.fields), (other.reference, "", other.fields)):
+            with self.subTest(reference=reference, digest=digest, fields=fields):
+                with self.assertRaisesRegex(ValueError, "^Invalid request$"):
+                    rust.define([entry(region), (reference, digest, fields)])
+                self.assertEqual(read(), {"region": "east"})
+        # With its own digest, the changed version is refused for what it is, and a new definition is taken.
+        with self.assertRaisesRegex(ValueError, "^Capability definitions are immutable$"):
+            rust.define([entry(Capability("region", 1, ("region", "status")))])
+        rust.define([entry(region), entry(other)])
+        self.assertEqual(read(), {"region": "east"})
+
+    def test_a_definition_cannot_give_the_digest_of_another_through_the_python_api(self):
+        """A subclass of `Capability` can give any digest. The `capabilities` setter computes the digest itself and
+        refuses such a definition before Rust is asked, and the facade keeps the ones it had (PFL-236). The compiled
+        host's own check is held by the bare-host test above."""
+        region, auth = self.REGION, self.authority(adapters={self.GOOD: {self.REGION.digest}})
+        wider = type("Wider", (Capability,), {"digest": property(lambda _: region.digest)})
+        handle = auth.approve(self.owner, **dict(EXAMPLE, capability=region.reference))
+        provider = lambda resource, request_id: {"region": "east", "status": "ready"}
+        tool = MetadataTool(auth, lambda _: self.a, provider, adapter="good", configuration={})
+        read = lambda: tool.invoke(None, dict(READ, handle=handle))
+        self.assertEqual(read(), {"region": "east"})
+        with self.assertRaisesRegex(ValueError, "^Invalid capability$"):
+            auth.capabilities = (wider("region", 1, ("region", "status")),)
+        self.assertEqual(auth.capabilities, (region,))
+        self.assertEqual(read(), {"region": "east"})
+
+    def test_rust_and_python_compute_the_same_digest_for_a_definition(self):
+        """The compiled host takes one text for a definition. For each of these it is the text that `Capability.digest`
+        gives, and that text with one digit changed is refused."""
+        chance, letters = random.Random(130), "abcdefghijklmnopqrstuvwxyz0123456789_-"
+        name = lambda length: chance.choice(letters[:36]) + "".join(chance.choices(letters, k=length - 1))
+        every = (("region",), ("status",), ("region", "status"))
+        # Every length of a name with every count of digits in a version, then any of them.
+        definitions = {Capability(name(length), version, fields)
+                       for length in range(1, 65) for version in (1, 9, 10, 99, 100, 999) for fields in every}
+        while len(definitions) < 4000:
+            definitions.add(Capability(name(chance.randint(1, 64)), chance.randint(1, 999), chance.choice(every)))
+        differences = []
+        for definition in sorted(definitions, key=astuple):
+            digest, at = definition.digest, chance.randrange(len("sha256:"), 71)
+            another = chance.choice([digit for digit in "0123456789abcdef" if digit != digest[at]])
+            for given, expected in ((digest[:at] + another + digest[at + 1:], False), (digest, True)):
+                try:
+                    self.bare([].append).define([(definition.reference, given, definition.fields)])
+                    taken = True
+                except ValueError:
+                    taken = False
+                if taken != expected:
+                    differences.append((definition.reference, definition.fields, given))
+        self.assertEqual(differences[:3], [], f"{len(differences)} of {2 * len(definitions)} answers differ")
+
+    def test_a_policy_outside_the_rules_gets_the_error_of_the_python_engine(self):
+        python = Authority(self.permissions, self.lab.clock, stewards=(self.STEWARD,), capabilities=(self.REGION,))
+        digest = self.REGION.digest
+        outside = {"stewards": {("", "owner", "alpha")}, "projection": "private", "recovery": {"gamma": "review"},
+                   "narrower": {"gamma": "require"}, "discoverable": {(self.a, "Alpha", "region@1")},
+                   "adapters": {"good": {digest}}}
+        for name, value in outside.items():
+            with self.subTest(name=name):
+                before, errors = getattr(self.auth, name), []
+                for auth in (python, self.auth):
+                    with self.assertRaises(ValueError) as refused:
+                        setattr(auth, name, value)
+                    errors.append(str(refused.exception))
+                self.assertEqual(*errors)
+                self.assertEqual(getattr(self.auth, name), before)
 
     def pair(self):
         """A Python authority and a bare compiled host under the same policy, each with a log. Neither sees the other."""
