@@ -2,8 +2,8 @@ import { fork } from 'node:child_process'
 import { once } from 'node:events'
 
 // The worker connects to the Python host by path, or inherits its one `channel` to the Rust host.
-export async function startWorker(socketPath, probe, channel) {
-  const child = fork(new URL('./worker.mjs', import.meta.url), channel ? ['inherited'] : [socketPath, probe || ''], {
+export async function startWorker(socketPath, probe, channel, script = new URL('./worker.mjs', import.meta.url)) {
+  const child = fork(script, channel ? ['inherited'] : [socketPath, probe || ''], {
     env: {}, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc', ...channel ? [channel] : []],
   })
   // In the same tick, so this copy never reads a byte that was meant for the worker.

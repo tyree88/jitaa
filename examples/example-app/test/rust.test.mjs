@@ -87,6 +87,26 @@ test('a host that stops during the lookup releases and publishes nothing', optio
   await assert.rejects(host.close(), /Host cleanup unconfirmed/)
 })
 
+test('a host that dies with the provider answer unread is gone, and nothing is released', options, async () => {
+  const host = await openHost({ engine: 'rust' })
+  await host.start('a')
+  await host.command('approve', { alias: 'a', key: 'first', resource: 'alpha' })
+  const kinds = []
+  await assert.rejects(host.read('a', 'first', 'alpha', undefined, kind => {
+    kinds.push(kind)
+    if (kind !== 'lookup') return
+    // Stopped, the host cannot read the answer that is written next. Its death then leaves those bytes unread:
+    // Linux resets this end of the provider channel, where Darwin ends it.
+    process.kill(host.pid, 'SIGSTOP')
+    setImmediate(() => process.kill(host.pid, 'SIGKILL'))
+  }), /disconnected/)
+  assert.deepEqual(kinds, ['allowed', 'lookup'])
+  await assert.rejects(host.read('a', 'first', 'alpha'), /disconnected/)
+  await assert.rejects(host.command('publish', { alias: 'a', key: 'first', claim: true, request: '0'.repeat(24) }),
+    /disconnected/)
+  await assert.rejects(host.close(), /Host cleanup unconfirmed/)
+})
+
 test('a worker that dies during the lookup gets nothing, and its read still counts', options, async t => {
   const host = await openHost({ engine: 'rust' })
   t.after(() => host.close())
@@ -104,8 +124,60 @@ test('a worker that dies during the lookup gets nothing, and its read still coun
   assert.deepEqual({ reads, released, disconnected }, { reads: 1, released: false, disconnected: true })
 })
 
+// A real worker process that does not keep to one request and one honest answer.
+const rogue = new URL('./rust-worker.mjs', import.meta.url)
+
+test('a release is what the host logged, whatever the worker answers', options, async t => {
+  const host = await openHost({ engine: 'rust', worker: rogue, quantity: 1 })
+  t.after(() => host.close())
+  await host.start('a')
+  await host.command('approve', { alias: 'a', key: 'first', resource: 'alpha' })
+  // The host cancels after the lookup, so it releases nothing. The worker still claims a match.
+  const { reads, released, reason, denied, matchesEast } = await host.read('a', 'first', 'alpha', 'afterSQL')
+  assert.deepEqual({ reads, released, reason, denied, matchesEast },
+    { reads: 1, released: false, reason: 'cancelled', denied: true, matchesEast: undefined })
+})
+
+test('a worker that asks again ends its turn, and the release is still reported', options, async t => {
+  const host = await openHost({ engine: 'rust', worker: rogue })
+  t.after(() => host.close())
+  await host.start('a')
+  await host.command('approve', { alias: 'a', key: 'first', resource: 'alpha' })
+  const kinds = []
+  // Its second request is denied. That denial must not hide the first one's release.
+  await assert.rejects(host.read('a', 'first', 'alpha', undefined, kind => { kinds.push(kind) }),
+    /Worker asked more than once/)
+  assert.deepEqual(kinds, ['allowed', 'lookup', 'released'])
+})
+
+test('a name that the host does not bind starts no worker', options, async t => {
+  const host = await openHost({ engine: 'rust' })
+  t.after(() => host.close())
+  await assert.rejects(host.start('Not An Alias'), /Unverified worker/)
+})
+
+test('a worker whose turn fails leaves by itself', options, async t => {
+  const host = await openHost({ engine: 'rust' })
+  t.after(() => host.close())
+  await host.start('a')
+  // The storage worker cannot ask for this resource, so its turn throws before any request.
+  await assert.rejects(host.read('a', 'first', 'gamma'), /Host refused turn/)
+  assert.equal(await host.stop('a'), 1)
+})
+
+test('a service that stops answering is ended', options, async t => {
+  const host = await openHost({ engine: 'rust' })
+  process.kill(host.pid, 'SIGSTOP')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const silent = assert.rejects(host.command('retire', { alias: 'a' }), /Tool host silent/)
+  t.mock.timers.tick(15000)
+  await silent
+  t.mock.timers.reset()
+  await assert.rejects(host.close(), /Host cleanup unconfirmed/)
+})
+
 test('what the Rust host does not serve is refused by name', options, async t => {
-  for (const option of ['postgres', 'live', 'north', 'recoveryFile']) {
+  for (const option of ['postgres', 'live', 'north', 'recoveryFile', 'conflict']) {
     await assert.rejects(openHost({ engine: 'rust', [option]: true }), /Not served by the Rust host/)
   }
   await assert.rejects(openHost({ engine: 'other' }), /Unknown host engine/)

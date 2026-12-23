@@ -29,7 +29,9 @@ const rules = {
   pickup: slots => slots > 0,
 }
 
-export async function openRustHost({ recoveryFile, conflict, example = 'storage', preset = 'standard', quantity = 3, postgres, live, north } = {}) {
+// `worker` is the program that each worker runs. Only a test names another one.
+export async function openRustHost({ recoveryFile, conflict, example = 'storage', preset = 'standard', quantity = 3,
+  postgres, live, north, worker } = {}) {
   const unserved = Object.entries({ live, postgres, north, recoveryFile, conflict }).find(([, chosen]) => chosen)
   if (unserved) throw setup('Not served by the Rust host', 'rust_unserved_' + unserved[0])
   const records = inventories[example]?.[preset]
@@ -59,20 +61,25 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
   const waiting = new Map()
   let serial = 0
   let failed
+  // Any failure ends this host. Its commands are refused from here on and the service is stopped, so nothing is
+  // released or published after it.
   function fail(error) {
     failed ??= error
     for (const item of waiting.values()) item.reject(failed)
     waiting.clear()
+    host.kill('SIGKILL')
   }
-  exited.then(() => fail(new Error('Tool host disconnected')), fail)
-  for (const stream of host.stdio) stream?.on('error', fail)
-  // A line that is not JSON ends this host. Thrown from a listener, it would end the process that serves every run.
-  const listen = (stream, take) => createInterface({ input: stream }).on('line', async line => {
+  // A channel that broke is a host that left. Linux resets a read whose peer died with bytes unread. Darwin ends it.
+  const gone = () => fail(new Error('Tool host disconnected'))
+  exited.then(gone, fail)
+  for (const stream of host.stdio) stream?.on('error', gone)
+  // The interface passes on an error of its stream, and a line that is not JSON throws here. Either one, with no
+  // listener, would end the process that serves every run.
+  const listen = (stream, take) => createInterface({ input: stream }).on('error', gone).on('line', async line => {
     try {
       await take(JSON.parse(line))
     } catch (error) {
       fail(error)
-      host.kill('SIGKILL')
     }
   })
   listen(host.stdout, ({ serial, ...reply }) => {
@@ -84,8 +91,14 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
     const id = ++serial
     const reply = new Promise((resolve, reject) => waiting.set(id, { resolve, reject }))
     host.stdin.write(JSON.stringify({ serial: id, op, ...fields }) + '\n')
-    const { result, error } = await reply
-    return error ? { rejected: true } : result
+    // The service answers a command at once. One that stays silent this long is a host to end.
+    const timer = setTimeout(() => fail(new Error('Tool host silent')), 15000)
+    try {
+      const { result, error } = await reply
+      return error ? { rejected: true } : result
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   // The provider. The host asks it only after an approved invoke, and decides again before it releases.
@@ -134,20 +147,24 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
     const answer = await workers.get(alias).turn({ resource, quantity, handle: handles.get(key) ?? '' }).catch(() => {})
     // The host's log says what this turn did. A worker that left early did not wait for the last decision.
     const events = await decisions()
-    const asked = events.findLast(event => event.phase === 'invoke' && event.principal === alias)
-    if (!asked) throw new Error('Host refused turn')
-    const decided = () => asked.decision === 'deny' ? asked
-      : events.find(event => event.request_id === asked.request_id && event.phase !== 'invoke')
-    while (!decided()) {
+    const asked = () => events.filter(event => event.phase === 'invoke' && event.principal === alias)
+    const outcome = invoke => invoke.decision === 'deny' ? invoke
+      : events.find(event => event.request_id === invoke.request_id && event.phase !== 'invoke')
+    // This wait ends: each look at the log has the deadline of `send`, and the host gives its provider 10 s.
+    while (!asked().every(outcome)) {
       await delay(10)
       events.push(...await decisions())
     }
-    const last = decided()
-    if (last.phase === 'failed') throw new Error('Host refused turn')
-    const effects = { reads: turn.reads, released: last.phase === 'release' && last.decision === 'allow',
-      reason: last.reason, request: last.request_id }
+    // Every request of the turn counts, not only the last. A later denial does not undo a release.
+    const outcomes = asked().map(outcome)
+    const release = outcomes.find(event => event.phase === 'release' && event.decision === 'allow')
+    const last = release ?? outcomes.at(-1)
+    if (release && (answer || outcomes.length > 1)) progress('released', release.request_id)
+    if (!last || outcomes.some(event => event.phase === 'failed')) throw new Error('Host refused turn')
+    // One turn is one request. A worker that asks again has left the turn that its answer could be judged by.
+    if (outcomes.length > 1) throw new Error('Worker asked more than once')
+    const effects = { reads: turn.reads, released: Boolean(release), reason: last.reason, request: last.request_id }
     if (!answer) return { ...effects, disconnected: true }
-    if (effects.released) progress('released', effects.request)
     return judged(effects, answer, example)
   }
 
@@ -174,10 +191,10 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
       if (!channel) throw new Error('No channel left')
       // Bound before the worker runs, so its first byte already comes from a known alias.
       if (!(await send('bind', { alias, channel: fd })).bound) throw new Error('Unverified worker')
-      const worker = await startWorker('', '', channel)
-      workers.set(alias, worker)
+      const started = await startWorker('', '', channel, worker)
+      workers.set(alias, started)
       onStart?.()
-      return worker.pid
+      return started.pid
     },
     read(...args) {
       // One provider serves one turn at a time. Owner commands do not wait for it.
