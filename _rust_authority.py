@@ -12,7 +12,7 @@ from weakref import ref
 
 import authorization
 from _ephemeral_authorization import Host
-from authorization import TERMINAL, Authority, Request, Unconfirmed, _as_shipped, binding
+from authorization import _RUST, TERMINAL, Authority, Request, Unconfirmed, _only_rust, _uncopied, binding
 
 
 def _pushed(name, push):
@@ -51,31 +51,45 @@ def _ending():
         raise Unconfirmed(str(error)) from None
 
 
+# Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently. It never
+# reads a limit of a subclass either, and `_host` is where each call asks whether that still holds.
+_DECIDED = ("authorize", "status", "surrender", "discover", "request", "escalate", "take",
+            "QUESTION_LIMIT", "ESCALATION_LIMIT", "_host")
+
+
 class RustAuthority(Authority):
     _assignments = _issued = MappingProxyType({})  # Rust holds every assignment. The checked setters find none here.
     # Rust copies these when the host is built. A change here would decide nothing, so neither can be set (PFL-226).
     permissions = property(lambda self: self._permissions)
     resources = property(lambda self: self._resources)
-    # Rust has its own limits for a case. The Python engine reads these, so neither can be set here either, and one
-    # changed on `Authority` builds no Rust authority.
-    QUESTION_LIMIT = property(lambda self: Authority.QUESTION_LIMIT)
-    ESCALATION_LIMIT = property(lambda self: Authority.ESCALATION_LIMIT)
+    # Rust has its own limits for a case, and these read them back. The Python engine reads those of `Authority`, so
+    # neither can be set here, and one changed on `Authority` stops this authority.
+    QUESTION_LIMIT = property(lambda self: _RUST[Authority]["QUESTION_LIMIT"])
+    ESCALATION_LIMIT = property(lambda self: _RUST[Authority]["ESCALATION_LIMIT"])
+    __reduce_ex__ = _uncopied
 
     def __init_subclass__(cls, **options):
         super().__init_subclass__(**options)
-        # Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently.
-        # It never reads a limit of a subclass either.
-        for name in ("authorize", "status", "surrender", "discover", "request", "escalate", "take",
-                     "QUESTION_LIMIT", "ESCALATION_LIMIT", "_RUST"):
+        for name in _DECIDED:
             if getattr(cls, name) is not getattr(RustAuthority, name):
                 raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
+
+    @property
+    def _host(self):
+        """The compiled host, for one call. A changed limit of a case, and a call that a subclass got past the check
+        above, stop here as they stop the construction."""
+        _only_rust(self, "authority", Authority, RustAuthority, _DECIDED)
+        return self._compiled
+
+    @_host.setter
+    def _host(self, compiled):
+        self._compiled = compiled
 
     def __init__(self, permissions, clock, *, engine="rust", disclosed=(), stewards=(), organization_reads=None,
                  owner_reads=None, preapproved=None, capabilities=(), adapters=None, projection=None):
         if engine != "rust":
             raise ValueError("This authority has only the Rust engine")
-        if not _as_shipped(self):
-            raise ValueError("This authority has no Rust engine")
+        _only_rust(self, "authority", Authority, RustAuthority, _DECIDED)
         me = ref(self)  # The garbage collector cannot see into the host, so it must not keep this object alive.
         self._permissions = frozenset(permissions)
         self._host = Host(self._permissions, lambda event: me()._write(event), lambda: me().clock())
