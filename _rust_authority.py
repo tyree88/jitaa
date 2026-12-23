@@ -259,3 +259,33 @@ class RustAuthority(Authority):
 
     def take(self, worker, reference, request_key, request_id):
         return {"handle": self._host.take(worker, reference, request_key, request_id)}
+
+    # A commissioned specialist. Only the trusted host calls these. The restricted reason is in the log.
+    def route(self, roles):
+        """roles: {role: (requester, recipient)}. Rust approves no other proposal for a role."""
+        self._host.route(roles)
+
+    def commission(self, owner, request_key, proposal, *, allow, seconds):
+        """proposal: (requester, specialist, resource, recipient, action). Returns (worker, handle, reference,
+        deadline), or None when the owner said no."""
+        return self._host.commission(owner or "", request_key, proposal, allow, seconds)
+
+    def _allow(self, reason):
+        if reason != "approved":
+            raise PermissionError("Access denied")
+
+    def launch(self, owner, handle):
+        self._allow(self._host.launch(owner, handle))
+
+    def claim(self, handle, channel):
+        self._allow(self._host.claim(handle, channel))
+
+    def bind(self, handle, worker):
+        self._allow(self._host.bind(handle, worker))
+
+    def addressed(self, handle, recipient):
+        """Ask before the read, so a finding for anyone else spends none."""
+        self._allow(self._host.addressed(handle, recipient))
+
+    def publish(self, handle, worker, recipient, request_id, claim, computed, adapter=None):
+        self._allow(self._host.publish(handle, worker, recipient, request_id, adapter, claim, computed))

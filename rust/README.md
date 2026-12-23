@@ -96,7 +96,7 @@ What Python still runs on the Rust path. None of it can allow a call: each step 
 
 For `tool.invoke`, `tool.write`, `tool.status`, `tool.surrender`, `tool.discover`, `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, asks the verifier and decides. The tool's Python checks do not run for them.
 
-The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Nothing outside the Rust test files under [`tests`](../tests) and the benchmark builds a Rust authority: the examples, Docker, SPIRE, PostgreSQL and the Playground run the Python engine.
+The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Outside the Rust test files under [`tests`](../tests) and the benchmark, only [`RustCommissioner`](../examples/delegation/rust_review.py) builds a Rust authority, and only the binding suite runs it. The examples as they ship, Docker, SPIRE, PostgreSQL and the Playground run the Python engine.
 
 ## Approvals in the Rust host
 
@@ -200,7 +200,7 @@ A worker's request key never becomes a key of the approval, so it cannot reach a
 
 The [host](host/src/commission.rs) also decides how a commissioned specialist starts:
 
-1. An owner answers a proposal once per request key. Whoever proposes or does the work cannot approve it. A denial is final for its key. It stands while the log is down: its record is owed, and it is written before any later record or when the owner answers again.
+1. An owner answers a proposal once per request key. Whoever proposes or does the work cannot approve it. A denial is final for its key. It stands while the log is down: its record is owed, and it is written before any later record or when the owner answers again. Policy lists what an owner can approve: the role on a resource, and through `route` who proposes a run of that role and who gets its finding. A commissioned run only reads. The host refuses any other proposal.
 2. The approval mints one worker alias and reserves one launch. Time runs from the approval, so a slow start spends it.
 3. The started worker's private channel goes to that run. A channel serves one run ever.
 4. The identity that the channel proves is bound. Until then the host refuses every read and release of that run.
@@ -213,16 +213,29 @@ Only `launch` and `bind` take steps 2 and 4. The general `authorize` refuses bot
 
 The binding suite gives a Python authority and a bare compiled host the same random requests, cases, offers and starts. Replies, records, open cases and states must match. Rust alone records a denied proposal, a second launch, a reused channel and a start by someone other than the owner. A successful `claim` leaves no record: the `launch` before it and the `bind` after it do.
 
+### Publishing a finding
+
+A result released to the specialist is not yet a finding for the reviewer ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). `publish` is a separate decision, and it completes the assignment in the same call:
+
+- The recipient, the worker that the channel proves now and the request ID must match one read that this run invoked and got released. A release that another run asked for is no evidence, and neither is a release that the host refused.
+- `addressed` asks about the recipient before the read, so a finding for anyone else spends no read.
+- Rust records three refusals at publication that the Python example makes without a record: a finding for anyone else (`wrong_recipient`), a worker that exited after its finding (`wrong_worker`) and a claim that the result does not support (`unsupported_finding`). The reads, the releases and the final state are the same on both engines, and nothing is published. The `publish` record carries the request ID of the read on Rust and a random ID on Python. The seeded comparison leaves `request_id` out, so it does not see that difference.
+- Every rule of a release applies again, with the current time and policy. A suspension since the read's invoke stops the finding, even after a resumption. So does a failure that waits for a mandatory review.
+- The trusted Python adapter says which one claim the result supports. A claim that differs spends the evidence, so the opposite claim cannot follow it. Neither claim is recorded.
+- The record is written before anything is published. Each finding uses its evidence once, and a refusal never touches another run.
+
+Trace provider reads, releases and findings apart. A cancellation before the read leaves 0/0/0, during the read 1/0/0, after the release 1/1/0, and a finished run leaves 1/1/1.
+
 ```sh
-.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -v
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -k RustLaunch -v
 ```
 
-`Authority(engine="rust")` sends every request, case and offer to the host and adds no check of its own.
+`Authority(engine="rust")` sends every request, case and offer to the host and adds no check of its own. [RustCommissioner](../examples/delegation/rust_review.py) runs the [delegation example](../examples/delegation/README.md) on the host. Python starts the worker processes, relays their messages and works out the supported claim. The shared delegation cases run on it with real processes and with the functions of the Python example off. The suite holds the exact names that the three Rust classes define, so a new one needs a reviewer ([PFL-209](../PITFALLS.md#rust-authorization-core)). It is not the default, and the demo, the model runs and PostgreSQL still use Python.
 
 Limits of a commissioned run in this host ([PFL-211](../PITFALLS.md#rust-authorization-core)):
 
 - **No read pool.** A run has no read limit and pins no capability. A host with a read pool therefore approves no run, and a host with an open run accepts no pool.
-- **No Python caller yet.** Nothing commissions through this host on this branch. The delegation example and `test_independent_reviews` run on the Python engine, and Rust is not the default.
+- **Only the binding suite commissions through it.** `RustCommissioner` runs the shared delegation cases on this host. `test_independent_reviews` is not one of them, the delegation example as it ships runs on the Python engine, and Rust is not the default.
 
 ## Errors a developer sees
 
@@ -400,7 +413,7 @@ The binding suite runs every shared case with Rust. For each case it turns off e
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustDisclosure -k RustDeclassification -k RustCollaboration
 ```
 
-Not here yet: publishing findings from the delegation example, facts that span several sources, and storage.
+Not here yet: facts that span several sources, and storage. The delegation example publishes its findings through the host, as [Publishing a finding](#publishing-a-finding) describes.
 
 Still open, from the [review of PR 233](https://github.com/tyree88/ephemeral-agents/pull/233#issuecomment-7972325237):
 

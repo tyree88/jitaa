@@ -23,7 +23,7 @@ mod writes;
 
 use audit::{Audit, APPROVED};
 pub use audit::{Event, Log};
-pub use commission::{Commission, Proposal};
+pub use commission::{Commission, Finding, Proposal};
 use ephemeral_authorization::{evaluate, valid_alias, Decision, Input, MetadataAssignment};
 pub use ephemeral_authorization::{Denial, State};
 pub use gate::{Clock, Failed, Gate, Store};
@@ -592,6 +592,10 @@ impl Host {
             self.invoked.remove(ask.request_id);
             self.writes.committing.remove(ask.request_id);
             return Err(Denied::Unrecorded);
+        }
+        // A read's released result can support a finding. A write's release only allows its commit.
+        if answer.is_ok() && ask.action == "metadata.read" {
+            self.witness(handle, ask.request_id, invoked);
         }
         answer
     }
