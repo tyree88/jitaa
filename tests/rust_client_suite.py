@@ -7,7 +7,7 @@ import socket
 import sys
 import unittest
 from contextlib import suppress
-from time import monotonic
+from time import monotonic, sleep
 
 from rust_service import OWNER, ROOT, WAIT, Lab
 
@@ -155,6 +155,18 @@ class ClientCases:
         self.released(self.a.ask({"name": "fresh"}))
         self.assertEqual(self.a.ask({"name": "a"}), DENIED)
         self.assertEqual(self.lab.calls(), [])
+
+    def test_an_assignment_is_over_at_its_deadline(self):
+        short = self.lab.approve("worker-a", key="short", duration=1)
+        self.a.ask({"name": "short", "handle": short["handle"]})
+        self.released(self.a.ask({"name": "short"}))
+        sleep(short["remaining"])  # The host counted this before it replied, so its deadline has passed.
+        start = len(self.lab.events())
+        for order in ({"name": "short"}, {"name": "short", "invoke": ["metadata.read", "alpha"]}):
+            self.assertEqual(self.a.ask(order), DENIED)
+        self.assertEqual([(phase, reason) for phase, *_, reason in self.trace(start)], [("invoke", "expired")] * 2)
+        self.assertEqual(self.lab.calls(), [])
+        self.released(self.a.ask({"name": "a"}))
 
     # M7, who may publish what: lookups, releases and findings.
 
