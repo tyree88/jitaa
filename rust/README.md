@@ -735,7 +735,7 @@ The synthetic provider uses a temporary file on macOS or Linux. The host opens i
 To challenge the tests, work in a disposable copy.
 
 - **Python engine.** Remove `check("release")` from [MetadataTool.invoke](../authorization.py) and rerun the first command. The protected client test must fail on disclosed bytes.
-- **Rust engine.** Remove `check(Phase::Release)?;` from `Gate::read` in [`host/src/gate.rs`](host/src/gate.rs), reinstall the binding and rerun the second command. On this branch all five cases failed, three of them on disclosed bytes. Removing `py.detach` from `run` in the [binding](python/src/lib.rs) was tried the same way: the shared case for an ending that waits for a commit failed. No other Rust guard was removed on this branch.
+- **Rust engine.** Remove `check(Phase::Release)?;` from `Gate::read` in [`host/src/gate.rs`](host/src/gate.rs), reinstall the binding and rerun the second command. On this branch all five cases failed, three of them on disclosed bytes. Removing `py.detach` from `run` in the [binding](python/src/lib.rs) was tried the same way: the shared case for an ending that waits for a commit failed. `python3 rust/guards.py ../guards-copy` removes every Rust guard once in the same way, and [the rule inventory](../docs/rust-m6-rules.md) names the test that failed for each.
 - **Fixture.** In a fresh copy, remove `self.path.unlink()` from the test fixture. The direct access test must detect the exposed file.
 
 None of these controls is available through the application API.
