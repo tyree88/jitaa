@@ -76,6 +76,7 @@ for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do
   # Only that file changed: the other two still hold this commit.
   [ $(grep -rlF --include='*.py' --include='*.so' "$commit" other/lib | wc -l) -eq 2 ] ||
     { echo "The build that changed $file does not differ in that file alone." >&2; exit 1; }
+  echo "With $file from another build:"
   other/bin/python -I -c "$refused" "another build"
 done
 # Go back to an earlier pair, then to Python alone.
