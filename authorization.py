@@ -497,7 +497,8 @@ class Authority:
         with self._lock:
             registry, defined = {}, dict(self._defined)
             for definition in definitions or ():
-                if not isinstance(definition, Capability):
+                # A subclass can give any digest, so the digest is computed here, as the Rust host computes it.
+                if not isinstance(definition, Capability) or definition.digest != Capability.digest.fget(definition):
                     raise ValueError("Invalid capability")
                 # A version never changes meaning, even after removal. Removal makes pinned assignments deny.
                 if defined.setdefault(definition.reference, definition.digest) != definition.digest:

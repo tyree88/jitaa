@@ -899,8 +899,9 @@ class RustHostTests(unittest.TestCase):
         self.assertEqual(read(), {"region": "east"})
 
     def test_a_definition_cannot_give_the_digest_of_another_through_the_python_api(self):
-        """The `capabilities` setter compares digests and computes none, and a subclass of `Capability` can give any.
-        Rust computes the digest, so the facade refuses such a definition and keeps the ones it had (PFL-236)."""
+        """A subclass of `Capability` can give any digest. The `capabilities` setter computes the digest itself and
+        refuses such a definition before Rust is asked, and the facade keeps the ones it had (PFL-236). The compiled
+        host's own check is held by the bare-host test above."""
         region, auth = self.REGION, self.authority(adapters={self.GOOD: {self.REGION.digest}})
         wider = type("Wider", (Capability,), {"digest": property(lambda _: region.digest)})
         handle = auth.approve(self.owner, **dict(EXAMPLE, capability=region.reference))
@@ -908,7 +909,7 @@ class RustHostTests(unittest.TestCase):
         tool = MetadataTool(auth, lambda _: self.a, provider, adapter="good", configuration={})
         read = lambda: tool.invoke(None, dict(READ, handle=handle))
         self.assertEqual(read(), {"region": "east"})
-        with self.assertRaisesRegex(ValueError, "^Invalid request$"):
+        with self.assertRaisesRegex(ValueError, "^Invalid capability$"):
             auth.capabilities = (wider("region", 1, ("region", "status")),)
         self.assertEqual(auth.capabilities, (region,))
         self.assertEqual(read(), {"region": "east"})

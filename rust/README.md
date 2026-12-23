@@ -154,7 +154,7 @@ What only Python checks:
 
 What only Rust checks:
 
-- **That a definition's digest is its own.** `Capability.digest` computes it, so the `capabilities` setter compares digests and does not compute one. The setter also takes a subclass of `Capability`, and a subclass can give the digest of another definition. The Python engine takes such a definition under a registered version and then releases by its fields. Behind the Rust engine `Host::define` refuses it with `ValueError("Invalid request")`, and the facade keeps the definitions it had.
+- **That a definition's reference is its own.** The `capabilities` setter takes a subclass of `Capability`. A subclass that gives the digest of another definition is refused on both engines: the setter computes the digest from the name, the version and the fields and raises `ValueError("Invalid capability")` before Rust is asked. A subclass that gives a false `reference` is different. The Python engine takes it under a version that is not registered yet. Behind the Rust engine `Host::define` computes the digest from the reference and the fields and refuses it with `ValueError("Invalid request")`, and the facade keeps the definitions it had.
 
 ## Assignment state in the Rust host
 
