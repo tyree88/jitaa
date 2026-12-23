@@ -2069,6 +2069,12 @@ class Declassifier:
         self._known = {}       # (audience, source) -> (low, high) delivered so far, None where unbounded
         self._retained = {}    # P09: source -> (newest observation, {(evidence, transform, parameter, output)})
 
+    def __setattr__(self, name, value):
+        # Rust has its own lifetime and age limit. One set on a Rust gate would decide nothing (PFL-226).
+        if name in ("LIFETIME", "MAX_AGE") and getattr(self, "_native", None) is not None:
+            raise AttributeError(f"Rust decides {name}, so it cannot be set")
+        super().__setattr__(name, value)
+
     def _log(self):
         """What writes the compiled gate's records to the current `events`. It must not keep this gate alive."""
         gate = ref(self)
