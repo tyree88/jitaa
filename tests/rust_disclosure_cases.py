@@ -1,11 +1,13 @@
 """What one agent may disclose to another, decided by the compiled gate (#132). rust_binding_suite.py collects these."""
 
+import copy
 import json
 import logging
+import pickle
 import random
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from inspect import isbuiltin
 from threading import Barrier, Event, Thread
 from types import MappingProxyType
@@ -19,13 +21,14 @@ from rust_conversations_suite import Watched, both_end
 FAULTS = float("nan"), float("inf"), None
 
 
-# What the gate runs with Rust selected: construction, the refusal of a limit set on the object, the helper of the
-# policy setters, the checks of a message's shape, the release check and the calls that pass a message on. `_event` and `_now` are for the one record that
+# What the gate runs with Rust selected: construction, the refusal of a limit set on the object and of a copy, the
+# helper of the policy setters, the checks of a message's shape, the release check and the calls that pass a message
+# on. `_event` and `_now` are for the one record that
 # Python writes itself: when the compiled call fails with anything but a denial, `_rust` refuses and records
 # `authority_unavailable` at Python's own reading of the clock. Every other function of the class is a Python rule
 # or record, so one added later is off without a change here.
-KEPT = {"__init__", "__setattr__", "_log", "_adopt", "_rust", "_refuse", "_admit", "_releasable", "_delivery", "_finding",
-        "_event", "_now", "record", "forget", "propose", "collect", "recall"}
+KEPT = {"__init__", "__setattr__", "__reduce_ex__", "_log", "_adopt", "_rust", "_refuse", "_admit", "_releasable",
+        "_delivery", "_finding", "_event", "_now", "record", "forget", "propose", "collect", "recall"}
 
 
 class Compiled:
@@ -38,10 +41,11 @@ class Compiled:
         from rust_binding_suite import stopped  # That suite collects this one.
 
         self.assertLessEqual(KEPT, set(vars(Declassifier)))  # A kept name that is gone could hide a renamed rule.
-        # The tripwire turns functions off, not properties. These four stay on: each setter checks a policy in Python
-        # before Rust checks it again, which can only refuse. A rule in a new property needs a reviewer.
+        # The tripwire turns functions off, not properties. These five stay on. Each setter of a policy checks it in
+        # Python before Rust checks it again, and `_native` asks at each call whether the limits are still Rust's own.
+        # Both can only refuse. A rule in a new property needs a reviewer.
         self.assertEqual({name for name, value in vars(Declassifier).items() if isinstance(value, property)},
-                         {"policy", "protected", "audiences", "reuse"})
+                         {"policy", "protected", "audiences", "reuse", "_native"})
         self.enterContext(stopped(self, Declassifier, KEPT))
         super().setUp()
         self.assertIs(type(self.gate._native), _ephemeral_authorization.Declassifier)
@@ -480,6 +484,93 @@ class RustDisclosureTests(unittest.TestCase):
         self.assertEqual(self.disclosed("python", change=stricter), ("propose", "output_mismatch"))
         with self.assertRaises(AttributeError):
             self.disclosed("rust", change=stricter)
+
+    def later(self, engine, name, value, route, *times):
+        """As `disclosed`, with one limit changed once the gate exists: on the class, in the gate's own dictionary, or
+        past its `__setattr__`."""
+        with ExitStack() as undo:
+            change = {"class": lambda gate: undo.enter_context(patch.object(Declassifier, name, value)),
+                      "dictionary": lambda gate: vars(gate).update({name: value}),
+                      "object": lambda gate: object.__setattr__(gate, name, value)}[route]
+            return self.disclosed(engine, *times, change)
+
+    def test_a_limit_or_a_rule_changed_after_a_rust_gate_was_built_stops_its_calls(self):
+        # PFL-238: the gate asked only when it was built. One changed afterwards was read back by the gate and ignored
+        # by Rust, which released what the same class refused on Python. Now the gate asks again at each call.
+        changes = (("LIFETIME", 10, (0, 20), ("collect", "expired")),
+                   ("MAX_AGE", 30, (100, 100), ("propose", "stale_evidence")),
+                   ("TRANSFORMS", self.STRICTER, (0, 0), ("propose", "output_mismatch")))
+        for name, value, times, reason in changes:
+            for route in ("class", "dictionary", "object"):
+                with self.subTest(name=name, route=route):
+                    self.assertEqual(self.later("python", name, value, route, *times), reason)
+                    with self.assertRaisesRegex(ValueError, "^This declassifier has no Rust engine$"):
+                        self.later("rust", name, value, route, *times)
+        # Every call of a gate that exists, and what it reads back while the class differs.
+        gate = Declassifier({self.RULE}, lambda: 0, lambda channel: channel, engine="rust")
+        evidence = gate.record("credit", 5, "finance")
+        ask = dict(evidence=evidence, transform="at-least", recipient="sales", purpose="terms", output="true")
+        decision = gate.propose("finance", ask)
+        calls = {"record": lambda: gate.record("credit", 5, "finance"), "forget": lambda: gate.forget(evidence),
+                 "propose": lambda: gate.propose("finance", ask), "collect": lambda: gate.collect("sales", decision),
+                 "recall": lambda: gate.recall("sales", dict(source="credit", transform="at-least", threshold="3",
+                                                             purpose="terms")),
+                 "unverified": lambda: gate.propose(None, ask), "malformed": lambda: gate.collect("sales", {}),
+                 "policy": lambda: setattr(gate, "policy", set()), "protected": lambda: setattr(gate, "protected", {}),
+                 "audiences": lambda: setattr(gate, "audiences", {}), "reuse": lambda: setattr(gate, "reuse", ())}
+        records = len(gate.events)
+        for name, value, *_ in changes:
+            shipped = getattr(Declassifier, name)
+            with patch.object(Declassifier, name, value):
+                self.assertIs(getattr(gate, name), shipped)  # Rust's own, not what the class says now.
+                for call, make in calls.items():
+                    with self.subTest(name=name, call=call):
+                        with self.assertRaisesRegex(ValueError, "^This declassifier has no Rust engine$"):
+                            make()
+        # A subclass that the gate is given once it exists is refused as one that asks for Rust is.
+        gate.__class__ = type("Stricter", (Declassifier,), {"_releasable": lambda self, decision: False})
+        with self.assertRaisesRegex(ValueError, "^This declassifier has no Rust engine$"):
+            gate.collect("sales", decision)
+        gate.__class__ = Declassifier
+        self.assertEqual((len(gate.events), gate.policy), (records, {self.RULE}))  # Nothing was decided or changed.
+        self.assertIs(gate.collect("sales", decision)["output"], True)  # As shipped again, the gate decides again.
+
+    def test_a_value_that_only_says_it_is_the_shipped_one_builds_no_rust_gate(self):
+        # PFL-238: the rule compared with `==` and read its table through the class or the object. A value whose
+        # `__eq__` always agrees passed it, and a replaced table turned it off.
+        quiet = set(), lambda: 0, lambda channel: channel
+        agrees = {"__eq__": lambda self, other: True, "__hash__": None}
+        for name, value in (("LIFETIME", type("Lax", (int,), agrees)(10)), ("LIFETIME", 60.0),
+                            ("TRANSFORMS", type("Lax", (dict,), agrees)(self.STRICTER)),
+                            ("TRANSFORMS", MappingProxyType(type("Lax", (dict,), agrees)(self.STRICTER)))):
+            with self.subTest(name=name, value=type(value)), patch.object(Declassifier, name, value):
+                with self.assertRaisesRegex(ValueError, "^This declassifier has no Rust engine$"):
+                    Declassifier(*quiet, engine="rust")
+        with (patch.object(Declassifier, "_RUST", MappingProxyType({}), create=True),
+              patch.object(Declassifier, "LIFETIME", 10)):
+            with self.assertRaisesRegex(ValueError, "^This declassifier has no Rust engine$"):
+                Declassifier(*quiet, engine="rust")
+        gate = Declassifier(*quiet, engine="rust")
+        gate._RUST = {}  # A table on the object decides nothing.
+        with self.assertRaisesRegex(AttributeError, "^Rust decides LIFETIME, so it cannot be set$"):
+            gate.LIFETIME = 10
+        equal = patch.object(Declassifier, "MAX_AGE", int("300"))  # The same whole number in another object.
+        with equal:
+            self.assertEqual(Declassifier(*quiet, engine="rust").MAX_AGE, 300)
+
+    def test_a_rust_gate_cannot_be_copied(self):
+        # PFL-238: a shallow copy shared the compiled gate. A policy set on the copy decided for the first gate, which
+        # read back its old one.
+        quiet = set(), lambda: 0, lambda channel: channel
+        gate = Declassifier(*quiet, engine="rust")
+        for copied in (copy.copy, copy.deepcopy, pickle.dumps):
+            with self.subTest(copied=copied.__name__):
+                with self.assertRaisesRegex(TypeError, "^A copy would share the compiled object$"):
+                    copied(gate)
+        python = Declassifier({self.RULE}, *quiet[1:])
+        twin = copy.copy(python)  # The Python engine has no compiled gate to share.
+        twin.policy = set()
+        self.assertEqual((python.policy, twin.policy), ({self.RULE}, set()))
 
     def test_a_policy_set_by_the_release_check_and_one_by_another_thread_do_not_wait_for_each_other(self):
         # As for the mediator: `_adopt` asks the gate before it takes the lock of the copy kept here. Without that, the
