@@ -1,7 +1,9 @@
 """P35: agents communicate only through host-mediated, temporary permission."""
 
 import json
+import re
 import unittest
+from unittest.mock import patch
 
 from authorization import METHODS, Authority, Conversations, MetadataTool, _RustConversations
 from workers import Host
@@ -341,7 +343,12 @@ class EngineTests(unittest.TestCase):
         class Short(Conversations):
             LIMIT = 10
 
-        for build in (lambda: Forced(*self.QUIET), lambda: Short(*self.QUIET, engine="rust")):
+        class Dropped(Conversations):  # It takes the engine and does not pass it on, so only `__new__` sees it.
+            def __init__(self, *args, engine="python"):
+                super().__init__(*args)
+
+        for build in (lambda: Forced(*self.QUIET), lambda: Short(*self.QUIET, engine="rust"),
+                      lambda: Dropped(*self.QUIET, engine="rust")):
             with self.assertRaisesRegex(ValueError, "^This mediator has no Rust engine$"):
                 build()
         self.assertEqual(Short(*self.QUIET).LIMIT, 10)  # The Python engine reads it.
@@ -354,7 +361,20 @@ class EngineTests(unittest.TestCase):
                             ("_heard", lambda *_: None), ("LIMIT", 10)):
             with self.assertRaisesRegex(TypeError, f"^Rust decides {name}, so a subclass cannot replace it$"):
                 type("Mine", (_RustConversations,), {name: value})
+            # The same from a parent placed before the Rust class. The class body is empty, and the name still wins.
+            parent = type("Parent", (Conversations,), {name: value})
+            with self.assertRaisesRegex(TypeError, f"^Rust decides {name}, so a subclass cannot replace it$"):
+                type("Mine", (parent, _RustConversations), {})
         type("Named", (_RustConversations,), {"label": "one"})  # A name of its own is no rule.
+        type("Named", (type("Plain", (Conversations,), {"label": "one"}), _RustConversations), {})
+
+    def test_a_limit_changed_on_the_class_builds_no_rust_mediator(self):
+        # PFL-226: the Python engine reads these from the class. Rust has its own and would ignore a changed one.
+        for name, value in (("LIMIT", 10), ("REFERENCE", re.compile("[a-f0-9]{8}"))):
+            with self.subTest(name=name), patch.object(Conversations, name, value):
+                with self.assertRaisesRegex(ValueError, "^This mediator has no Rust engine$"):
+                    Conversations(*self.QUIET, engine="rust")
+                self.assertIs(getattr(Conversations(*self.QUIET), name), value)  # The Python engine reads it.
 
 
 class RelationshipTests(Mediated, unittest.TestCase):

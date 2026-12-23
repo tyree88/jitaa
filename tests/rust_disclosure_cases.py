@@ -5,12 +5,16 @@ import logging
 import random
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from inspect import isbuiltin
-from threading import Barrier
+from threading import Barrier, Event, Thread
+from types import MappingProxyType
+from unittest.mock import patch
 
 import _ephemeral_authorization
 import test_declassification
 from authorization import Declassifier
+from rust_conversations_suite import Watched, both_end
 
 FAULTS = float("nan"), float("inf"), None
 
@@ -34,6 +38,10 @@ class Compiled:
         from rust_binding_suite import stopped  # That suite collects this one.
 
         self.assertLessEqual(KEPT, set(vars(Declassifier)))  # A kept name that is gone could hide a renamed rule.
+        # The tripwire turns functions off, not properties. These four stay on: each setter checks a policy in Python
+        # before Rust checks it again, which can only refuse. A rule in a new property needs a reviewer.
+        self.assertEqual({name for name, value in vars(Declassifier).items() if isinstance(value, property)},
+                         {"policy", "protected", "audiences", "reuse"})
         self.enterContext(stopped(self, Declassifier, KEPT))
         super().setUp()
         self.assertIs(type(self.gate._native), _ephemeral_authorization.Declassifier)
@@ -422,16 +430,80 @@ class RustDisclosureTests(unittest.TestCase):
                 build()
         self.assertEqual(Short(*quiet).LIFETIME, 10)  # The Python engine reads it.
 
-    def test_a_limit_of_a_rust_gate_cannot_be_set(self):
-        # PFL-226: the Python engine reads a limit set on the object. Rust has its own, so one set here decides nothing.
+    STRICTER = MappingProxyType({"at-least": lambda value, parameter: value >= parameter + 10})
+
+    def disclosed(self, engine, proposed=0, collected=0, change=lambda gate: None):
+        """One answer proposed and collected at these times, on a gate of this engine. The reason of the last record."""
+        now = [0]
+        gate = Declassifier({self.RULE}, lambda: now[0], lambda channel: channel, engine=engine)
+        change(gate)
+        evidence = gate.record("credit", 5, "finance")
+        ask = dict(evidence=evidence, transform="at-least", recipient="sales", purpose="terms", output="true")
+        with suppress(PermissionError):
+            now[0] = proposed
+            decision = gate.propose("finance", ask)["decision"]
+            now[0] = collected
+            gate.collect("sales", {"decision": decision})
+        return gate.events[-1]["phase"], gate.events[-1]["reason"]
+
+    def test_a_limit_or_a_rule_changed_on_the_class_builds_no_rust_gate(self):
+        # PFL-226: the Python engine reads these from the class. Rust has its own and would ignore a changed one, so
+        # it builds no gate then. Before, Rust released what the same class refused on Python.
+        for name, value, times, reason in (("LIFETIME", 10, (0, 20), ("collect", "expired")),
+                                           ("MAX_AGE", 30, (100, 100), ("propose", "stale_evidence")),
+                                           ("TRANSFORMS", self.STRICTER, (0, 0), ("propose", "output_mismatch"))):
+            with self.subTest(name=name), patch.object(Declassifier, name, value):
+                self.assertEqual(self.disclosed("python", *times), reason)
+                with self.assertRaisesRegex(ValueError, "^This declassifier has no Rust engine$"):
+                    self.disclosed("rust", *times)
+        # As shipped, both engines have the same two limits, to the second.
+        for engine in ("python", "rust"):
+            for times, reason in (((0, Declassifier.LIFETIME - 1), ("collect", "approved")),
+                                  ((0, Declassifier.LIFETIME), ("collect", "expired")),
+                                  ((Declassifier.MAX_AGE,) * 2, ("collect", "approved")),
+                                  ((Declassifier.MAX_AGE + 1,) * 2, ("propose", "stale_evidence"))):
+                with self.subTest(engine=engine, times=times):
+                    self.assertEqual(self.disclosed(engine, *times), reason)
+
+    def test_a_limit_or_a_rule_of_a_rust_gate_cannot_be_set(self):
+        # PFL-226: the Python engine reads one set on the object. Rust has its own, so one set here decides nothing.
         quiet = set(), lambda: 0, lambda channel: channel
         gate = Declassifier(*quiet, engine="rust")
-        for name in ("LIFETIME", "MAX_AGE"):
+        for name, value in (("LIFETIME", 10), ("MAX_AGE", 10), ("TRANSFORMS", self.STRICTER),
+                            ("TRANSFORMS", MappingProxyType({}))):
             with self.subTest(name=name), self.assertRaisesRegex(AttributeError, f"^Rust decides {name}, so it cannot be set$"):
-                setattr(gate, name, 10)
+                setattr(gate, name, value)
         python = Declassifier(*quiet)
         python.LIFETIME = 10
         self.assertEqual(python.LIFETIME, 10)  # The Python engine reads it.
+        stricter = lambda gate: setattr(gate, "TRANSFORMS", self.STRICTER)
+        self.assertEqual(self.disclosed("python", change=stricter), ("propose", "output_mismatch"))
+        with self.assertRaises(AttributeError):
+            self.disclosed("rust", change=stricter)
+
+    def test_a_policy_set_by_the_release_check_and_one_by_another_thread_do_not_wait_for_each_other(self):
+        # As for the mediator: `_adopt` asks the gate before it takes the lock of the copy kept here. Without that, the
+        # thread in the release check and the thread that changes the policy each held what the other needed.
+        gate = Declassifier({self.RULE}, lambda: 0, lambda channel: channel, engine="rust")
+        ask = dict(evidence=gate.record("credit", 5, "finance"), transform="at-least", recipient="sales",
+                   purpose="terms", output="true")
+        decision, arrived = gate.propose("finance", ask)["decision"], Event()
+        other = Thread(target=setattr, args=(gate, "policy", set()), daemon=True)
+
+        def release(held):
+            other.start()
+            arrived.wait(15)  # The other thread is at the compiled gate now.
+            gate.policy = {self.RULE}
+            return True
+
+        def collect():
+            gate._native = Watched(gate._native, arrived)
+            gate.release = release
+            with suppress(PermissionError):
+                gate.collect("sales", {"decision": decision})
+
+        self.assertTrue(both_end(collect, other), "the two threads wait for each other")
+        self.assertEqual((gate.events[-1]["reason"], len(gate.policy)), ("release_refused", 0))
 
     def test_a_refused_record_never_shows_the_log_error(self):
         gate = Declassifier({self.RULE}, lambda: 0, lambda channel: channel or None, engine="rust")
