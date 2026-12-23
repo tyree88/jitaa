@@ -12,7 +12,7 @@ from weakref import ref
 
 import authorization
 from _ephemeral_authorization import Host
-from authorization import TERMINAL, Authority, Request, Unconfirmed, binding
+from authorization import _RUST, TERMINAL, Authority, Request, Unconfirmed, _only_rust, _uncopied, binding
 
 
 def _pushed(name, push):
@@ -51,23 +51,45 @@ def _ending():
         raise Unconfirmed(str(error)) from None
 
 
+# Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently. It never
+# reads a limit of a subclass either, and `_host` is where each call asks whether that still holds.
+_DECIDED = ("authorize", "status", "surrender", "discover", "request", "escalate", "take",
+            "QUESTION_LIMIT", "ESCALATION_LIMIT", "_host")
+
+
 class RustAuthority(Authority):
-    _assignments = MappingProxyType({})  # Rust holds every assignment. The checked setters find none here.
+    _assignments = _issued = MappingProxyType({})  # Rust holds every assignment. The checked setters find none here.
     # Rust copies these when the host is built. A change here would decide nothing, so neither can be set (PFL-226).
     permissions = property(lambda self: self._permissions)
     resources = property(lambda self: self._resources)
+    # Rust has its own limits for a case, and these read them back. The Python engine reads those of `Authority`, so
+    # neither can be set here, and one changed on `Authority` stops this authority.
+    QUESTION_LIMIT = property(lambda self: _RUST[Authority]["QUESTION_LIMIT"])
+    ESCALATION_LIMIT = property(lambda self: _RUST[Authority]["ESCALATION_LIMIT"])
+    __reduce_ex__ = _uncopied
 
     def __init_subclass__(cls, **options):
         super().__init_subclass__(**options)
-        # Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently.
-        for name in ("authorize", "status", "surrender", "discover"):
+        for name in _DECIDED:
             if getattr(cls, name) is not getattr(RustAuthority, name):
                 raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
+
+    @property
+    def _host(self):
+        """The compiled host, for one call. A changed limit of a case, and a call that a subclass got past the check
+        above, stop here as they stop the construction."""
+        _only_rust(self, "authority", Authority, RustAuthority, _DECIDED)
+        return self._compiled
+
+    @_host.setter
+    def _host(self, compiled):
+        self._compiled = compiled
 
     def __init__(self, permissions, clock, *, engine="rust", disclosed=(), stewards=(), organization_reads=None,
                  owner_reads=None, preapproved=None, capabilities=(), adapters=None, projection=None):
         if engine != "rust":
             raise ValueError("This authority has only the Rust engine")
+        _only_rust(self, "authority", Authority, RustAuthority, _DECIDED)
         me = ref(self)  # The garbage collector cannot see into the host, so it must not keep this object alive.
         self._permissions = frozenset(permissions)
         self._host = Host(self._permissions, lambda event: me()._write(event), lambda: me().clock())
@@ -105,6 +127,7 @@ class RustAuthority(Authority):
     narrower = _pushed("narrower", lambda self, policy: self._host.require_narrower(
         {resource for resource, mode in policy.items() if mode == "require"}))
     discoverable = _pushed("discoverable", lambda self, entries: self._host.disclose(entries))
+    preapproved = _pushed("preapproved", lambda self, policy: self._host.preapprove(dict(policy)))
     projection = _pushed("projection", lambda self, field: self._host.project(field))
 
     def _pool(self):
@@ -212,6 +235,15 @@ class RustAuthority(Authority):
     def mediate_discover(self, tool, channel, message):
         return _listing(self._host.worker_discover(lambda: tool.verify(channel), message))
 
+    def mediate_request(self, tool, channel, message):
+        return {"handle": self._host.worker_request(lambda: tool.verify(channel), message)}
+
+    def mediate_escalate(self, tool, channel, message):
+        return {"reference": self._host.worker_escalate(lambda: tool.verify(channel), message)}
+
+    def mediate_take(self, tool, channel, message):
+        return {"handle": self._host.worker_take(lambda: tool.verify(channel), message)}
+
     def mediate_write(self, tool, channel, message):
         self._configure(tool)
         revoke = getattr(tool.store, "revoke", None)
@@ -223,28 +255,51 @@ class RustAuthority(Authority):
         if self._projection is None:  # A tool moved to a new authority configures it, as when it was built.
             self.projection = tool.field
 
-    # Requests under a preapproval and cases for broader authority come with #131. Until then Rust holds neither.
-    def _missing(self, *args, **fields):
-        raise PermissionError("The Rust engine does not decide this yet")
+    def request(self, worker, resource, request_key, request_id):
+        return {"handle": self._host.request(worker, resource, request_key, request_id)}
 
-    escalations = offer = decline = _missing
+    def escalate(self, worker, resource, question, request_id):
+        return {"reference": self._host.escalate(worker, resource, question, request_id)}
 
-    @property
-    def preapproved(self):
-        return MappingProxyType({})
+    def escalations(self, owner):
+        return [dict(zip(("reference", "worker", "resource", "question"), case))
+                for case in self._host.escalations(owner)]
 
-    @preapproved.setter
-    def preapproved(self, policy):
-        if policy:
-            self._missing()
+    def offer(self, owner, reference, *, duration, reads):
+        self._host.offer(owner, reference, duration, reads)
 
-    def _lacking(phase):
-        def refuse(self, worker, target, _, request_id):
-            # The worker gets the denial of any other refusal, and Rust records it (P14). A taken reference is no target.
-            self._host.refuse(phase, "authority_unavailable", request_id, worker, None if phase == "take" else target)
+    def decline(self, owner, reference):
+        self._host.decline(owner, reference)
+
+    def take(self, worker, reference, request_key, request_id):
+        return {"handle": self._host.take(worker, reference, request_key, request_id)}
+
+    # A commissioned specialist. Only the trusted host calls these. The restricted reason is in the log.
+    def route(self, roles):
+        """roles: {role: (requester, recipient)}. Rust approves no other proposal for a role."""
+        self._host.route(roles)
+
+    def commission(self, owner, request_key, proposal, *, allow, seconds):
+        """proposal: (requester, specialist, resource, recipient, action). Returns (worker, handle, reference,
+        deadline), or None when the owner said no."""
+        return self._host.commission(owner or "", request_key, proposal, allow, seconds)
+
+    def _allow(self, reason):
+        if reason != "approved":
             raise PermissionError("Access denied")
 
-        return refuse
+    def launch(self, owner, handle):
+        self._allow(self._host.launch(owner, handle))
 
-    request, escalate, take = _lacking("request"), _lacking("escalate"), _lacking("take")
-    del _lacking
+    def claim(self, handle, channel):
+        self._allow(self._host.claim(handle, channel))
+
+    def bind(self, handle, worker):
+        self._allow(self._host.bind(handle, worker))
+
+    def addressed(self, handle, recipient):
+        """Ask before the read, so a finding for anyone else spends none."""
+        self._allow(self._host.addressed(handle, recipient))
+
+    def publish(self, handle, worker, recipient, request_id, claim, computed, adapter=None):
+        self._allow(self._host.publish(handle, worker, recipient, request_id, adapter, claim, computed))

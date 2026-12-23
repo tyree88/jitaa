@@ -12,6 +12,8 @@ from workers import Host
 
 
 class DeclassificationTests(unittest.TestCase):
+    engine = "python"  # The Rust binding suite runs the same cases with "rust".
+
     def setUp(self):
         self.lab = Scenario()
         self.specialist, self.sales, self.other = "specialist", "sales", "worker-c"
@@ -21,7 +23,7 @@ class DeclassificationTests(unittest.TestCase):
             self.host.start(alias)
         # The specialist may tell sales whether the stock count covers order-1001's three units. Nothing more.
         self.policy = {(self.specialist, self.sales, "order-1001", "stock-alpha", "at-least", 3)}
-        self.gate = Declassifier(self.policy, self.lab.clock, self.host.verify)
+        self.gate = Declassifier(self.policy, self.lab.clock, self.host.verify, engine=self.engine)
         # The host's own record of the count the specialist read. The agent never supplies it.
         self.evidence = self.gate.record("stock-alpha", 5, self.specialist)
 
@@ -172,11 +174,10 @@ class DeclassificationTests(unittest.TestCase):
     # principle P33
     def test_only_what_the_recipient_could_learn_counts(self):
         three, four = self.protect()
-        self.answer("three", three, collect=False)
+        first = self.answer("three", three, collect=False)
         self.lab.now = Declassifier.LIFETIME
         # The first answer expired undelivered, so sales learned nothing from it.
-        self.refused(self.sales, "collect", "expired", decision=self.gate._latest[
-            (self.specialist, self.sales, "order-1001", three)])
+        self.refused(self.sales, "collect", "expired", decision=first)
         self.assertIs(self.answer("four", four), False)
         # Another source is not protected, so its answers are not combined.
         beta = self.gate.record("stock-beta", 3, "specialist-b")
@@ -279,7 +280,7 @@ class DeclassificationTests(unittest.TestCase):
                       ("specialist", "specialist", "order-1001", "stock-alpha", "at-least", 3),
                       ("specialist", "sales", "order-1001", "at-least", 3), ("x",)):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
-                Declassifier({entry}, self.lab.clock, self.host.verify)
+                Declassifier({entry}, self.lab.clock, self.host.verify, engine=self.engine)
         for source, value, reader in (("Bad", 1, "specialist"), ("stock-beta", True, "specialist"),
                                       ("stock-beta", float("nan"), "specialist"), ("stock-beta", "5", "specialist"),
                                       ("stock-beta", 5, None), ("stock-beta", 5, "Bad")):
@@ -455,8 +456,9 @@ class DeclassificationTests(unittest.TestCase):
         self.collect(first)
         # Once collected, a new proposal replaces the old decision instead of adding to it.
         for _ in range(5):
-            self.collect(self.propose())
-        self.assertEqual(len(self.gate._decisions), 1)
+            replaced, first = first, self.propose()
+            self.refused(self.sales, "collect", "unknown_decision", decision=replaced)
+            self.collect(first)
         self.refused(self.specialist, "propose", "malformed_request", evidence=self.evidence, transform="at-least",
                      recipient=self.sales, purpose="order-1001", output="t" * 300)
 
@@ -468,7 +470,11 @@ class DeclassificationTests(unittest.TestCase):
         # Expiry is final: the decision stays expired even if the clock steps back.
         self.lab.now = 1
         self.refused(self.sales, "collect", "expired", decision=decision)
+        # The age is checked again at collection: an answer approved in time rests on evidence that has grown too old.
+        self.lab.now = Declassifier.MAX_AGE
+        late = self.propose()
         self.lab.now = Declassifier.MAX_AGE + 1
+        self.refused(self.sales, "collect", "stale_evidence", decision=late)
         self.refused(self.specialist, "propose", "stale_evidence", evidence=self.evidence, transform="at-least",
                      recipient=self.sales, purpose="order-1001", output="true")
 
@@ -481,7 +487,7 @@ class DeclassificationTests(unittest.TestCase):
             return not any(resource == decision.source for _, resource in authority._restrictions)
 
         gate = Declassifier({(self.specialist, self.sales, "order-1001", "alpha", "at-least", 3)},
-                            self.lab.clock, self.host.verify, release=releasable)
+                            self.lab.clock, self.host.verify, release=releasable, engine=self.engine)
         evidence = gate.record("alpha", 5, self.specialist)
         decision = self.host.worker(self.specialist).invoke(gate, dict(
             evidence=evidence, transform="at-least", recipient=self.sales, purpose="order-1001", output="true"),
@@ -530,6 +536,8 @@ class DeclassificationTests(unittest.TestCase):
 class CollaborationTests(unittest.TestCase):
     """P41: sales asks finance for a bounded determination instead of reading credit records."""
 
+    engine = "python"
+
     def setUp(self):
         self.lab = Scenario()
         self.owner = self.lab.owner
@@ -540,7 +548,7 @@ class CollaborationTests(unittest.TestCase):
         # Net-60 terms are approved when the customer's credit score is at least 720. The score is protected.
         self.gate = Declassifier({("finance", "sales", "net-60", "credit-acme", "at-least", 720),
                                   ("finance", "assistant", "net-60-check", "credit-acme", "at-least", 721)},
-                                 self.lab.clock, self.host.verify)
+                                 self.lab.clock, self.host.verify, engine=self.engine)
         self.gate.protected = {"credit-acme": (300, 850)}  # Scores fall in this published range.
         self.evidence = self.gate.record("credit-acme", 720, "finance")
 
