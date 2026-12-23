@@ -274,7 +274,8 @@ test('a lookup that outlasts the host fails the turn, and its late answer releas
     assert.deepEqual((await host.log()).map(event => event.phase), ['approve', 'invoke', 'failed', 'cancelled'])
   })
 
-// A real worker process that asks with no pause: `quantity` times in its turn, and without end after it.
+// A real worker process that asks with no pause: `quantity` times in its turn, and without end after a turn for
+// 'beta'.
 const flood = new URL('./rust-flood-worker.mjs', import.meta.url)
 
 test('a worker that floods its own turn gets one row, and the page is told of every release',
@@ -304,20 +305,24 @@ test('workers that flood during the turn of another cannot fail that turn', { ..
       assert.equal((await host.read(alias, alias, 'beta')).released, true)
     }
     // `b` and `c` now ask without end under their live approvals, and the bridge looks at the log for each of
-    // their requests. Looks that ran beside each other would read the same part of the log twice.
+    // their requests. Looks that ran beside each other would read one part of the log twice and skip the next.
+    // One turn can be lucky, so `a` takes five.
     for (const alias of ['b', 'c']) await outcome(host, alias, 1)
-    const turn = await host.read('a', 'first', 'alpha', undefined, kind => kind === 'lookup' ? delay(300) : undefined)
-    assert.deepEqual([turn.reads, turn.released, turn.matchesEast], [1, true, true])
+    const turns = []
+    for (let round = 0; round < 5; round++) {
+      turns.push(await host.read('a', 'first', 'alpha', undefined, kind => kind === 'lookup' ? delay(100) : undefined))
+      assert.deepEqual([turns[round].reads, turns[round].released, turns[round].matchesEast], [1, true, true])
+    }
     for (const alias of ['b', 'c', 'a']) await host.stop(alias)
     const events = await host.log()
-    const at = phase => events.findIndex(event => event.request_id === turn.request && event.phase === phase)
+    const at = (turn, phase) => events.findIndex(event => event.request_id === turn.request && event.phase === phase)
     for (const alias of ['b', 'c']) {
       const asked = events.flatMap((event, index) =>
         event.phase === 'invoke' && event.principal === alias ? [index] : [])
-      assert.ok(asked.filter(index => index < at('invoke')).length > 1, alias + ' asked before this turn')
-      assert.ok(asked.at(-1) > at('release'), alias + ' still asked after this turn')
+      assert.ok(asked.filter(index => index < at(turns[0], 'invoke')).length > 1, alias + ' asked before these turns')
+      assert.ok(asked.at(-1) > at(turns[4], 'release'), alias + ' still asked after these turns')
     }
-    assert.equal(releases(events), 3)
+    assert.equal(releases(events), 7)
   })
 
 test('after a failed turn the page shows what the host holds: one read, one release, no live permission',
