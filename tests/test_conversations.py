@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from authorization import METHODS, Authority, Conversations, MetadataTool
+from authorization import METHODS, Authority, Conversations, MetadataTool, _RustConversations
 from workers import Host
 from scenario import LocalWorker, Scenario
 
@@ -326,9 +326,35 @@ class ConversationTests(Mediated, unittest.TestCase):
 
 
 class EngineTests(unittest.TestCase):
+    QUIET = set(), lambda: 0, lambda channel: None
+
     def test_an_unknown_engine_is_refused(self):
         with self.assertRaises(ValueError):
-            Conversations(set(), lambda: 0, lambda channel: None, engine="other")
+            Conversations(*self.QUIET, engine="other")
+
+    def test_a_subclass_never_gets_python_rules_under_the_name_of_rust(self):
+        # PFL-208: only `__new__` selects an engine, and the compiled mediator has its own rules and limit.
+        class Forced(Conversations):
+            def __init__(self, *args, **options):
+                super().__init__(*args, engine="rust", **options)
+
+        class Short(Conversations):
+            LIMIT = 10
+
+        for build in (lambda: Forced(*self.QUIET), lambda: Short(*self.QUIET, engine="rust")):
+            with self.assertRaisesRegex(ValueError, "^This mediator has no Rust engine$"):
+                build()
+        self.assertEqual(Short(*self.QUIET).LIMIT, 10)  # The Python engine reads it.
+        with self.assertRaisesRegex(ValueError, "^This mediator has only the Rust engine$"):
+            _RustConversations(*self.QUIET, engine="python")
+
+    def test_a_subclass_of_the_rust_mediator_replaces_no_rule_and_no_limit(self):
+        # Rust would never ask a replaced rule, and a replaced call would never reach Rust.
+        for name, value in (("ask", lambda self, channel, message: {"sent": True}), ("_allowed", lambda *_: False),
+                            ("_heard", lambda *_: None), ("LIMIT", 10)):
+            with self.assertRaisesRegex(TypeError, f"^Rust decides {name}, so a subclass cannot replace it$"):
+                type("Mine", (_RustConversations,), {name: value})
+        type("Named", (_RustConversations,), {"label": "one"})  # A name of its own is no rule.
 
 
 class RelationshipTests(Mediated, unittest.TestCase):
