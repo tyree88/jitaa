@@ -8,12 +8,12 @@ This page covers the in-memory host on synthetic work. [What is not covered](#wh
 
 ## The contract
 
-Both engines have the same two calls. Python has them on `Authority`. Rust has them on the [host](../rust/host/src/retire.rs), and `Authority(..., engine="rust")` passes them through.
+Both engines have the same two calls. Python has them on `Authority`. Rust has them on the [host](../rust/host/src/retire.rs), and `Authority(..., engine="rust")` passes them through. The shared cases compare their answers, states and records. Two things differ and change no answer: a repeated `retire` reads the clock once on Rust and not on Python, and the text of the `TypeError` below is each engine's own.
 
 | Call | What it does |
 | --- | --- |
-| `authority.retire(abandon=())` | Stops the authority for good. One clock reading ends every open assignment: it is `revoked`, or `expired` if it had lapsed. No approval and no retry of an approval is accepted again. Returns `None` only when nothing that this authority admitted can still happen or is still unrecorded. Otherwise it raises `Unconfirmed`, and it is safe to call again. |
-| `authority.unsettled()` | Returns what is not settled, as lists of request IDs under `invoked`, `committing`, `late`, `failing`, `fences`, `asking` and `ending`, the phases of the records under `owed`, and the `restrictions` in force. It holds no handle. |
+| `authority.retire(abandon=())` | Stops the authority for good. One clock reading ends every open assignment: it is `revoked`, or `expired` if it had lapsed. No approval and no retry of an approval is accepted again. Returns `None` only when no call that this authority admitted is in flight, every store call that it allowed has reported, no store that was asked still owes an answer about a write, and no record is owed. Otherwise it raises `Unconfirmed`, and it is safe to call again. One case is outside what it can see: [a commit that failed on a store with no `revoke`](#when-retirement-is-uncertain). |
+| `authority.unsettled()` | Returns what is not settled, as lists of request IDs under `invoked`, `committing`, `late`, `failing`, `fences`, `asking` and `ending`, the phases of the records under `owed`, and the `restrictions` in force. It holds no handle. `retire` waits for `invoked`, `committing`, `late` and `owed`. The other lists are for reading: after a confirmed retirement `ending` can still name a write that its store refused and whose call has not returned. |
 
 The records of a retirement are `retire`, then one `revoked` or `expired` for each assignment in the order of issue, all with the same time and with no principal. Every existing rule then applies to the ended assignments: a read or a write with an old handle is denied with `revoked` before the provider or the store is called, a held result is withheld at release, and a commit that returns after the end has its receipt quarantined.
 
@@ -21,13 +21,17 @@ The records of a retirement are `retire`, then one `revoked` or `expired` for ea
 
 | Message | Meaning |
 | --- | --- |
-| `Access ended, but a write may still land` | A commit was allowed before the end and its store has not reported. |
+| `Access ended, but a write may still land` | A commit was allowed before the end and its store call has not reported, or a store that was asked has not answered whether the write landed. This includes a commit that an earlier closure, surrender, restriction or suspension stopped waiting for. |
 | `Access ended, but a call is still in flight` | A call that this authority admitted has not returned. |
 | `Access ended, but its record is not written yet` | The log refused a record of the retirement or of a kept failure. |
 
 `abandon` names the request IDs of calls that will never return, for example because their client process is gone. Each is kept as a failure with a `failed` record. A commit that was already allowed is never abandoned, because only its store knows whether it landed.
 
-A clock without a usable reading raises `ValueError("Invalid authority time")` on the first call, and nothing changes: the authority is still live.
+Three other errors mean that nothing was confirmed:
+
+- A clock without a usable reading raises `ValueError("Invalid authority time")` on the first call, and nothing changes: the authority is still live.
+- An `abandon` that is not a list of request IDs as text raises `TypeError` before anything ends.
+- `retire` called from the authority's own log or clock raises `ConnectionError("The host cannot decide")` on both engines and changes nothing. The retirement that was running goes on. On Rust the same error also means that an earlier decision was cut short and the host can decide nothing more.
 
 ## Procedure
 
@@ -79,7 +83,7 @@ The steps are the same in both directions. Only the engine names change.
 
 5. **Bind each client again and approve again.** No handle of the retired authority works: the new one denies it with `unknown_assignment` and calls neither the provider nor the store.
 
-6. **Keep both logs.** The retired authority's `events` and the new one's together hold every decision. In memory both are lost when the process exits.
+6. **Keep both logs, and keep the retired one writable.** The retired authority's `events` and the new one's together hold every decision. The retired log can still grow after `retire` returned: a call that was abandoned and returns after all gets its `release` record with reason `revoked` (for a write, the store then sees `prepare, abort` and keeps its value), and a commit that its store refused and that returns anyway gets `commit` with reason `quarantined`. In memory both logs are lost when the process exits.
 
 ### Going back to the previous build
 
@@ -94,7 +98,7 @@ Without the extension, `Authority(..., engine="rust")` raises `ModuleNotFoundErr
 
 ### Run the rehearsal
 
-Run the rehearsal of steps 2 to 6 from the repository root, with the binding installed:
+Run the rehearsal of steps 2 to 6 from the repository root, with the binding installed. CI runs the same command in the job `rust-python-binding`:
 
 ```sh
 .venv/bin/python -B -m unittest discover -s tests -p cutover_rehearsal.py -v
@@ -112,13 +116,16 @@ The [coverage run](../tests/rust_coverage.py) counts the compiled `retire` calls
 
 ## When retirement is uncertain
 
-Do not start the other engine while `retire` raises. Access has already ended on the active one, so waiting costs availability and never safety. Read `unsettled()`, act as below, and call `retire` again.
+Do not start the other engine while `retire` raises. Access has already ended on the active one, so waiting costs availability. Read `unsettled()`, act as below, and call `retire` again. A confirmed retirement covers what the authority can see. The row "`retire` returned `None`" names the one case that it cannot see, which the operator checks by hand.
 
 | `retire` raised | `unsettled()` shows | What to do |
 | --- | --- | --- |
 | `a call is still in flight` | The request IDs under `invoked` | Wait for the calls to return, then retire again. Their results are withheld. If a call will never return, retire with `abandon=[request_id]`. It is kept as a failure, and a result that still arrives late is withheld. |
-| `a write may still land` | The request IDs under `committing`, `late` or `failing` | Retire again. Each call asks a store that offers `revoke` to refuse the write, one question at a time for each write. It confirms when the store answers that it refused the write, which adds a `commit` record with reason `revoked`, or when the commit itself returns, which quarantines its receipt. `abandon` never clears a write. |
+| `a write may still land` | The request IDs under `committing` or `late` | Retire again. Each call asks a store that offers `revoke` to refuse the write, one question at a time for each write. It confirms when the store answers that it refused the write, which adds a `commit` record with reason `revoked`, or when the commit itself returns, which quarantines its receipt. A write under `late` is one that an earlier closure, surrender, restriction or suspension stopped waiting for. On a store with no `revoke`, only its own store call clears it: when that call returns or fails. `abandon` never clears a write. |
 | `a write may still land`, the store offers no `revoke` and the call never returns | The same request ID on every call | No call confirms this case. Stop the host process, so nothing in it can still deliver the commit. Check the store for the effect of that request ID and record what you find. Then start the other engine. This step is manual and has no test. |
+| `retire` returned `None`, and the retiring log has a `failed` record for a write | Nothing | **Check the store for every write with a `failed` record on the retiring log, before the other engine starts.** A commit whose store call failed, for example with a timeout, is kept as `failed`. On a store with no `revoke` nothing can ask what became of it, so the authority waits for nothing, and the store may still apply the write after the other engine has written. No code checks this, and no test covers it. A probe on both engines showed it: `retire` returned `None`, `unsettled()` was empty, and the value appeared afterwards. |
+| `TypeError` | Nothing | Nothing has ended. Pass `abandon` as a list of request IDs, each as text. |
+| `ConnectionError: The host cannot decide` | Not readable from the log or the clock | Nothing was confirmed by that call. Call `retire` from the host's own code, never from the log or the clock. If it raises this from there, the Rust host can decide nothing more, and allows nothing. Stop the host process, so nothing in it can still deliver a commit, and check the store as in the row for a call that never returns. Then start the other engine. That last case was read in the code and not rehearsed. |
 | `its record is not written yet` | The phases under `owed` | Restore the log, then retire again. The owed records are written oldest first, before any later one. |
 | `ValueError: Invalid authority time` | Nothing | Nothing has ended. Repair the clock, then retire. |
 | An interrupt, such as Ctrl-C, reached the caller | Whatever is left | Retire again. On the Python engine an interrupt between two endings leaves the later assignments open until then, and the repeat ends them before it confirms. The Rust host ends them all in one call. |
@@ -126,17 +133,19 @@ Do not start the other engine while `retire` raises. Access has already ended on
 
 ## Recorded runs
 
-Revision: this change on base `7cf3af9`. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. Each extension was built in release mode from the revision it ran on. The machine ran other work throughout: the one-minute load average was between 9 and 58 at the three rehearsal runs after the base was merged. The last of them ran on this revision, at 58. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
+Revision: this change on base `a150338`. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. Each extension was built in release mode from the revision it ran on. The machine ran other work throughout: the one-minute load average was between 19 and 48 at the three rehearsal runs on this revision. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
 
 ### Both directions
 
-`cutover_rehearsal.py` ran 6 tests, 3 in each direction, and all passed. The table gives what each direction observed. The two columns are equal.
+`cutover_rehearsal.py` ran 8 tests, 4 in each direction, and all passed. The table gives what each direction observed. The two columns are equal.
 
 | Observation | Python → Rust | Rust → Python |
 | --- | --- | --- |
 | Switch tried with a read held in the provider and a write held in the store's commit | Refused: `a write may still land`. No second authority was built. `unsettled()` named both calls under `invoked` and the write under `committing`. | The same |
 | Held commit released | It landed in the store before the next engine existed. The client got a denial. The switch was refused again: `a call is still in flight`. | The same |
 | Held read released | The client got a denial. The switch then confirmed. | The same |
+| Switch tried after the owner's closure stopped waiting for a slow commit, with `COMMIT_WAIT` shortened to 0.3 s | The closure returned `cancelled`. The switch was refused, twice: `a write may still land`. `unsettled()` named the write under `late`, the store held its old value and no second authority was built. | The same |
+| That slow commit released | It landed before the next engine existed, and the client got a denial. The switch then confirmed. The next engine wrote `new`, and the store kept `new`. Store steps: `prepare, commit, prepare, commit`. | The same |
 | Old read handle on the new engine | Denied, 0 provider reads | The same |
 | Old write handle on the new engine | Denied, 0 store steps | The same |
 | Fresh approvals on the new engine | Read returned `{"region": "east"}`. Write returned `{"committed": true}` and the store held the new value. | The same |
@@ -158,6 +167,17 @@ release revoked                                                                (
 
 The held read and the write run at the same time, so their three records before `retire` come in either order from run to run. The rehearsal asserts the records of each request, not that order.
 
+**Audit of the retired engine** in the run where a closure stopped waiting for the commit. Python and Rust keep the same records, and the engine that took over has `approve approved · invoke approved · release approved`:
+
+```text
+approve approved · invoke approved · release approved                          (the write and its commit check)
+failed retry_permitted · cancelled approved                                    (the closure stops waiting, then ends)
+retire approved                                                                (refused twice, then confirmed)
+commit quarantined                                                             (the commit landed before the switch)
+```
+
+**Before the fix.** On the previous head of this change, `f0583b2` with base `a150338` merged, that rehearsal case failed in both directions with `Unconfirmed not raised`. The [reviewer's reproduction](https://github.com/tyree88/ephemeral-agents/pull/242#issuecomment-7973720496) printed the same in both directions: the closure returned `cancelled`, `retire` returned `None` with every list of `unsettled()` empty, the store held `new` after the next engine wrote and `old` after the old commit returned. On this revision the same script stops at `retire`, which raises `a write may still land` and names the write under `late`.
+
 **Audit of the engine that took over**, the same list for Rust and for Python:
 
 ```text
@@ -167,7 +187,7 @@ approve approved · invoke approved · release approved                         
 
 **Correlation.** The rehearsal asserts, for both logs of each run: every allowed invoke has an outcome record (`release`, `failed` or `commit`) with the same request ID in the same log; no request ID is in both logs; every provider read and store step belongs to one admitted call, and those of the retired engine all come first; the retired engine allows nothing after its `retire` record; the new engine has no record dated before it; and no record holds a handle.
 
-The M7 run selects the engine by replacing the `Authority` name that the [delegation example](../examples/delegation/review.py) imports with the same class bound to `engine=...`. The example has no engine switch of its own until [#131](https://github.com/tyree88/ephemeral-agents/issues/131). Nothing else is replaced.
+The M7 run selects the engine by replacing the `Authority` name that the [delegation example](../examples/delegation/review.py) imports with the same class bound to `engine=...`. The example has no engine switch of its own until [#131](https://github.com/tyree88/ephemeral-agents/issues/131). Nothing else is replaced. So the example still builds its client registry without `bindings=`: in the M7 run on Rust, the compiled host decides each authorization and the Python registry decides which worker a channel proves. The other rehearsal runs follow step 4, where the compiled host decides both.
 
 ### M4 workload in both orders
 
@@ -176,7 +196,9 @@ The [M4 benchmark](rust-m4-comparison.md) ran unchanged: `rust/bench/run.py 1 <p
 Both pairs ran twice, on 10 cores:
 
 - **Set A** ran on base `c85a5b2` with this change, before the later commits of the base were merged. The one-minute load average was between 41 and 53.
-- **Set B** ran on base `978bb6b` with this change, one commit of the base before this revision. The load average was between 20 and 28.
+- **Set B** ran on base `978bb6b` with this change, before the later commits of the base. The load average was between 20 and 28.
+
+Neither set was run again after the review fixes of this change. Those fixes touch an ending that stops waiting for a commit, a failed commit and `retire` itself. The measured workload makes no write and no retirement, so it runs none of them.
 
 Every trial of both sets passed the benchmark's own validation, with equal work on both engines: the mixed run made 6,500 provider reads, delivered 6,000, refused 3,500 early and withheld 500; the cancellation run made 10,000 reads and withheld them all. Rust decided 16,500 and 20,000 calls in the compiled host, and Python none.
 
@@ -222,8 +244,9 @@ Rust divided by Python:
 - **Persistence.** The SQLite authority refuses `retire` with `NotImplementedError("SQLite retirement API required")` and ends nothing, because a retirement there must be recorded in the store for every generation that opens it. That is [#139](https://github.com/tyree88/ephemeral-agents/issues/139). The shared retirement cases are skipped on SQLite, and one SQLite test checks the refusal.
 - **Clean install and build rollback.** The commands of step 1 and of [the build rollback](#going-back-to-the-previous-build) come from [#141](https://github.com/tyree88/ephemeral-agents/issues/141) and were run by the reviewer of PR 238, not here: `rust/package.sh` is not on this branch. The rehearsal used one build from the checkout, with both engines, and switched engines inside one process. A switch across two installed builds, with a process stop between them, was not rehearsed.
 - **A mixed pair.** Nothing checks that the Python package and the extension come from one build, until the version check of #141 lands.
-- **One live writer is a procedure, not a lock.** Two in-memory authorities do not know each other. The rule holds because the switch calls `retire` first and builds the next authority only after it returns, as `cutover()` in the rehearsal does. A host that builds a second authority without retiring the first is not stopped.
-- **A store that cannot refuse a write and a call that never returns.** The manual step in the table above has no code and no test.
+- **One live writer is a procedure, not a lock.** Two in-memory authorities do not know each other. The rule holds because the switch calls `retire` first and builds the next authority only after it returns, as `cutover()` in the rehearsal does. A host that builds a second authority without retiring the first is not stopped, and it sees nothing: in a probe with two live authorities on one store, in all four engine pairs, three writes were all allowed, with no denial and no record of the other authority in either log.
+- **A store that cannot refuse a write.** Two manual steps in the table above have no code and no test: a commit whose call never returns, and a commit whose call failed and that the store applies later.
+- **A log or a clock that calls the authority from another thread.** `retire` refuses a call from the thread that is deciding. A log that waits for another thread which calls the host hangs the Rust host (PFL-201). It was not tried with `retire`.
 - **The performance budget.** Only the trials above ran. The five-pair rule at 1, 10 and 100 workers did not.
 - **What Rust refuses.** Requests under a preapproval and cases for broader authority are refused on the Rust engine until #131, as before this change. The rehearsal uses owner approvals, protected reads and protected writes.
 - **Other launchers.** The Docker and SPIRE suites inherit the shared cases. They were not run for this change.
