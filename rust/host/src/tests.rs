@@ -263,7 +263,7 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
         let malformed = host.define(defined(bad, &["region"]));
         assert_eq!(malformed, Err(Refusal::Malformed), "{bad}");
     }
-    let mut empty = region("first");
+    let mut empty = region();
     empty[0].fields.clear();
     assert_eq!(host.define(empty), Err(Refusal::Malformed));
 }
@@ -570,7 +570,7 @@ fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
     let withdrawn = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(withdrawn, Err(Denied::AdapterUnapproved));
     // A required narrower operation is checked after the adapter.
-    host.require_narrower(["alpha".to_string()]);
+    host.require_narrower(["alpha".to_string()]).unwrap();
     host.settle("owner", "alpha", Some(0.0)).unwrap();
     let both = host.authorize(&handle, ask(Phase::Invoke, good), Some(0.0));
     assert_eq!(both, Err(Denied::AdapterUnapproved));

@@ -281,7 +281,8 @@ mod tests {
     #[test]
     fn a_retirement_ends_a_suspended_assignment_and_nothing_resumes_it() {
         let (mut host, told, _) = recorded();
-        host.govern([("security".into(), "owner".into(), "alpha".into())]);
+        host.govern([("security".into(), "owner".into(), "alpha".into())])
+            .unwrap();
         let handle = approved(&mut host, "metadata.read");
         let suspended = host.narrow(Narrowing::Suspend, "security", "owner", "alpha", Some(1.0));
         assert_eq!(suspended, Ok(()));

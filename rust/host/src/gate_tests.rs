@@ -308,8 +308,8 @@ fn an_ending_waits_for_a_commit_already_allowed_and_nothing_else_does() {
     });
 }
 
-#[test]
-fn a_commit_that_fails_while_an_ending_waits_shows_the_worker_only_a_denial() {
+/// A commit fails while an ending waits for the store's answer. `told`: the store can tell by then.
+fn fails_while_an_ending_waits(told: bool) {
     let lab = lab();
     let handle = lab.approve("one", "metadata.write");
     let answer = Arc::new(Mutex::new(None));
@@ -326,11 +326,31 @@ fn a_commit_that_fails_while_an_ending_waits_shows_the_worker_only_a_denial() {
             assert!(waited.elapsed() < LONG, "the ending never asked");
             thread::sleep(Duration::from_millis(1));
         }
-        *answer.lock().unwrap() = Some(Landed::Revoked);
+        if told {
+            *answer.lock().unwrap() = Some(Landed::Revoked);
+        }
         go.send(Err(())).unwrap();
         assert_eq!(write.join().unwrap(), Err(Failed::Denied));
+        if !told {
+            // The ending still waits, so the assignment is live and only the ending's question gives the denial.
+            let late = |host: &mut Host| host.writes.late.keys().next().cloned();
+            let id = lab.gate.with(late).unwrap().unwrap();
+            let refused = |host: &mut Host, now| host.answered(&id, Some(Landed::Revoked), now);
+            assert_eq!(lab.gate.timed(refused), Ok(()));
+        }
         assert_eq!(ending.join().unwrap(), Ok(State::Cancelled));
     });
+}
+
+#[test]
+fn a_commit_that_fails_while_an_ending_waits_shows_the_worker_only_a_denial() {
+    fails_while_an_ending_waits(true);
+}
+
+/// Without `ending` in `Host::failed` the first test passes whenever the ending wins the lock. This one cannot.
+#[test]
+fn a_commit_that_fails_before_its_store_can_tell_shows_the_worker_only_a_denial() {
+    fails_while_an_ending_waits(false);
 }
 
 #[test]
@@ -392,7 +412,7 @@ fn an_unknown_outcome_blocks_the_next_use_of_that_assignment_only() {
     let narrower = |resources: &[&str]| {
         let resources = resources.iter().map(|name| name.to_string());
         let required = lab.gate.with(|host| {
-            host.require_narrower(resources);
+            host.require_narrower(resources).unwrap();
             host.settle("owner", "alpha", Some(0.0))
         });
         assert_eq!(required, Ok(Ok(())));
