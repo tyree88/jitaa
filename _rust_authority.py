@@ -1,0 +1,250 @@
+"""The Rust host behind `Authority(..., engine="rust")`. Rust decides, counts and records every call.
+
+Python checks the shape of what a developer passes and keeps the policy it was given for reading back. It holds no
+assignment, state or count, so no check here can stand in for one that Rust lacks."""
+
+import logging
+from contextlib import contextmanager
+from dataclasses import astuple
+from threading import RLock, Thread
+from types import MappingProxyType
+from weakref import ref
+
+import authorization
+from _ephemeral_authorization import Host
+from authorization import TERMINAL, Authority, Request, Unconfirmed, binding
+
+
+def _pushed(name, push):
+    """A policy that Python validates and Rust applies. One that Rust refuses changes neither."""
+    checked = getattr(Authority, name)
+
+    def change(self, value):
+        self._host.state("")  # Refused here while the log or clock runs, or it would wait for its own caller.
+        with self._lock:
+            before = self.__dict__.get(f"_{name}")
+            checked.fset(self, value)
+            try:
+                push(self, checked.fget(self))
+            except BaseException:
+                setattr(self, f"_{name}", before)
+                raise
+
+    return checked.setter(change)
+
+
+def _status(answer):
+    """The reply to a worker in the shape of the Python engine. Rust chose what it holds."""
+    active, ended = answer
+    return {"active": active, **({"reason": ended} if ended else {})}
+
+
+def _listing(found):
+    return {"capabilities": [{"capability": reference, "fields": fields} for reference, fields in found]}
+
+
+@contextmanager
+def _ending():
+    try:
+        yield
+    except RuntimeError as error:
+        raise Unconfirmed(str(error)) from None
+
+
+class RustAuthority(Authority):
+    _assignments = MappingProxyType({})  # Rust holds every assignment. The checked setters find none here.
+    # Rust copies these when the host is built. A change here would decide nothing, so neither can be set (PFL-226).
+    permissions = property(lambda self: self._permissions)
+    resources = property(lambda self: self._resources)
+
+    def __init_subclass__(cls, **options):
+        super().__init_subclass__(**options)
+        # Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently.
+        for name in ("authorize", "status", "surrender", "discover"):
+            if getattr(cls, name) is not getattr(RustAuthority, name):
+                raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
+
+    def __init__(self, permissions, clock, *, engine="rust", disclosed=(), stewards=(), organization_reads=None,
+                 owner_reads=None, preapproved=None, capabilities=(), adapters=None, projection=None):
+        if engine != "rust":
+            raise ValueError("This authority has only the Rust engine")
+        me = ref(self)  # The garbage collector cannot see into the host, so it must not keep this object alive.
+        self._permissions = frozenset(permissions)
+        self._host = Host(self._permissions, lambda event: me()._write(event), lambda: me().clock())
+        self._resources = frozenset(resource for _, _, resource in self._permissions)
+        self.clock, self.events = clock, []
+        self._lock = RLock()  # Guards the policy kept here for reading back. Rust has its own.
+        self.disclosed = disclosed
+        self._defined, self._owner_reads, self._projection = {}, {}, None
+        self.stewards = stewards
+        self.organization_reads, self.owner_reads = organization_reads, owner_reads
+        self.capabilities, self.adapters = capabilities, adapters
+        self.discoverable, self.recovery, self.narrower = (), {}, {}
+        if projection is not None:
+            self.projection = projection
+        self.preapproved = preapproved
+
+    def _write(self, event):
+        try:
+            self.events.append(event)
+        except Exception:
+            logging.getLogger("authorization").error("Audit record not written: phase=%s reason=%s request=%s",
+                                                     event["phase"], event["reason"], event["request_id"])
+            raise
+
+    disclosed = _pushed("disclosed", lambda self, endings: self._host.reveal(endings))
+    stewards = _pushed("stewards", lambda self, entries: self._host.govern(entries))
+    organization_reads = _pushed("organization_reads", lambda self, _: self._pool())
+    owner_reads = _pushed("owner_reads", lambda self, _: self._pool())
+    capabilities = _pushed("capabilities", lambda self, definitions: self._host.define(
+        [(entry.reference, entry.digest, entry.fields) for entry in definitions]))
+    adapters = _pushed("adapters", lambda self, policy: self._host.adapt(
+        {(adapter, digest) for adapter, digests in policy.items() for digest in digests}))
+    recovery = _pushed("recovery", lambda self, policy: self._host.require_review(
+        {resource for resource, mode in policy.items() if mode == "review"}))
+    narrower = _pushed("narrower", lambda self, policy: self._host.require_narrower(
+        {resource for resource, mode in policy.items() if mode == "require"}))
+    discoverable = _pushed("discoverable", lambda self, entries: self._host.disclose(entries))
+    projection = _pushed("projection", lambda self, field: self._host.project(field))
+
+    def _pool(self):
+        self._host.pool(self._organization_reads, self._owner_reads)
+
+    def _no_unbudgeted_assignments(self):
+        """Rust refuses a pool while an unbudgeted assignment is live. Python holds none to look at."""
+
+    def record_denial(self, phase, reason, request_id, actor=None, target=None):
+        self._host.refuse(phase, reason, request_id, actor, target)
+
+    def approve(self, owner, *, requester=None, preapproved=False, **fields):
+        request = Request(**fields)
+        self._requester(owner, requester)
+        return self._host.approve(owner, requester, astuple(request), preapproved)[0]
+
+    def close(self, owner, handle, outcome):
+        with _ending():
+            return self._host.close(owner, handle, outcome, authorization.COMMIT_WAIT)
+
+    def restrict(self, actor, level, resource):
+        with _ending():
+            self._host.restrict(actor, level, resource, authorization.COMMIT_WAIT)
+
+    def suspend(self, actor, level, resource):
+        with _ending():
+            self._host.suspend(actor, level, resource, authorization.COMMIT_WAIT)
+
+    def lift(self, actor, level, resource):
+        self._host.lift(actor, level, resource)
+
+    def resume(self, owner, handle):
+        if self._host.resume(owner, handle) != "active":
+            raise PermissionError("Resumption denied")
+
+    def surrender(self, worker, handle, request_id):
+        self._host.surrender(worker, handle, request_id, authorization.COMMIT_WAIT)
+
+    def status(self, worker, handle, request_id):
+        return _status(self._host.status(worker, handle, request_id))
+
+    def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
+        """Decide one use. An approved one returns the fields it may release."""
+        if self._host.authorize(phase, worker, handle, action, resource, request_id, adapter) != "approved":
+            raise PermissionError("Access denied")
+        return tuple(self._host.fields(handle))
+
+    def settle(self, owner, resource):
+        if type(owner) is not str:
+            raise ValueError("Invalid context")
+        self._host.settle(owner, resource)
+
+    def review(self, owner, handle):
+        self._host.review(owner, handle)
+
+    def fail(self, handle, request_id):
+        self._host.fail(handle, request_id)
+
+    def discover(self, worker, resource, request_id):
+        return _listing(self._host.discover(worker, resource, request_id))
+
+    def fence(self, request_id, revoke):
+        self._host.fence(request_id, revoke and self._asks(revoke))
+
+    def committed(self, request_id):
+        return self._host.committed(request_id)
+
+    def commit_failed(self, handle, request_id):
+        return self._host.commit_failed(handle, request_id, authorization.COMMIT_WAIT)
+
+    def _asks(self, revoke):
+        """How Rust starts to ask a store about a write: on a thread, so a hung store holds nothing."""
+        host = ref(self)
+
+        def question(request_id):
+            outcome = None  # Unknown, unless the store answers.
+            try:
+                outcome = revoke(request_id)
+            finally:  # Even when interrupted, or no later question about this write could start.
+                if authority := host():
+                    authority._host.answered(request_id, outcome if type(outcome) is str else None)
+
+        def quiet(request_id):
+            try:
+                question(request_id)
+            except BaseException:  # The store's error stays here. The outcome is unknown.
+                pass
+
+        return lambda request_id: Thread(target=quiet, args=(request_id,), daemon=True).start()
+
+    def mediate_read(self, tool, channel, message):
+        """Rust runs the whole read: proof, decision, provider, new proof, decision, approved fields."""
+        self._configure(tool)
+        return self._host.read(lambda: tool.verify(channel), lambda: binding(tool.adapter, tool.configuration),
+                               message, tool.provider)
+
+    # A worker's own requests. Rust reads the message, proves the worker and decides.
+    def mediate_status(self, tool, channel, message):
+        return _status(self._host.worker_status(lambda: tool.verify(channel), message))
+
+    def mediate_surrender(self, tool, channel, message):
+        self._host.worker_surrender(lambda: tool.verify(channel), message, authorization.COMMIT_WAIT)
+        return {"active": False}
+
+    def mediate_discover(self, tool, channel, message):
+        return _listing(self._host.worker_discover(lambda: tool.verify(channel), message))
+
+    def mediate_write(self, tool, channel, message):
+        self._configure(tool)
+        revoke = getattr(tool.store, "revoke", None)
+        self._host.write(lambda: tool.verify(channel), lambda: binding(tool.adapter, tool.configuration),
+                         message, tool.store, revoke and self._asks(revoke), authorization.COMMIT_WAIT)
+        return {"committed": True}
+
+    def _configure(self, tool):
+        if self._projection is None:  # A tool moved to a new authority configures it, as when it was built.
+            self.projection = tool.field
+
+    # Requests under a preapproval and cases for broader authority come with #131. Until then Rust holds neither.
+    def _missing(self, *args, **fields):
+        raise PermissionError("The Rust engine does not decide this yet")
+
+    escalations = offer = decline = _missing
+
+    @property
+    def preapproved(self):
+        return MappingProxyType({})
+
+    @preapproved.setter
+    def preapproved(self, policy):
+        if policy:
+            self._missing()
+
+    def _lacking(phase):
+        def refuse(self, worker, target, _, request_id):
+            # The worker gets the denial of any other refusal, and Rust records it (P14). A taken reference is no target.
+            self._host.refuse(phase, "authority_unavailable", request_id, worker, None if phase == "take" else target)
+            raise PermissionError("Access denied")
+
+        return refuse
+
+    request, escalate, take = _lacking("request"), _lacking("escalate"), _lacking("take")
+    del _lacking

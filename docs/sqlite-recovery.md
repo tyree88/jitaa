@@ -59,7 +59,7 @@ A missing tail can leave a valid prefix if the sequence and rows roll back toget
 
 ## Limits of the evidence
 
-The [optional Rust binding](../rust/README.md) evaluates individual decisions under Python supervision. For a supported SQLite migration, [#139](https://github.com/tyree88/ephemeral-agents/issues/139) requires #112, #114, #128 and #135. Repeat the shared contract, crash and contention cases and this browser walkthrough against the Rust host before switching. The local experiment offers neither automatic resumption nor distributed recovery.
+The [optional Rust binding](../rust/README.md) keeps its state in memory and refuses the SQLite store. For a supported SQLite migration, [#139](https://github.com/tyree88/ephemeral-agents/issues/139) requires #112, #114, #128 and #135. Repeat the shared contract, crash and contention cases and this browser walkthrough against the Rust host before switching. The local experiment offers neither automatic resumption nor distributed recovery.
 
 ## Check compatibility before opening a v1 store
 

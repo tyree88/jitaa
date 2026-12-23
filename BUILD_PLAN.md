@@ -217,7 +217,7 @@ The [M4 results](docs/rust-m4-results.md) show matching observed behavior, ten p
 
 [GitHub milestone 12](https://github.com/tyree88/ephemeral-agents/milestone/12) · [RUST11 · #126](https://github.com/tyree88/ephemeral-agents/issues/126) · [RUST12 · #127](https://github.com/tyree88/ephemeral-agents/issues/127) · [RUST13 · #128](https://github.com/tyree88/ephemeral-agents/issues/128)
 
-**In progress.** The [Rust host](rust/README.md#approvals-in-the-rust-host) issues approvals (#126) and keeps assignment state (#127, first part) when Rust is selected. Shared read pools, failure review and audit ordering follow.
+**In progress.** When Rust is selected, the [Rust host](rust/README.md#run-the-protected-tool-with-rust) issues approvals (#126), keeps assignment state, shared read pools and failure reviews (#127) and writes each record (#128).
 
 **After M4 approval to proceed.** Move approval validation, owner permissions, retry keys, secure handles, deadlines, terminal transitions and correlated redacted audit events into one in-memory Rust authority. Use one writer per assignment. Compare independent runs against Python rather than issuing two live approvals. Preserve the existing Python owner interface as an adapter.
 
@@ -228,6 +228,8 @@ The [M4 results](docs/rust-m4-results.md) show matching observed behavior, ten p
 Repeat the [M4 protected workload](docs/rust-m4-comparison.md) across the independent Rust process boundary, including transport, before claiming end-to-end improvement.
 
 [GitHub milestone 13](https://github.com/tyree88/ephemeral-agents/milestone/13) · [RUST14 · #129](https://github.com/tyree88/ephemeral-agents/issues/129) · [RUST15 · #130](https://github.com/tyree88/ephemeral-agents/issues/130)
+
+**In progress.** When Rust is selected, the [Rust host](rust/README.md#reads-in-the-rust-host) decides every guarded read and write in the same process, and no Python check can allow one (#129). It also reads and decides a worker's own status, surrender and discovery, and it can decide which worker a channel proves. It is not a separate process yet. T1–T9 with Rust deciding alone are #130.
 
 **After M5.** Move the enforcement sequence from [Host](workers.py#L79) and [MetadataTool](https://github.com/tyree88/ephemeral-agents/blob/580897427b910ac33ffe647afb93268afeb40f95/authorization.py#L132) to Rust. Bind authenticated channel evidence to one execution. Validate the actual request, mediate the provider, filter its result and recheck live proof, recipient and authority at release. Never hold an authority lock across provider I/O. Keep identity and provider integrations behind trusted adapters.
 

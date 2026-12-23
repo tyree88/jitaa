@@ -85,8 +85,10 @@ class DockerWorker(StreamWorker):
 class Host:
     """One test owns its bindings. A retired worker alias cannot be recycled."""
 
-    def __init__(self, launch, agents=None):
-        """agents: trusted (issuer, subject) -> organizational agent (P47). An agent holds no authority itself."""
+    def __init__(self, launch, agents=None, *, bindings=None):
+        """agents: trusted (issuer, subject) -> organizational agent (P47). An agent holds no authority itself.
+        bindings: a compiled `Workers`, which then decides which worker a channel proves."""
+        self._bindings = bindings
         agents = {} if agents is None else agents
         if not isinstance(agents, dict) or not all(
                 type(key) is tuple and len(key) == 2 and all(type(part) is str and part for part in key)
@@ -119,6 +121,10 @@ class Host:
         if identity is not None:
             # Match issuer and subject together. The same subject from another issuer is another principal.
             self._agents[alias] = self._map.get(identity)
+        if self._bindings:
+            self._bindings.bind(alias, client)
+            if identity is not None and self._agents[alias] is None:
+                self._bindings.unbind(alias)  # An identity no trusted mapping names is never verified.
         return client
 
     def agent(self, alias):
@@ -134,6 +140,8 @@ class Host:
     def unbind(self, alias):
         # Leave the channel open so an in-flight read can finish without releasing data.
         self._instances.pop(alias, None)
+        if self._bindings:
+            self._bindings.unbind(alias)
 
     def retire(self, alias, settled=None):
         """settled: for a planned retirement, the host's check that this execution leaves nothing unresolved.
@@ -152,6 +160,8 @@ class Host:
             client.close()
 
     def verify(self, channel):
+        if self._bindings:
+            return self._bindings.verify(channel)  # Rust decides whom a channel proves, also when there is none.
         if channel is None:
             return None
         matches = []
@@ -164,5 +174,6 @@ class Host:
         return matches[0] if len(matches) == 1 else None
 
     def close(self):
-        self._instances.clear()
+        for alias in list(self._instances):
+            self.unbind(alias)
         self._cleanup.close()

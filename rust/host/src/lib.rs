@@ -5,15 +5,23 @@
 #![forbid(unsafe_code)]
 
 mod audit;
+mod gate;
+#[cfg(test)]
+mod gate_tests;
 #[cfg(test)]
 mod tests;
+mod workers;
+mod writes;
 
 use audit::{Audit, APPROVED};
 pub use audit::{Event, Log};
-use ephemeral_authorization::{
-    evaluate, valid_alias, Decision, Denial, Input, MetadataAssignment, Phase, State,
-};
+use ephemeral_authorization::{evaluate, valid_alias, Decision, Input, MetadataAssignment};
+pub use ephemeral_authorization::{Denial, State};
+pub use gate::{Clock, Failed, Gate, Store};
 use std::collections::{BTreeMap, HashMap, HashSet};
+pub use workers::{Unavailable, Worker, Workers};
+use writes::Writes;
+pub use writes::{Ask, Landed};
 
 /// What an owner asks the host to approve. Nothing here is trusted until `Host::approve` checks it.
 #[derive(Clone, PartialEq)]
@@ -40,7 +48,9 @@ pub struct Receipt {
     pub definition: Option<String>,
 }
 
-/// Restricted reasons for the host. Only `Unconfirmed` leaves a change behind.
+/// Restricted reasons for the host. `Unconfirmed` and `MayLand` say that access has ended. Two more can leave a
+/// change behind: a `settle` that is `Unrecorded` stays settled, and an `approve` under a read pool makes every due
+/// expiry final, also when it is then refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Malformed,
@@ -54,6 +64,41 @@ pub enum Refusal {
     Unrecorded,
     /// Access has ended, but its record is not written yet. End it again to write it.
     Unconfirmed,
+    /// Access has ended, but a write it covers may still land. End it again to ask its store again.
+    MayLand,
+    /// The host could not decide: its own log or clock called it back, or an earlier decision was cut short.
+    Unavailable,
+}
+
+/// A registered version of an operation and the fields it may release.
+#[derive(Clone, PartialEq)]
+pub struct Definition {
+    /// `name@version`
+    pub reference: String,
+    pub digest: String,
+    pub fields: Vec<String>,
+}
+
+/// What the host is asked to allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Start a worker for the assignment, then bind it. Neither spends a read nor needs an adapter.
+    Launch,
+    Bind,
+    /// Before the provider call, and again before its result leaves or its write commits.
+    Invoke,
+    Release,
+}
+
+impl Phase {
+    pub fn name(self) -> &'static str {
+        match self {
+            Phase::Launch => "launch",
+            Phase::Bind => "bind",
+            Phase::Invoke => "invoke",
+            Phase::Release => "release",
+        }
+    }
 }
 
 struct Approval {
@@ -68,9 +113,11 @@ struct Approval {
     suspensions: u32,
     /// A provider failure its owner has not reviewed.
     unreviewed: bool,
+    /// The field an unpinned approval may release: the host's choice when it was approved.
+    projection: Option<String>,
 }
 
-/// One use the host decides: before the provider call, and again before its result leaves.
+/// One use the host decides.
 #[derive(Clone, Copy)]
 pub struct Use<'a> {
     pub phase: Phase,
@@ -91,11 +138,17 @@ pub enum Denied {
     CapabilityUnverified,
     AdapterUnapproved,
     NarrowerRequired,
+    /// An earlier write of this assignment may still land.
+    OutcomeUnknown,
     ReviewRequired,
     BudgetExhausted,
     ClockUnavailable,
+    /// The host could not decide. See `Refusal::Unavailable`.
+    Unavailable,
     /// The log did not take the record of an allow, so nothing was allowed.
     Unrecorded,
+    /// No channel proves the caller.
+    Unverified,
 }
 
 impl Denied {
@@ -118,10 +171,13 @@ impl Denied {
             Denied::CapabilityUnverified => "capability_unverified",
             Denied::AdapterUnapproved => "adapter_unapproved",
             Denied::NarrowerRequired => "narrower_required",
+            Denied::OutcomeUnknown => "outcome_unknown",
             Denied::ReviewRequired => "review_required",
             Denied::BudgetExhausted => "budget_exhausted",
             Denied::ClockUnavailable => "clock_unavailable",
+            Denied::Unavailable => "authority_unavailable",
             Denied::Unrecorded => "unrecorded",
+            Denied::Unverified => "unverified",
         }
     }
 }
@@ -159,7 +215,8 @@ pub struct Host {
     permissions: HashSet<(String, String, String)>,
     /// The resources policy names. A record never copies another name.
     resources: HashSet<String>,
-    capabilities: HashSet<String>,
+    /// The registered definitions, and the fields each may release.
+    capabilities: HashMap<String, Vec<String>>,
     /// Every reference ever registered and its digest. Never forgotten.
     defined: HashMap<String, String>,
     /// Every approval of this generation by serial number, so records come out in the order of issue.
@@ -185,6 +242,13 @@ pub struct Host {
     owner_reads: HashMap<String, i64>,
     /// Request ID of an allowed invoke, its approval and how often that was suspended by then.
     invoked: HashMap<String, (u64, u32)>,
+    writes: Writes,
+    /// The field an unpinned approval may release.
+    projection: Option<String>,
+    /// (worker, resource, reference) policy lets a worker discover.
+    discoverable: HashSet<(String, String, String)>,
+    /// The endings whose name the assigned worker may be told. None by default.
+    revealed: Vec<State>,
 }
 
 impl Host {
@@ -194,7 +258,7 @@ impl Host {
             audit: Audit::new(log),
             resources: permissions.iter().map(|(_, _, r)| r.clone()).collect(),
             permissions,
-            capabilities: HashSet::new(),
+            capabilities: HashMap::new(),
             defined: HashMap::new(),
             approvals: BTreeMap::new(),
             issued: 0,
@@ -209,6 +273,84 @@ impl Host {
             organization_reads: None,
             owner_reads: HashMap::new(),
             invoked: HashMap::new(),
+            writes: Writes::default(),
+            projection: None,
+            discoverable: HashSet::new(),
+            revealed: Vec::new(),
+        }
+    }
+
+    /// Replace the endings whose name the assigned worker may be told.
+    pub fn reveal(&mut self, endings: Vec<State>) {
+        self.revealed = endings;
+    }
+
+    /// What the assigned worker is told about its assignment: whether it is active, and how it ended only where
+    /// policy shows that.
+    pub fn told(&self, state: State) -> (bool, Option<State>) {
+        let ended = self.revealed.contains(&state).then_some(state);
+        (state == State::Active, ended)
+    }
+
+    /// The field that later unpinned approvals release. Approvals made before the first choice take it too.
+    pub fn project(&mut self, field: &str) {
+        if self.projection.is_none() {
+            for held in self.approvals.values_mut() {
+                held.projection = Some(field.into());
+            }
+        }
+        self.projection = Some(field.into());
+    }
+
+    /// Replace what each worker may discover, given as (worker, resource, reference).
+    pub fn disclose(&mut self, entries: impl IntoIterator<Item = (String, String, String)>) {
+        self.discoverable = entries.into_iter().collect();
+    }
+
+    /// The registered definitions policy lets this worker discover for a resource, by reference. It grants nothing.
+    pub fn discover(
+        &mut self,
+        worker: &str,
+        resource: &str,
+        request_id: &str,
+        now: Option<f64>,
+    ) -> Result<Vec<(String, Vec<String>)>, Denied> {
+        if worker.is_empty() {
+            // A caller that no channel proves learns nothing, not even that nothing is listed.
+            let reason = Denied::Unverified.reason();
+            self.refuse("discover", reason, request_id, None, None, now);
+            return Err(Denied::Unverified);
+        }
+        let policy = self.discoverable.iter();
+        let mut found: Vec<_> = policy
+            .filter(|(to, on, _)| to == worker && on == resource)
+            .filter_map(|(_, _, name)| Some((name.clone(), self.capabilities.get(name)?.clone())))
+            .collect();
+        found.sort();
+        // No permission, an unknown resource and nothing registered all look the same.
+        let reason = if found.is_empty() {
+            "nothing_discoverable"
+        } else {
+            APPROVED
+        };
+        let event = Event {
+            requested_resource: self.known(resource).filter(|_| !found.is_empty()),
+            ..called(request_id.into(), None, worker, "discover", reason, now)
+        };
+        let written = self.audit.written(&event);
+        (written || found.is_empty())
+            .then_some(found)
+            .ok_or(Denied::Unrecorded)
+    }
+
+    /// The fields an allowed read of this assignment may release.
+    pub fn fields(&self, handle: &str) -> Vec<String> {
+        let Some(held) = self.held(handle) else {
+            return Vec::new();
+        };
+        match &held.request.capability {
+            Some(name) => self.capabilities.get(name).cloned().unwrap_or_default(),
+            None => held.projection.iter().cloned().collect(),
         }
     }
 
@@ -267,12 +409,16 @@ impl Host {
         self.recorded(&event)
     }
 
-    /// Replace the registered capabilities, given as (reference, digest). A version never changes
-    /// meaning, even after its removal.
-    pub fn define(&mut self, definitions: Vec<(String, String)>) -> Result<(), Refusal> {
+    /// Replace the registered capabilities. A version never changes meaning, even after its removal.
+    pub fn define(&mut self, definitions: Vec<Definition>) -> Result<(), Refusal> {
         let mut defined = self.defined.clone();
-        for (reference, digest) in &definitions {
-            if !valid_capability(reference) {
+        for Definition {
+            reference,
+            digest,
+            fields,
+        } in &definitions
+        {
+            if !valid_capability(reference) || fields.is_empty() {
                 return Err(Refusal::Malformed);
             }
             if defined.entry(reference.clone()).or_insert(digest.clone()) != digest {
@@ -280,7 +426,8 @@ impl Host {
             }
         }
         self.defined = defined;
-        self.capabilities = definitions.into_iter().map(|(name, _)| name).collect();
+        let named = definitions.into_iter().map(|d| (d.reference, d.fields));
+        self.capabilities = named.collect();
         Ok(())
     }
 
@@ -333,7 +480,7 @@ impl Host {
 
         let definition = match &request.capability {
             None => None,
-            Some(name) if self.capabilities.contains(name) => self.defined.get(name).cloned(),
+            Some(name) if self.capabilities.contains_key(name) => self.defined.get(name).cloned(),
             Some(_) => return Err(Refusal::UnknownCapability),
         };
         let now = clock().ok_or(Refusal::InvalidTime)?;
@@ -359,6 +506,7 @@ impl Host {
             charges: 0,
             suspensions: 0,
             unreviewed: false,
+            projection: self.projection.clone(),
         };
         self.recorded(&event(
             Some(&approval),
@@ -374,32 +522,24 @@ impl Host {
         Ok(receipt)
     }
 
-    /// Forget the approval under this key, so its next request is a new decision. The caller must have
-    /// no live assignment for the key: it uses this when its own copy of the approval was never finished.
-    pub fn withdraw(&mut self, owner: &str, request_key: &str) {
-        let serial = self.requests.remove(&(owner.into(), request_key.into()));
-        if let Some(held) = serial.and_then(|serial| self.approvals.remove(&serial)) {
-            self.handles.remove(&held.receipt.handle);
-        }
-    }
-
     /// The state last decided for this handle, or `None` for one this generation never issued.
     pub fn state(&self, handle: &str) -> Option<State> {
         Some(self.held(handle)?.state)
     }
 
-    /// Decide one read from the host's own state and record the decision. `now` is one reading in seconds, or
+    /// Decide one use from the host's own state and record the decision. `now` is one reading in seconds, or
     /// `None` when it cannot be read. An allowed invoke is charged here, before the provider call, even if its
-    /// record is refused. A due expiry becomes final with the denial. Writes are refused until #129.
+    /// record is refused. A due expiry becomes final with the denial. An allowed release of a write lets it commit,
+    /// so an ending waits for it from here.
     pub fn authorize(
         &mut self,
         handle: &str,
         ask: Use<'_>,
         now: Option<f64>,
     ) -> Result<(), Denied> {
-        let (phase, invoked) = match ask.phase {
-            Phase::Invoke => ("invoke", None),
-            Phase::Release => ("release", self.invoked.remove(ask.request_id)),
+        let invoked = match ask.phase {
+            Phase::Release => self.invoked.remove(ask.request_id),
+            _ => None,
         };
         let before = self.state(handle);
         let answer = match now {
@@ -414,7 +554,7 @@ impl Host {
                 ask.request_id.into(),
                 self.held(handle),
                 ask.worker,
-                phase,
+                ask.phase.name(),
                 reason,
                 now,
             )
@@ -424,6 +564,7 @@ impl Host {
             self.audit.settled();
         } else if !self.audit.written(&event) && answer.is_ok() {
             self.invoked.remove(ask.request_id);
+            self.writes.committing.remove(ask.request_id);
             return Err(Denied::Unrecorded);
         }
         answer
@@ -440,9 +581,17 @@ impl Host {
         let serial = *self.handles.get(handle).ok_or(unknown)?;
         let held = self.approvals.get(&serial).ok_or(unknown)?;
         let decision = evaluate(Input {
-            phase: ask.phase,
+            phase: match ask.phase {
+                Phase::Release => ephemeral_authorization::Phase::Release,
+                _ => ephemeral_authorization::Phase::Invoke,
+            },
             verified_worker: ask.worker,
-            action: ask.action,
+            // The evaluator knows one operation, so the approved one is matched here and passed under that name.
+            action: if held.request.action == ask.action {
+                "metadata.read"
+            } else {
+                ""
+            },
             resource: ask.resource,
             now,
             assignment: Some(MetadataAssignment {
@@ -459,16 +608,15 @@ impl Host {
             }
             return Err(Denied::Decision(reason));
         }
-        // The evaluator decides reads and is not told which operation was approved.
-        if held.request.action != ask.action {
-            return Err(Denied::Decision(Denial::OutsideAssignment));
+        if matches!(ask.phase, Phase::Launch | Phase::Bind) {
+            return Ok(());
         }
         // Resuming never releases a read that was in flight when it was suspended.
         if invoked.is_some_and(|(_, suspensions)| suspensions != held.suspensions) {
             return Err(Denied::Decision(Denial::Suspended));
         }
         if let Some(name) = &held.request.capability {
-            if !self.capabilities.contains(name) {
+            if !self.capabilities.contains_key(name) {
                 return Err(Denied::CapabilityUnverified);
             }
             let approved = ask.adapter.zip(held.receipt.definition.as_deref());
@@ -481,7 +629,17 @@ impl Host {
         if self.narrower_required(&held.owner, &held.request.resource) {
             return Err(Denied::NarrowerRequired);
         }
+        if self.undecided(serial) {
+            return Err(Denied::OutcomeUnknown);
+        }
+        let held = self.approvals.get(&serial).ok_or(unknown)?;
         if ask.phase == Phase::Release {
+            if let Some(started) = invoked.filter(|_| ask.action == "metadata.write") {
+                // The commit follows. Keep the invoke until the outcome is reported.
+                self.invoked.insert(ask.request_id.into(), started);
+                let writes = &mut self.writes.committing;
+                writes.insert(ask.request_id.into(), serial);
+            }
             return Ok(());
         }
         if held.unreviewed && self.reviewed.contains(&held.request.resource) {
@@ -499,13 +657,16 @@ impl Host {
         Ok(())
     }
 
-    /// Drop an invoke that no release will follow.
-    pub fn forget(&mut self, request_id: &str) {
-        self.invoked.remove(request_id);
-    }
-
-    /// Keep a provider failure after an allowed invoke until the owner reviews it. It stands and is recorded.
+    /// Keep a provider or store failure after an allowed invoke until the owner reviews it. It stands and is
+    /// recorded.
     pub fn fail(&mut self, handle: &str, request_id: &str, now: Option<f64>) {
+        let writes = &mut self.writes;
+        if let Some(serial) = writes.committing.remove(request_id) {
+            if writes.fences.contains_key(request_id) {
+                // A failed call does not show that nothing will land.
+                writes.late.insert(request_id.into(), serial);
+            }
+        }
         let Some((serial, _)) = self.invoked.remove(request_id) else {
             return;
         };
@@ -557,8 +718,8 @@ impl Host {
         how: Ending,
         now: Option<f64>,
     ) -> Result<State, Refusal> {
-        let serial = self.handles.get(handle).ok_or(Refusal::NotPermitted)?;
-        let held = self.approvals.get_mut(serial);
+        let serial = *self.handles.get(handle).ok_or(Refusal::NotPermitted)?;
+        let held = self.approvals.get_mut(&serial);
         let held = held
             .filter(|held| held.owner == owner)
             .ok_or(Refusal::NotPermitted)?;
@@ -573,7 +734,7 @@ impl Host {
             self.audit.owe(ended);
         }
         let state = held.state;
-        self.confirmed().map(|()| state)
+        self.confirmed(&HashSet::from([serial])).map(|()| state)
     }
 
     /// The assigned worker ends its own assignment early and gets the state it is left in, even while its
@@ -686,14 +847,6 @@ impl Host {
         Ok(state)
     }
 
-    /// Suspend an active assignment again, when the caller's own copy could not resume.
-    pub fn undo_resume(&mut self, owner: &str, handle: &str) {
-        let held = self.held_mut(handle);
-        if let Some(held) = held.filter(|h| h.owner == owner && h.state == State::Active) {
-            held.state = State::Suspended;
-        }
-    }
-
     /// Block a resource and stop every open assignment on it. A lapsed one expires, so a clock that
     /// steps back cannot revive it. It holds even when `Unconfirmed` says that a record is still owed.
     pub fn narrow(
@@ -732,7 +885,7 @@ impl Host {
                 self.audit.owe(ended);
             }
         }
-        self.confirmed()
+        self.confirmed(&self.on(resource))
     }
 
     /// Remove one restriction. Others stay in force, and nothing is revived.
@@ -761,8 +914,7 @@ impl Host {
         resource: &str,
         now: Option<f64>,
     ) -> Result<f64, Refusal> {
-        let entry = (actor.into(), level.into(), resource.into());
-        if !self.stewards.contains(&entry) {
+        if !self.governs(actor, level, resource) {
             self.denied(actor, phase, "not_steward", Some(resource), now);
             return Err(Refusal::NotPermitted);
         }
@@ -793,10 +945,26 @@ impl Host {
         written.then_some(()).ok_or(Refusal::Unrecorded)
     }
 
-    /// Never acknowledge an ending while a record is owed.
-    fn confirmed(&mut self) -> Result<(), Refusal> {
+    /// Never acknowledge an ending that a write may still outrun, or while a record is owed.
+    fn confirmed(&mut self, ended: &HashSet<u64>) -> Result<(), Refusal> {
+        if self.unlanded(ended) {
+            self.audit.settled();
+            return Err(Refusal::MayLand);
+        }
         let settled = self.audit.settled();
         settled.then_some(()).ok_or(Refusal::Unconfirmed)
+    }
+
+    /// This assignment, if it exists and its caller may end it.
+    fn serial(&self, handle: &str, may: impl Fn(&Approval) -> bool) -> HashSet<u64> {
+        let serial = self.handles.get(handle).copied();
+        let held = serial.filter(|serial| self.approvals.get(serial).is_some_and(may));
+        held.into_iter().collect()
+    }
+
+    fn governs(&self, actor: &str, level: &str, resource: &str) -> bool {
+        let entry = (actor.into(), level.into(), resource.into());
+        self.stewards.contains(&entry)
     }
 
     fn held(&self, handle: &str) -> Option<&Approval> {

@@ -34,6 +34,9 @@ class AuthorizationCases:
         """Backends override this to open a host generation on the same store."""
         return Authority(self.permissions, self.lab.clock)
 
+    def bindings(self):
+        """Engines override this to decide which worker a channel proves."""
+
     def restart_authority(self):
         self.auth = self.open_authority()
         self.tool.authority = self.auth
@@ -49,7 +52,7 @@ class AuthorizationCases:
             ("backup", self.a, "alpha"),
         }
         self.auth = self.open_authority()
-        self.host = Host(self.launch)
+        self.host = Host(self.launch, bindings=self.bindings())
         self.addCleanup(self.host.close)
         for alias in self.lab.workers:
             self.host.start(alias)
@@ -1003,17 +1006,20 @@ class AuthorizationCases:
         def lost(staged):
             raise TimeoutError("reply lost")
 
-        def silent(request_id):
-            raise TimeoutError("store unreachable")
+        def revoke(request_id):
+            if not reachable:
+                raise TimeoutError("store unreachable")
+            return "revoked"
 
-        with patch.object(self.lab, "revoke", silent, create=True), patch.object(self.lab, "commit", lost), \
+        reachable = False
+        with patch.object(self.lab, "revoke", revoke, create=True), patch.object(self.lab, "commit", lost), \
                 patch("authorization.COMMIT_WAIT", 0.2):
             with self.assertRaises(TimeoutError):
                 self.write(handle)
             # The write is over for the host, yet the store may still land it.
             with self.assertRaises(Unconfirmed):
                 self.auth.close(self.owner, handle, "cancelled")
-        self.auth._fences.update(dict.fromkeys(self.auth._fences, lambda request_id: "revoked"))  # It recovers.
+        reachable = True
         self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
         self.assertEqual((self.auth._fences, self.auth._late), ({}, {}))
 
@@ -1455,13 +1461,18 @@ class AuthorizationCases:
                 self.tool.surrender(self.host.worker(caller).channel, {"handle": target})
             replies.append(str(denied.exception))
         self.assertEqual(replies, ["Access denied", "Access denied"])
-        for service, method, error, reason in [
-            (self.tool, "verify", OSError, "verifier_unavailable"),
-            (self.auth, "surrender", ConnectionError, "authority_unavailable"),
-        ]:
-            with patch.object(service, method, side_effect=error), self.assertRaises(PermissionError):
-                self.surrender(handle)
-            self.assertEqual(self.auth.events[-1]["reason"], reason)
+        with patch.object(self.tool, "verify", side_effect=OSError), self.assertRaises(PermissionError):
+            self.surrender(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "verifier_unavailable")
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    # principle P28 P37.2
+    def test_an_unavailable_authority_denies_a_worker_without_claiming_an_end(self):
+        handle = self.approval()
+        for method, ask in (("status", self.status), ("surrender", self.surrender)):
+            with patch.object(self.auth, method, side_effect=ConnectionError), self.assertRaises(PermissionError):
+                ask(handle)
+            self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
         self.assertEqual(self.read(handle), {"region": "east"})
 
     def test_surrender_at_the_deadline_records_expiry(self):
@@ -1586,13 +1597,9 @@ class AuthorizationCases:
     # principle P28
     def test_unverifiable_status_never_claims_the_assignment_ended(self):
         handle = self.approval()
-        for service, method, error, reason in [
-            (self.tool, "verify", OSError, "verifier_unavailable"),
-            (self.auth, "status", ConnectionError, "authority_unavailable"),
-        ]:
-            with patch.object(service, method, side_effect=error), self.assertRaises(PermissionError):
-                self.status(handle)
-            self.assertEqual(self.auth.events[-1]["reason"], reason)
+        with patch.object(self.tool, "verify", side_effect=OSError), self.assertRaises(PermissionError):
+            self.status(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "verifier_unavailable")
         self.lab.now = float("nan")
         with self.assertRaises(PermissionError):
             self.status(handle)
@@ -3528,7 +3535,8 @@ class MemoryClockCases:
         self.fail_next_read()
         with self.refusing():
             self.denied_without_detail(lambda: self.auth.review(self.owner, handle))
-        self.assertTrue(self.auth._assignments[handle].unreviewed)
+        self.denied(handle)  # The failure is still unreviewed.
+        self.assertEqual(self.auth.events[-1]["reason"], "review_required")
         self.auth.review(self.owner, handle)
         with self.refusing():
             case = self.escalate()["reference"]  # It grants nothing, so it stands and its record is owed.
