@@ -809,6 +809,8 @@ class RustHostTests(unittest.TestCase):
             self.assertTrue(bound.bind(self.a, client))
             with self.subTest(name), self.assertRaisesRegex(OSError, "^Worker verification unavailable$"):
                 bound.verify("channel")
+        with self.assertRaisesRegex(OSError, "^Worker verification unavailable$"):  # No instance: nothing is bound.
+            bound.bind(self.b, SimpleNamespace(proves=fails))
 
     def test_two_clients_work_with_every_python_decision_disabled(self):
         # Two real client processes. Any call that Python would decide fails this test.
