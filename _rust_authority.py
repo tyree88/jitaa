@@ -56,11 +56,16 @@ class RustAuthority(Authority):
     # Rust copies these when the host is built. A change here would decide nothing, so neither can be set (PFL-226).
     permissions = property(lambda self: self._permissions)
     resources = property(lambda self: self._resources)
+    # Rust has its own limits for a case. The Python engine reads these, so neither can be set here either.
+    QUESTION_LIMIT = property(lambda self: Authority.QUESTION_LIMIT)
+    ESCALATION_LIMIT = property(lambda self: Authority.ESCALATION_LIMIT)
 
     def __init_subclass__(cls, **options):
         super().__init_subclass__(**options)
         # Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently.
-        for name in ("authorize", "status", "surrender", "discover", "request", "escalate", "take"):
+        # It never reads a limit of a subclass either.
+        for name in ("authorize", "status", "surrender", "discover", "request", "escalate", "take",
+                     "QUESTION_LIMIT", "ESCALATION_LIMIT"):
             if getattr(cls, name) is not getattr(RustAuthority, name):
                 raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
 
