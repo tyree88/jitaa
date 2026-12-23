@@ -422,8 +422,7 @@ mod tests {
     /// passes a refusal of the host through `refusal`, and `main` writes its name under `error`, never `result`.
     #[test]
     fn a_refusal_for_a_call_in_flight_reaches_the_owner_as_an_error() {
-        let failed: Result<Json, &'static str> = Err(Refusal::InFlight).map_err(refusal);
-        assert_eq!(failed.err(), Some("in_flight"));
+        assert_eq!(refusal(Refusal::InFlight), "in_flight");
         assert_ne!(refusal(Refusal::InFlight), refusal(Refusal::MayLand));
     }
 }
