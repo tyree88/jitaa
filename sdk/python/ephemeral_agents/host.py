@@ -22,6 +22,13 @@ def _refuse(value):
     raise ValueError("Not JSON")
 
 
+def _finite(text):
+    value = float(text)
+    if value in (float("inf"), float("-inf")):  # 1e400 is JSON, and no number that this client can hand on.
+        raise ValueError("Not finite")
+    return value
+
+
 class Worker:
     """One worker on the channel its supervisor passed down: a connected socket or its descriptor.
 
@@ -53,6 +60,8 @@ class Worker:
         self.close()
 
     def _invoke(self, handle, action, resource):
+        # A value that JSON cannot carry is the caller's error. It is raised here, before the channel is touched.
+        json.dumps([handle, action, resource])
         # One request at a time. The host ends a channel that sends a second one before its answer.
         with self._lock, self._or_end():
             self._serial += 1
@@ -70,7 +79,7 @@ class Worker:
     def _exchange(self, message):
         self._channel.sendall(json.dumps(message).encode() + b"\n")
         line = self._replies.readline(LIMIT)
-        reply = json.loads(line, object_pairs_hook=_unique, parse_constant=_refuse)
+        reply = json.loads(line, object_pairs_hook=_unique, parse_constant=_refuse, parse_float=_finite)
         if not line.endswith(b"\n") or type(reply) is not dict:
             raise ValueError("Not a frame")
         return reply

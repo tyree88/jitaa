@@ -1,7 +1,9 @@
 """A worker process built on the Python SDK. The test steers it over stdin, never over its channel."""
 
 import json
+import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from ephemeral_agents.host import Worker
 
@@ -25,6 +27,18 @@ with worker:
                 # Go around the wrapper, on the only channel this process has.
                 worker._channel.sendall(order["raw"].encode())
                 reply = {"line": worker._replies.readline().decode()}
+            elif "unsent" in order:
+                # A value that JSON cannot carry.
+                reply = {"result": held[order["name"]][0].invoke("metadata.read", order["unsent"].encode())}
+            elif "together" in order:
+                # Threads that share the one Worker.
+                with ThreadPoolExecutor(order["together"]) as pool:
+                    reads = [pool.submit(held[order["name"]][1].read) for _ in range(order["together"])]
+                reply = {"results": [read.result() for read in reads]}
+            elif "child" in order:
+                # A program that this worker starts tries the worker's channel.
+                probe = f"{sys.executable} -c 'import os; os.fstat({sys.argv[1]})' 2>/dev/null"
+                reply = {"child": "refused" if os.system(probe) else "holds the channel"}
             elif "invoke" in order:
                 reply = {"result": held[order["name"]][0].invoke(*order["invoke"])}
             else:
@@ -33,4 +47,8 @@ with worker:
             reply = {"denied": str(error)}
         except ConnectionError as error:
             reply = {"lost": str(error)}
+        except TypeError as error:
+            reply = {"unsent": type(error).__name__}
+        except KeyboardInterrupt:
+            reply = {"interrupted": True}
         print(json.dumps(reply), flush=True)

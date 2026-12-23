@@ -2,10 +2,12 @@
 
 import json
 import os
+import signal
 import socket
 import sys
 import unittest
 from contextlib import suppress
+from time import monotonic
 
 from rust_service import OWNER, ROOT, WAIT, Lab
 
@@ -44,7 +46,9 @@ class ClientCases:
     def released(self, reply):
         """The reply holds the approved field of exactly one lookup. Return that lookup."""
         [call] = self.lab.calls()
-        self.assertEqual(reply, {"result": {"region": call["record"]["region"]}})
+        # PFL-069: a failure must not print the released field.
+        approved = {"result": {"region": call["record"]["region"]}}
+        self.assertTrue(reply == approved, "not the approved field of this lookup")
         return call
 
     def publish(self, request, *, worker="worker-a", handle=None, claim=True):
@@ -101,6 +105,19 @@ class ClientCases:
         self.assertEqual(self.lab.calls(), [])
         self.released(self.b.ask({"name": "b"}))
 
+    def test_a_value_that_json_cannot_carry_costs_no_channel(self):
+        start = len(self.lab.events())
+        self.assertEqual(self.a.ask({"name": "a", "unsent": "alpha"}), {"unsent": "TypeError"})
+        self.assertEqual(self.trace(start), [])
+        self.released(self.a.ask({"name": "a"}))
+
+    def test_requests_that_overlap_reach_the_host_one_at_a_time(self):
+        reply = self.a.ask({"name": "a", "together": 4})
+        calls = self.lab.calls()
+        results = sorted(result["region"] for result in reply.get("results", []))
+        self.assertTrue(len(calls) == 4 and results == sorted(call["record"]["region"] for call in calls),
+                        "not one released lookup for each of the four reads")
+
     def test_going_around_the_wrapper_changes_nothing(self):
         frame = {"serial": 90, "handle": self.handle, "action": "metadata.read", "resource": "alpha"}
         for change in ({"approved": True}, {"worker": "worker-b"}, {"resource": "beta"}, {"handle": self.peer}):
@@ -131,7 +148,7 @@ class ClientCases:
         self.released(self.a.ask({"name": "a"}))
         self.cancel()
         fresh = self.lab.approve("worker-a", key="fresh")["handle"]
-        self.assertNotEqual(fresh, self.handle)
+        self.assertTrue(fresh != self.handle, "the new approval reused the handle")
         self.a.ask({"name": "fresh", "handle": fresh})
         for order in ({"name": "a"}, {"name": "a", "invoke": ["metadata.read", "alpha"]}):
             self.assertEqual(self.a.ask(order), DENIED)
@@ -206,6 +223,8 @@ class ClientCases:
     def relayed(self, alias):
         """A client whose bytes pass through this test on their way to the host."""
         host, (ours, theirs) = self.lab.channel(alias), socket.socketpair()
+        for end in (host, ours):
+            end.settimeout(WAIT)  # A client that never sends its next request fails here by name, not by the job limit.
         host, ours = (self.enterContext(end).makefile("rwb", buffering=0) for end in (host, ours))
         # The client is ready only after the greeting, so give the host's answer in advance.
         host.write(b'{"versions": [1]}\n')
@@ -230,16 +249,22 @@ class ClientCases:
         self.assertEqual(client.ask({"name": "c"}), LOST)
         self.assertEqual(self.lab.calls(), [])
 
+    # In the next three the test plays the host. They are negatives of the client's parser on a scripted peer:
+    # the compiled service cannot send these replies.
+
     def test_a_reply_outside_the_protocol_is_no_result(self):
         for reply in (
             b'{"serial": 1, "result": {"region": "x"}, "error": "Access denied"}\n',
             b'{"serial": 1, "result": {"region": "x"}, "result": {"region": "y"}}\n',
             b'{"serial": 1, "result": "private-detail"}\n',
             b'{"serial": 1, "error": "private-detail"}\n',
+            b'{"serial": 7, "error": "Access denied"}\n',  # A denial of some other request
             b'{"serial": null, "result": {"region": "x"}}\n',
             b'{"serial": true, "result": {"region": "x"}}\n',
             b'{"result": {"region": "x"}}\n',
             b'{"serial": 1, "result": {"region": NaN}}\n',
+            b'{"serial": 1, "result": {"region": 1e400}}\n',  # No finite number
+            b'{"serial": 1, "result": {"region": "x"}}',  # Whole, but the line never ended
             b'private-detail\n',
             b"[]\n",
             b'{"serial": 1, "result": {"region": "' + b"x" * 70000 + b'"}}\n',
@@ -254,6 +279,8 @@ class ClientCases:
                     # The client may hang up before it has read all of the last one.
                     with suppress(BrokenPipeError, ConnectionResetError):
                         ours.sendall(reply)
+                        if not reply.endswith(b"\n"):
+                            ours.shutdown(socket.SHUT_WR)
                     self.assertEqual(client.hear(), LOST)
                     self.assertEqual(client.ask({"name": "c"}), LOST)
 
@@ -283,6 +310,34 @@ class ClientCases:
 class PythonClientTests(ClientCases, unittest.TestCase):
     command = [sys.executable, "-B", str(ROOT / "tests/rust_client.py")]
     environment = {"PYTHONPATH": str(ROOT / "sdk/python")}
+
+    def test_a_program_the_worker_starts_does_not_hold_its_channel(self):
+        self.assertEqual(self.a.ask({"child": True}), {"child": "refused"})
+        self.released(self.a.ask({"name": "a"}))
+
+    def test_an_interrupted_read_releases_nothing(self):
+        self.lab.order(hold=True)
+        self.a.tell({"name": "a"})
+        call = self.lab.lookup()
+        self.a.process.send_signal(signal.SIGINT)
+        self.assertEqual(self.a.hear(), {"interrupted": True})
+        self.lab.order(hold=False)
+        deadline = monotonic() + WAIT
+        while len(checks := [e["reason"] for e in self.lab.events() if e["request_id"] == call["request"]]) < 2:
+            self.assertLess(monotonic(), deadline, "the release was never decided")
+        self.assertEqual(checks, ["approved", "wrong_recipient"])
+        self.assertEqual(self.a.ask({"name": "a"}), LOST)
+
+    def test_a_reply_nested_too_deep_is_no_result(self):
+        # The test plays the host, as above. Python gives up on the depth before it has a value.
+        ours, theirs = socket.socketpair()
+        with ours:
+            ours.sendall(b'{"version":1}\n')
+            client = self.run_client(theirs)
+            client.ask({"name": "c", "handle": "A" + "0" * 64})
+            client.tell({"name": "c"})
+            ours.sendall(b'{"serial": 1, "result": {"region": ' + b"[" * 10_000 + b"]" * 10_000 + b"}}\n")
+            self.assertEqual(client.hear(), LOST)
 
 
 if __name__ == "__main__":
