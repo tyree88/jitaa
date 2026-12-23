@@ -23,8 +23,8 @@ import test_broken_sdk
 import workers
 from _rust_authority import RustAuthority
 from _sqlite_approval import _SQLiteApprovals
-from authorization import (Authority, Capability, Conversations, Declassifier, MetadataTool, Request, Unconfirmed,
-                           binding)
+from authorization import Authority, Capability, Declassifier, MetadataTool, Request, Unconfirmed, binding
+from rust_conversations_suite import *  # Its cases run with this suite. The names below come after, so they win.
 from scenario import LocalWorker, Scenario
 from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases, RefusingLog
 from test_broken_sdk import BrokenSDKCases
@@ -122,10 +122,38 @@ def python_decided(*_, **__):
 # Every other function that `Authority` defines decides something or is a step of a decision, so one added later is
 # off without a change here.
 KEPT = {"__new__", "__init__", "_requester", "reading", "bind_read"}
-PYTHON = sorted(name for name, value in vars(Authority).items() if name not in KEPT
-                and (isfunction(value) or isinstance(value, (staticmethod, classmethod))))
-# Patched in, each fails the call that reaches it.
-PYTHON_DECISIONS = dict.fromkeys(PYTHON, python_decided)
+
+
+TRIPPED = []  # Each Python function that ran while it was off. A handler can swallow its error, not this entry.
+
+
+def off(host, kept):
+    """Every function that a Python class defines except `kept`. Patched in, each fails the call that reaches it."""
+    def tripwire(name):
+        def decided(*_, **__):
+            TRIPPED.append(f"{host.__name__}.{name}")
+            python_decided()
+
+        return decided
+
+    return {name: tripwire(name) for name, value in sorted(vars(host).items()) if name not in kept and (
+        isfunction(value) or isinstance(value, (staticmethod, classmethod)))}
+
+
+def stopped(case, host, kept):
+    """The patch that turns the Python functions of `host` off for one case. The case also fails when one ran and a
+    broad handler or a compiled call swallowed its error."""
+    def untripped():
+        ran, TRIPPED[:] = TRIPPED[:], []
+        case.assertEqual(ran, [], "a Python function ran while it was off")
+
+    TRIPPED.clear()
+    case.addCleanup(untripped)
+    return patch.multiple(host, **off(host, kept))
+
+
+PYTHON_DECISIONS = off(Authority, KEPT)
+PYTHON = sorted(PYTHON_DECISIONS)
 
 
 class RustCases:
@@ -136,7 +164,7 @@ class RustCases:
 
     def run(self, result=None):
         Counted.calls.clear()  # Here, not in setUp: some cases call setUp again.
-        with patch.multiple(Authority, **PYTHON_DECISIONS):
+        with stopped(self, Authority, KEPT):
             return super().run(result)
 
     def bindings(self):
@@ -863,10 +891,9 @@ class RustHostTests(unittest.TestCase):
         for name in OWNER_LATER:
             with self.subTest(name=name), self.assertRaisesRegex(PermissionError, f"^{LACKS}$"):
                 getattr(self.auth, name)(self.owner, "0" * 24, duration=10, reads=1)
-        # Messages and disclosure have no engine to choose (#131, #132). Python decides them, and nothing says otherwise.
-        for host in (Conversations, Declassifier):
-            with self.subTest(host=host.__name__), self.assertRaises(TypeError):
-                host(set(), self.lab.clock, lambda channel: None, engine="rust")
+        # Disclosure has no engine to choose (#132). Python decides it, and nothing says otherwise.
+        with self.assertRaises(TypeError):
+            Declassifier(set(), self.lab.clock, lambda channel: None, engine="rust")
 
     # Two defects that the coverage run of #130 found (docs/rust-m6-coverage.md), fixed with PFL-203.
     def test_a_worker_call_that_rust_lacks_is_a_plain_denial_with_its_record(self):
@@ -1129,6 +1156,25 @@ class ReferenceCoverageTests(unittest.TestCase):
             with self.subTest(native=native.__name__):
                 named = {*native.NOT_SHARED, *native.REFUSED}
                 self.assertEqual(set(names(reference)) - set(names(native)), named)
+
+    def test_a_python_function_that_ran_fails_its_case_although_a_handler_took_its_error(self):
+        # PFL-209: `suppress(Exception)` and a compiled call take the error. The list of what ran is still there.
+        class Swallows(unittest.TestCase):
+            def run(self, result=None):
+                with stopped(self, Authority, KEPT):
+                    return super().run(result)
+
+            def runTest(self):
+                try:
+                    getattr(Authority, PYTHON[0])()
+                except Exception:
+                    pass
+
+        result = unittest.TestResult()
+        Swallows().run(result)
+        self.assertEqual(len(result.failures), 1)
+        self.assertIn(f"Authority.{PYTHON[0]}", result.failures[0][1])
+        self.assertEqual(TRIPPED, [])
 
     def test_every_check_named_for_a_case_is_a_test(self):
         # PFL-177: a name is no evidence. A check that a list names must be a test that this suite or cargo collects.

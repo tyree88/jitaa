@@ -1,9 +1,11 @@
 //! Private adapter for the trusted Python host. Rust decides, and runs each protected call. Python supplies the
 //! clock, the log, the worker checks, the provider and the store, and is called only from here.
 
+mod conversations;
+
 use ephemeral_host::{
-    name, Ask, Definition, Denied, Ending, Event, Failed, Gate, Landed, Narrowing, Phase, Refusal,
-    Request, State, Store, Unavailable, Use, Worker,
+    name, Ask, Clock, Definition, Denied, Ending, Event, Failed, Gate, Landed, Narrowing, Phase,
+    Refusal, Request, State, Store, Unavailable, Use, Worker,
 };
 use pyo3::exceptions::{
     PyConnectionError, PyException, PyOSError, PyPermissionError, PyRuntimeError, PyValueError,
@@ -88,6 +90,11 @@ fn reading(now: &Bound<'_, PyAny>) -> Option<f64> {
     let whole: i64 = count(now).ok()?;
     // Beyond 2^53 a float skips integers, so a deadline could move.
     (whole.unsigned_abs() <= 1 << 53).then_some(whole as f64)
+}
+
+/// The clock as the host reads it while it decides. A clock that fails gives no reading.
+fn readings(clock: Py<PyAny>) -> Clock {
+    Box::new(move || ask(|py| Ok(reading(clock.bind(py).call0()?.as_any())))?)
 }
 
 /// The record with the fields and names of the Python host's own.
@@ -264,9 +271,8 @@ impl Host {
     ) -> Self {
         let log =
             Box::new(move |event: &Event| ask(|py| log.call1(py, (entry(py, event)?,))).is_some());
-        let clock = Box::new(move || ask(|py| Ok(reading(clock.bind(py).call0()?.as_any())))?);
         let host = ephemeral_host::Host::new(permissions, log);
-        let gate = Gate::new(host, clock);
+        let gate = Gate::new(host, readings(clock));
         Host { gate }
     }
 
@@ -818,6 +824,7 @@ fn unverified(_: Unavailable) -> PyErr {
 
 #[pymodule]
 fn _ephemeral_authorization(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<conversations::Conversations>()?;
     module.add_class::<Host>()?;
     module.add_class::<Workers>()
 }

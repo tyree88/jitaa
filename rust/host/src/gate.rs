@@ -33,8 +33,9 @@ pub trait Store {
     }
 }
 
-pub struct Gate {
-    host: Mutex<Host>,
+/// `T` is what decides behind it: the host, or another mediator with the same lock, clock and log rules.
+pub struct Gate<T = Host> {
+    host: Mutex<T>,
     /// The thread that is deciding, so its own log or clock cannot call back and wait for itself.
     deciding: Mutex<Option<ThreadId>>,
     changed: Condvar,
@@ -42,13 +43,13 @@ pub struct Gate {
 }
 
 /// The host, held for one decision.
-struct Turn<'a> {
-    gate: &'a Gate,
-    host: Option<MutexGuard<'a, Host>>,
+struct Turn<'a, T = Host> {
+    gate: &'a Gate<T>,
+    host: Option<MutexGuard<'a, T>>,
 }
 
-impl Gate {
-    pub fn new(host: Host, clock: Clock) -> Self {
+impl<T> Gate<T> {
+    pub fn new(host: T, clock: Clock) -> Self {
         Gate {
             host: Mutex::new(host),
             deciding: Mutex::default(),
@@ -58,7 +59,7 @@ impl Gate {
     }
 
     /// After a panic cut a decision short the host answers nothing, so every use is denied.
-    fn enter(&self) -> Result<Turn<'_>, Refusal> {
+    fn enter(&self) -> Result<Turn<'_, T>, Refusal> {
         if self.decider() == Some(thread::current().id()) {
             return Err(Refusal::Unavailable);
         }
@@ -79,17 +80,19 @@ impl Gate {
     }
 
     /// Run one step on the host, such as a change of policy.
-    pub fn with<T>(&self, step: impl FnOnce(&mut Host) -> T) -> Result<T, Refusal> {
+    pub fn with<R>(&self, step: impl FnOnce(&mut T) -> R) -> Result<R, Refusal> {
         Ok(step(&mut *self.enter()?))
     }
 
     /// Run one step on the host at one reading of its clock.
-    pub fn timed<T>(&self, step: impl FnOnce(&mut Host, Option<f64>) -> T) -> Result<T, Refusal> {
+    pub fn timed<R>(&self, step: impl FnOnce(&mut T, Option<f64>) -> R) -> Result<R, Refusal> {
         let mut host = self.enter()?;
         let now = (self.clock)();
         Ok(step(&mut host, now))
     }
+}
 
+impl Gate {
     pub fn approve(
         &self,
         owner: &str,
@@ -383,20 +386,20 @@ impl Turn<'_> {
     }
 }
 
-impl Deref for Turn<'_> {
-    type Target = Host;
-    fn deref(&self) -> &Host {
+impl<T> Deref for Turn<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
         self.host.as_ref().expect("held except while it waits")
     }
 }
 
-impl DerefMut for Turn<'_> {
-    fn deref_mut(&mut self) -> &mut Host {
+impl<T> DerefMut for Turn<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
         self.host.as_mut().expect("held except while it waits")
     }
 }
 
-impl Drop for Turn<'_> {
+impl<T> Drop for Turn<'_, T> {
     fn drop(&mut self) {
         self.gate.decides(None);
         self.host = None;

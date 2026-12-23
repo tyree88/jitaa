@@ -149,11 +149,11 @@ No rule is ignored: each of these calls ends without a grant.
 
 ### No engine choice on this branch
 
-Python decides these whatever engine the authority has. Other branches move messages and disclosure to Rust (#131, #132). This record does not.
+Python decides these whatever engine the authority has, except where a row says otherwise. Other branches move messages and disclosure to Rust (#131, #132), and each changes its row here.
 
 | Surface | What a developer sees | What a worker sees | Proof |
 | --- | --- | --- | --- |
-| `Conversations`: `permit`, `revoke`, `retire`, `handoff`, `disclose`, `invite`, `accept`, `leave`, `ask`, `reply`, `receive`, `preapproved` | A Python host with no authority behind it. `engine="rust"` is a `TypeError`. | Python's replies. | `test_what_rust_does_not_decide_yet_is_refused` |
+| `Conversations`: `permit`, `revoke`, `retire`, `handoff`, `disclose`, `invite`, `accept`, `leave`, `ask`, `reply`, `receive`, `preapproved` | On `claude/rust-messages-131`, `engine="rust"` selects the [compiled mediator](../rust/README.md#messages-between-agents-in-the-rust-host). The table of this record counts no conversation case. | Rust's replies, which the shared conversation cases hold equal to Python's. | [`rust_conversations_suite.py`](../tests/rust_conversations_suite.py) |
 | `Declassifier`: `record`, `forget`, `propose`, `collect`, `recall` and its policies | The same. | Python's replies. | The same test. |
 | `workers.Host` without `bindings=` | Python decides which worker a channel proves. Rust does so only when the developer passes the compiled `Workers`. The agent identity map is always Python's. | No difference. | `test_agent_identities_are_validated` is uncovered. `test_two_clients_work_with_every_python_decision_disabled` shows the compiled table. |
 | `_SQLiteApprovals`, the persistent authority | `ValueError("This authority has no Rust engine")` (#139). | Nothing. | `test_the_engine_is_chosen_once_and_never_falls_back` |

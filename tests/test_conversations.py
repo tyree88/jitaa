@@ -3,13 +3,15 @@
 import json
 import unittest
 
-from authorization import METHODS, Authority, Conversations, MetadataTool
+from authorization import METHODS, Authority, Conversations, MetadataTool, _RustConversations
 from workers import Host
 from scenario import LocalWorker, Scenario
 
 
 class Mediated:
     """A host, three workers and a conversation mediator with policy and one preapproval."""
+
+    engine = "python"  # The binding suite runs every case here with "rust" too.
 
     def setUp(self):
         self.lab = Scenario()
@@ -22,7 +24,15 @@ class Mediated:
         self.policy = {(self.owner, self.a, self.b), (self.owner, self.a, self.a)}
         # P40: worker A may open a region-check with B on its own, within these limits.
         self.preapproved = {(self.owner, self.a, self.b, "region-check", 30, 1, 1)}
-        self.talk = Conversations(self.policy, self.lab.clock, self.host.verify, preapproved=self.preapproved)
+        self.talk = self.mediator(self.policy, self.preapproved)
+
+    def mediator(self, policy, preapproved=()):
+        return Conversations(policy, self.lab.clock, self.host.verify, preapproved=preapproved, engine=self.engine)
+
+    def kept(self):
+        """(conversations, undelivered messages) the mediator still holds."""
+        queues = *self.talk._inbox.values(), *self.talk._held.values()
+        return len(self.talk._conversations), sum(map(len, queues))
 
     def send(self, caller, method, **message):
         return self.host.worker(caller).invoke(self.talk, message, method)
@@ -194,6 +204,42 @@ class ConversationTests(Mediated, unittest.TestCase):
         self.assertEqual([m["text"] for m in self.inbox(self.b)], ["first"])
         self.assertEqual([m["text"] for m in self.inbox(self.b)], ["second"])
 
+    # principle P35.1
+    def test_what_ends_between_sending_and_delivery_delivers_nothing(self):
+        def lapse():
+            self.lab.now = 30
+
+        for end, reason in ((lambda: setattr(self.talk, "policy", frozenset()), "not_permitted"),
+                            (lambda: self.talk.revoke(self.owner, conversation), None), (lapse, "expired")):
+            for kind in ("question", "reply"):
+                with self.subTest(reason=reason, kind=kind):
+                    self.setUp()
+                    conversation = self.permit()
+                    self.ask(conversation)
+                    if kind == "reply":
+                        self.inbox(self.b)
+                        self.reply(conversation)
+                    end()
+                    self.assertEqual(self.inbox(self.b if kind == "question" else self.a), [])
+                    delivery = self.talk.events[-1]
+                    self.assertEqual((delivery["phase"], delivery["reason"]),
+                                     ("deliver", reason) if reason else ("revoke", "approved"))
+                    self.assertEqual(self.kept()[1], 0)
+
+    # principle P35
+    def test_a_verifier_fault_delivers_nothing_and_loses_nothing(self):
+        self.ask(self.permit())
+        verify = self.talk.verify
+        for fault in (OSError, RuntimeError):
+            with self.subTest(fault=fault), self.assertRaises((PermissionError, fault)):
+                def broken(channel):
+                    raise fault("verifier down")
+                self.talk.verify = broken
+                self.inbox(self.b)
+            self.assertEqual(self.kept(), (1, 1))
+        self.talk.verify = verify
+        self.assertEqual(len(self.inbox(self.b)), 1)
+
     # principle P35
     def test_messages_fit_one_transport_frame(self):
         conversation = self.permit(questions=2)
@@ -220,7 +266,7 @@ class ConversationTests(Mediated, unittest.TestCase):
         conversation = self.permit()
         self.ask(conversation, text="secret-canary")
         self.talk.revoke(self.owner, conversation)
-        self.assertNotIn("secret-canary", repr(self.talk._inbox))
+        self.assertEqual(self.kept(), (1, 0))
         self.assertEqual(self.inbox(self.b), [])
 
     def test_permits_and_refusals_are_audited_without_message_text(self):
@@ -277,6 +323,38 @@ class ConversationTests(Mediated, unittest.TestCase):
         # The channel stays in step for the next call.
         self.assertEqual(self.inbox(self.a), [])
 
+
+
+class EngineTests(unittest.TestCase):
+    QUIET = set(), lambda: 0, lambda channel: None
+
+    def test_an_unknown_engine_is_refused(self):
+        with self.assertRaises(ValueError):
+            Conversations(*self.QUIET, engine="other")
+
+    def test_a_subclass_never_gets_python_rules_under_the_name_of_rust(self):
+        # PFL-208: only `__new__` selects an engine, and the compiled mediator has its own rules and limit.
+        class Forced(Conversations):
+            def __init__(self, *args, **options):
+                super().__init__(*args, engine="rust", **options)
+
+        class Short(Conversations):
+            LIMIT = 10
+
+        for build in (lambda: Forced(*self.QUIET), lambda: Short(*self.QUIET, engine="rust")):
+            with self.assertRaisesRegex(ValueError, "^This mediator has no Rust engine$"):
+                build()
+        self.assertEqual(Short(*self.QUIET).LIMIT, 10)  # The Python engine reads it.
+        with self.assertRaisesRegex(ValueError, "^This mediator has only the Rust engine$"):
+            _RustConversations(*self.QUIET, engine="python")
+
+    def test_a_subclass_of_the_rust_mediator_replaces_no_rule_and_no_limit(self):
+        # Rust would never ask a replaced rule, and a replaced call would never reach Rust.
+        for name, value in (("ask", lambda self, channel, message: {"sent": True}), ("_allowed", lambda *_: False),
+                            ("_heard", lambda *_: None), ("LIMIT", 10)):
+            with self.assertRaisesRegex(TypeError, f"^Rust decides {name}, so a subclass cannot replace it$"):
+                type("Mine", (_RustConversations,), {name: value})
+        type("Named", (_RustConversations,), {"label": "one"})  # A name of its own is no rule.
 
 
 class RelationshipTests(Mediated, unittest.TestCase):
@@ -443,7 +521,7 @@ class RelationshipTests(Mediated, unittest.TestCase):
         self.ask(invited, text="drop-me")
         self.ask(permitted, text="keep-me-too")
         self.leave(invited, self.a)
-        self.assertNotIn("drop-me", repr(self.talk._inbox))
+        self.assertEqual(self.kept(), (2, 1))
         self.assertEqual([m["text"] for m in self.inbox(self.b)], ["keep-me-too"])
 
     # principle P40
@@ -481,7 +559,7 @@ class RelationshipTests(Mediated, unittest.TestCase):
     def test_ended_relationships_do_not_accumulate(self):
         for _ in range(20):
             self.leave(self.invite(), self.a)
-        self.assertLessEqual(len(self.talk._conversations), 1)
+        self.assertEqual(self.kept(), (1, 0))
 
     # principle P40
     def test_preapprovals_are_validated(self):
@@ -489,10 +567,10 @@ class RelationshipTests(Mediated, unittest.TestCase):
                       (self.owner, self.a, self.a, "region-check", 30, 1, 1),
                       (self.owner, self.a, self.b, "region-check", 30, True, 1), ("x",)):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
-                Conversations(self.policy, self.lab.clock, self.host.verify, preapproved={entry})
+                self.mediator(self.policy, {entry})
         # Two entries for one sender, recipient and purpose are ambiguous.
         with self.assertRaises(ValueError):
-            Conversations(self.policy, self.lab.clock, self.host.verify, preapproved={
+            self.mediator(self.policy, {
                 (self.owner, self.a, self.b, "region-check", 30, 1, 1), ("backup", self.a, self.b, "region-check", 300, 10, 10)})
         with self.assertRaises(TypeError):
             self.talk.preapproved[(self.a, self.b, "region-check")] = (self.owner, self.a, self.b, "region-check", 300, 10, 10)
@@ -751,6 +829,8 @@ class RetirementTests(Mediated, unittest.TestCase):
 class ActivationTests(unittest.TestCase):
     """P44: two executions of one organizational agent share no authority or context by default."""
 
+    engine = "python"
+
     def setUp(self):
         self.lab = Scenario()
         self.owner, self.a, self.b, self.c = self.lab.owner, "worker-a", "worker-b", "worker-c"
@@ -784,12 +864,12 @@ class ActivationTests(unittest.TestCase):
         for handle in self.handles.values():
             with self.assertRaisesRegex(PermissionError, "^Access denied$"):
                 self.call(self.c, "status", handle=handle)
-        talk = Conversations(set(), self.lab.clock, self.host.verify)
+        talk = Conversations(set(), self.lab.clock, self.host.verify, engine=self.engine)
         self.assertEqual(self.host.worker(self.c).invoke(talk, {}, "receive"), {"messages": []})
 
     # principle P44.2 P44.3
     def test_only_a_permitted_finding_crosses_and_revocation_withholds_the_reply(self):
-        talk = Conversations({(self.owner, self.a, self.b)}, self.lab.clock, self.host.verify)
+        talk = Conversations({(self.owner, self.a, self.b)}, self.lab.clock, self.host.verify, engine=self.engine)
 
         def send(worker, method, **message):
             return self.host.worker(worker).invoke(talk, message, method)

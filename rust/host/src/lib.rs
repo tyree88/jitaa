@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod audit;
+mod conversations;
 mod gate;
 #[cfg(test)]
 mod gate_tests;
@@ -15,6 +16,7 @@ mod writes;
 
 use audit::{Audit, APPROVED};
 pub use audit::{Event, Log};
+pub use conversations::{Conversations, Exchange, Kind, Message, Terms};
 use ephemeral_authorization::{evaluate, valid_alias, Decision, Input, MetadataAssignment};
 pub use ephemeral_authorization::{Denial, State};
 pub use gate::{Clock, Failed, Gate, Store};
