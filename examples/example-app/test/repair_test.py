@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from cluster import TargetChanged
+from engine import EngineProof
 from diagnosis import Investigator, Stopped
 from health import mismatch
 from repair import ProbeStore, apply_and_verify, proposal, rollout
@@ -32,8 +33,9 @@ def fixed():
     return obj
 
 
-class RepairTests(unittest.TestCase):
+class RepairTests(EngineProof, unittest.TestCase):
     def setUp(self):
+        super().setUp()
         triage=Investigator("a","Why is cart down?")
         self.agent=Investigator("b",upstream=triage)
         self.agent.channel=SimpleNamespace(poll=lambda:None)

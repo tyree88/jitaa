@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from cluster import TargetChanged
+from engine import EngineProof
 from diagnosis import Investigator, Stopped
 from planner import LocalModel, PlanningError, Workspace, resolve
 from health import health, related, warnings
@@ -22,7 +23,7 @@ OTHER = dict(APP, name="checkout", namespace="test", uid="other")
 POD = dict(APP, kind="Pod", name="store-123", uid="pod")
 
 
-class DiagnosisTests(unittest.TestCase):
+class DiagnosisTests(EngineProof, unittest.TestCase):
     def test_pinned_question_only_discovers_the_confirmed_uid(self):
         agent = Investigator("a", "Why is my deployment unhealthy?", target=APP)
         agent.api = Mock()

@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import select
 import socket
 import sqlite3
@@ -11,11 +12,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from contextlib import ExitStack, closing, suppress
+from dataclasses import replace
 
-from authorization import Authority, MetadataTool
+from authorization import TERMINAL, Authority, MetadataTool
+from examples.delegation.review import publishable
 from examples.postgres.agent import unique_fields
 from examples.postgres.fixture import fixture
 from storage import MeasuredStorage
+from workers import ENGINE
 import live
 import release
 
@@ -34,11 +38,33 @@ def peer(channel):
 
 class LabAuthority(Authority):
     unavailable = False
+    by_rust = 0  # Checks that the compiled host allowed
 
     def authorize(self, *args, **kwargs):
         if self.unavailable:
             raise ConnectionError
         return super().authorize(*args, **kwargs)
+
+
+if ENGINE == "rust":
+    from _rust_authority import RustAuthority
+
+    class LabAuthority(RustAuthority):
+        unavailable = False
+        by_rust = 0
+
+        def _write(self, event):
+            """Only the compiled host calls this, with each record it makes."""
+            super()._write(event)
+            self.by_rust += event["phase"] in ("invoke", "release") and event["decision"] == "allow"
+
+        def mediate_read(self, tool, channel, message):
+            """Rust runs a whole read and never calls `authorize`, so an injected outage starts here."""
+            if self.unavailable:
+                self.record_denial("invoke", "authority_unavailable", secrets.token_hex(12), tool.verify(channel),
+                                   message["resource"])
+                raise PermissionError("Access denied")
+            return super().mediate_read(tool, channel, message)
 
 
 INVENTORIES = {"release": ["build", "backup"], "order": ["stock", "pickup"]}
@@ -83,10 +109,12 @@ class Host:
         if self.tasks:
             self.permissions = {("owner", alias, task[0]) for alias, task in self.tasks.items()}
         self.clock = lambda: time.monotonic() if self.frozen is None else self.frozen
-        self.authority = LabAuthority(self.permissions, self.clock, projection=self.field)
+        self.authority = LabAuthority(self.permissions, self.clock, engine=ENGINE, projection=self.field)
         self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
 
     def open_recovery(self, path, conflict):
+        if ENGINE != "python":
+            raise ValueError("The SQLite store decides in Python only")
         from _sqlite_approval import _SQLiteApprovals
 
         if conflict:
@@ -315,8 +343,28 @@ class Host:
         if (type(claim) is not bool or evidence != (request, claim)
                 or self.verify(self.channels[alias]) != alias or getattr(self.authority, "unavailable", False)):
             raise PermissionError
-        state = self.authority.close("owner", self.handles[key], "completed")
-        return {"published": state == "completed", "state": state}
+        # The control loop runs one command at a time, so nothing can narrow access between this decision and the close.
+        state = reason = self.publishable(alias, self.handles[key], request)
+        if reason in ("approved", *TERMINAL):
+            state = self.authority.close("owner", self.handles[key], "completed")
+        return {"published": reason == "approved" and state == "completed", "state": state}
+
+    def publishable(self, alias, handle, request):
+        """Every rule of a release applies again before a finding is published (PFL-199). Returns the reason."""
+        authority, resource = self.authority, self.tasks[alias][0] if self.tasks else "alpha"
+        if ENGINE == "rust":
+            # The compiled host publishes commissioned runs only, so it decides a second release of the same request.
+            try:
+                authority.authorize(alias, handle, "metadata.read", resource, request, "release")
+                return "approved"
+            except PermissionError:
+                return next((e["reason"] for e in reversed(authority.events)
+                             if e["request_id"] == request and e["decision"] == "deny"), "authority_unavailable")
+        # The delegation example's decision, on a copy: `close` makes the change, in the journal where there is one.
+        # shortcut: any suspension at all stops the finding, count them before the read once a steward exists here
+        with authority._lock:
+            held, now = replace(authority._assignments[handle]), authority._sample()
+            return publishable(authority, held, alias, resource, 0, now)
 
     def command(self, op, **params):
         # Only the private test driver can change the clock or inject an outage.
@@ -330,9 +378,13 @@ class Host:
         if op == "restart":
             self.evidence.clear()
             self.findings.clear()
-            self.authority = LabAuthority(self.permissions, self.clock, projection=self.field)
+            self.authority = LabAuthority(self.permissions, self.clock, engine=ENGINE, projection=self.field)
             self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
             return {}
+        if op == "engine":
+            allowed = sum(e["phase"] in ("invoke", "release", "publish") and e["decision"] == "allow"
+                          for e in self.authority.events)
+            return {"engine": ENGINE, "allowed": allowed, "by_rust": self.authority.by_rust}
         if op == "receipt" and hasattr(self.authority, "path"):
             return self.receipt()
         if op == "counts" and self.storage:

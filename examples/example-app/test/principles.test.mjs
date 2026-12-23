@@ -156,7 +156,9 @@ test('every mapped check runs at least one real test and passes', { timeout: 300
   for (const p of register().filter(p => p.runnable)) {
     const result = await check(p.id)
     assert.ok(result.ran > 0, p.id + ' matched no test')
-    assert.ok(result.ok, p.id + ' failed\n' + result.commands.map(c => c.tail).join('\n'))
+    // The SQLite recovery check has no Rust engine. Its own skip is the only result other than a pass allowed here.
+    const skipped = c => process.env.EPHEMERAL_ENGINE === 'rust' && c.tail.includes("skipped 'The SQLite store decides in Python only'") && /^OK/m.test(c.tail)
+    assert.ok(result.commands.every(c => c.ok || skipped(c)), p.id + ' failed\n' + result.commands.map(c => c.tail).join('\n'))
   }
 })
 

@@ -1,6 +1,16 @@
 // Separate local test listeners keep fault controls out of the browser protocol.
+import { createServer } from 'node:http'
 import { serve } from '../server.mjs'
 import { Investigation } from '../runtime/run.mjs'
+
+// Before a run closes its host, ask which engine approved its reads. The browser suite checks every answer.
+const answers = []
+const finish = Investigation.prototype.finish
+Investigation.prototype.finish = async function () {
+  if (this.host) answers.push(await this.host.command('engine'))
+  return finish.call(this)
+}
+createServer((_, response) => response.end(JSON.stringify(answers))).listen(3119, '127.0.0.1')
 
 for (const [index, scenario] of ['expiry', 'outage', 'shutdown'].entries()) {
   serve(3112 + index, () => {

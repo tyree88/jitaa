@@ -14,6 +14,7 @@ from local_models import resolve_model
 from planner import LocalModel, PlanningError
 
 from pod import HERE, ROOT, PodAgent, Stopped, supervise
+from workers import ENGINE
 
 SCOPE = json.loads((HERE / "research-scope.json").read_text())
 
@@ -114,7 +115,7 @@ class Agent(PodAgent):
         self.words = None
         self.cap = Capability("repo-" + self.resource, 1, ("status",))
         config = {"files": self.files, "projection": "ranked-lines-v1"}
-        self.auth = Authority({("owner", alias, self.resource)}, time.monotonic,
+        self.auth = Authority({("owner", alias, self.resource)}, time.monotonic, engine=ENGINE,
                               capabilities=[self.cap], adapters={binding("repo", config): {self.cap.digest}})
         self.auth.discoverable = {(alias, self.resource, self.cap.reference)}
         self.tool = MetadataTool(self.auth, self.verify, self.lookup, field="status",

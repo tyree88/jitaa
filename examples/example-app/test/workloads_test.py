@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from cluster import TargetChanged, WatchExpired, changed, inventory, project, read_status, watch_cursor
+from engine import EngineProof
 from workloads import Monitor, Stopped
 from pod import delete_worker, NAMESPACE
 from gateway_agent import workloads as run_workloads
@@ -66,8 +67,9 @@ class WorkerLifecycleTests(unittest.TestCase):
             self.assertEqual([c.args[1]["source"] for c in agent.call_tool.call_args_list], expected)
 
 
-class WorkloadTests(unittest.TestCase):
+class WorkloadTests(EngineProof, unittest.TestCase):
     def setUp(self):
+        super().setUp()
         self.events = []
         self.agent = w = Monitor("a", TARGET, "watch")
         w.api = Mock()

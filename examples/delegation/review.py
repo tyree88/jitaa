@@ -11,7 +11,7 @@ from threading import Lock
 from weakref import WeakSet
 
 from authorization import Authority, MetadataTool
-from workers import Host, StreamWorker
+from workers import ENGINE, Host, StreamWorker
 
 MAX_REPLY = 128  # Fixed protocol messages fit inside this byte limit, including newline.
 PROGRAM = Path(__file__).with_name("specialist.py")
@@ -97,12 +97,40 @@ class Commissioner:
             return review
 
 
+def commissioner(clock=time.monotonic):
+    """The commissioner for the engine that `EPHEMERAL_ENGINE` selects. With Rust, the compiled host decides."""
+    if ENGINE == "rust":
+        from examples.delegation.rust_review import RustCommissioner  # Here: that module imports this one.
+        return RustCommissioner(clock)
+    return Commissioner(clock)
+
+
 class PublicationDenied(PermissionError):
     """Current authority no longer supports publishing the released result."""
 
 
 class UnsupportedFinding(PermissionError):
     """The finding contradicts the observed region."""
+
+
+def publishable(authority, assignment, worker, resource, suspensions, now):
+    """The Python engine's answer to publishing a released result, recorded as one `publish` decision (PFL-191).
+
+    Every rule of a release applies again at `now`, to the assignment as given, which a rule may expire. The caller
+    holds `authority._lock` and makes the change that an approval allows. The Playground calls this too (PFL-199)."""
+    before, reason = assignment.state, "clock_unavailable"
+    if now is not None:
+        reason = authority._evaluate(assignment, worker, "metadata.read", resource, "release", now)
+    # Resuming does not bring back what was released before it. As at a release (`Authority._since_invoke`),
+    # the suspension outranks a later policy denial, so both engines record the same reason.
+    if assignment.suspensions != suspensions and reason in (
+            "approved", "capability_unverified", "adapter_unapproved", "narrower_required", "outcome_unknown"):
+        reason = "suspended"
+    elif reason == "approved" and authority._mandatory_review(assignment):
+        reason = "review_required"
+    authority._audit(authority._event(assignment, worker, "publish", reason, secrets.token_hex(12), resource, now),
+                     stands=assignment.state != before)
+    return reason
 
 
 class Review:
@@ -138,19 +166,7 @@ class Review:
         # The authority lock orders publication against cancellation, expiry and every other change.
         with authority._lock:
             assignment, now = authority._assignments[self._handle], authority._sample()
-            before, reason = assignment.state, "clock_unavailable"
-            if now is not None:
-                reason = authority._evaluate(assignment, self.alias, "metadata.read", self.resource, "release", now)
-            # Resuming does not bring back what was released before it. As at a release (`Authority._since_invoke`),
-            # the suspension outranks a later policy denial, so both engines record the same reason.
-            if assignment.suspensions != suspensions and reason in (
-                    "approved", "capability_unverified", "adapter_unapproved", "narrower_required", "outcome_unknown"):
-                reason = "suspended"
-            elif reason == "approved" and authority._mandatory_review(assignment):
-                reason = "review_required"
-            authority._audit(authority._event(assignment, self.alias, "publish", reason, secrets.token_hex(12),
-                                              self.resource, now), stands=assignment.state != before)
-            if reason != "approved":
+            if publishable(authority, assignment, self.alias, self.resource, suspensions, now) != "approved":
                 raise PublicationDenied("Publication denied")
             # Dated by the reading that decided, so a deadline cannot pass in between.
             assignment.state = "completed"

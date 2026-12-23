@@ -19,7 +19,8 @@ from examples.postgres import store
 from examples.postgres.fixture import docker, fixture, sql
 from examples.postgres.provider import Unavailable
 from examples.postgres.store import Writes, install
-from workers import DockerWorker, Host
+from engine import EngineProof
+from workers import DockerWorker, ENGINE, Host, bindings
 
 # Where the commit is held: its UPDATE waits for the row, or its COMMIT waits in a deferred trigger.
 STALLS = {
@@ -32,7 +33,8 @@ HOST = """
 import sys, time
 from authorization import Authority, MetadataTool
 from examples.postgres.store import Writes
-authority = Authority({("owner", "a", "alpha")}, time.monotonic)
+from workers import ENGINE
+authority = Authority({("owner", "a", "alpha")}, time.monotonic, engine=ENGINE)
 tool = MetadataTool(authority, lambda channel: channel, None, store=Writes(sys.argv[1], sys.stdin.readline().strip()))
 handle = authority.approve("owner", worker="a", recipient="a", action="metadata.write", resource="alpha",
                            duration=300, request_key="write")
@@ -40,7 +42,7 @@ tool.write("a", {"handle": handle, "resource": "alpha", "value": "new"})
 """
 
 
-class CancelTests(unittest.TestCase):
+class CancelTests(EngineProof, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         stack = ExitStack()
@@ -56,13 +58,15 @@ class CancelTests(unittest.TestCase):
         """)
 
     def setUp(self):
+        super().setUp()
         self.lab.admin("UPDATE records SET status = 'old'")
         self.limit("30s")
         self.store = Writes(self.lab.reader, self.password)
-        host = Host(lambda alias: DockerWorker())
+        host = Host(lambda alias: DockerWorker(), bindings=bindings())
         self.addCleanup(host.close)
         self.a, self.b = host.start("a"), host.start("b")
-        self.authority = Authority({("owner", "a", "alpha"), ("owner", "b", "beta")}, time.monotonic)
+        self.authority = Authority({("owner", "a", "alpha"), ("owner", "b", "beta")}, time.monotonic,
+                                   engine=ENGINE)
         self.tool = MetadataTool(self.authority, host.verify, None, store=self.store)
 
     def approve(self, worker, resource):
@@ -207,7 +211,8 @@ class CancelTests(unittest.TestCase):
     def replacement(self):
         """A new host that knows nothing about the dead one. Return its restriction, once acknowledged."""
         Writes(self.lab.reader, self.password)
-        authority = Authority(set(), time.monotonic, stewards={("organization", "organization", "alpha")})
+        authority = Authority(set(), time.monotonic, engine=ENGINE,
+                              stewards={("organization", "organization", "alpha")})
         authority.restrict("organization", "organization", "alpha")
 
     def test_a_dead_hosts_write_never_lands_after_its_replacement_restricts(self):
@@ -333,7 +338,7 @@ class CancelTests(unittest.TestCase):
                     time.sleep(jitter.uniform(0, 0.3))
                     self.store.commit(staged)
 
-            authority = Authority({("owner", "a", row)}, time.monotonic)
+            authority = Authority({("owner", "a", row)}, time.monotonic, engine=ENGINE)
             tool = MetadataTool(authority, lambda channel: channel, None, store=Slow())
             with ThreadPoolExecutor(1) as pool:
                 for turn in range(rounds):

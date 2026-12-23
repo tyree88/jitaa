@@ -97,7 +97,35 @@ What Python still runs on the Rust path. None of it can allow a call: each step 
 
 For `tool.invoke`, `tool.write`, `tool.status`, `tool.surrender`, `tool.discover`, `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, asks the verifier and decides. The tool's Python checks do not run for them.
 
-The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Outside the Rust test files under [`tests`](../tests) and the benchmark, only [`RustCommissioner`](../examples/delegation/rust_review.py) builds a Rust authority, and only the binding suite runs it. The examples as they ship, Docker, SPIRE, PostgreSQL and the Playground run the Python engine.
+The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Docker, SPIRE, PostgreSQL, the Playground and the delegation walkthrough use Python unless you [select Rust](#run-the-integration-suites-on-rust).
+
+## Run the integration suites on Rust
+
+Set `EPHEMERAL_ENGINE=rust` in the shell that starts the trusted host. The Docker and SPIRE worker suites, the PostgreSQL example and the Playground read it in one place, [workers.py](../workers.py), and pass it to `Authority`. The delegation walkthrough and its PostgreSQL check read it there too and commission through [`RustCommissioner`](../examples/delegation/rust_review.py). The live model walkthrough, `examples.delegation.live`, has no Rust engine and stops. The default is `python`. Any other value stops the host, and so does `rust` without the extension. Nothing falls back to Python. `Authority` never reads the variable: your own host passes `engine=`.
+
+`EA_HOST` is another setting. The JavaScript client ([#135](https://github.com/tyree88/ephemeral-agents/issues/135)) reads it to choose which host process to start. These suites start a Python host, which stops when `EA_HOST` names an engine other than `python` and the selected one. So `EA_HOST=rust` alone never gives you a Python decision.
+
+From the repository root, with the extension installed as above:
+
+```sh
+. .venv/bin/activate
+export EPHEMERAL_ENGINE=rust
+python3 -B -m unittest discover -s tests -p docker_suite.py -v
+./lab/run.sh
+examples/postgres/run.sh
+cd examples/example-app && npm ci && npm test && npm run postgres && npm run build && PLAY_DB=1 npm run browser
+```
+
+`lab/run.sh` builds the extension inside the lab image. That build downloads Debian's Cargo, maturin and the locked crates.
+
+Each suite proves which engine ran. [The proof](../tests/engine.py) keeps each record that the compiled host itself hands to the log. Every entry in the log must be one of them, and fixed cases list the exact decisions. With Python selected, the extension must not be loaded. The Playground host counts the checks that the compiled host allowed. Its Node and browser tests compare that count with the log.
+
+These suites run fewer cases on Rust:
+
+- The Docker and SPIRE suites leave out the shared cases that the [binding suite](../tests/rust_binding_suite.py) leaves out. It names, for each one, the Rust test of the same rule.
+- The Playground's SQLite recovery page has no Rust engine. A Rust host refuses to open that store.
+
+One decision is weaker on Rust. The Playground publishes a finding after a second release decision, because the compiled host publishes commissioned runs only. A resumed suspension or a pending review therefore does not stop it there, and the Playground has neither ([PFL-199](../PITFALLS.md#playground)).
 
 ## Build and rehearse both packages
 
@@ -406,12 +434,13 @@ Trace provider reads, releases and findings apart. A cancellation before the rea
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -k RustLaunch -v
 ```
 
-`Authority(engine="rust")` sends every request, case and offer to the host and adds no check of its own. [RustCommissioner](../examples/delegation/rust_review.py) runs the [delegation example](../examples/delegation/README.md) on the host. Python starts the worker processes, relays their messages and works out the supported claim. The shared delegation cases run on it with real processes and with the functions of the Python example off. The suite holds the exact names that the three Rust classes define, the exact names that their module defines and the parents of each class, so a new function in any of those places needs a reviewer ([PFL-209](../PITFALLS.md#rust-authorization-core)). It does not see a decision that is written inside one of the listed functions, or a name that such a function imports in its own body. Only a reviewer and a case that compares the outcome find those. It is not the default, and the demo, the model runs and PostgreSQL still use Python.
+`Authority(engine="rust")` sends every request, case and offer to the host and adds no check of its own. [RustCommissioner](../examples/delegation/rust_review.py) runs the [delegation example](../examples/delegation/README.md) on the host. Python starts the worker processes, relays their messages and works out the supported claim. The shared delegation cases run on it with real processes and with the functions of the Python example off. The suite holds the exact names that the three Rust classes define, the exact names that their module defines and the parents of each class, so a new function in any of those places needs a reviewer ([PFL-209](../PITFALLS.md#rust-authorization-core)). It does not see a decision that is written inside one of the listed functions, or a name that such a function imports in its own body. Only a reviewer and a case that compares the outcome find those. It is not the default. With `EPHEMERAL_ENGINE=rust`, [`commissioner()`](../examples/delegation/review.py) returns it for the walkthrough and for the PostgreSQL delegation check. The live model walkthrough commissions in Python only, and it stops when Rust is selected.
 
 Limits of a commissioned run in this host ([PFL-211](../PITFALLS.md#rust-authorization-core)):
 
 - **No read pool.** A run has no read limit and pins no capability. A host with a read pool therefore approves no run, and a host with an open run accepts no pool.
-- **Only the binding suite commissions through it.** `RustCommissioner` runs the shared delegation cases on this host. `test_independent_reviews` is not one of them, the delegation example as it ships runs on the Python engine, and Rust is not the default.
+- **Few callers commission through it.** `RustCommissioner` runs the shared delegation cases on this host in the binding suite. With `EPHEMERAL_ENGINE=rust`, the walkthrough and the PostgreSQL delegation check use it too. `test_independent_reviews` is not one of the shared cases, the live model walkthrough stops when Rust is selected, and Rust is not the default.
+- **It publishes commissioned runs only.** A plain approval has no recipient or evidence in this host, so `publish` refuses it as `not_commissioned`. The Playground therefore asks for a second release on Rust ([PFL-199](../PITFALLS.md#playground)).
 
 ## Errors a developer sees
 

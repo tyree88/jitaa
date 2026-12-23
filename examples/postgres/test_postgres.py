@@ -1,17 +1,19 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from threading import Barrier
 from unittest.mock import patch
 
-from contextlib import ExitStack
-
 from demo import invoke_and_reply
+from engine import EngineProof
 from fixture import docker, fixture
 from examples.postgres.provider import Postgres, Unavailable
 from gateway import Gateway, IMAGE
-from examples.delegation.review import Commissioner, Finding, PROGRAM, discover
+from examples.delegation.review import Finding, PROGRAM, commissioner, discover
 from workers import DockerWorker
 
 
-class DatabaseTests(unittest.TestCase):
+class DatabaseTests(EngineProof, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         stack = ExitStack()
@@ -19,6 +21,7 @@ class DatabaseTests(unittest.TestCase):
         cls.lab = stack.enter_context(fixture())
 
     def setUp(self):
+        super().setUp()
         self.now = 0
         self.gateway = Gateway(self.lab.reader, lambda: self.now)
         self.addCleanup(self.gateway.host.close)
@@ -83,6 +86,7 @@ class DatabaseTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.read(self.a, handle)
         self.assertEqual(self.lab.lookups(), before)
+        self.assert_decided(self.gateway.authority, ("invoke", "expired"))
 
     def test_cancel_before_release(self):
         handle = self.gateway.approve("a", "race")
@@ -98,6 +102,7 @@ class DatabaseTests(unittest.TestCase):
                 self.read(self.a, handle)
         self.assertEqual(self.lab.lookups(), before + 1)
         self.assertEqual(self.gateway.authority.events[-1]["phase"], "release")
+        self.assert_decided(self.gateway.authority, ("invoke", "approved"), ("release", "cancelled"))
 
     def test_dead_worker_does_not_mask_denial(self):
         handle = self.gateway.approve("a", "exit")
@@ -115,6 +120,34 @@ class DatabaseTests(unittest.TestCase):
                 invoke_and_reply(self.gateway, self.a, handle, arguments)
         self.assertEqual(self.lab.lookups(), before + 1)
         self.assertEqual(self.gateway.authority.events[-1]["reason"], "wrong_recipient")
+        self.assert_decided(self.gateway.authority, ("invoke", "approved"), ("release", "wrong_recipient"))
+
+    def test_a_worker_killed_during_delivery_hides_no_read_from_its_peer(self):
+        handles = {worker: self.gateway.approve(worker, "delivery-" + worker) for worker in ("a", "b")}
+        events, before, both = self.gateway.authority.events, self.lab.lookups(), Barrier(2)
+
+        def admitted():
+            return {e["request_id"]: e["principal"] for e in events if (e["phase"], e["reason"]) == ("invoke", "approved")}
+
+        def lookup(resource, request_id):
+            result = self.gateway.provider(resource, request_id)
+            both.wait(30)  # PostgreSQL has answered both reads. Neither has been released.
+            if admitted()[request_id] == "a":
+                docker("kill", self.a.instance_id)
+                self.a.process.wait(timeout=5)
+            return result
+
+        with patch.object(self.gateway.tool, "provider", lookup), ThreadPoolExecutor(2) as pool:
+            killed, peer = (pool.submit(self.read, worker, handles[alias])
+                            for alias, worker in (("a", self.a), ("b", self.b)))
+            self.assertEqual(peer.result(), {"region": "east"})
+            self.assertIsInstance(killed.exception(), PermissionError)
+        # The database counted both reads. Each one belongs to the worker whose request the host admitted.
+        self.assertEqual(self.lab.lookups(), before + 2)
+        self.assertEqual(sorted(admitted().values()), ["a", "b"])
+        self.assertEqual(sorted(self.gateway.provider.requests), sorted(admitted()))
+        self.assertEqual(sorted(self.decisions(self.gateway.authority)), sorted([
+            ("invoke", "approved"), ("invoke", "approved"), ("release", "approved"), ("release", "wrong_recipient")]))
 
     def test_fresh_approval_keeps_cancelled_handle_denied(self):
         before = self.lab.lookups()
@@ -137,6 +170,9 @@ class DatabaseTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.read(self.a, original)
         self.assertEqual(self.lab.lookups(), before + 2)
+        self.assert_decided(
+            self.gateway.authority, ("invoke", "unknown_assignment"), ("invoke", "approved"), ("release", "approved"),
+            ("invoke", "cancelled"), ("invoke", "approved"), ("release", "approved"), ("invoke", "cancelled"))
 
     def test_missing_and_unavailable(self):
         # Stopping a separate fixture cannot disturb another test's counter.
@@ -158,7 +194,7 @@ class DatabaseTests(unittest.TestCase):
                 lookup()
 
 
-class DelegationTests(unittest.TestCase):
+class DelegationTests(EngineProof, unittest.TestCase):
     def test_dynamic_specialists(self):
         launches = []
 
@@ -167,7 +203,7 @@ class DelegationTests(unittest.TestCase):
             return DockerWorker(IMAGE, ("python", "-I", "-S", "-u", "-c", PROGRAM.read_text()))
 
         with fixture() as lab:
-            host = Commissioner()
+            host = commissioner()
             reader = Postgres(lab.reader)
             alpha, beta = discover([{"resource": "alpha"}, {"resource": "beta"}])
             self.assertIsNone(host.decide("owner", "denied", beta, allow=False))
@@ -206,6 +242,9 @@ class DelegationTests(unittest.TestCase):
                     run.deliver("reviewer")
                 self.assertEqual(lab.lookups(), 3)
                 self.assertEqual(race.authority.events[-1]["phase"], "release")
+            self.assert_decided(first.authority, ("invoke", "approved"), ("release", "approved"), ("invoke", "cancelled"),
+                                worker=first.alias)
+            self.assert_decided(race.authority, ("invoke", "approved"), ("release", "cancelled"), worker=race.alias)
 
             with approve("fresh").start("owner", reader, launch) as fresh:
                 self.assertEqual(fresh.deliver("reviewer"), Finding(False))

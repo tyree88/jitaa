@@ -1,7 +1,11 @@
 """Binding must survive neither an ambiguous proof nor a change of execution."""
 
 import json
+import subprocess
+import sys
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from authorization import Authority, MetadataTool
 from scenario import Scenario
@@ -21,6 +25,34 @@ class Proof:
 
     def close(self):
         self.channel = None
+
+
+class SelectionTests(unittest.TestCase):
+    def test_a_python_host_stops_when_ea_host_names_another_engine(self):
+        for ea_host, engine, starts in ((None, None, True), ("", None, True), ("python", None, True),
+                                        ("python", "rust", True), ("rust", "rust", True),
+                                        ("rust", None, False), ("rust", "python", False), ("auto", None, False)):
+            with self.subTest(ea_host=ea_host, engine=engine):
+                env = {k: v for k, v in (("EA_HOST", ea_host), ("EPHEMERAL_ENGINE", engine)) if v is not None}
+                started = subprocess.run([sys.executable, "-B", "-c", "import workers"], env=env, capture_output=True,
+                                         cwd=Path(__file__).resolve().parents[1])
+                self.assertEqual(started.returncode == 0, starts, started.stderr)
+
+    def test_the_live_walkthrough_stops_when_rust_is_selected(self):
+        # It commissions in Python only, so it never goes on as if the selected engine decided (PFL-197).
+        from examples.delegation import live
+        with patch.object(live, "ENGINE", "rust"), patch.object(sys, "argv", ["live"]):
+            with self.assertRaisesRegex(SystemExit, "no Rust engine"):
+                live.main()
+
+
+class WorkerStartTests(unittest.TestCase):
+    def test_a_worker_process_loads_no_test_tools(self):
+        # Every local worker is a new process that imports scenario, so a slow import there slows every suite.
+        code = "import sys, scenario; print(*sorted({'asyncio', 'unittest'} & set(sys.modules)))"
+        started = subprocess.run([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "..:."}, capture_output=True,
+                                 text=True, cwd=Path(__file__).resolve().parent)
+        self.assertEqual((started.stdout, started.stderr), ("\n", ""))
 
 
 class BindingTests(unittest.TestCase):

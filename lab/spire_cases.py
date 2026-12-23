@@ -1,12 +1,11 @@
 import time
 import unittest
 
-from authorization import Authority
+from engine import EngineCases
 from peer import Peer, WORKLOADS
-from test_authorization import AuthorizationCases
 
 
-class SpireTests(AuthorizationCases, unittest.TestCase):
+class SpireTests(EngineCases, unittest.TestCase):
     def launch(self, alias):
         # A replacement runs under the same Unix UID and SPIFFE ID as its predecessor.
         role = self.a if alias == "worker-c" else alias
@@ -44,8 +43,7 @@ class SpireTests(AuthorizationCases, unittest.TestCase):
 
     def allow_another_execution(self):
         self.permissions.add((self.owner, "worker-c", "alpha"))
-        self.auth = Authority(self.permissions, self.lab.clock)
-        self.tool.authority = self.auth
+        self.restart_authority()
 
     def test_concurrent_workers_with_same_spiffe_id(self):
         self.allow_another_execution()

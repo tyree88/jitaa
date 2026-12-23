@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 
-from host import Host
+from host import ENGINE, Host
 import release
 
 
@@ -173,6 +173,39 @@ class OrderCases:
         self.assertTrue(host.publish("a", "a1", False, request)["published"])
 
 
+    def test_a_settled_commission_withholds_a_finding_released_before_it(self):
+        host = self.open()
+        host.approve("a", "stock", "a1")
+        host.approve("b", "pickup", "b1")
+        self.assertTrue(self.read("b", "b1")[0]["released"])
+        self.assertTrue(self.read("a", "a1")[0]["released"])  # A shortage. Pickup is no longer needed.
+        request, finding = host.evidence["b", "b1"]
+        self.assertEqual(host.publish("b", "b1", finding, request),
+                         {"published": False, "state": "narrower_required"})
+        with self.assertRaises(PermissionError):
+            host.publish("b", "b1", finding, request)  # The evidence is spent.
+        request, finding = host.evidence["a", "a1"]
+        self.assertEqual(host.publish("a", "a1", finding, request), {"published": True, "state": "completed"})
+
+    def test_a_suspension_since_the_read_withholds_the_finding_after_a_resumption(self):
+        # The delegation example's decision (PFL-191). The Playground has no steward, so the test sets one.
+        host, steward = self.open(), ("steward", "owner", "stock")
+        host.authority.stewards = {steward}
+        host.approve("a", "stock", "a1")
+        self.assertTrue(self.read("a", "a1")[0]["released"])
+        host.authority.suspend(*steward)
+        host.authority.lift(*steward)
+        host.authority.resume("owner", host.handles["a1"])
+        request, finding = host.evidence["a", "a1"]
+        published = host.publish("a", "a1", finding, request)
+        if ENGINE == "rust":
+            # Not covered there: the compiled host publishes commissioned runs only. For this plain one it decides a
+            # release again, and a release after a resumption is allowed (PFL-199).
+            self.assertEqual(published, {"published": True, "state": "completed"})
+            return
+        self.assertEqual(published, {"published": False, "state": "suspended"})
+        self.assertEqual([(e["phase"], e["reason"]) for e in host.authority.events[-1:]], [("publish", "suspended")])
+
     def test_a_verified_pickup_blocker_settles_the_stock_check(self):
         host = self.open(preset="closed")
         host.approve("a", "stock", "a1")
@@ -218,6 +251,7 @@ class MemoryOrderTests(OrderCases, unittest.TestCase):
     pass
 
 
+@unittest.skipIf(ENGINE != "python", "The SQLite store decides in Python only")
 class SQLiteOrderTests(OrderCases, unittest.TestCase):
     sqlite = True
 
