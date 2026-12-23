@@ -10,7 +10,7 @@ from weakref import WeakKeyDictionary
 
 from _ephemeral_authorization import Workers
 from authorization import Authority
-from examples.delegation.review import Commissioner, Execution, PublicationDenied, Review
+from examples.delegation.review import Commissioner, Execution, PublicationDenied, Review, UnsupportedFinding
 from workers import Host
 
 
@@ -101,5 +101,9 @@ class RustExecution(Execution):
                 authority.publish(handle, self.tool.verify(self.worker.channel), recipient, self._request,
                                   str(finding), str(self._computed))
             except PermissionError:
+                # Rust's record of this read says why, so a caller catches the same error as with the Python example.
+                if any((event["request_id"], event["phase"], event["reason"]) ==
+                       (self._request, "publish", "unsupported_finding") for event in authority.events):
+                    raise UnsupportedFinding("Unsupported finding") from None
                 raise PublicationDenied("Publication denied") from None
             return finding
