@@ -106,7 +106,7 @@ async function openPythonHost({ recoveryFile, conflict = false, example = 'stora
   }
   listen().catch(fail)
   return {
-    engine: 'python', command, close,
+    engine: setup.engine, command, close,
     interrupt(alias, key) { return send('interrupt', { alias, key }) },
     async start(alias, onStart) {
       if (workers.has(alias)) throw new Error('Alias already used')
