@@ -1,10 +1,12 @@
 """The worker protocol against the compiled service. A missing binary must fail this suite."""
 
+import errno
 import json
 import os
 import socket
 import subprocess
 import unittest
+from queue import Empty
 from time import monotonic, sleep
 
 from rust_service import BINARY, OWNER, WAIT, Lab
@@ -115,8 +117,32 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(lab.calls(), [])
                 # Its alias went with it.
                 self.assertEqual(lab.approve("worker-a", key="again"), "unbound")
-        self.assertEqual(json.loads(self.b.send(exact[:40], end=True)), NO_SERIAL)
-        self.assertEqual(self.lab.calls(), [])
+
+    def test_a_frame_cut_off_by_the_end_of_the_stream_is_refused(self):
+        # The end is in the kernel before the host reads again: its thread is still writing a reply that does not
+        # fit. On Darwin an end that arrives while the reader goes back to wait can stay unseen (PFL-233).
+        lab = Lab(buffer=4096)
+        self.addCleanup(lab.close)
+        worker = lab.channel("worker-a")
+        self.addCleanup(worker.close)
+        worker.settimeout(WAIT)
+        worker.sendall(b'{"versions": [1]}\n')
+        self.assertEqual(json.loads(worker.recv(64)), {"version": 1})
+        handle = lab.approve("worker-a")["handle"]
+        lab.order(reply={"result": {"region": "x" * 60_000}})
+        request = self.a.request(handle)
+        worker.sendall(request.encode())
+        call = lab.lookup()
+        deadline = monotonic() + WAIT
+        while not any(e["request_id"] == call["request"] and e["phase"] == "release" for e in lab.events()):
+            self.assertLess(monotonic(), deadline, "the release was never decided")
+        worker.sendall(request[:40].encode())
+        worker.shutdown(socket.SHUT_WR)
+        replies = b"".join(iter(lambda: worker.recv(65536), b"")).splitlines()
+        self.assertEqual([json.loads(reply).get("error") for reply in replies], [None, DENIED])
+        self.assertEqual(json.loads(replies[1]), NO_SERIAL)
+        self.assertEqual([(e["phase"], e["reason"]) for e in lab.events()][-1], ("invoke", "malformed_request"))
+        self.assertEqual(lab.calls(), [])
 
     def test_a_channel_ends_after_too_many_frames_outside_the_protocol(self):
         # Their records name nobody, so one worker must not be able to add them without end.
@@ -183,7 +209,8 @@ class ServiceTests(unittest.TestCase):
                 self.addCleanup(lab.close)
                 worker = lab.worker("worker-a")
                 worker.agree()
-                request = worker.request(lab.approve("worker-a")["handle"])
+                handle = lab.approve("worker-a")["handle"]
+                request = worker.request(handle)
                 lab.order(hold=True)
                 self.assertEqual(worker.send(request, wait=False), "sent")
                 call = lab.lookup()
@@ -197,6 +224,14 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual([(e["phase"], e["decision"]) for e in checks],
                                  [("invoke", "allow"), ("release", "deny")])
                 self.assertEqual(lab.calls(), [])
+                if name == "a second request":
+                    # To see that the worker was not quiet the host took one byte of that request, so nothing
+                    # behind it starts a frame. The channel ends: no reply, no further request, and no alias.
+                    self.assertEqual([worker.send(""), worker.send(worker.request(handle))], ["", ""])
+                    self.assertEqual(lab.calls(), [])
+                    deadline = monotonic() + WAIT  # Its thread gives the alias up when it ends, a moment later.
+                    while lab.approve("worker-a", key="again") != "unbound":
+                        self.assertLess(monotonic(), deadline, "the alias was still bound")
 
     def test_retiring_cuts_a_reply_that_a_half_closed_worker_never_read(self):
         # Darwin refuses to shut both directions at once after the peer shut its own, and then leaves ours open.
@@ -220,6 +255,25 @@ class ServiceTests(unittest.TestCase):
         while chunk := worker.recv(65536):
             unread += len(chunk)
         self.assertLess(unread, 60_000)
+
+    def test_retiring_closes_the_channel_of_a_silent_worker(self):
+        # Both directions end. With the read side open, the thread that waits for the worker's next request
+        # would wait on, with its descriptor, and the host's end would still take what the worker sends.
+        worker = self.lab.channel("worker-c")
+        self.addCleanup(worker.close)
+        worker.settimeout(WAIT)
+        # After its answer the thread is back in recv. Darwin can lose an end that meets it on the way there
+        # (PFL-233).
+        worker.sendall(b'{"versions": [1]}\n')
+        self.assertEqual(json.loads(worker.recv(64)), {"version": 1})
+        self.assertEqual(self.lab.command("retire", alias="worker-c"), {"retired": True})
+        deadline = monotonic() + WAIT
+        with self.assertRaises(OSError) as closed:  # Sending nothing asks only whether the host still listens.
+            while monotonic() < deadline:
+                worker.send(b"")
+        # Linux refuses at the shutdown. Darwin refuses once the thread has closed its end, and says ENOTCONN
+        # to a send that meets the close itself.
+        self.assertIn(closed.exception.errno, (errno.EPIPE, errno.ENOTCONN))
 
     def test_a_silent_provider_fails_the_read_and_the_next_one_is_served(self):
         self.lab.order(hold=True)
@@ -300,6 +354,27 @@ class ServiceTests(unittest.TestCase):
         self.assertLess(monotonic() - started, WAIT)
         self.assertEqual(self.lab.calls(), [])
 
+    def test_a_provider_that_takes_no_more_requests_fails_the_waiting_reads_together(self):
+        # Half a request may be on the wire after a send that failed, so the host ends the provider there. The
+        # reads that waited to send are then refused at once, not each after ten seconds of its own (provider.rs).
+        aliases = [f"worker-{letter}" for letter in "abcdefghijkl"]
+        lab = Lab({"permissions": [[OWNER, alias, "alpha"] for alias in aliases]}, channels=len(aliases), buffer=256)
+        self.addCleanup(lab.close)
+        workers = [lab.worker(alias) for alias in aliases]
+        handles = [worker.agree() and lab.approve(alias)["handle"] for worker, alias in zip(workers, aliases)]
+        lab.order(hold=True)
+        deadline = monotonic() + 10 + WAIT
+        for worker, handle in zip(workers, handles):
+            worker.child.tell({"send": worker.request(handle).encode().hex()})
+            if worker is workers[0]:
+                lab.lookup()  # The provider took this one and reads nothing more, so the buffer fills.
+        for worker in workers:
+            try:
+                reply = worker.child.lines.get(timeout=max(0, deadline - monotonic()))
+            except Empty:
+                self.fail("a read behind the failed send waited for a timeout of its own")
+            self.assertEqual(json.loads(json.loads(reply)), {"serial": 1, "error": DENIED})
+
     def test_a_lost_host_leaves_no_access_behind(self):
         self.one_lookup(self.a, self.handle)
         self.lab.order(hold=True)
@@ -330,6 +405,11 @@ class ServiceTests(unittest.TestCase):
     def test_an_alias_outside_the_host_form_is_not_bound(self):
         for alias, channel in zip(("Worker-c", "w" * 65), self.lab.unused):
             self.assertEqual(self.lab.command("bind", alias=alias, channel=channel), "malformed")
+
+    def test_one_steward_outside_the_form_refuses_the_policy(self):
+        lab = Lab({"stewards": [["steward", "organization", "alpha"], ["steward", "organization", "Alpha"]]})
+        self.addCleanup(lab.close)
+        self.assertIsInstance(lab.opened, str)  # A refusal, whatever its reason is called
 
     def test_the_supervisor_channel_is_as_strict(self):
         command = {"serial": 1, "op": "cancel", "owner": OWNER, "handle": self.handle}
@@ -450,10 +530,10 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.lab.command("publish", **{**publish, "claim": False}, request=request),
                          {"published": True, "state": "completed"})
         # Another owner's attempt is refused and costs the owner nothing, whatever it claims. It gets one answer,
-        # so it does not learn whether its claim matched.
+        # so it does not learn whether its claim matched. The assigned worker's alias is no owner either.
         late = {**publish, "worker": "worker-b", "handle": self.peer}
         request = self.one_lookup(self.b, self.peer)["request"]
-        for change in ({}, {"claim": False}, {"request": "0" * 24}):
+        for change in ({}, {"claim": False}, {"request": "0" * 24}, {"owner": "worker-b"}):
             with self.subTest(change):
                 attempt = {**late, "owner": "stranger", "request": request, **change}
                 self.assertEqual(self.lab.command("publish", **attempt), "not_permitted")
