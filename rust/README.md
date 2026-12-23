@@ -89,7 +89,7 @@ What the Rust host decides:
 
 What Python still runs on the Rust path. None of it can allow a call: each step either refuses or hands the call to Rust.
 
-- **Shape checks before Rust.** `approve` builds the Python `Request`, which checks the fields of an approval, and checks the name of a requester. `settle` checks that the owner is text. Each policy setter checks the shape of its value before Rust gets it. A policy that Rust refuses changes neither side.
+- **Shape checks before Rust.** `approve` builds the Python `Request`, which checks the fields of an approval, and checks the name of a requester. `settle` checks that the owner is text. Each policy setter checks the shape of its value before Rust gets it. The host crate holds the same [rules for the values](#policy-in-the-rust-host), so the setters repeat them until the switch ([#143](https://github.com/tyree88/ephemeral-agents/issues/143)). A policy that Rust refuses changes neither side.
 - **The policy it was given, for reading back.** Rust decides from its own copy.
 - **`reading`, and `bind_read` which is built on it.** Python checks the shape of the target, calls the verifier and runs the block. Python refuses a malformed target or a failed proof, and Rust writes the denial. Rust decides both boundaries through `authorize`. So "Rust runs the whole call" holds for `MetadataTool` only.
 - **`MetadataTool.request`, `.escalate` and `.take`.** The tool's Python checks read the message and ask the verifier. The facade then [refuses the call](#what-rust-refuses-until-131). [PR 236](https://github.com/tyree88/ephemeral-agents/pull/236) is open to move these calls to Rust.
@@ -118,6 +118,35 @@ A receipt is kept for the life of the host, so a retry of a finished approval ca
 cargo test --manifest-path rust/host/Cargo.toml --locked
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustHostTests -v
 ```
+
+## Policy in the Rust host
+
+The host crate refuses a policy outside the rules of the Python setters ([#130](https://github.com/tyree88/ephemeral-agents/issues/130)). The Python binding and the [service](#the-rust-host-as-a-process) call the same functions, so both refuse by one rule. Each function checks its whole value first: one entry outside the rule refuses the others with it, and the host keeps the policy it had.
+
+| Function | Python setter | Refused with `Malformed` |
+| --- | --- | --- |
+| `Host::govern` | `stewards` | A steward with an empty actor, with a level other than `owner` and `organization`, or with a resource outside the identifier form |
+| `Host::project` | `projection` | A field other than `region` and `status` |
+| `Host::define` | `capabilities` | Fields other than `region` and `status`, out of order or repeated, or none. A reference outside `name@version` |
+| `Host::require_review` | `recovery` | A resource that no permission names |
+| `Host::require_narrower` | `narrower` | A resource that no permission names |
+| `Host::disclose` | `discoverable` | A worker or a resource outside the identifier form, or a reference outside `name@version` |
+| `Host::adapt` | `adapters` | An adapter outside `id@sha256:<64 hex digits>`, or a digest outside `sha256:<64 hex digits>` |
+
+Through the binding, `Malformed` is `ValueError("Invalid request")`. Behind the Python API the setter still runs first and raises its own `ValueError`, such as `Invalid steward policy`.
+
+What the host still accepts, as the Python setters do:
+
+- **A steward's actor is any text that is not empty.** It need not have the identifier form.
+- **A steward's resource and a discovery entry's resource need the form only.** No permission has to name them. A reviewed or narrower resource must be one that a permission names.
+- **A discovery entry may name a version that is not registered.** Discovery then lists nothing for it.
+- **Permission triples of any text,** also empty text.
+
+What only Python checks:
+
+- **The type of a value.** The binding converts its arguments before the host sees them. A value of the wrong type raises `TypeError` there, where the setter raises `ValueError`. The binding also converts a subclass of `str` or of `tuple`, which the setter refuses. Rust stores the text itself, so such an object decides nothing.
+- **The mode of a recovery or narrowing rule, and an adapter without a digest.** The facade gives Rust only the resources under `review` and `require`, and one pair for each digest.
+- **The digest of a definition.** Python computes it. `Host::define` takes the text that it is given, and `Host::adapt` approves an adapter only for a digest in the right form.
 
 ## Assignment state in the Rust host
 
@@ -206,7 +235,7 @@ All of these are raised to trusted host code. Only `Access denied` is meant for 
 | `TypeError("Rust decides <name>, so a subclass cannot replace it")` | A subclass of `RustAuthority` replaces `authorize`, `status`, `surrender` or `discover`. Raised when the class is defined. |
 | `PermissionError("The Rust engine does not decide this yet")` | An owner's `escalations`, `offer` or `decline`, or a `preapproved` policy that is not empty. They wait for #131. |
 | A `ValueError` of the Python API, such as `Expected 1 to 300 seconds` | The facade checks the shape of an approval and of each policy value first. |
-| `ValueError("Invalid request")` | A request that Rust finds malformed, or a pool that Rust refuses: a negative limit, a limit of 2^63 or more, or a pool while an open assignment has no read limit. |
+| `ValueError("Invalid request")` | A request that Rust finds malformed, or a pool that Rust refuses: a negative limit, a limit of 2^63 or more, or a pool while an open assignment has no read limit. Also a [policy outside the rules](#policy-in-the-rust-host) that reaches the compiled host without its Python setter. |
 | `ValueError("Request key already used with different inputs")`, `ValueError("Unknown capability")`, `ValueError("Capability definitions are immutable")` | An approval or a registry change. |
 | `ValueError("Invalid authority time")` | An approval without a usable clock reading, or with a deadline that is not after it. |
 | `PermissionError("Approval denied")`, `("Closure denied")`, `("Resumption denied")`, `("Restriction denied")`, `("Review denied")` | Policy does not allow that owner or steward act. A bad clock gives a steward or a resuming owner the same denial. |
@@ -367,7 +396,7 @@ A worker can only ask for a read. It has no way to name itself, an owner or a re
 - **Broken framing.** A line that is too long or cut off, a second request before the first is answered, or no version in common gets the same error and ends the channel. Its alias is never used again.
 - **Host loss.** The channel closes without a reply. Handles, bindings and the log live only in the process, so a new host knows none of them.
 
-The supervisor first sends `open` with the versions it speaks, the permissions, stewards, reviewed resources, the one releasable field and the provider's descriptor. It then has `bind`, `retire`, `approve`, `cancel`, `restrict`, `review`, `publish` and `log`. `bind` takes an alias only in the form that an approval accepts. A `bind` that is refused for its alias, because of its form or because the alias is in use, uses its channel up: the next `bind` with that descriptor answers `unknown_channel`. `retire` answers `{"retired": true}` for every alias, also for one that was never bound. `approve` needs a live channel for the worker and approves only `metadata.read`. It returns the time that is left, because the host's clock means nothing in another process.
+The supervisor first sends `open` with the versions it speaks, the permissions, stewards, reviewed resources, the one releasable field and the provider's descriptor. `open` refuses the policy that the in-process authority refuses, by the [rules of the host crate](#policy-in-the-rust-host): a steward with an empty actor, with a level other than `owner` and `organization` or with a resource outside the identifier form, a reviewed resource that no permission names, and a field other than `region` and `status`. It answers `malformed`, keeps no host and leaves the provider's descriptor for a correct `open` ([PFL-235](../PITFALLS.md)). It then has `bind`, `retire`, `approve`, `cancel`, `restrict`, `review`, `publish` and `log`. `bind` takes an alias only in the form that an approval accepts. A `bind` that is refused for its alias, because of its form or because the alias is in use, uses its channel up: the next `bind` with that descriptor answers `unknown_channel`. `retire` answers `{"retired": true}` for every alias, also for one that was never bound. `approve` needs a live channel for the worker and approves only `metadata.read`. It returns the time that is left, because the host's clock means nothing in another process.
 
 The host's [gate](host/src/gate.rs) runs each read: it checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` first asks the host whether the caller owns the assignment. Another owner's `publish` is refused with `not_permitted` whatever it claims, and uses nothing up. The owner's `publish` compares the finding with the claim and the request ID, uses it up and completes the assignment, unless an ending came first. A wrong claim uses it up too, so the owner cannot try both values. Only the last released request of a live worker has such a finding: a later request replaces it, also a denied one, and a record that the host withheld leaves none.
 
@@ -381,7 +410,6 @@ The service does not serve writes, a worker's own `status`, `surrender` or disco
 
 Open in the service:
 
-- **`open` takes policy that the in-process authority refuses.** `open` checks the shape of the policy, refuses a field it does not know, and refuses a steward whose resource is outside the identifier form, with the host crate's `valid_alias`. The host crate has no other check of a policy: behind the Python API the `Authority` setters make them for both engines. So `open` takes four things that `Authority` refuses: a steward level other than `owner` and `organization`, an empty steward actor, a releasable field other than `region` and `status`, and a reviewed resource that no permission names. The first two only add a steward, and a restriction only narrows. The field decides what is released: with `"field": "private"` the service releases that field of the provider's record. A reviewed resource that no permission names is never read, so its rule applies to nothing. The policy comes from standard input, which is fully trusted ([PFL-235](../PITFALLS.md)).
 - **Supervisor refusals leave no record.** `malformed`, `not_open`, `unknown_channel`, `alias_used`, `unbound` and `unsupported` are answered and not recorded, and neither are `bind` and `retire`. The Playground's Python host does the same for `publish`. So the log shows every refusal a worker got, and not when its channel began or ended ([PFL-221](../PITFALLS.md)).
 - **The log has no size limit.** It lives in memory. A worker's denied requests are each recorded under its alias.
 - **A version mismatch looks like noise.** A client with no version in common is recorded as `malformed_request`, like any other frame outside the protocol. The provider channel has no version.

@@ -7,7 +7,7 @@ import subprocess
 import unittest
 from time import monotonic, sleep
 
-from rust_service import BINARY, OWNER, WAIT, Lab
+from rust_service import BINARY, OWNER, POLICY, WAIT, Lab
 
 DENIED = "Access denied"
 NO_SERIAL = {"serial": None, "error": DENIED}
@@ -393,6 +393,29 @@ class ServiceTests(unittest.TestCase):
                 other = Lab(policy)
                 self.addCleanup(other.close)
                 self.assertEqual(other.opened, "malformed")
+
+    def test_open_refuses_the_policy_that_the_in_process_authority_refuses(self):
+        """The host crate decides both by one rule (PFL-235). A refused policy opens nothing and uses nothing up."""
+        refused = ({"stewards": [["steward", "platform", "alpha"]]}, {"stewards": [["", "organization", "alpha"]]},
+                   {"field": "private"}, {"reviewed": ["gamma"]},
+                   # One entry outside the rules refuses the good ones given with it.
+                   {"stewards": [["steward", "organization", "alpha"], ["steward", "owner ", "beta"]],
+                    "reviewed": ["alpha"], "field": "status"})
+        for policy in refused:
+            with self.subTest(policy):
+                lab = Lab(policy)
+                self.addCleanup(lab.close)
+                self.assertEqual(lab.opened, "malformed")
+                self.assertEqual(lab.command("bind", alias="worker-a", channel=lab.unused[0]), "not_open")
+                # No host is left from the refused policy, and the provider's channel is still there for a good one.
+                self.assertEqual(lab.command("open", provider=lab.host_ends[0], **POLICY), {"version": 1})
+                self.assertEqual(lab.command("restrict", actor="steward", level="platform", resource="alpha"),
+                                 "not_permitted")
+                worker = lab.worker("worker-a")
+                worker.agree(1)
+                reply = worker.read(lab.approve("worker-a")["handle"])
+                [call] = lab.calls()
+                self.assertEqual(reply["result"], {"region": call["record"]["region"]})
 
     def test_only_inherited_sockets_become_channels(self):
         ours, theirs = socket.socketpair()

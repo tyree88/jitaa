@@ -76,13 +76,10 @@ impl Service {
         };
         let permissions = triples(policy.list("permissions")?)?;
         let mut host = Host::new(permissions, Box::new(keep));
-        let stewards = triples(policy.list("stewards")?)?;
-        // The form that the in-process authority asks of a steward's resource. Its other policy checks are not here.
-        let formed = |(_, _, resource): &(String, String, String)| valid_alias(resource);
-        stewards.iter().all(formed).then_some(())?;
-        host.govern(stewards);
-        host.require_review(texts(policy.list("reviewed")?)?);
-        host.project(&policy.text("field")?);
+        // The host refuses what the in-process authority refuses, by the same rule.
+        host.govern(triples(policy.list("stewards")?)?).ok()?;
+        host.require_review(texts(policy.list("reviewed")?)?).ok()?;
+        host.project(&policy.text("field")?).ok()?;
         let provider: u32 = policy.whole("provider")?;
         policy.finish()?;
         let start = Instant::now();

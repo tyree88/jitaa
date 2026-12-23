@@ -887,6 +887,58 @@ class RustHostTests(unittest.TestCase):
             self.auth.preapproved = {(self.a, "alpha"): (self.owner, 5, 1)}
         self.assertFalse(self.auth.preapproved)
 
+    def test_the_compiled_host_refuses_the_policy_that_python_refuses(self):
+        """Each rule of a Python setter, asked of the compiled host with no Python check before it (PFL-235)."""
+        digest, good = self.REGION.digest, self.GOOD
+        refused = {
+            "govern": ({("", "owner", "alpha")}, {("security", "platform", "alpha")}, {("security", "Owner", "alpha")},
+                       {("security", "owner", "Alpha")}, {self.STEWARD, ("security", "", "beta")}),
+            "project": ("private", "Region", "region ", ""),
+            "define": tuple([("leak@1", digest, fields)] for fields in (
+                ["private"], ["region", "private"], ["status", "region"], ["region", "region"])),
+            "require_review": ({"gamma"}, {"alpha", "Alpha"}, {""}),
+            "require_narrower": ({"gamma"}, {"alpha", "Alpha"}, {""}),
+            "disclose": ({(self.a, "Alpha", "region@1")}, {("Worker A", "alpha", "region@1")},
+                         {(self.a, "alpha", "region")}, {(self.a, "alpha", "region@01")}),
+            "adapt": ({("good", digest)}, {("Bad Name", digest)}, {(good.upper(), digest)}, {(good, "nonsense")},
+                      {(good, digest.upper())}, {(good, digest), (good, digest[:-1])}),
+        }
+        for call, policies in refused.items():
+            for policy in policies:
+                with self.subTest(call=call, policy=policy):
+                    with self.assertRaisesRegex(ValueError, "^Invalid request$"):
+                        getattr(self.bare([].append), call)(policy)
+        # A refused policy changes nothing: the steward and the field from before it still decide.
+        rust = self.bare([].append)
+        rust.govern({self.STEWARD})
+        rust.project("region")
+        for call, policy in (("govern", {("", "owner", "alpha")}), ("project", "private")):
+            with self.assertRaises(ValueError):
+                getattr(rust, call)(policy)
+        handle = rust.approve(self.owner, None, astuple(Request(**EXAMPLE)), False)[0]
+        read = dict(READ, handle=handle)
+        self.assertEqual(rust.read(lambda: self.a, lambda: good, read, self.lab.metadata), {"region": "east"})
+        with self.assertRaises(PermissionError):
+            rust.restrict("", "owner", "alpha", 0)
+        rust.restrict(*self.STEWARD, 0)
+        self.assertEqual(rust.state(handle), "revoked")
+
+    def test_a_policy_outside_the_rules_gets_the_error_of_the_python_engine(self):
+        python = Authority(self.permissions, self.lab.clock, stewards=(self.STEWARD,), capabilities=(self.REGION,))
+        digest = self.REGION.digest
+        outside = {"stewards": {("", "owner", "alpha")}, "projection": "private", "recovery": {"gamma": "review"},
+                   "narrower": {"gamma": "require"}, "discoverable": {(self.a, "Alpha", "region@1")},
+                   "adapters": {"good": {digest}}}
+        for name, value in outside.items():
+            with self.subTest(name=name):
+                before, errors = getattr(self.auth, name), []
+                for auth in (python, self.auth):
+                    with self.assertRaises(ValueError) as refused:
+                        setattr(auth, name, value)
+                    errors.append(str(refused.exception))
+                self.assertEqual(*errors)
+                self.assertEqual(getattr(self.auth, name), before)
+
     def pair(self):
         """A Python authority and a bare compiled host under the same policy, each with a log. Neither sees the other."""
         python = Authority(self.permissions, self.lab.clock, stewards=(self.STEWARD,), capabilities=(self.REGION,),
