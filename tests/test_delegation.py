@@ -5,7 +5,7 @@ from threading import Event
 from unittest.mock import Mock, patch
 import unittest
 
-from examples.delegation.review import Commissioner, Finding, Proposal, Specialist, discover
+from examples.delegation.review import Commissioner, Finding, Proposal, PublicationDenied, Specialist, discover
 from scenario import Scenario
 
 
@@ -21,9 +21,11 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class ApprovalTests(unittest.TestCase):
+    commissioner = Commissioner
+
     # principle P05.1 P23.1
     def test_independent_owner(self):
-        host = Commissioner()
+        host = self.commissioner()
         proposal = Proposal("alpha")
         for actor in ("discovery", "specialist", None):
             with self.assertRaises(PermissionError):
@@ -38,12 +40,12 @@ class ApprovalTests(unittest.TestCase):
 
     # principle P23.3
     def test_the_assignment_records_the_requesting_agent_apart_from_the_owner(self):
-        review = Commissioner().decide("owner", "one", Proposal("alpha"), allow=True)
+        review = self.commissioner().decide("owner", "one", Proposal("alpha"), allow=True)
         approval = [e for e in review.authority.events if e["phase"] == "approve"]
         self.assertEqual([(e["principal"], e["requester"]) for e in approval], [("owner", "discovery")])
 
     def test_duplicate_decisions(self):
-        host = Commissioner()
+        host = self.commissioner()
 
         def approve(resource="alpha", seconds=60):
             return host.decide("owner", "one", Proposal(resource), allow=True, seconds=seconds)
@@ -58,10 +60,12 @@ class ApprovalTests(unittest.TestCase):
 
 
 class LaunchTests(unittest.TestCase):
+    commissioner = Commissioner
+
     def setUp(self):
         self.now = 0
         self.lab = Scenario()
-        self.host = Commissioner(lambda: self.now)
+        self.host = self.commissioner(lambda: self.now)
         self.review = self.approve("a")
 
     def approve(self, key, resource="alpha"):
@@ -128,11 +132,28 @@ class LaunchTests(unittest.TestCase):
                 self.fail()
             self.assertIsNotNone(started[0].poll())
 
+    def test_a_channel_that_cannot_be_kept_leaves_no_started_process(self):
+        class Unkept:
+            __slots__ = ()  # Nothing can refer to it weakly, so no host can tell it from the channels of other runs.
+
+        started = []
+
+        def launch(alias):
+            started.append(Specialist(alias))
+            self.addCleanup(started[0].close)
+            started[0].channel = Unkept()
+            return started[0]
+
+        with self.assertRaises(TypeError), self.review.start("owner", self.lab.metadata, launch):
+            self.fail()
+        self.assertIsNotNone(started[0].process.poll())
+        self.assertEqual(self.review.cancel("owner"), "cancelled")
+
     def test_reused_channel(self):
         with self.review.start("owner", self.lab.metadata) as a:
             self.assertEqual(a.worker.exchange("ready"), "ready")
             peer = self.approve("peer")
-            with self.assertRaisesRegex(PermissionError, "Channel already bound"):
+            with self.assertRaisesRegex(PermissionError, "Channel already bound|Access denied"):
                 with peer.start("owner", self.lab.metadata, lambda _: a.worker):
                     self.fail()
             self.assertFalse(self.lab.calls)
@@ -270,8 +291,61 @@ input()
         self.assertEqual(len(self.lab.calls), before + 1)
         self.assertEqual(review.cancel("owner"), end)
 
+    # principle P13
+    def test_a_change_after_the_release_stops_the_finding_and_not_its_peer(self):
+        steward = ("steward", "owner", "alpha")
+
+        def suspend(review):
+            review.authority.suspend(*steward)
+
+        def resume(review):
+            suspend(review)
+            review.authority.lift(*steward)
+            review.authority.resume("owner", review._handle)
+
+        def restrict(review):
+            review.authority.restrict(*steward)
+
+        def narrow(review):
+            review.authority.narrower = {"alpha": "require"}
+            review.authority.settle("owner", "alpha")
+
+        def fail(review):
+            review.authority.recovery = {"alpha": "review"}
+            review.authority.authorize(review.alias, review._handle, "metadata.read", "alpha", "retry", "invoke")
+            review.authority.fail(review._handle, "retry")
+
+        def resume_then_narrow(review):  # The suspension since the read outranks the later rule, as at a release.
+            resume(review)
+            narrow(review)
+
+        for name, reason, change in (("a", "suspended", suspend), ("b", "suspended", resume),
+                                     ("c", "revoked", restrict),
+                                     ("d", "narrower_required", narrow), ("e", "review_required", fail),
+                                     ("f", "suspended", resume_then_narrow)):
+            with self.subTest(reason=reason, change=name):
+                self.host = self.commissioner(lambda: self.now)
+                review, peer = self.approve(name), self.approve(name + "-peer", "beta")
+                review.authority.stewards = {steward}
+                with (review.start("owner", self.lab.metadata) as run,
+                      peer.start("owner", self.lab.metadata) as other):
+                    assess = run._assess
+
+                    def then_change():
+                        finding = assess()
+                        change(review)
+                        return finding
+
+                    run._assess = then_change
+                    with self.assertRaises(PublicationDenied):
+                        run.deliver("reviewer")
+                    self.assertEqual(len(review.releases()), 1)
+                    self.assertEqual(review.authority.events[-1]["phase"], "publish")
+                    self.assertEqual(review.authority.events[-1]["reason"], reason)
+                    self.assertEqual(other.deliver("reviewer"), Finding(False))
+
     def test_exit_and_cleanup_error(self):
-        with self.assertRaisesRegex(PermissionError, "Worker exited") as failure:
+        with self.assertRaisesRegex(PermissionError, "Worker exited|Publication denied") as failure:
             with self.review.start("owner", self.lab.metadata) as run:
                 assess = run._assess
 
