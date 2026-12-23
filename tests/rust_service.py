@@ -1,4 +1,4 @@
-"""The Rust host as a real process, with a real provider process and real worker processes around it."""
+"""The Rust host as a real process, with real worker processes around it. Its provider here is a fixture process."""
 
 import json
 import os
@@ -43,7 +43,9 @@ def relay(channel):
 
 
 def provide(channel):
-    """A provider that alone holds an unlinked file. Every lookup writes a fresh record and reads it back."""
+    """A fixture provider that alone holds an unlinked file. Every lookup writes a fresh record and reads it back.
+
+    A test can order it to hold, change or break its reply. No product code imports it."""
     orders = Queue()
 
     def say(message):
@@ -127,8 +129,10 @@ class Child:
 class Lab:
     """A service with its provider. Every worker gets one inherited channel and nothing else."""
 
-    def __init__(self, policy=None, channels=4):
+    def __init__(self, policy=None, channels=4, buffer=None):
         pairs = [socket.socketpair() for _ in range(channels + 1)]
+        for pair in pairs if buffer else ():
+            pair[0].setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, buffer)  # What the host can have under way
         self.host_ends = [pair[0].fileno() for pair in pairs]
         self.free = [pair[1] for pair in pairs]
         self.children = []

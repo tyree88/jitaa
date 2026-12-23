@@ -6,8 +6,8 @@ use crate::lock;
 use crate::provider::Provider;
 use crate::wire::{agree, fields, frame, send, Frame, WORKER_FRAME};
 use ephemeral_host::{
-    name, Ending, Event, Gate, Host, Narrowing, Refusal, Request, State, Unavailable, Worker,
-    Workers,
+    name, valid_alias, Ending, Event, Gate, Host, Narrowing, Refusal, Request, State, Unavailable,
+    Worker, Workers,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 /// Events in one `log` reply.
 const PAGE: usize = 100;
 const MALFORMED: &str = "malformed";
+/// Frames outside the protocol that one channel may send. Their records name nobody, so the last one ends it.
+const REFUSALS: u32 = 32;
 /// This service serves no writes, so an ending has none to wait for.
 const PATIENCE: Duration = Duration::ZERO;
 
@@ -49,7 +51,7 @@ impl Worker for Peer {
 impl Drop for Peer {
     /// The channel ends with its binding.
     fn drop(&mut self) {
-        let _ = self.0.shutdown(Shutdown::Both);
+        end(&self.0);
     }
 }
 
@@ -102,7 +104,11 @@ impl Service {
         channel: UnixStream,
     ) -> Result<Json, &'static str> {
         let channel = Arc::new(channel);
-        if alias.is_empty() || self.workers.bind(&alias, Peer(channel.clone())) != Ok(true) {
+        // The form that an approval accepts, because the alias becomes the principal of every record.
+        if !valid_alias(&alias) {
+            return Err(MALFORMED);
+        }
+        if self.workers.bind(&alias, Peer(channel.clone())) != Ok(true) {
             return Err("alias_used");
         }
         let service = self.clone();
@@ -117,6 +123,7 @@ impl Service {
     fn serve(&self, alias: &str, channel: &Arc<UnixStream>) {
         let mut reader = BufReader::new(&**channel);
         let mut agreed = false;
+        let mut refusals = 0;
         loop {
             let line = match frame(&mut reader, WORKER_FRAME) {
                 Frame::Ended => return,
@@ -136,10 +143,11 @@ impl Service {
             let refused = reply.is_none();
             if refused {
                 self.gate.malformed("invoke");
+                refusals += 1;
             }
             let sent = send(&**channel, &reply.unwrap_or_else(|| denied(Json::Null)));
             // Without a whole frame or a common version nothing that follows has a known meaning.
-            if sent.is_err() || refused && (!agreed || line.is_none()) {
+            if sent.is_err() || refused && (!agreed || line.is_none() || refusals == REFUSALS) {
                 return;
             }
         }
@@ -253,6 +261,10 @@ impl Service {
             capability: None,
         };
         only(Some(()), &fields)?;
+        // No write is served here, so none is approved.
+        if request.action != "metadata.read" {
+            return Err(MALFORMED);
+        }
         // Also refuses a retired worker, even for a retry of an old approval.
         if !self.workers.live(&request.worker) {
             return Err("unbound");
@@ -279,11 +291,19 @@ impl Service {
             return Err(MALFORMED);
         };
         only(Some(()), &fields)?;
-        let evidence = lock(&self.evidence).remove(&(worker.clone(), handle.clone()));
-        if evidence != Some((request, claim)) || !self.workers.live(&worker) {
+        let key = (worker, handle);
+        // Held until the completion is decided, so that no later request of this worker comes between.
+        let mut evidence = lock(&self.evidence);
+        if evidence.get(&key) != Some(&(request, claim)) || !self.workers.live(&key.0) {
+            evidence.remove(&key);
             return Err("unsupported");
         }
-        let state = self.close(&owner, &handle, Ending::Complete)?;
+        let closed = self.close(&owner, &key.1, Ending::Complete);
+        // Only the assignment's owner uses the evidence up.
+        if closed != Err("not_permitted") {
+            evidence.remove(&key);
+        }
+        let state = closed?;
         Ok(Json::object([
             ("published", Json::Bool(state == State::Completed)),
             ("state", Json::text(name(state))),
@@ -305,9 +325,16 @@ fn quiet(mut channel: &UnixStream) -> bool {
     let waiting = matches!(probe, Err(error) if error.kind() == ErrorKind::WouldBlock);
     let quiet = channel.set_nonblocking(false).is_ok() && waiting;
     if !quiet {
-        let _ = channel.shutdown(Shutdown::Both);
+        end(channel);
     }
     quiet
+}
+
+/// One direction at a time. Darwin refuses to shut both at once after the peer shut its own, and then leaves
+/// ours open: a reply under way would still arrive.
+fn end(channel: &UnixStream) {
+    let _ = channel.shutdown(Shutdown::Write);
+    let _ = channel.shutdown(Shutdown::Read);
 }
 
 /// These fields and no others.

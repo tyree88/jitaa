@@ -15,8 +15,8 @@ mod writes;
 
 use audit::{Audit, APPROVED};
 pub use audit::{Event, Log};
-use ephemeral_authorization::{evaluate, valid_alias, Decision, Input, MetadataAssignment};
-pub use ephemeral_authorization::{Denial, State};
+use ephemeral_authorization::{evaluate, Decision, Input, MetadataAssignment};
+pub use ephemeral_authorization::{valid_alias, Denial, State};
 pub use gate::{Clock, Failed, Gate, Store};
 use std::collections::{BTreeMap, HashMap, HashSet};
 pub use workers::{Unavailable, Worker, Workers};
@@ -48,7 +48,9 @@ pub struct Receipt {
     pub definition: Option<String>,
 }
 
-/// Restricted reasons for the host. Only `Unconfirmed` and `MayLand` leave a change behind.
+/// Restricted reasons for the host. `Unconfirmed` and `MayLand` say that access has ended. Two more can leave a
+/// change behind: a `settle` that is `Unrecorded` stays settled, and an `approve` under a read pool makes every due
+/// expiry final, also when it is then refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Malformed,

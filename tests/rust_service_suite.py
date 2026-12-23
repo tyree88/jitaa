@@ -118,6 +118,16 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(json.loads(self.b.send(exact[:40], end=True)), NO_SERIAL)
         self.assertEqual(self.lab.calls(), [])
 
+    def test_a_channel_ends_after_too_many_frames_outside_the_protocol(self):
+        # Their records name nobody, so one worker must not be able to add them without end.
+        before = len(self.lab.events())
+        for _ in range(32):
+            self.assertEqual(json.loads(self.a.send("{}\n")), NO_SERIAL)
+        self.assertEqual(self.a.send(self.a.request(self.handle)), "")
+        self.assertEqual(len(self.lab.events()) - before, 32)
+        self.assertEqual(self.lab.calls(), [])
+        self.assertEqual(self.lab.approve("worker-a", key="again"), "unbound")
+
     def test_no_common_version_ends_the_channel(self):
         for offer in ('{"versions": [2]}', '{"versions": []}', '{"versions": ["1"]}', '{"versions": [1.0]}',
                       '{"versions": 1}', '{"version": 1}', '{"versions": [1], "worker": "worker-b"}',
@@ -130,6 +140,7 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(json.loads(worker.send(offer + "\n")), NO_SERIAL)
                 self.assertEqual(worker.send(worker.request(handle)), "")
                 self.assertEqual(lab.calls(), [])
+                self.assertEqual([e["reason"] for e in lab.events()], ["approved", "malformed_request"])
         newer = self.lab.worker("worker-c")
         self.assertEqual(json.loads(newer.agree(3, 2, 1)), {"version": 1})
 
@@ -187,6 +198,43 @@ class ServiceTests(unittest.TestCase):
                                  [("invoke", "allow"), ("release", "deny")])
                 self.assertEqual(lab.calls(), [])
 
+    def test_retiring_cuts_a_reply_that_a_half_closed_worker_never_read(self):
+        # Darwin refuses to shut both directions at once after the peer shut its own, and then leaves ours open.
+        lab = Lab(buffer=4096)  # The reply does not fit, on Linux as well.
+        self.addCleanup(lab.close)
+        worker = lab.channel("worker-a")
+        self.addCleanup(worker.close)
+        worker.settimeout(WAIT)
+        worker.sendall(b'{"versions": [1]}\n')
+        self.assertEqual(json.loads(worker.recv(64)), {"version": 1})
+        handle = lab.approve("worker-a")["handle"]
+        lab.order(reply={"result": {"region": "x" * 60_000}})
+        worker.sendall(self.a.request(handle).encode())
+        call = lab.lookup()
+        deadline = monotonic() + WAIT
+        while not any(e["request_id"] == call["request"] and e["phase"] == "release" for e in lab.events()):
+            self.assertLess(monotonic(), deadline, "the release was never decided")
+        worker.shutdown(socket.SHUT_WR)
+        self.assertEqual(lab.command("retire", alias="worker-a"), {"retired": True})
+        unread = 0
+        while chunk := worker.recv(65536):
+            unread += len(chunk)
+        self.assertLess(unread, 60_000)
+
+    def test_a_silent_provider_fails_the_read_and_the_next_one_is_served(self):
+        self.lab.order(hold=True)
+        self.a.child.tell({"send": self.a.request(self.handle).encode().hex()})
+        call = self.lab.lookup()
+        # The host waits 10 s for its provider (provider.rs).
+        reply = json.loads(self.a.child.lines.get(timeout=10 + 2 * WAIT))
+        self.assertEqual(json.loads(reply), {"serial": 1, "error": DENIED})
+        self.assertEqual(
+            [(e["phase"], e["reason"]) for e in self.lab.events() if e["request_id"] == call["request"]],
+            [("invoke", "approved"), ("failed", "retry_permitted")])
+        # The late record answers nobody.
+        self.lab.order(hold=False)
+        self.one_lookup(self.a, self.handle)
+
     def test_a_provider_failure_says_nothing_to_the_worker(self):
         self.lab.order(reply={"result": None})
         self.assertEqual(self.a.read(self.handle), {"serial": 1, "error": DENIED})
@@ -225,6 +273,15 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.lab.service.process.wait(WAIT), 0)
         self.assertEqual(self.a.send(self.a.request(self.handle)), "")
 
+    def test_an_oversized_supervisor_frame_ends_the_host(self):
+        self.lab.service.process.stdin.write("x" * 70_000 + "\n")
+        self.assertEqual(self.lab.service.process.wait(WAIT), 1)
+        self.assertEqual(self.a.send(self.a.request(self.handle)), "")
+
+    def test_an_alias_outside_the_host_form_is_not_bound(self):
+        for alias, channel in zip(("Worker-c", "w" * 65), self.lab.unused):
+            self.assertEqual(self.lab.command("bind", alias=alias, channel=channel), "malformed")
+
     def test_the_supervisor_channel_is_as_strict(self):
         command = {"serial": 1, "op": "cancel", "owner": OWNER, "handle": self.handle}
         for frame in (json.dumps(command)[:-1] + ', "serial": 1}', "[]", "", json.dumps({**command, "serial": "1"})):
@@ -241,6 +298,7 @@ class ServiceTests(unittest.TestCase):
                 self.assertEqual(self.lab.command(op, **fields), "malformed")
         self.assertEqual(self.lab.approve("worker-a", key="pinned", capability="metadata/read@1"), "malformed")
         self.assertEqual(self.lab.approve("worker-a", key="half", reads=1.5), "malformed")
+        self.assertEqual(self.lab.approve("worker-a", key="write", action="metadata.write"), "malformed")
         self.assertEqual(self.lab.approve("worker-c", key="absent"), "unbound")
         self.assertEqual(self.lab.approve("worker-a", key="other", owner="stranger"), "not_permitted")
         self.assertEqual(self.lab.command("cancel", owner="stranger", handle=self.handle), "not_permitted")
@@ -310,6 +368,36 @@ class ServiceTests(unittest.TestCase):
         self.lab.command("cancel", owner=OWNER, handle=self.peer)
         late = {**publish, "worker": "worker-b", "handle": self.peer, "request": request}
         self.assertEqual(self.lab.command("publish", **late), {"published": False, "state": "cancelled"})
+
+    def test_a_finding_without_a_standing_release_stays_unpublished(self):
+        publish = {"owner": OWNER, "worker": "worker-a", "handle": self.handle, "claim": True}
+        # A later request replaces the evidence, even one that is denied.
+        earlier = self.one_lookup(self.a, self.handle)["request"]
+        self.assertEqual(self.a.read(self.handle, "metadata.read", "beta")["error"], DENIED)
+        self.assertEqual(self.lab.command("publish", **publish, request=earlier), "unsupported")
+        # A record that the host withheld supports nothing. Neither does a finding that the provider did not
+        # give, or gave the other way.
+        for reply in ({"result": {"private": "synthetic-private-field"}}, {"finding": None}, {"finding": False}):
+            with self.subTest(reply):
+                self.lab.order(reply=reply)
+                self.a.read(self.handle)
+                [call] = self.lab.calls()
+                self.assertEqual(self.lab.command("publish", **publish, request=call["request"]), "unsupported")
+        self.lab.order(reply={"finding": False})
+        request = self.one_lookup(self.a, self.handle)["request"]
+        self.assertEqual(self.lab.command("publish", **{**publish, "claim": False}, request=request),
+                         {"published": True, "state": "completed"})
+        # Another owner's attempt is refused and costs the owner nothing.
+        late = {**publish, "worker": "worker-b", "handle": self.peer}
+        request = self.one_lookup(self.b, self.peer)["request"]
+        self.assertEqual(self.lab.command("publish", **{**late, "owner": "stranger"}, request=request), "not_permitted")
+        self.assertEqual(self.lab.command("publish", **late, request=request),
+                         {"published": True, "state": "completed"})
+        # A retired worker's finding has nobody behind it.
+        again = self.lab.approve("worker-b", key="again")["handle"]
+        request = self.one_lookup(self.b, again)["request"]
+        self.assertEqual(self.lab.command("retire", alias="worker-b"), {"retired": True})
+        self.assertEqual(self.lab.command("publish", **{**late, "handle": again}, request=request), "unsupported")
 
     def test_owner_limits_hold(self):
         once = self.lab.approve("worker-a", key="once", reads=1)["handle"]
