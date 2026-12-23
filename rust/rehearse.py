@@ -1,8 +1,10 @@
 """Rehearse the installed packages. rust/package.sh runs this outside the checkout with `python -I`."""
+import copy
 import subprocess
 import sys
 import unittest
 from time import monotonic
+from unittest.mock import patch
 
 import _ephemeral_authorization
 import _rust_authority
@@ -110,6 +112,30 @@ class InstalledTests(unittest.TestCase):
         self.assertEqual(authority._host.state(handle), "completed")
         with self.assertRaises(PermissionError):
             authority.publish(handle, worker, "reviewer", read, "east", "east")
+
+    def test_a_changed_limit_or_a_copy_stops_every_rust_class(self):
+        # PFL-238: the installed files hold the table of Rust's own limits and the rule that asks it at each call.
+        rust = {"engine": "rust"}
+        cases = ((authorization.Authority, "authority", "ESCALATION_LIMIT",
+                  lambda: authorization.Authority(set(), monotonic, **rust), lambda made: made.route({})),
+                 (authorization.Conversations, "mediator", "LIMIT",
+                  lambda: authorization.Conversations(set(), monotonic, named, **rust),
+                  lambda made: made.receive("peer", {})),
+                 (authorization.Declassifier, "declassifier", "MAX_AGE",
+                  lambda: authorization.Declassifier(set(), monotonic, named, **rust),
+                  lambda made: made.record("stock", 5, "agent")))
+        for owner, kind, limit, start, call in cases:
+            with self.subTest(kind=kind):
+                made, shipped = start(), authorization._RUST[owner][limit]
+                with self.assertRaisesRegex(TypeError, "^A copy would share the compiled object$"):
+                    copy.copy(made)
+                for changed in (shipped + 1, float(shipped)):  # The second only says that it is the shipped one.
+                    with patch.object(owner, limit, changed):
+                        for stopped in (start, lambda: call(made)):  # A new one, and a call of the one that exists.
+                            with self.assertRaisesRegex(ValueError, f"^This {kind} has no Rust engine$"):
+                                stopped()
+                        self.assertEqual(getattr(made, limit), shipped)  # Rust's own, not what the class says now.
+                call(made)  # As shipped again, it decides again.
 
 
 def restart(stale):
