@@ -56,7 +56,8 @@ test('a program that is not the service starts no host and does not end this pro
   // `echo` prints one line that is not JSON and leaves.
   process.env.EA_RUST_SERVICE = '/bin/echo'
   try {
-    await assert.rejects(openHost({ engine: 'rust' }), { message: 'Host startup failed', setup: 'rust_service_required' })
+    await assert.rejects(openHost({ engine: 'rust' }),
+      { message: 'Host startup failed', setup: 'rust_service_required' })
   } finally {
     delete process.env.EA_RUST_SERVICE
   }

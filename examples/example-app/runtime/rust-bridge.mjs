@@ -53,7 +53,8 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
 
   // Descriptor 3 leads to the provider below. Each of the others becomes one worker's only channel.
   const fds = [3, ...aliases.map((_, i) => 4 + i)]
-  const host = spawn(binary(), fds.map(String), { env: {}, stdio: ['pipe', 'pipe', 'inherit', ...fds.map(() => 'pipe')] })
+  const stdio = ['pipe', 'pipe', 'inherit', ...fds.map(() => 'pipe')]
+  const host = spawn(binary(), fds.map(String), { env: {}, stdio })
   const exited = once(host, 'exit')
   const channels = fds.slice(1).map(fd => [fd, host.stdio[fd]])
   const workers = new Map()
