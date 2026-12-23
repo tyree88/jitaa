@@ -117,14 +117,19 @@ fn only_an_independent_owner_approves_and_answers_once() {
         |p| p.requester = "two words".into(),
         |p| p.recipient = "two words".into(),
     ];
-    for change in names {
+    // A yes for a requester that is no name is also refused later, at the approval. Only this check refuses a no.
+    for (change, allow) in names
+        .into_iter()
+        .flat_map(|name| [(name, true), (name, false)])
+    {
         let mut changed = proposal("alpha");
         change(&mut changed);
         let between = (changed.requester.clone(), changed.recipient.clone());
         host.route([(role(), between)]);
-        let asked = host.commission("owner", "other", changed, true, 60, NOW);
-        assert_eq!(refused(asked), Some(Refusal::Malformed));
+        let asked = host.commission("owner", "other", changed, allow, 60, NOW);
+        assert_eq!(refused(asked), Some(Refusal::Malformed), "{allow}");
     }
+    assert!(told(&book).is_empty()); // Not even a no was recorded.
     host.route([]);
     let asked = host.commission("owner", "other", proposal("alpha"), true, 60, NOW);
     assert_eq!(refused(asked), Some(Refusal::Malformed));
