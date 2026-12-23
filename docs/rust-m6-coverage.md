@@ -10,7 +10,7 @@ A green suite does not answer them ([PFL-177](../PITFALLS.md#local-authorization
 
 ## After #131: no case is refused
 
-The sections below this one record `e285324`, before [#131](https://github.com/tyree88/ephemeral-agents/issues/131). At that revision Rust refused a worker's `request`, `escalate` and `take` and the `preapproved` policy, and 23 shared cases stopped at such a call. [PR 236](https://github.com/tyree88/ephemeral-agents/pull/236) lets Rust decide them. This section records that state. Where it differs from a section below, this section is the current one.
+The sections below this one record `7cf3af9` on `claude/rust-reads-129`, before [#131](https://github.com/tyree88/ephemeral-agents/issues/131). At that revision Rust refused a worker's `request`, `escalate` and `take` and the `preapproved` policy, and 23 shared cases stopped at such a call. [PR 236](https://github.com/tyree88/ephemeral-agents/pull/236) lets Rust decide them. This section records that state. Where it differs from a section below, this section is the current one.
 
 | Item | Value |
 | --- | --- |
