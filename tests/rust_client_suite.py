@@ -316,8 +316,8 @@ class ClientCases:
         self.assertEqual(client.ask({"name": "c"}), LOST)
         self.assertEqual(self.lab.calls(), [])
 
-    # In the next six the test plays the host. They test the client's parser on a scripted peer. The compiled
-    # service cannot send these replies, but for a number of a record, which it passes on as its provider wrote it.
+    # In the next three the test plays the host. They are negatives of the client's parser on a scripted peer:
+    # the compiled service cannot send these replies.
 
     def test_a_reply_outside_the_protocol_is_no_result(self):
         for reply in (
@@ -364,32 +364,6 @@ class ClientCases:
                     self.assertEqual(client.hear(), LOST)
                     self.assertEqual(client.ask({"name": "c"}), LOST)
 
-    def test_the_replies_on_which_the_clients_differ(self):
-        # Each row: an integer in a reply, what the Python client makes of it, and what the JavaScript client
-        # makes of it. Python holds any integer. A JavaScript number cannot hold these two, and it would round them.
-        for whole in (2 ** 53 + 1, int("9" * 400)):
-            with self.subTest(str(whole)[:20]):
-                ours, theirs = socket.socketpair()
-                with ours:
-                    ours.sendall(b'{"version":1}\n')
-                    client = self.run_client(theirs)
-                    client.ask({"name": "c", "handle": "A" + "0" * 64})
-                    client.tell({"name": "c"})
-                    ours.sendall(b'{"serial": 1, "result": {"region": %d}}\n' % whole)
-                    self.assertEqual(client.hear(), ({"result": {"region": whole}}, LOST)[self.client_number])
-
-    def test_a_reply_ends_at_its_newline(self):
-        # Two answers in one write. What follows the first is read as the next reply, not as a part of this one.
-        ours, theirs = socket.socketpair()
-        with ours:
-            ours.sendall(b'{"version":1}\n')
-            client = self.run_client(theirs)
-            client.ask({"name": "c", "handle": "A" + "0" * 64})
-            client.tell({"name": "c"})
-            ours.sendall(b'{"serial": 1, "result": {"region": "x"}}\n{"serial": 2, "result": {"region": "y"}}\n')
-            self.assertEqual(client.hear(), {"result": {"region": "x"}})
-            self.assertEqual(client.ask({"name": "c"}), {"result": {"region": "y"}})
-
     def test_a_host_that_hangs_up_with_the_request_unread_is_no_result(self):
         ours, theirs = socket.socketpair()
         with ours:
@@ -431,6 +405,38 @@ class ClientCases:
             with suppress(BrokenPipeError):
                 ours.sendall(b'{"serial": 1, "result": {"region": "x"}}\n')
             self.assertEqual(client.ask({"name": "c"}), LOST)
+
+    # In the next two the test plays the host as well. Their replies are answers to a client that can hold them.
+
+    def test_the_replies_on_which_the_clients_differ(self):
+        # Each row: an integer in a reply, what the Python client makes of it and what the JavaScript client makes
+        # of it. Python holds any integer. A JavaScript number is a 64-bit float: it rounds the first of these, and
+        # the second is not finite there. The service passes an integer on as its provider wrote it.
+        for whole, *made in (
+            (2 ** 53 + 1, {"result": {"region": 2 ** 53 + 1}}, {"result": {"region": 2 ** 53}}),
+            (int("9" * 400), {"result": {"region": int("9" * 400)}}, LOST),
+        ):
+            with self.subTest(str(whole)[:20]):
+                ours, theirs = socket.socketpair()
+                with ours:
+                    ours.sendall(b'{"version":1}\n')
+                    client = self.run_client(theirs)
+                    client.ask({"name": "c", "handle": "A" + "0" * 64})
+                    client.tell({"name": "c"})
+                    ours.sendall(b'{"serial": 1, "result": {"region": %d}}\n' % whole)
+                    self.assertEqual(client.hear(), made[self.client_number])
+
+    def test_a_reply_ends_at_its_newline(self):
+        # Two answers in one write. What follows the first is read as the next reply, not as a part of this one.
+        ours, theirs = socket.socketpair()
+        with ours:
+            ours.sendall(b'{"version":1}\n')
+            client = self.run_client(theirs)
+            client.ask({"name": "c", "handle": "A" + "0" * 64})
+            client.tell({"name": "c"})
+            ours.sendall(b'{"serial": 1, "result": {"region": "x"}}\n{"serial": 2, "result": {"region": "y"}}\n')
+            self.assertEqual(client.hear(), {"result": {"region": "x"}})
+            self.assertEqual(client.ask({"name": "c"}), {"result": {"region": "y"}})
 
 
 class PythonClientTests(ClientCases, unittest.TestCase):

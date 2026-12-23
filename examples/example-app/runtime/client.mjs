@@ -4,8 +4,8 @@
 const VERSION = 1
 const LIMIT = 64 * 1024 // Bytes in one reply. The host's provider cannot send it more.
 
-// One frame as JSON and nothing looser. JSON.parse keeps the last of two equal names, reads 1e400 as Infinity,
-// rounds an integer that a number cannot hold and reads 1.0 as the integer 1.
+// One frame as JSON and nothing looser. JSON.parse keeps the last of two equal names, reads 1e400 as Infinity
+// and reads 1.0 as the integer 1. An integer above 2^53 stays as JavaScript reads it: the nearest number.
 function decode(text) {
   let fields = -1 // The reviver also visits the whole value, under an empty name.
   const fractions = [] // Where a number is written with a fraction or an exponent
@@ -13,7 +13,6 @@ function decode(text) {
     if (typeof value === 'number') {
       if (!Number.isFinite(value)) throw new Error('No finite number')
       if (!/^-?\d+$/.test(source)) fractions.push([this, name])
-      else if (BigInt(source) !== BigInt(value)) throw new Error('No exact number')
     }
     fields += !Array.isArray(this)
     return value
