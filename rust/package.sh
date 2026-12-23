@@ -5,6 +5,7 @@ set -eu
 mkdir "$1"
 out=$(cd "$1" && pwd -P)
 cd "$(dirname "$0")/.."
+commit=$(git rev-parse HEAD)
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 # A target directory of its own, so that no earlier build is reused.
 CARGO_TARGET_DIR="$out/source/target"
@@ -29,31 +30,43 @@ if grep -rlF -e "$HOME" -e "$cargo" -e "$out" "$out/files"; then
   exit 1
 fi
 
-# The Python package as another commit builds it.
-mv "$out/source/_rust_authority.py" "$out/this"
-sed "s/$(git rev-parse HEAD)/0000000000000000000000000000000000000000/" "$out/this" > "$out/source/_rust_authority.py"
-"$out/build/bin/python" -m pip wheel -q --no-deps --wheel-dir "$out/another" "$out/source"
-
 cd "$out"
+# No class starts on Rust. The Python engine of each one still does.
 refused='
 import sys
-from authorization import Authority
-Authority(set(), lambda: 0)
-try:
-    Authority(set(), lambda: 0, engine="rust")
-except ImportError as error:
-    if sys.argv[1] not in str(error):
-        raise
-    print("A Rust host does not start:", error)
-else:
-    raise SystemExit("A Rust host started. Expected: " + sys.argv[1])
+from authorization import Authority, Conversations, Declassifier
+for start in (lambda **rust: Authority(set(), lambda: 0, **rust),
+              lambda **rust: Conversations(set(), lambda: 0, str, **rust),
+              lambda **rust: Declassifier(set(), lambda: 0, str, **rust)):
+    name = type(start()).__name__
+    try:
+        start(engine="rust")
+    except ImportError as error:
+        if sys.argv[1] not in str(error):
+            raise
+        print(name, "does not start on Rust:", error)
+    else:
+        raise SystemExit(name + " started on Rust. Expected: " + sys.argv[1])
 '
 rust/bin/python -m pip install -q --no-index wheels/*.whl
 rust/bin/python -I source/rust/rehearse.py -v
 python/bin/python -m pip install -q --no-index wheels/ephemeral_agents-*.whl
 python/bin/python -I -c "$refused" "No module named '_ephemeral_authorization'"
-other/bin/python -m pip install -q --no-index another/*.whl wheels/ephemeral_authorization_python-*.whl
-other/bin/python -I -c "$refused" "another build"
+# One stamped file at a time as another commit builds it, installed with the rest of this build (PFL-198).
+for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do
+  rm -rf mixed
+  cp -R wheels mixed
+  sed -i.this "s/$commit/0000000000000000000000000000000000000000/" "source/$file"
+  case $file in *.py) package=$out/source ;; *) package=$out/source/rust/python ;; esac
+  build/bin/python -m pip wheel -q --no-deps --wheel-dir mixed "$package"
+  # Newer than the copy that this build kept, or the next build would ship that copy.
+  mv "source/$file.this" "source/$file" && touch "source/$file"
+  other/bin/python -m pip install -q --no-index --force-reinstall mixed/*.whl
+  # Only that file changed: the other two still hold this commit.
+  [ $(grep -rlF --include='*.py' --include='*.so' "$commit" other/lib | wc -l) -eq 2 ] ||
+    { echo "The build that changed $file does not differ in that file alone." >&2; exit 1; }
+  other/bin/python -I -c "$refused" "another build"
+done
 # Go back to an earlier pair, then to Python alone.
 other/bin/python -m pip install -q --no-index --force-reinstall wheels/*.whl
 other/bin/python -I source/rust/rehearse.py
