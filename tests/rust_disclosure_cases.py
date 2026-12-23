@@ -7,7 +7,6 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from inspect import isbuiltin
 from threading import Barrier
-from unittest.mock import patch
 
 import _ephemeral_authorization
 import test_declassification
@@ -17,23 +16,25 @@ FAULTS = float("nan"), float("inf"), None
 
 
 # What the gate runs with Rust selected: construction, the helper of the policy setters, the checks of a message's
-# shape, the release check and the calls that pass a message on. Every other function of the class is a Python rule,
-# record or clock reading, so one added later is off without a change here.
+# shape, the release check and the calls that pass a message on. `_event` and `_now` are for the one record that
+# Python writes itself: when the compiled call fails with anything but a denial, `_rust` refuses and records
+# `authority_unavailable` at Python's own reading of the clock. Every other function of the class is a Python rule
+# or record, so one added later is off without a change here.
 KEPT = {"__init__", "_log", "_adopt", "_rust", "_refuse", "_admit", "_releasable", "_delivery", "_finding",
-        "record", "forget", "propose", "collect", "recall"}
+        "_event", "_now", "record", "forget", "propose", "collect", "recall"}
 
 
 class Compiled:
-    """Run every shared case with Rust. No Python rule, record or clock reading may run beside it."""
+    """Run every shared case with Rust. A Python function that is not on the kept list fails the case that reaches it,
+    also when a handler takes its error (PFL-209)."""
 
     engine = "rust"
 
     def setUp(self):
-        from rust_binding_suite import off  # That suite collects this one.
+        from rust_binding_suite import stopped  # That suite collects this one.
 
-        stopped = patch.multiple(Declassifier, **off(Declassifier, KEPT))
-        stopped.start()
-        self.addCleanup(stopped.stop)
+        self.assertLessEqual(KEPT, set(vars(Declassifier)))  # A kept name that is gone could hide a renamed rule.
+        self.enterContext(stopped(self, Declassifier, KEPT))
         super().setUp()
         self.assertIs(type(self.gate._native), _ephemeral_authorization.Declassifier)
         self.assertTrue(isbuiltin(self.gate._native.propose))
@@ -308,6 +309,9 @@ class RustDisclosureTests(unittest.TestCase):
                          [("malformed_request", None)])
 
     def test_a_release_check_or_log_that_calls_the_gate_back_releases_nothing(self):
+        from rust_binding_suite import stopped
+
+        self.enterContext(stopped(self, Declassifier, KEPT))  # What Python writes here itself is on the kept list.
         gate = Declassifier({self.RULE}, lambda: self.now, lambda channel: channel, engine="rust")
         evidence = gate.record("credit", 5, "finance")
         ask = dict(evidence=evidence, transform="at-least", recipient="sales", purpose="terms", output="true")
@@ -402,6 +406,21 @@ class RustDisclosureTests(unittest.TestCase):
     def test_an_unknown_engine_is_refused(self):
         with self.assertRaisesRegex(ValueError, "Unknown authorization engine"):
             Declassifier(set(), lambda: 0, lambda channel: channel, engine="other")
+
+    def test_a_subclass_cannot_select_rust(self):
+        # PFL-208: the compiled gate has its own lifetime, age limit and rules. Those of a subclass would be ignored.
+        class Short(Declassifier):
+            LIFETIME, MAX_AGE = 10, 30
+
+        class Forced(Declassifier):
+            def __init__(self, *args, **options):
+                super().__init__(*args, engine="rust", **options)
+
+        quiet = set(), lambda: 0, lambda channel: channel
+        for build in (lambda: Short(*quiet, engine="rust"), lambda: Forced(*quiet)):
+            with self.assertRaisesRegex(ValueError, "^This declassifier has no Rust engine$"):
+                build()
+        self.assertEqual(Short(*quiet).LIFETIME, 10)  # The Python engine reads it.
 
     def test_a_refused_record_never_shows_the_log_error(self):
         gate = Declassifier({self.RULE}, lambda: 0, lambda channel: channel or None, engine="rust")

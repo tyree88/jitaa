@@ -792,6 +792,98 @@ mod tests {
         assert_eq!(told(&book), ["approved", "release_refused", "withheld"]);
     }
 
+    fn approved(gate: &mut Declassifier) -> String {
+        let read = evidence(gate, "finance");
+        let decision = gate.propose("finance", ask(&read, "sales", "true"), Some(0.0));
+        decision.unwrap()
+    }
+
+    #[test]
+    fn only_the_reader_of_a_value_proposes_from_it() {
+        let (mut gate, book) = gate();
+        let read = evidence(&mut gate, "audit");
+        let other = gate.propose("finance", ask(&read, "sales", "true"), Some(0.0));
+        assert_eq!(other, Err("unknown_evidence"));
+        assert_eq!(told(&book), ["unknown_evidence"]);
+    }
+
+    #[test]
+    fn a_collection_asks_the_policy_and_the_limit_of_that_moment() {
+        for limited in [false, true] {
+            let (mut gate, book) = gate();
+            let decision = approved(&mut gate);
+            let reason = if limited {
+                // Protected since the approval: "not at least three" would now leave only two.
+                assert!(gate.protected([("credit".into(), (Some(2), None))]).is_ok());
+                "inference_limit"
+            } else {
+                assert!(gate.policy([]).is_ok());
+                "not_permitted"
+            };
+            let late = gate.collect("sales", &decision, Some(1.0), |_| panic!("asked"));
+            assert_eq!(late.err(), Some(reason));
+            assert_eq!(told(&book), ["approved", reason]);
+        }
+    }
+
+    #[test]
+    fn an_expired_answer_stays_expired_when_the_clock_steps_back() {
+        for judged in [false, true] {
+            let (mut gate, _) = gate();
+            assert!(gate.protected([("credit".into(), (Some(0), None))]).is_ok());
+            let decision = approved(&mut gate);
+            if judged {
+                // Another proposal about the protected value is judged at the deadline.
+                let other = evidence(&mut gate, "audit");
+                let _ = gate.propose("audit", ask(&other, "relay", "false"), Some(60.0));
+            } else {
+                let late = gate.collect("sales", &decision, Some(60.0), |_| panic!("asked"));
+                assert_eq!(late.err(), Some("expired"));
+            }
+            let back = gate.collect("sales", &decision, Some(1.0), |_| panic!("asked"));
+            assert_eq!(back.err(), Some("expired"));
+        }
+    }
+
+    #[test]
+    fn a_finding_answers_again_until_it_is_stale_or_its_evidence_is_withdrawn() {
+        let (mut gate, book) = gate();
+        let read = evidence(&mut gate, "finance");
+        let decision = gate.propose("finance", ask(&read, "sales", "true"), Some(0.0));
+        let delivered = gate.collect("sales", &decision.unwrap(), Some(1.0), |_| true);
+        assert!(delivered.is_ok());
+        let again = Reuse {
+            worker: "sales".into(),
+            purpose: "terms".into(),
+            source: "credit".into(),
+            transform: Transform::AtLeast,
+            threshold: 3,
+        };
+        assert!(gate.reuse(HashSet::from([again])).is_ok());
+        let recall = |gate: &mut Declassifier, now| {
+            gate.recall("sales", "credit", "at-least", 3, "terms", Some(now))
+        };
+        assert_eq!(recall(&mut gate, 300.0), Ok((true, 0.0)));
+        assert_eq!(recall(&mut gate, 301.0), Err("stale_evidence"));
+        gate.forget(&read);
+        assert_eq!(recall(&mut gate, 300.0), Err("not_established"));
+        let reasons = told(&book);
+        assert_eq!(reasons[3..], ["stale_evidence", "not_established"]);
+    }
+
+    #[test]
+    fn a_clock_too_large_to_count_seconds_is_no_clock() {
+        let (mut gate, book) = gate();
+        let read = evidence(&mut gate, "finance");
+        let large = Some(9_007_199_254_740_992.0);
+        let recorded = gate.record("credit", 3, "finance", large);
+        assert_eq!(recorded, Err(Refusal::InvalidTime));
+        let refused = gate.propose("finance", ask(&read, "sales", "true"), large);
+        assert_eq!(refused, Err("invalid_time"));
+        let book = book.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(book.1[0].time, None);
+    }
+
     #[test]
     fn the_smallest_parameter_overflows_nothing() {
         let least = Transform::AtLeast.leaves(i64::MIN, false);

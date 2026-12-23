@@ -2037,6 +2037,8 @@ class Declassifier:
 
     def __init__(self, policy, clock, verify, release=None, protected=None, audiences=None, *, engine="python"):
         if engine == "rust":
+            if type(self) is not Declassifier:  # Rust has its own rules and limits, not those of a subclass.
+                raise ValueError("This declassifier has no Rust engine")
             from _ephemeral_authorization import Declassifier as Native
         elif engine != "python":
             raise ValueError("Unknown authorization engine")

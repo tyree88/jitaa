@@ -96,7 +96,7 @@ What Python still runs on the Rust path. None of it can allow a call: each step 
 
 For `tool.invoke`, `tool.write`, `tool.status`, `tool.surrender` and `tool.discover`, Rust reads the worker's message, asks the verifier and decides. The tool's Python checks do not run for them.
 
-`Declassifier` and the SQLite store have no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host). Nothing outside the Rust test files under [`tests`](../tests) and the benchmark builds a Rust authority: the examples, Docker, SPIRE, PostgreSQL and the Playground run the Python engine.
+The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Nothing outside the Rust test files under [`tests`](../tests) and the benchmark builds a Rust authority: the examples, Docker, SPIRE, PostgreSQL and the Playground run the Python engine.
 
 ## Approvals in the Rust host
 
@@ -349,7 +349,11 @@ Still open: the pairs of indistinguishable states in [`test_indistinguishable.py
 
 ## Disclosure in the Rust host
 
-`Declassifier(..., engine="rust")` lets the compiled [disclosure gate](host/src/disclosure.rs) alone decide what one agent may tell another ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). Rust holds the evidence, decisions, delivered answers and findings, computes the answer and writes each record. Python verifies the channel, checks the message shape and formats the reply. Rust calls Python for each record, for the clock and for the host's own release check. The Python engine stays the default.
+`Declassifier(..., engine="rust")` lets the compiled [disclosure gate](host/src/disclosure.rs) alone decide what one agent may tell another ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). Rust holds the evidence, decisions, delivered answers and findings, computes the answer and writes each record of a decision. Python verifies the channel, checks the message shape and formats the reply. Rust calls Python for each record, for the clock and for the host's own release check. The Python engine stays the default.
+
+Python writes one record itself. When the compiled call fails with anything but a denial, for example because a release check called the gate back, Python refuses the call and writes `authority_unavailable` at its own reading of the clock. That record can only refuse. Its `time` is the reading as Python got it, such as `7`, where the records that Rust writes carry `7.0`.
+
+Only the class itself selects Rust ([PFL-208](../PITFALLS.md#rust-authorization-core)). The compiled gate has its own lifetime, age limit and rules, so a subclass that asks for `engine="rust"` gets `ValueError("This declassifier has no Rust engine")` instead of a gate that ignores what the subclass changed. Not refused: `LIFETIME` or `MAX_AGE` set on one object after it is built. Rust ignores it.
 
 The rules are the ones in [`Declassifier`](../authorization.py), in the same order. Four things differ:
 
@@ -360,13 +364,23 @@ The rules are the ones in [`Declassifier`](../authorization.py), in the same ord
 
 The disclosure gate keeps its state behind the same [lock](host/src/gate.rs) as the host: one call decides at a time, at one reading of the clock. A release check, log or clock that calls it back gets an error, which counts as a refusal. Only `True` from the release check releases the answer. Everything is in memory, so a restart loses the history that the inference limit counts.
 
-The binding suite runs every shared case with Rust, makes any Python rule fail the test if it runs, and compares both engines over 240,000 random calls with broken clocks and changing policy. After you build the extension [as above](#run-the-protected-tool-with-rust):
+The binding suite runs every shared case with Rust. For each case it turns off every function of the Python class except the sixteen that the Rust path needs: construction, the checks of a message's shape, the release check, the calls that pass a message on, and the two that write the one record above. The list is `KEPT` in [the suite](../tests/rust_disclosure_cases.py). A function that ran while it was off fails its case, also when a handler took its error ([PFL-209](../PITFALLS.md#rust-authorization-core)). That shows that no Python function outside the list runs. It does not show that the sixteen hold no rule: a rule written inside one of them is found only by a case that compares the outcome. The suite also compares the Python class with the bare compiled gate over 240,000 random calls with broken clocks and changing policy. After you build the extension [as above](#run-the-protected-tool-with-rust):
 
 ```sh
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustDisclosure -k RustDeclassification -k RustCollaboration
 ```
 
 Not here yet: publishing findings from the delegation example, facts that span several sources, and storage.
+
+Still open, from the [review of PR 233](https://github.com/tyree88/ephemeral-agents/pull/233#issuecomment-7972325237):
+
+- **The bare compiled gate accepts more than the class does.** Its release check takes any object that pyo3 reads as a `bool`, which includes one that poses as `numpy.bool_`, and its `recall` reads the threshold `True` as 1. Neither is reachable through `Declassifier(..., engine="rust")`, which releases only on `True` itself and checks every number before the call.
+- **The gate's lock is held while the release check runs.** Another thread's proposal or policy change waits until the check returns. Nothing deadlocks, a call from inside the check is refused, and the Python engine does the same. A release check that does slow I/O holds up every disclosure.
+- **A denial made while the log refuses is dropped.** Only an approval waits for its record, and only a withheld or expired answer is owed one.
+- **`recall` asks no release check, on either engine.** After the release check turns to `False`, a collection is refused, and a retained finding still answers a permitted `recall` until the host calls `forget`.
+- **Python keeps a second copy of each policy** to read back. No decision reads it.
+- **`record` words a broken clock differently**: `ValueError("Invalid evidence")` on Python and `ValueError("Invalid authority time")` on Rust.
+- [`docs/architecture-principles.md`](../docs/architecture-principles.md) still links P36, P33, P34 and P09 to the Python engine's tests only.
 
 ## Decision contract
 
