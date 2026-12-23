@@ -151,7 +151,7 @@ test('a worker that asks again ends its turn, and the release is still reported'
   assert.deepEqual(kinds, ['allowed', 'lookup', 'released'])
 })
 
-// A real worker process that keeps its handle and asks again half a second after its turn.
+// A real worker process that keeps its handle and asks six more times after its turn.
 const late = new URL('./rust-late-worker.mjs', import.meta.url)
 const releases = events => events.filter(event => event.phase === 'release' && event.decision === 'allow').length
 
@@ -167,7 +167,7 @@ async function outcome(host, alias, nth) {
   }
 }
 
-test('a request after the turn gets nothing, and the next turn is judged by itself', { ...options, timeout: 20000 },
+test('requests after the turn get nothing, and the next turn is judged by itself', { ...options, timeout: 20000 },
   async t => {
     const host = await openHost({ engine: 'rust', worker: late })
     t.after(() => host.close())
@@ -176,10 +176,10 @@ test('a request after the turn gets nothing, and the next turn is judged by itse
     const kinds = []
     const first = await host.read('a', 'first', 'alpha', undefined, kind => { kinds.push(kind) })
     assert.deepEqual([first.reads, first.released, first.matchesEast], [1, true, true])
-    // The approval is still live and the worker kept its handle. This request comes after the turn was judged.
-    const { events, done } = await outcome(host, 'a', 1)
-    assert.deepEqual([done.phase, done.reason], ['failed', 'retry_permitted'])
-    assert.equal(releases(events), 1)
+    // The approval is still live and the worker kept its handle. These six requests come after the turn was judged.
+    const { events } = await outcome(host, 'a', 6)
+    assert.deepEqual(events.filter(event => !['approve', 'invoke'].includes(event.phase)).map(event => event.phase),
+      ['release', 'failed', 'failed', 'failed', 'failed', 'failed', 'failed'])
     assert.deepEqual(kinds, ['allowed', 'lookup', 'released'])
     await host.command('approve', { alias: 'a', key: 'second', resource: 'alpha' })
     const second = await host.read('a', 'second', 'alpha')
@@ -198,11 +198,15 @@ test('a request from another worker during a turn gets nothing and is no read of
     // The turn of `a` stays open in its lookup until the host has decided the request that `b` makes meanwhile.
     // Only the first lookup waits: a provider that also serves `b` must show as a second read, not as a hang.
     let other
-    const turn = await host.read('a', 'first', 'alpha', undefined, kind => {
+    const named = new Set()
+    const turn = await host.read('a', 'first', 'alpha', undefined, (kind, request) => {
+      named.add(request)
       if (kind === 'lookup' && !other) return (other = outcome(host, 'b', 1))
     })
     other = await other
-    assert.deepEqual([turn.reads, turn.released, turn.matchesEast], [1, true, true])
+    // One read, and every event of the turn names its own request.
+    assert.deepEqual([turn.reads, [...named].length, ...named], [1, 1, turn.request])
+    assert.deepEqual([turn.released, turn.matchesEast], [true, true])
     const own = other.events.findIndex(event => event.phase === 'invoke' && event.principal === 'a')
     assert.ok(own >= 0 && own < other.events.indexOf(other.invoke), 'the other worker asked during this turn')
     assert.deepEqual([other.done.phase, other.done.reason], ['failed', 'retry_permitted'])
