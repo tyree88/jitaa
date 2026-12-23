@@ -30,7 +30,8 @@ pub(crate) struct Writes {
     pub ending: HashSet<String>,
     /// Failed commits whose store is being asked what became of them.
     pub failing: HashMap<String, u64>,
-    /// Fenced writes no longer waited for, with an unknown outcome.
+    /// Writes no longer waited for, with an unknown outcome. One with no fence only holds up a retirement, until
+    /// its store call reports.
     pub late: HashMap<String, u64>,
 }
 
@@ -103,6 +104,8 @@ impl Host {
             let held = self.approvals.get(&serial);
             if let Some(handle) = held.map(|held| held.receipt.handle.clone()) {
                 self.fail(&handle, &id, now);
+                // Its store call has not reported, with a fence or without.
+                self.writes.late.insert(id, serial);
             }
         }
     }
@@ -176,6 +179,10 @@ impl Host {
         let ending = self.writes.ending.remove(id);
         self.fail(handle, id, now);
         self.writes.failing.remove(id);
+        if !self.writes.fences.contains_key(id) {
+            // Its store call reported, and no store can be asked more.
+            self.writes.late.remove(id);
+        }
         taken || ending || !live
     }
 

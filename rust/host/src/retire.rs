@@ -1,5 +1,6 @@
 //! Retiring a host for good, before another one takes its place (#142). The host ends everything it holds first,
-//! and confirms only when nothing that it admitted can still happen or is still unrecorded.
+//! and confirms only when no call that it admitted is in flight, no store call that it allowed is unreported, no
+//! store still owes an answer about a write and no record is owed.
 
 use crate::{event, finite, name, open, Host, Refusal, State, APPROVED};
 use std::collections::HashSet;
@@ -8,10 +9,15 @@ impl Host {
     /// Stop this host for good. One reading ends every open assignment, and no permission is left, so nothing is
     /// approved, read, released or committed here again. Start no other host until this returns `Ok`.
     ///
-    /// `InFlight` means that a call this host admitted has not returned, `MayLand` that a write may still land and
-    /// `Unconfirmed` that a record is owed. Retire again to ask the stores, and write the records, again. `abandon`
-    /// names the request IDs of calls that will never return: each is kept as a failure. A commit that was already
-    /// allowed is never abandoned, because only its store knows whether it landed.
+    /// `InFlight` means that a call this host admitted has not returned, `MayLand` that a store call it allowed has
+    /// not reported or a store has not answered whether a write landed, and `Unconfirmed` that a record is owed.
+    /// Retire again to ask the stores, and write the records, again. `abandon` names the request IDs of calls that
+    /// will never return: each is kept as a failure. A commit that was already allowed is never abandoned, because
+    /// only its store knows whether it landed.
+    ///
+    /// Limit: when a commit fails on a store that cannot be asked, the write is kept as `failed` and nothing waits
+    /// for it, though that store may still apply it. Check the store for each `failed` write before another host
+    /// starts. No code does.
     pub fn retire(&mut self, abandon: &[String], now: Option<f64>) -> Result<(), Refusal> {
         if !self.retired {
             let now = finite(now).ok_or(Refusal::InvalidTime)?;
@@ -44,7 +50,7 @@ impl Host {
         self.drained(&all, &mut HashSet::new());
         let settled = self.audit.settled();
         let writes = &self.writes;
-        if !(writes.committing.is_empty() && writes.late.is_empty() && writes.failing.is_empty()) {
+        if !(writes.committing.is_empty() && writes.late.is_empty()) {
             return Err(Refusal::MayLand);
         }
         if !self.invoked.is_empty() {
@@ -96,6 +102,19 @@ mod tests {
             request_id: "r1",
             adapter: None,
         }
+    }
+
+    /// One write, as request `r1`, past its invoke and its commit check.
+    fn committing(host: &mut Host) -> String {
+        let write = "metadata.write";
+        let handle = approved(host, write);
+        for phase in [Phase::Invoke, Phase::Release] {
+            assert_eq!(
+                host.authorize(&handle, ask(phase, write), Some(1.0)),
+                Ok(())
+            );
+        }
+        handle
     }
 
     #[test]
@@ -156,14 +175,7 @@ mod tests {
     #[test]
     fn a_commit_that_was_allowed_or_a_record_that_is_owed_blocks_retirement() {
         let (mut host, told, refuses) = recorded();
-        let write = "metadata.write";
-        let handle = approved(&mut host, write);
-        for phase in [Phase::Invoke, Phase::Release] {
-            assert_eq!(
-                host.authorize(&handle, ask(phase, write), Some(1.0)),
-                Ok(())
-            );
-        }
+        committing(&mut host);
         told.lock().unwrap().clear();
         refuses.store(true, SeqCst);
 
@@ -191,20 +203,13 @@ mod tests {
     #[test]
     fn a_retirement_asks_the_store_to_refuse_a_write_until_it_answers() {
         let (mut host, told, _) = recorded();
-        let write = "metadata.write";
-        let handle = approved(&mut host, write);
         let asked = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&asked);
         host.fence(
             "r1",
             Some(Arc::new(move |_| count.fetch_add(1, SeqCst) < usize::MAX)),
         );
-        for phase in [Phase::Invoke, Phase::Release] {
-            assert_eq!(
-                host.authorize(&handle, ask(phase, write), Some(1.0)),
-                Ok(())
-            );
-        }
+        committing(&mut host);
         told.lock().unwrap().clear();
 
         // One question at a time, and a new one each time the store could not tell.
@@ -224,5 +229,68 @@ mod tests {
             ("commit", "revoked"),
         ];
         assert_eq!(*told.lock().unwrap(), kept);
+    }
+
+    #[test]
+    fn a_commit_that_an_ending_stopped_waiting_for_blocks_retirement_until_its_store_reports() {
+        // Review of PR 242: an ending forgot such a commit when its store had no fence, so the retirement was
+        // confirmed while the commit could still land.
+        for fails in [false, true] {
+            let (mut host, told, _) = recorded();
+            let handle = committing(&mut host);
+            let covered = host.on("alpha");
+            host.abandon(&covered, Some(2.0)); // What an ending does when its wait runs out.
+            told.lock().unwrap().clear();
+            for _ in 0..2 {
+                assert_eq!(host.retire(&[], Some(3.0)), Err(Refusal::MayLand));
+            }
+            assert_eq!(host.pending()[2], ("late", vec!["r1".to_string()]));
+            // Only the store's own call settles it: the commit returns, or it fails.
+            if fails {
+                let taken = host.failing(&handle, "r1");
+                assert!(host.failed(&handle, "r1", taken, Some(4.0)));
+            } else {
+                assert!(!host.committed("r1", Some(4.0)));
+            }
+            assert_eq!(host.retire(&[], Some(5.0)), Ok(()));
+            let pending = host.pending();
+            assert!(pending.iter().all(|(_, waiting)| waiting.is_empty()));
+            let mut kept = vec![("retire", APPROVED), ("revoked", APPROVED)];
+            if !fails {
+                kept.push(("commit", "quarantined"));
+            }
+            assert_eq!(*told.lock().unwrap(), kept);
+        }
+    }
+
+    #[test]
+    fn a_fenced_write_that_an_ending_left_unknown_blocks_retirement_until_its_store_answers() {
+        let (mut host, _, _) = recorded();
+        host.fence("r1", Some(Arc::new(|_| true)));
+        committing(&mut host);
+        let covered = host.on("alpha");
+        host.abandon(&covered, Some(2.0));
+        assert_eq!(host.retire(&[], Some(3.0)), Err(Refusal::MayLand));
+        let pending = host.pending();
+        assert_eq!(pending[1], ("committing", vec![]));
+        assert_eq!(pending[2], ("late", vec!["r1".to_string()]));
+        host.answered("r1", Some(Landed::Revoked), Some(3.0));
+        assert_eq!(host.retire(&[], Some(4.0)), Ok(()));
+    }
+
+    #[test]
+    fn a_retirement_ends_a_suspended_assignment_and_nothing_resumes_it() {
+        let (mut host, told, _) = recorded();
+        host.govern([("security".into(), "owner".into(), "alpha".into())]);
+        let handle = approved(&mut host, "metadata.read");
+        let suspended = host.narrow(Narrowing::Suspend, "security", "owner", "alpha", Some(1.0));
+        assert_eq!(suspended, Ok(()));
+        told.lock().unwrap().clear();
+        assert_eq!(host.retire(&[], Some(2.0)), Ok(()));
+        let kept = [("retire", APPROVED), ("revoked", APPROVED)];
+        assert_eq!(*told.lock().unwrap(), kept);
+        assert_eq!(host.lift("security", "owner", "alpha", Some(3.0)), Ok(()));
+        let resumed = host.resume("owner", &handle, Some(4.0));
+        assert_eq!(resumed, Err(Refusal::NotPermitted));
     }
 }

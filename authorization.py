@@ -194,7 +194,9 @@ class Authority:
         self._asking = set()  # request ids a store is being asked to refuse now
         self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
         self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
-        self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
+        # request id -> reference of a write no longer waited for, outcome still unknown. One with no fence only
+        # holds up a retirement, until its store call reports.
+        self._late = {}
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -424,18 +426,32 @@ class Authority:
         assignment, and nothing is approved, read, released or committed here again. Start no other authority until
         this returns.
 
-        It raises Unconfirmed while a call that this authority admitted is still in flight, a write may still land or
-        a record is owed. Retire again to ask the stores, and write the records, again. `abandon` names the request
-        IDs of calls that will never return: each is kept as a failure. A commit that was already allowed is never
-        abandoned, because only its store knows whether it landed."""
+        It raises Unconfirmed while a call that this authority admitted is still in flight, a store call that it
+        allowed has not reported, a store has not answered whether a write landed, or a record is owed. Retire again
+        to ask the stores, and write the records, again. `abandon` names the request IDs of calls that will never
+        return: each is kept as a failure. A commit that was already allowed is never abandoned, because only its
+        store knows whether it landed.
+
+        Limit: when a commit fails on a store that has no `revoke`, the write is kept as `failed` and nothing waits for
+        it, though that store may still apply it. Check the store for each `failed` write before another authority
+        starts. No code does."""
+        if self._lock._is_owned():
+            # Its own log or clock called. That call could confirm while the record that called it is unwritten.
+            raise ConnectionError("The host cannot decide")
+        abandon = list(abandon)
+        if not all(isinstance(request_id, str) for request_id in abandon):
+            raise TypeError("A request ID is text")  # Before anything ends, as the Rust host refuses it.
         with self._lock:
             if not self._retired or any(held.state in OPEN for held in self._assignments.values()):
                 now = self._decision_time()
+                if not self._retired:
+                    # The record that marks the retirement is owed with the flag, so an interrupt later in this call
+                    # cannot leave a retired authority without it.
+                    self._owed.append(self._event(None, None, "retire", "approved", secrets.token_hex(12), None, now))
+                    self._retired = True
                 # Every change comes before the first record, and each record is owed before the next change, as for
                 # a restriction. An interrupt in this loop leaves the rest open, so retiring again ends them (PFL-184).
-                event = None if self._retired else self._event(
-                    None, None, "retire", "approved", secrets.token_hex(12), None, now)
-                self._retired = True
+                event = None
                 for assignment in self._assignments.values():
                     state = self._narrowed(assignment, now, "revoked")
                     if state:
@@ -454,7 +470,7 @@ class Authority:
                     self._ending.add(request_id)
                 self._ask(request_id)
             settled = self._settled_log()
-            if self._committing or self._late or self._failing:
+            if self._committing or self._late:
                 raise Unconfirmed("Access ended, but a write may still land")
             if self._invoked:
                 raise Unconfirmed("Access ended, but a call is still in flight")
@@ -614,8 +630,9 @@ class Authority:
         Waiting releases the lock, so a hung store never blocks other decisions, and an assignment can be approved
         and start a commit meanwhile: `covered()` is read again at each wake and at the end, so that commit counts.
         One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07). Keeping it drops its
-        registration, so when it returns `committed` quarantines its receipt (P20.3). The lock is held from here until
-        the ending is applied, so nothing registers in between.
+        registration, so when it returns `committed` quarantines its receipt (P20.3). Until its store call reports,
+        only a retirement still waits for it. The lock is held from here until the ending is applied, so nothing
+        registers in between.
 
         A store that offers `revoke` is asked to refuse each covered write instead of only being waited for, once per
         ending and on a thread, so a hung store holds neither the lock nor the ending."""
@@ -636,6 +653,7 @@ class Authority:
             for request_id, reference in list(self._committing.items()):
                 if reference in references:
                     self.fail(self._handles.get(reference), request_id)
+                    self._late[request_id] = reference  # Its store call has not reported, with a fence or without.
 
     def _unknown(self, references):
         """Request ids of fenced writes under these assignments whose outcome the store has not confirmed."""
@@ -721,6 +739,8 @@ class Authority:
                 self._ending.discard(request_id)
                 self.fail(handle, request_id)
                 del self._failing[request_id]
+                if request_id not in self._fences:
+                    self._late.pop(request_id, None)  # Its store call reported, and no store can be asked more.
 
     def _on(self, resource):
         """References of every assignment on a resource, for an ending that applies to all of them."""

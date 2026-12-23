@@ -33,7 +33,8 @@ class Side:
         self.engine = engine
         self.authority = Authority(permissions, lab.clock, engine=engine)
         native = getattr(self.authority, "_host", None)
-        assert (engine == "rust") == (native is not None and isbuiltin(native.authorize)), "wrong engine"
+        if (engine == "rust") != (native is not None and isbuiltin(native.authorize)):
+            raise RuntimeError("wrong engine")  # Not an `assert`: `python -O` would skip it.
         # The compiled host also decides which worker a channel proves.
         self.host = Host(lambda alias: LocalWorker(), bindings=native and _ephemeral_authorization.Workers())
         self.clients = {alias: self.host.start(alias) for alias in lab.workers}
@@ -54,7 +55,8 @@ def m7(engine):
                 return {"region": "east"}
 
             decided = commissioner.decide("owner", f"case-{case}", review.Proposal("alpha"), allow=True)
-            assert (engine == "rust") == hasattr(decided.authority, "_host"), "wrong engine"
+            if (engine == "rust") != hasattr(decided.authority, "_host"):
+                raise RuntimeError("wrong engine")
             with decided.start("owner", lookup) as run:
                 if cancel == "before":
                     decided.cancel("owner")
@@ -213,6 +215,39 @@ class CutoverCases:
         self.assertEqual(now[:2], [("invoke", "unknown_assignment")] * 2)
         self.record({"provider reads": [first[1], stale[1], fresh[1], peer[1]],
                      "store": [step for step, _, _ in self.lab.writes], self.old: was, self.new: now})
+
+    def test_a_commit_that_an_earlier_closure_stopped_waiting_for_stops_the_switch_until_its_store_reports(self):
+        # Review of PR 242: the closure forgot the slow commit, the retirement was confirmed, the next engine wrote
+        # "new", and the old commit then landed "old" over it.
+        old, self.lab.now = self.live, 1
+        writer = self.approve(old, self.b, "write", "metadata.write")
+        in_commit, release_commit = self.held(self.lab, "commit", before=True)
+        with patch("authorization.COMMIT_WAIT", 0.3), ThreadPoolExecutor(1) as pool:
+            write = pool.submit(self.call, old, self.b, writer, "old")
+            try:
+                self.assertTrue(in_commit.wait(10))
+                write_id, self.lab.now = self.lab.writes[-1][2], 2
+                # The owner's closure stops waiting for the commit and is acknowledged. The retirement is not.
+                self.assertEqual(old.authority.close(self.owner, writer, "cancelled"), "cancelled")
+                for _ in range(2):
+                    with self.assertRaisesRegex(Unconfirmed, "a write may still land"):
+                        self.cutover()
+                self.assertEqual((old.authority.unsettled()["late"], self.lab.statuses["alpha"], len(self.sides)),
+                                 ([write_id], "ready", 1))
+            finally:
+                release_commit.set()
+            self.assertIsNone(write.result(timeout=10))  # It landed after the end, so its receipt is withheld.
+        self.lab.now = 3
+        new = self.cutover()
+        receipt = self.call(new, self.b, self.approve(new, self.b, "write-2", "metadata.write"), "new")
+        # One writer at a time: the old commit landed before the next engine started, so the new value stays.
+        self.assertEqual((receipt, self.lab.statuses["alpha"], [step for step, _, _ in self.lab.writes]),
+                         ({"committed": True}, "new", ["prepare", "commit"] * 2))
+        was, now = self.correlated(old, new)
+        self.assertEqual(was[1:], [("invoke", "approved"), ("release", "approved"), ("failed", "retry_permitted"),
+                                   ("cancelled", "approved"), ("retire", "approved"), ("commit", "quarantined")])
+        self.record({"store": [step for step, _, _ in self.lab.writes], "value": self.lab.statuses["alpha"],
+                     self.old: was, self.new: now})
 
     def test_an_interrupted_request_in_flight_during_the_switch_stays_with_the_engine_that_admitted_it(self):
         class Interrupted(BaseException):

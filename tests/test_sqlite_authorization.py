@@ -68,6 +68,18 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
     def test_a_retirement_waits_for_its_records_and_keeps_an_abandoned_call_as_a_failure(self):
         self.skipTest("SQLite retirement API required (#139)")
 
+    def test_a_commit_that_an_earlier_ending_stopped_waiting_for_blocks_retirement_until_its_store_reports(self):
+        self.skipTest("SQLite retirement API required (#139)")
+
+    def test_a_fenced_write_that_an_earlier_ending_left_unknown_blocks_retirement_until_its_store_answers(self):
+        self.skipTest("SQLite retirement API required (#139)")
+
+    def test_a_retirement_ends_a_suspended_assignment_and_nothing_resumes_it(self):
+        self.skipTest("SQLite retirement API required (#139)")
+
+    def test_a_log_or_a_clock_that_retires_its_own_authority_is_refused(self):
+        self.skipTest("SQLite retirement API required (#139)")
+
     def test_retirement_is_refused_until_the_store_records_it(self):
         handle = self.approval()
         with self.assertRaisesRegex(NotImplementedError, "^SQLite retirement API required$"):
