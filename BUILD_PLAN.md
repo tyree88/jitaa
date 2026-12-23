@@ -239,7 +239,7 @@ Repeat the [M4 protected workload](docs/rust-m4-comparison.md) across the indepe
 
 [GitHub milestone 14](https://github.com/tyree88/ephemeral-agents/milestone/14) · [RUST16 · #131](https://github.com/tyree88/ephemeral-agents/issues/131) · [RUST17 · #132](https://github.com/tyree88/ephemeral-agents/issues/132)
 
-**After M6.** Port the permission checks in [specialist commissioning](examples/delegation/review.py#L125) and [Playground publication](examples/example-app/runtime/host.py#L341). Distinguish permission to launch from proof of a bound worker. Preserve owner approval, one launch per approval, the original deadline, one-use evidence, intended recipient, claim verification and completion ordered against cancellation. Domain checks can stay in trusted adapters.
+**After M6.** Port the permission checks in [specialist commissioning](examples/delegation/review.py#L163) and [Playground publication](examples/example-app/runtime/host.py#L341). Distinguish permission to launch from proof of a bound worker. Preserve owner approval, one launch per approval, the original deadline, one-use evidence, intended recipient, claim verification and completion ordered against cancellation. Domain checks can stay in trusted adapters.
 
 **Pass when** the four cases below reproduce under Rust, duplicate launch and publication retries fail, a cancelled peer leaves its sibling running, and a wrong worker, changed request ID or contradictory claim yields no finding. Run `python3 -B -m examples.delegation.demo` and the [delegation cases](tests/test_delegation.py) against both hosts. See PFL-024–029, PFL-031 and PFL-047.
 
