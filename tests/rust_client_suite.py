@@ -310,7 +310,7 @@ class ClientCases:
         self.assertEqual(client.ask({"name": "c"}), LOST)
         self.assertEqual(self.lab.calls(), [])
 
-    # In the next three the test plays the host. They are negatives of the client's parser on a scripted peer:
+    # In the next four the test plays the host. They are negatives of the client's parser on a scripted peer:
     # the compiled service cannot send these replies.
 
     def test_a_reply_outside_the_protocol_is_no_result(self):
@@ -323,6 +323,7 @@ class ClientCases:
             b'{"serial": 1, "result": "private-detail"}\n',
             b'{"serial": 1, "error": "private-detail"}\n',
             b'{"serial": 7, "error": "Access denied"}\n',  # A denial of some other request
+            b'{"serial": true, "error": "Access denied"}\n',  # A denial names this request by its number, or none
             b'{"serial": null, "result": {"region": "x"}}\n',
             b'{"serial": true, "result": {"region": "x"}}\n',
             b'{"result": {"region": "x"}}\n',
@@ -332,6 +333,11 @@ class ClientCases:
             b'private-detail\n',
             b"[]\n",
             b'{"serial": 1, "result": {"region": "' + b"x" * 70000 + b'"}}\n',
+            # A frame is UTF-8 and nothing else. No client may guess at another encoding.
+            b'\xef\xbb\xbf{"serial": 1, "result": {"region": "x"}}\n',  # A byte order mark
+            b'{"serial": 1, "result": {"region": "\xed\xa0\x80"}}\n',  # Half a surrogate pair, as bytes
+            '{"serial": 1, "result": {"region": "x"}}\n'.encode("utf-16-be"),
+            '{"serial": 1, "result": {"region": "x"}}\n'.encode("utf-32-be"),
         ):
             with self.subTest(reply[:60]):
                 ours, theirs = socket.socketpair()
@@ -367,6 +373,7 @@ class ClientCases:
 
     def test_no_common_version_starts_no_client(self):
         for reply in (b'{"version": 2}\n', b'{"version": true}\n', b'{"version":2,"version":1}\n',
+                      b'{"version":1,"extra":1}\n', b'\xef\xbb\xbf{"version":1}\n',
                       b'{"serial": null, "error": "Access denied"}\n', b""):
             with self.subTest(reply):
                 ours, theirs = socket.socketpair()
@@ -419,6 +426,17 @@ class PythonClientTests(ClientCases, unittest.TestCase):
             client.ask({"name": "c", "handle": "A" + "0" * 64})
             client.tell({"name": "c"})
             ours.sendall(b'{"serial": 1, "result": {"region": ' + b"[" * 10_000 + b"]" * 10_000 + b"}}\n")
+            self.assertEqual(client.hear(), LOST)
+
+    def test_a_denial_under_a_serial_that_is_no_integer_is_no_denial(self):
+        # The test plays the host, as above. JavaScript reads 1.0 as 1, so only this client can tell them apart.
+        ours, theirs = socket.socketpair()
+        with ours:
+            ours.sendall(b'{"version":1}\n')
+            client = self.run_client(theirs)
+            client.ask({"name": "c", "handle": "A" + "0" * 64})
+            client.tell({"name": "c"})
+            ours.sendall(b'{"serial": 1.0, "error": "Access denied"}\n')
             self.assertEqual(client.hear(), LOST)
 
 

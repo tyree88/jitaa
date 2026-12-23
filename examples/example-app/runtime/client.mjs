@@ -14,9 +14,7 @@ function decode(text) {
   })
   // A repeated name, at any depth, leaves more names in the text than fields in the value.
   const names = [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(match => match[1]).length
-  if (names !== fields || frame === null || typeof frame !== 'object' || Array.isArray(frame)) {
-    throw new Error('Not a frame')
-  }
+  if (names !== fields) throw new Error('Repeated name')
   return frame
 }
 
@@ -92,7 +90,8 @@ export class Worker {
         if (done || line.length + value.length > LIMIT) throw new Error('No whole answer')
         line = Buffer.concat([line, value])
       }
-      return decode(new TextDecoder('utf-8', { fatal: true }).decode(line))
+      // UTF-8 and nothing else: a byte that is not UTF-8 throws, and a byte order mark stays, where it is no JSON.
+      return decode(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(line))
     } finally {
       clearTimeout(timer)
     }

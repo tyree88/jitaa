@@ -57,6 +57,7 @@ Limits of this client:
 - **It is not the other surfaces.** `Agent` above speaks to the MCP gateway and raises `PermissionError("Gateway session refused")` and `RuntimeError`. The in-process `MetadataTool` raises a provider's own exception again and records a value that is not text as `malformed_request`. This client has the errors of the table and no others.
 - **A forked child shares the channel**, and the serial count as it was at the fork. Only a program that the worker starts with `exec` is kept off the channel. Use a `Worker` in one process.
 - **Numbers.** A decimal with more digits than a Python float holds comes back rounded. A number that is not finite, such as `1e400`, is an unexpected answer.
+- **A reply is UTF-8.** A reply in another encoding, behind a byte order mark or with a byte that is not UTF-8 is an unexpected answer.
 - **The raw reply** of an unexpected answer stays reachable from the error's `__context__`. It holds only bytes that the host sent to this worker's own channel.
 
-The [client suite](../../tests/rust_client_suite.py) runs the broken client and publication cases with this client in its own process against the compiled service. In four of its cases the test itself plays the host, to send replies that the service cannot send. Those four test the client's parser and nothing of the host.
+The [client suite](../../tests/rust_client_suite.py) runs the broken client and publication cases with this client in its own process against the compiled service. In six of its cases the test itself plays the host, to send replies that the service cannot send. Those six test the client's parser and nothing of the host.
