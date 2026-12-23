@@ -510,7 +510,7 @@ The host's [gate](host/src/gate.rs) runs each read: it checks the channel and de
 
 The host passes a number on as the provider wrote it. A record that holds a number beyond a 64-bit float, such as `1e400` or an integer of 5,000 digits, is therefore a failed lookup, also when the number is nested or in a field that is not released. The measure is the 64-bit float because every client reads that much: the Python client refuses a float that is not finite and an integer of more than 4,300 digits, and a client whose numbers are 64-bit floats refuses every number beyond one. The release of such a number would be recorded and never received. The host records `failed` with `retry_permitted`, and the provider stays in use.
 
-The [Python client](../sdk/python/README.md#read-through-the-rust-host) wraps the worker's side of this protocol. Its [suite](../tests/rust_client_suite.py) needs the same binary.
+The [Python client](../sdk/python/README.md#read-through-the-rust-host) and the [JavaScript client](../examples/example-app/runtime/client.mjs) wrap the worker's side of this protocol. One [suite](../tests/rust_client_suite.py) runs the same cases with each, and compares what both leave in the host's log after the same random walk. The [Playground](../examples/example-app/README.md#connect-an-agent) runs on this host with `EA_HOST=rust`.
 
 The JSON decoder is [our own](service/src/json.rs), 291 lines before its tests, because the locked offline dependencies have none. Its tests feed it malformed input.
 

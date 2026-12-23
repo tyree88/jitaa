@@ -67,9 +67,10 @@ class Worker:
             self._serial += 1
             reply = self._exchange({"serial": self._serial, "handle": handle, "action": action, "resource": resource})
             serial = reply.pop("serial", None)
+            ours = type(serial) is int and serial == self._serial  # Not True or 1.0, which equal 1
             # The host may refuse a request without having read its serial. A result always names it.
-            denied = reply == {"error": "Access denied"} and serial in (None, self._serial)
-            if not denied and (type(serial) is not int or serial != self._serial  # An answer to something else
+            denied = reply == {"error": "Access denied"} and (ours or serial is None)
+            if not denied and (not ours  # An answer to something else
                                or set(reply) != {"result"} or type(reply["result"]) is not dict):
                 raise ValueError("Unexpected answer")
         if denied:
@@ -79,7 +80,9 @@ class Worker:
     def _exchange(self, message):
         self._channel.sendall(json.dumps(message).encode() + b"\n")
         line = self._replies.readline(LIMIT)
-        reply = json.loads(line, object_pairs_hook=_unique, parse_constant=_refuse, parse_float=_finite)
+        # A frame is UTF-8. Given the bytes, json.loads would guess at UTF-16 and UTF-32, skip a byte order mark
+        # and pass half a surrogate pair.
+        reply = json.loads(line.decode(), object_pairs_hook=_unique, parse_constant=_refuse, parse_float=_finite)
         if not line.endswith(b"\n") or type(reply) is not dict:
             raise ValueError("Not a frame")
         return reply

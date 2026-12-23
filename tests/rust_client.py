@@ -37,7 +37,7 @@ with worker:
                 reply = {"results": [read.result() for read in reads]}
             elif "child" in order:
                 # A program that this worker starts tries the worker's channel.
-                probe = f"{sys.executable} -c 'import os; os.fstat({sys.argv[1]})' 2>/dev/null"
+                probe = f"{order['child']} -c 'import os; os.fstat({sys.argv[1]})' 2>/dev/null"
                 reply = {"child": "refused" if os.system(probe) else "holds the channel"}
             elif "invoke" in order:
                 reply = {"result": held[order["name"]][0].invoke(*order["invoke"])}

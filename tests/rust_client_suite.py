@@ -7,6 +7,7 @@ import socket
 import sys
 import unittest
 from contextlib import suppress
+from random import Random
 from time import monotonic, sleep
 
 from rust_service import OWNER, ROOT, WAIT, Lab
@@ -17,6 +18,7 @@ LOST = {"lost": "Host unavailable"}
 
 class ClientCases:
     command, environment = None, {}  # The program that uses the client
+    client_number = None  # Which column of a table of differences is this client's
 
     def setUp(self):
         self.lab = Lab()
@@ -110,6 +112,12 @@ class ClientCases:
         self.assertEqual(self.a.ask({"name": "a", "unsent": "alpha"}), {"unsent": "TypeError"})
         self.assertEqual(self.trace(start), [])
         self.released(self.a.ask({"name": "a"}))
+
+    def test_a_fraction_inside_the_result_is_data(self):
+        # Only the frame's own serial and version are integers as written. Inside a result the same names are data.
+        record = {"serial": 1.5, "version": 1.0}
+        self.lab.order(reply={"result": {"region": record, "private": "p"}})
+        self.assertEqual(self.a.ask({"name": "a"}), {"result": {"region": record}})
 
     def test_requests_that_overlap_reach_the_host_one_at_a_time(self):
         reply = self.a.ask({"name": "a", "together": 4})
@@ -224,6 +232,54 @@ class ClientCases:
         call = self.released(self.a.ask({"name": "a"}))
         self.assertTrue(self.publish(call["request"])["published"])
 
+    def story(self, random):
+        """A random walk over everything a worker and its owner do. What each step did, and every decision."""
+        names, handles, requests, record = ["a"], {"a": self.handle}, {}, []
+        for step in range(120):
+            # Mostly the latest ones, so that some are still open.
+            name = random.choice(names[-2:] if random.random() < 0.8 else names)
+            resource = random.choice(["alpha", "alpha", "beta"])
+            bound = random.random() < 0.5
+            order = {"name": name} if bound else {"name": name, "invoke": ["metadata.read", resource]}
+            act = random.choice(["read"] * 4 + ["approve", "publish"] * 3 + ["copied", "interrupted", "cancel"])
+            if act == "approve":
+                name = f"a{step}"
+                handles[name] = self.lab.approve("worker-a", key=name)["handle"]
+                names.append(name)
+                self.a.ask({"name": name, "handle": handles[name]})
+                continue
+            if act == "cancel":
+                outcome = self.lab.command("cancel", owner=OWNER, handle=handles[name])["state"]
+            elif act == "publish":
+                done = self.publish(requests.get(name, "0" * 24), handle=handles[name], claim=random.random() < 0.8)
+                outcome = done if done == "unsupported" else "published" if done["published"] else "withheld"
+            else:
+                client = self.a
+                if act == "copied":
+                    client = self.b
+                    client.ask({"name": name, "handle": handles[name]})
+                if act == "interrupted":
+                    # Cancel during the lookup, if the request gets that far.
+                    self.lab.order(hold=True)
+                    client.tell(order)
+                    while client.lines.empty() and self.lab.provider.lines.empty():
+                        sleep(0.001)
+                    if client.lines.empty():
+                        self.cancel(handles[name])
+                    self.lab.order(hold=False)
+                    reply = client.hear()
+                else:
+                    reply = client.ask(order)
+                calls = self.lab.calls()
+                if "result" in reply:
+                    self.assertEqual(reply["result"], {"region": calls[0]["record"]["region"]})
+                    requests[name] = calls[0]["request"]
+                outcome = "released" if "result" in reply else "denied"
+                self.assertIn(reply, ({"result": reply.get("result")}, DENIED))
+                act = f"{act} {len(calls)}"
+            record.append((step, name, act, outcome))
+        return record, self.trace()
+
     # The host or the way to it fails.
 
     def test_a_host_that_stops_during_the_call_releases_nothing(self):
@@ -231,6 +287,11 @@ class ClientCases:
         self.assertEqual(reply, LOST)
         self.assertEqual(self.a.ask({"name": "a"}), LOST)
         self.assertEqual(self.b.ask({"name": "b"}), LOST)
+
+    def test_a_program_the_worker_starts_does_not_hold_its_channel(self):
+        # The program is this interpreter in both clients. It opens no descriptor of its own before it looks.
+        self.assertEqual(self.a.ask({"child": sys.executable}), {"child": "refused"})
+        self.released(self.a.ask({"name": "a"}))
 
     def relayed(self, alias):
         """A client whose bytes pass through this test on their way to the host."""
@@ -269,9 +330,18 @@ class ClientCases:
         for reply in (
             b'{"serial": 1, "result": {"region": "x"}, "error": "Access denied"}\n',
             b'{"serial": 1, "result": {"region": "x"}, "result": {"region": "y"}}\n',
+            b'{"serial": 1, "result": {"region": "x", "region": "y"}}\n',  # A repeated name at any depth
+            b'{"serial": 1, "result": {"a": {"k": 1, "k": 2}}}\n',
+            b'{\xc2\xa0"serial": 1, "result": {"region": "x"}}\n',  # A space that JSON does not have
             b'{"serial": 1, "result": "private-detail"}\n',
+            b'{"serial": 1, "result": [{"region": "x"}]}\n',  # A result is one record, and a list is none
             b'{"serial": 1, "error": "private-detail"}\n',
             b'{"serial": 7, "error": "Access denied"}\n',  # A denial of some other request
+            b'{"serial": true, "error": "Access denied"}\n',  # A denial names this request by its number, or none
+            b'{"serial": 1.0, "error": "Access denied"}\n',  # A serial is an integer. 1.0 equals 1 and is none
+            b'{"serial": 1.0, "result": {"region": "x"}}\n',
+            b'{"serial": 1e0, "result": {"region": "x"}}\n',
+            b'{"serial": 10e-1, "result": {"region": "x"}}\n',
             b'{"serial": null, "result": {"region": "x"}}\n',
             b'{"serial": true, "result": {"region": "x"}}\n',
             b'{"result": {"region": "x"}}\n',
@@ -282,6 +352,11 @@ class ClientCases:
             b'private-detail\n',
             b"[]\n",
             b'{"serial": 1, "result": {"region": "' + b"x" * 70000 + b'"}}\n',
+            # A frame is UTF-8 and nothing else. No client may guess at another encoding.
+            b'\xef\xbb\xbf{"serial": 1, "result": {"region": "x"}}\n',  # A byte order mark
+            b'{"serial": 1, "result": {"region": "\xed\xa0\x80"}}\n',  # Half a surrogate pair, as bytes
+            '{"serial": 1, "result": {"region": "x"}}\n'.encode("utf-16-be"),
+            '{"serial": 1, "result": {"region": "x"}}\n'.encode("utf-32-be"),
         ):
             with self.subTest(reply[:60]):
                 ours, theirs = socket.socketpair()
@@ -316,7 +391,10 @@ class ClientCases:
         self.assertEqual(client.ask({"name": "c"}), LOST)
 
     def test_no_common_version_starts_no_client(self):
-        for reply in (b'{"version": 2}\n', b'{"version": true}\n', b'{"serial": null, "error": "Access denied"}\n', b""):
+        for reply in (b'{"version": 2}\n', b'{"version": true}\n', b'{"version":2,"version":1}\n',
+                      b'{"version":1,"extra":1}\n', b'\xef\xbb\xbf{"version":1}\n',
+                      b'{"version": 1.0}\n', b'{"version": 1e0}\n',
+                      b'{"serial": null, "error": "Access denied"}\n', b""):
             with self.subTest(reply):
                 ours, theirs = socket.socketpair()
                 with ours:
@@ -337,14 +415,43 @@ class ClientCases:
                 ours.sendall(b'{"serial": 1, "result": {"region": "x"}}\n')
             self.assertEqual(client.ask({"name": "c"}), LOST)
 
+    # In the next two the test plays the host as well. Their replies are answers to a client that can hold them.
+
+    def test_the_replies_on_which_the_clients_differ(self):
+        # Each row: an integer in a reply, what the Python client makes of it and what the JavaScript client makes
+        # of it. Python holds any integer. A JavaScript number is a 64-bit float: it rounds the first of these, and
+        # the second is not finite there. The service passes an integer on as its provider wrote it.
+        for whole, *made in (
+            (2 ** 53 + 1, {"result": {"region": 2 ** 53 + 1}}, {"result": {"region": 2 ** 53}}),
+            (int("9" * 400), {"result": {"region": int("9" * 400)}}, LOST),
+        ):
+            with self.subTest(str(whole)[:20]):
+                ours, theirs = socket.socketpair()
+                with ours:
+                    ours.sendall(b'{"version":1}\n')
+                    client = self.run_client(theirs)
+                    client.ask({"name": "c", "handle": "A" + "0" * 64})
+                    client.tell({"name": "c"})
+                    ours.sendall(b'{"serial": 1, "result": {"region": %d}}\n' % whole)
+                    self.assertEqual(client.hear(), made[self.client_number])
+
+    def test_a_reply_ends_at_its_newline(self):
+        # Two answers in one write. What follows the first is read as the next reply, not as a part of this one.
+        ours, theirs = socket.socketpair()
+        with ours:
+            ours.sendall(b'{"version":1}\n')
+            client = self.run_client(theirs)
+            client.ask({"name": "c", "handle": "A" + "0" * 64})
+            client.tell({"name": "c"})
+            ours.sendall(b'{"serial": 1, "result": {"region": "x"}}\n{"serial": 2, "result": {"region": "y"}}\n')
+            self.assertEqual(client.hear(), {"result": {"region": "x"}})
+            self.assertEqual(client.ask({"name": "c"}), {"result": {"region": "y"}})
+
 
 class PythonClientTests(ClientCases, unittest.TestCase):
     command = [sys.executable, "-B", str(ROOT / "tests/rust_client.py")]
     environment = {"PYTHONPATH": str(ROOT / "sdk/python")}
-
-    def test_a_program_the_worker_starts_does_not_hold_its_channel(self):
-        self.assertEqual(self.a.ask({"child": True}), {"child": "refused"})
-        self.released(self.a.ask({"name": "a"}))
+    client_number = 0
 
     def test_an_interrupted_read_releases_nothing(self):
         self.lab.order(hold=True)
@@ -369,6 +476,29 @@ class PythonClientTests(ClientCases, unittest.TestCase):
             client.tell({"name": "c"})
             ours.sendall(b'{"serial": 1, "result": {"region": ' + b"[" * 10_000 + b"]" * 10_000 + b"}}\n")
             self.assertEqual(client.hear(), LOST)
+
+
+class JavaScriptClientTests(ClientCases, unittest.TestCase):
+    command = ["node", str(ROOT / "examples/example-app/test/rust-client.mjs")]
+    client_number = 1
+
+
+class ParityTests(unittest.TestCase):
+    def test_both_clients_leave_the_same_record(self):
+        reached = set()
+        for seed in (1, 2):
+            stories = []
+            for client in (PythonClientTests, JavaScriptClientTests):
+                case = client("story")
+                try:
+                    case.setUp()
+                    stories.append(case.story(Random(seed)))
+                finally:
+                    case.doCleanups()
+            self.assertEqual(*stories)
+            reached |= {outcome for *_, outcome in stories[0][0]}
+        self.assertEqual(reached, {
+            "released", "denied", "cancelled", "completed", "published", "withheld", "unsupported"})
 
 
 if __name__ == "__main__":
