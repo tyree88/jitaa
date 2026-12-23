@@ -8,11 +8,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from engine import EngineProof
 import research
 
 
-class ResearchTest(unittest.TestCase):
+class ResearchTest(EngineProof, unittest.TestCase):
     def setUp(self):
+        super().setUp()
         self.agent = a = research.Agent("a", "How does discovery work?")
         self.events = []
         a.channel = SimpleNamespace(stdin=StringIO(), poll=lambda: None)

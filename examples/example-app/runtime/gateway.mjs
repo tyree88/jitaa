@@ -42,7 +42,7 @@ export async function selectModel(id){
 // request blocks its stdin loop, so close can win while a call is outstanding.
 function authority(worker,rules,onLoss){
   const child=spawn('python3',['-B','-u',script('gateway_authority.py')],{
-    env:{PATH:process.env.PATH,PYTHONPATH:root},stdio:['pipe','pipe','ignore']})
+    env:{PATH:process.env.PATH,PYTHONPATH:root,EPHEMERAL_ENGINE:process.env.EPHEMERAL_ENGINE,EA_HOST:process.env.EA_HOST},stdio:['pipe','pipe','ignore']})
   const pending=new Map()
   let stopped=false
   function stop(){

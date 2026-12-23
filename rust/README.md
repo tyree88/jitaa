@@ -16,7 +16,7 @@ See the [M4 results and reproduction steps](../docs/rust-m4-results.md) for the 
 
 ## Reproduce from the repository root
 
-Use stable Rust with Cargo, rustfmt and Clippy. The comparison also requires Python 3.12 on the path as `python3`.
+Use rustup. It installs the Rust version, rustfmt and Clippy that [rust-toolchain.toml](../rust-toolchain.toml) names. The comparison also requires Python 3.12 on the path as `python3`.
 
 ```sh
 cargo test --manifest-path rust/Cargo.toml --locked --offline --lib
@@ -44,7 +44,7 @@ This comparison covers the decision library only. The host is compared with the 
 
 ## Run the protected tool with Rust
 
-From the repository root, use Python 3.12 and stable Rust. The first build downloads maturin and the locked Cargo dependencies. Reinstall after changing any Rust crate.
+From the repository root, use Python 3.12 and rustup. The first build downloads maturin and the locked Cargo dependencies. Reinstall after changing any Rust crate.
 
 ```sh
 python3 -m venv .venv
@@ -70,7 +70,7 @@ PYTHONPATH=.:tests .venv/bin/python -B tests/rust_coverage.py
 
 The engine is fixed at construction and never falls back ([PFL-205](../PITFALLS.md#rust-authorization-core)):
 
-- Without the extension, `engine="rust"` raises `ImportError`.
+- Without the extension, `engine="rust"` raises `ImportError`. So does an installed pair whose files are [from more than one build](#build-and-rehearse-both-packages).
 - Any other engine name raises `ValueError("Unknown authorization engine")`.
 - A subclass of `Authority` that is not a `RustAuthority` raises `ValueError("This authority has no Rust engine")`, so its own checks are never skipped. The SQLite store is one such class. A subclass that passes `engine="rust"` to `Authority.__init__` from its own constructor gets the same error. `Authority.__new__` never sees that choice.
 - A `RustAuthority` built with any other engine raises `ValueError("This authority has only the Rust engine")`.
@@ -97,7 +97,153 @@ What Python still runs on the Rust path. None of it can allow a call: each step 
 
 For `tool.invoke`, `tool.write`, `tool.status`, `tool.surrender`, `tool.discover`, `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, asks the verifier and decides. The tool's Python checks do not run for them.
 
-The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Outside the Rust test files under [`tests`](../tests) and the benchmark, only [`RustCommissioner`](../examples/delegation/rust_review.py) builds a Rust authority, and only the binding suite runs it. The examples as they ship, Docker, SPIRE, PostgreSQL and the Playground run the Python engine.
+The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Docker, SPIRE, PostgreSQL, the Playground and the delegation walkthrough use Python unless you [select Rust](#run-the-integration-suites-on-rust).
+
+## Run the integration suites on Rust
+
+Set `EPHEMERAL_ENGINE=rust` in the shell that starts the trusted host. The Docker and SPIRE worker suites, the PostgreSQL example and the Playground read it in one place, [workers.py](../workers.py), and pass it to `Authority`. The delegation walkthrough and its PostgreSQL check read it there too and commission through [`RustCommissioner`](../examples/delegation/rust_review.py). The live model walkthrough, `examples.delegation.live`, has no Rust engine and stops. The default is `python`. Any other value stops the host, and so does `rust` without the extension. Nothing falls back to Python. `Authority` never reads the variable: your own host passes `engine=`.
+
+`EA_HOST` is another setting. The JavaScript client ([#135](https://github.com/tyree88/ephemeral-agents/issues/135)) reads it to choose which host process to start. These suites start a Python host, which stops when `EA_HOST` names an engine other than `python` and the selected one. So `EA_HOST=rust` alone never gives you a Python decision.
+
+From the repository root, with the extension installed as above:
+
+```sh
+. .venv/bin/activate
+export EPHEMERAL_ENGINE=rust
+python3 -B -m unittest discover -s tests -p docker_suite.py -v
+./lab/run.sh
+examples/postgres/run.sh
+cd examples/example-app && npm ci && npm test && npm run postgres && npm run build && PLAY_DB=1 npm run browser
+```
+
+`lab/run.sh` builds the extension inside the lab image. That build downloads Debian's Cargo, maturin and the locked crates.
+
+Each suite proves which engine ran. [The proof](../tests/engine.py) keeps each record that the compiled host itself hands to the log. Every entry in the log must be one of them, and fixed cases list the exact decisions. With Python selected, the extension must not be loaded. The Playground host counts the checks that the compiled host allowed. Its Node and browser tests compare that count with the log.
+
+These suites run fewer cases on Rust:
+
+- The Docker and SPIRE suites leave out the shared cases that the [binding suite](../tests/rust_binding_suite.py) leaves out. It names, for each one, the Rust test of the same rule.
+- The Playground's SQLite recovery page has no Rust engine. A Rust host refuses to open that store.
+
+One decision is weaker on Rust. The Playground publishes a finding after a second release decision, because the compiled host publishes commissioned runs only. A resumed suspension or a pending review therefore does not stop it there, and the Playground has neither ([PFL-199](../PITFALLS.md#playground)).
+
+## Build and rehearse both packages
+
+[package.sh](package.sh) builds two wheels from the current commit: the Python package and the Rust extension. Commit first, because it reads nothing else. Give it a directory that does not exist yet.
+
+```sh
+rust/package.sh /tmp/ephemeral-packages
+```
+
+It needs Python 3.12, rustup and Git. [rust-toolchain.toml](../rust-toolchain.toml) names the Rust version, and rustup installs it if it is missing. The wheels stay on your machine. No registry has them, and no source distribution is built.
+
+The script uses the network for three things, and the repository vendors none of them. Its first step downloads setuptools and maturin from PyPI, at the versions that the two `pyproject.toml` files pin, into `tools` in your directory. Every build then takes them from there, with no package index. Cargo downloads the locked crates that its cache lacks, and rustup the Rust version. With no network and no tools the script stops at that first step:
+
+```text
+The build tools are missing: setuptools==84.2.1 maturin==1.16.0
+pip takes them from PyPI. With no network: PIP_NO_INDEX=1 PIP_FIND_LINKS=FOLDER_WITH_THEIR_WHEELS
+```
+
+To build with no network, prepare while you have one: install the Rust version, fill Cargo's cache, and keep a folder with the two tool wheels. The `tools` folder of an earlier run is such a folder.
+
+```sh
+cargo fetch --locked --manifest-path rust/python/Cargo.toml
+PIP_NO_INDEX=1 PIP_FIND_LINKS=/tmp/earlier-packages/tools CARGO_NET_OFFLINE=true rust/package.sh /tmp/ephemeral-packages
+```
+
+The script stops unless all of this holds:
+
+- Two builds give the same pair of wheels, and no built file holds a path of your machine.
+- In a new environment, without a package index, [the installed pair](rehearse.py) reads, withholds a read that is cancelled while it runs, and denies the next one with no provider call.
+- After a restart in a new process, an old handle is denied with no provider call, even once the same request is approved again.
+- The installed pair runs every class that `engine="rust"` returns. The [mediator](#messages-between-agents-in-the-rust-host) delivers a question, and nothing after the owner revokes. The [disclosure gate](#disclosure-in-the-rust-host) releases one answer once. The authority [commissions a specialist](#specialists-in-the-rust-host), which publishes one finding, to its recipient only.
+- The installed files hold the table of Rust's own limits and the rule that asks it at each call ([PFL-238](../PITFALLS.md#rust-authorization-core)). For each of the three classes, a limit changed on the class builds no Rust object and stops the calls of one that exists, a limit that is only equal as a float does the same, and a copy raises `TypeError`.
+- The extension holds no compiled class that the rehearsal does not name. It names `Workers`, the compiled worker table, and does not run it: no installed module uses it.
+- Without the extension, `Authority`, `Conversations` and `Declassifier` each start on the Python engine, and none starts on Rust.
+- None of the three starts on Rust when one installed file is from another build. The script builds `authorization.py`, `_rust_authority.py` and the extension as another commit, one at a time, installs each with the rest of this build, and checks that only that file differs.
+- Going back to a pair, and then to Python alone, works as [below](#go-back-to-an-earlier-build).
+
+It ends with the versions it used and a SHA-256 hash of each wheel and each file in them. `SHA256SUMS` in your directory keeps the hashes. Compare them only for the same commit, directory, Rust version and platform: Rust still derives part of the extension's bytes from the build path.
+
+The script builds from `git archive`, which writes the commit into `authorization.py`, `_rust_authority.py` and the extension. Those three files hold every rule, limit and compiled class of the Rust engine. Every Rust class loads through `_rust_authority.py`, which compares the three and raises `ImportError` when one differs. An install from a checkout has no commit to compare, so reinstall the extension after each change there. [PFL-198](../PITFALLS.md#reproducibility-and-release) lists what the comparison does not cover.
+
+Run on 2026-12-23 from a clean clone of commit `cb66c46`, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1 and maturin 1.16.0: every check passed, with a network and again without one. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records the run and the hashes at its last commit. The `rust-python-binding` job in CI runs the script on Linux for each pull request.
+
+The wheels hold the two packages only: `authorization.py` and `_rust_authority.py` in one, the extension in the other. A host with the wheels alone has the authority with its protected tool, the mediator and the disclosure gate, each on either engine. [Worker processes](../workers.py), the SQLite store, the SDK and the examples are not in them. The extension fits one Python version and platform, and pip refuses another.
+
+### Install and verify a build
+
+Install both wheels into a new environment. It needs no package index.
+
+```sh
+python3.12 -m venv NEW_ENV
+NEW_ENV/bin/python -m pip install --no-index /tmp/ephemeral-packages/wheels/*.whl
+```
+
+```text
+Processing /tmp/ephemeral-packages/wheels/ephemeral_agents-0.1.0.dev0-py3-none-any.whl
+Processing /tmp/ephemeral-packages/wheels/ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl
+Installing collected packages: ephemeral-authorization-python, ephemeral-agents
+Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0
+```
+
+Check the wheels against the hashes of their build, for example after you copy the directory to another machine. The command prints one line for each wheel and for each file in them, and exits 0 when all match.
+
+```sh
+(cd /tmp/ephemeral-packages && shasum -a 256 -c SHA256SUMS)
+```
+
+```text
+files/_ephemeral_authorization/__init__.py: OK
+files/_ephemeral_authorization/_ephemeral_authorization.cpython-312-darwin.so: OK
+files/_rust_authority.py: OK
+files/authorization.py: OK
+...
+wheels/ephemeral_agents-0.1.0.dev0-py3-none-any.whl: OK
+wheels/ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl: OK
+```
+
+Ask the environment which build it holds. The import works only when its three files are from one build, and then the command prints that commit.
+
+```sh
+NEW_ENV/bin/python -I -c "import _rust_authority; print(_rust_authority.BUILD)"
+```
+
+```text
+cb66c46c3ef5f9cf264d5eed3d3c0729c00bcb23
+```
+
+Then rehearse what is installed. Every build has the same two version numbers, so the commit and the rehearsal are what tell one build from another.
+
+```sh
+NEW_ENV/bin/python -I /tmp/ephemeral-packages/source/rust/rehearse.py
+```
+
+```text
+......
+----------------------------------------------------------------------
+Ran 6 tests in 0.298s
+
+OK
+```
+
+### Go back to an earlier build
+
+Both packages keep one version number until a release. A plain `pip install` of another pair therefore exits 0 and changes nothing. For each wheel it prints that the package `is already installed with the same version as the provided wheel`. Use a new environment, or name both old wheels with `--force-reinstall`:
+
+```sh
+python -m pip install --no-index --force-reinstall OLD/wheels/*.whl
+```
+
+It uninstalls both packages and ends with `Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0`. Ask [which build is installed](#install-and-verify-a-build) again: it prints the commit of the old pair.
+
+To go back to the Python engine, leave out `engine` or pass `engine="python"`. To remove the Rust engine, uninstall it. `engine="rust"` then raises `ModuleNotFoundError`:
+
+```sh
+python -m pip uninstall -y ephemeral-authorization-python
+```
+
+Restart the host after either step. A host that already runs Rust keeps the build it loaded. A host that has not selected Rust yet keeps the `authorization.py` it loaded and finds the other files of the new pair, so `engine="rust"` raises the `ImportError` for another build until the restart. A restart forgets every approval, so approve again.
 
 ## Approvals in the Rust host
 
@@ -219,6 +365,20 @@ With `engine="rust"` the log is `authority.events`. The facade appends each reco
 
 The log and what is owed live in memory, so a restart loses both, with every handle.
 
+## Retirement in the Rust host
+
+A host that hands over to another authority retires this one first ([#142](https://github.com/tyree88/ephemeral-agents/issues/142)). [`retire`](host/src/retire.rs) reads the clock once, ends every open assignment and removes every permission, so nothing is approved, read, released or committed here again. Its records are `retire`, then `revoked` or `expired` for each assignment, and they are owed like those of any ending.
+
+It returns `Ok` only when no admitted call is in flight, every store call that the host allowed has reported, no store that was asked still owes an answer about a write, and no record is owed. `InFlight` means that an admitted call has not returned, `MayLand` that an allowed commit has not reported or its store has not answered, and `Unconfirmed` that a record is owed. A commit that an earlier ending stopped waiting for still counts until its store call returns or fails, also on a store that cannot be asked. Each call asks the store of an unknown write again. The caller names the calls that will never return, and each is kept as a failure. An allowed commit is never given up, because only its store knows whether it landed. `retire` does not wait, so the caller repeats it.
+
+One case is outside what the host can see: a commit whose call failed on a store that cannot be asked is kept as `failed`, nothing waits for it, and that store may still apply it. The [cutover page](../docs/rust-m10-cutover.md#when-retirement-is-uncertain) has the manual check.
+
+`Authority(..., engine="rust").retire()` and `.unsettled()` pass through to the host, and the Python authority has the same two calls. The [shared cases](../tests/test_authorization.py) run them on both engines and compare answers, states and records: both refuse a `retire` from their own log or clock with `ConnectionError("The host cannot decide")`, and both check `abandon` before anything ends, and refuse one ID as bare text and an ID that is no text, such as a lone surrogate. A repeated `retire` reads the clock once on Rust and not on Python, which changes no answer. The [cutover page](../docs/rust-m10-cutover.md) has the procedure, the recovery steps and the recorded rehearsal in both directions.
+
+While a limit is not Rust's own, `retire` and `unsettled()` raise `ValueError("This authority has no Rust engine")` like every other call and end nothing ([PFL-238](../PITFALLS.md#rust-authorization-core)). A store's answer about a write that arrives then is not taken, and its question ends, so the next `retire` asks the store again.
+
+A retired host also issues nothing under a preapproval and lets no offer be taken, made or withdrawn. Every [commissioned run](#specialists-in-the-rust-host) is in this one host, so one `retire` ends them all: a run that was not started is refused at launch, and a finding that waited is not published. `retire` knows nothing of the [mediator](#messages-between-agents-in-the-rust-host) or the [disclosure gate](#disclosure-in-the-rust-host), which are their own objects and stay live until the host closes its client registry. The next host is new: it has issued nothing under any preapproval, spent nothing of a read pool and restricted nothing. The cutover page lists [what a switch drops and what the operator takes away by hand](../docs/rust-m10-cutover.md#what-the-switch-does-with-other-state).
+
 ## Requests, cases and offers in the Rust host
 
 A worker can ask for access itself ([#131](https://github.com/tyree88/ephemeral-agents/issues/131)). The [host](host/src/requests.rs) decides each step and sends every grant through its own approval, so permissions, restrictions, read pools and a mandatory review apply as usual.
@@ -274,12 +434,13 @@ Trace provider reads, releases and findings apart. A cancellation before the rea
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -k RustLaunch -v
 ```
 
-`Authority(engine="rust")` sends every request, case and offer to the host and adds no check of its own. [RustCommissioner](../examples/delegation/rust_review.py) runs the [delegation example](../examples/delegation/README.md) on the host. Python starts the worker processes, relays their messages and works out the supported claim. The shared delegation cases run on it with real processes and with the functions of the Python example off. The suite holds the exact names that the three Rust classes define, the exact names that their module defines and the parents of each class, so a new function in any of those places needs a reviewer ([PFL-209](../PITFALLS.md#rust-authorization-core)). It does not see a decision that is written inside one of the listed functions, or a name that such a function imports in its own body. Only a reviewer and a case that compares the outcome find those. It is not the default, and the demo, the model runs and PostgreSQL still use Python.
+`Authority(engine="rust")` sends every request, case and offer to the host and adds no check of its own. [RustCommissioner](../examples/delegation/rust_review.py) runs the [delegation example](../examples/delegation/README.md) on the host. Python starts the worker processes, relays their messages and works out the supported claim. The shared delegation cases run on it with real processes and with the functions of the Python example off. The suite holds the exact names that the three Rust classes define, the exact names that their module defines and the parents of each class, so a new function in any of those places needs a reviewer ([PFL-209](../PITFALLS.md#rust-authorization-core)). It does not see a decision that is written inside one of the listed functions, or a name that such a function imports in its own body. Only a reviewer and a case that compares the outcome find those. It is not the default. With `EPHEMERAL_ENGINE=rust`, [`commissioner()`](../examples/delegation/review.py) returns it for the walkthrough and for the PostgreSQL delegation check. The live model walkthrough commissions in Python only, and it stops when Rust is selected.
 
 Limits of a commissioned run in this host ([PFL-211](../PITFALLS.md#rust-authorization-core)):
 
 - **No read pool.** A run has no read limit and pins no capability. A host with a read pool therefore approves no run, and a host with an open run accepts no pool.
-- **Only the binding suite commissions through it.** `RustCommissioner` runs the shared delegation cases on this host. `test_independent_reviews` is not one of them, the delegation example as it ships runs on the Python engine, and Rust is not the default.
+- **Few callers commission through it.** `RustCommissioner` runs the shared delegation cases on this host in the binding suite. With `EPHEMERAL_ENGINE=rust`, the walkthrough and the PostgreSQL delegation check use it too. `test_independent_reviews` is not one of the shared cases, the live model walkthrough stops when Rust is selected, and Rust is not the default.
+- **It publishes commissioned runs only.** A plain approval has no recipient or evidence in this host, so `publish` refuses it as `not_commissioned`. The Playground therefore asks for a second release on Rust ([PFL-199](../PITFALLS.md#playground)).
 
 ## Errors a developer sees
 
@@ -287,7 +448,7 @@ All of these are raised to trusted host code. Only `Access denied` is meant for 
 
 | Error | When |
 | --- | --- |
-| `ImportError` | `engine="rust"` without the extension. |
+| `ImportError` | `engine="rust"` without the extension, or with `authorization.py`, `_rust_authority.py` and the extension from more than one build. `Conversations` and `Declassifier` raise it as `Authority` does. |
 | `ValueError("Unknown authorization engine")`, `ValueError("This authority has no Rust engine")`, `ValueError("This authority has only the Rust engine")` | The engine choice, above. |
 | `TypeError("Rust decides <name>, so a subclass cannot replace it")` | A subclass of `RustAuthority` replaces `authorize`, `status`, `surrender`, `discover`, `request`, `escalate` or `take`, changes `QUESTION_LIMIT` or `ESCALATION_LIMIT`, or replaces `_host`, through which each call reaches Rust. Raised when the class is defined. Setting one of the two limits, `permissions` or `resources` on a Rust authority raises `AttributeError` ([PFL-226](../PITFALLS.md#rust-authorization-core)). |
 | `ValueError("This authority has no Rust engine")` from a Rust authority | The limits and calls are no longer Rust's own. A limit changed on `Authority` itself builds no Rust authority: the Python engine would read the new value, and Rust keeps 200 characters and 32 references ([PFL-208](../PITFALLS.md#rust-authorization-core)). An authority that was built before the change raises the same error at each call that reaches Rust, decides and records nothing, and works again once the shipped value is back. So does a subclass that got past the refusal above: through a parent whose `__init_subclass__` does not pass the call on, or through a call assigned to the class after its statement. The limit must be the shipped whole number, so `32.0` builds no Rust authority either. The two limits read back as Rust's own numbers at all times ([PFL-238](../PITFALLS.md#rust-authorization-core)). The mediator and the disclosure gate raise it with their own name. |
@@ -299,6 +460,7 @@ All of these are raised to trusted host code. Only `Access denied` is meant for 
 | `PermissionError("Approval denied")`, `("Closure denied")`, `("Resumption denied")`, `("Restriction denied")`, `("Review denied")`, `("Offer denied")`, `("Decline denied")` | Policy does not allow that owner or steward act. A bad clock gives a steward or a resuming owner the same denial. |
 | `PermissionError("Access denied")` | A use, a surrender, a status call, a discovery, a request, a case or a taken offer is denied, or the log refused the record of something that grants. |
 | `Unconfirmed("Access ended, but its record is not written yet")`, `Unconfirmed("Access ended, but a write may still land")` | `close`, `restrict` or `suspend` ended access, but the record is owed or a store has not said what became of a write. Repeat the call. `Unconfirmed` is a `RuntimeError`. |
+| `Unconfirmed("Access ended, but a call is still in flight")` | [`retire`](#retirement-in-the-rust-host) ended access, but a call that the host admitted has not returned. Repeat it, or name the call in `abandon`. `retire` also raises the two messages above. |
 | `ConnectionError("The host cannot decide")` | The log or the clock called the host back, or an earlier decision was cut short. Through the protected tool the worker gets `Access denied`. |
 | `ValueError("Invalid metadata phase")`, `ValueError("Invalid outcome")`, `ValueError("Unknown record name")` | A phase, a closing outcome or a record name outside the fixed lists. |
 | `ValueError("Malformed provider result")` | The provider's result lacks an approved field. The failure is kept for review. |
@@ -334,7 +496,7 @@ The `rust-python-binding` job of [CI](../.github/workflows/offline.yml) runs the
 - **The shared cases run on Rust alone.** `RustAuthorizationTests` runs the cases of [`tests/test_authorization.py`](../tests/test_authorization.py) with two local worker processes and a synthetic provider. While a case runs, 66 functions of the Python `Authority` class are each replaced by one that fails the case. That is every function the class defines but five: `__new__`, `__init__`, the requester check of `approve`, `reading` and `bind_read` ([what they do](#run-the-protected-tool-with-rust)). The list is built from the class, so a function added later is off as well. A function that ran fails its case also when a handler took its error ([PFL-209](../PITFALLS.md#rust-authorization-core)). The policy setters are properties, not functions, and stay: they are the shape checks.
 - **Each case must reach a Rust decision.** Each case counts the calls that the compiled host decides, and a case that passes without one fails. A call counts only once it reached the host: one that fails while its arguments are converted does not. A call that only writes down what its caller decided (`refuse`, `fail`, `committed`, `commit_failed`) does not count either ([PFL-206](../PITFALLS.md#rust-authorization-core)).
 - **What the count does not prove.** It shows that Rust decided something in the case. It does not show that Rust decided every rule the case names. The shared cases do not switch off the tool's own Python checks (`MetadataTool._admit`, `MetadataTool._decide` and the module's `_decide`). The two-client test and the replay suite below do.
-- **Not every shared case runs.** Nineteen cases steer the Python engine from inside: seventeen of `test_authorization.py` and two broken-client cases. They are listed in `NOT_SHARED`, each with the Rust tests of the same rule. No case is refused: Rust decides the calls that waited for #131. Seven end before any decision and are listed in `UNDECIDED`. Two checks keep the lists honest: one fails if a Python case is missing from Rust and not in `NOT_SHARED`, and one fails if a named Rust check is not a test. [`tests/rust_coverage.py`](../tests/rust_coverage.py) prints the count for each case. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table.
+- **Not every shared case runs.** Twenty-one cases steer the Python engine from inside: nineteen of `test_authorization.py` and two broken-client cases. They are listed in `NOT_SHARED`, each with the Rust tests of the same rule. No case is refused: Rust decides the calls that waited for #131. Seven end before any decision and are listed in `UNDECIDED`. Two checks keep the lists honest: one fails if a Python case is missing from Rust and not in `NOT_SHARED`, and one fails if a named Rust check is not a test. [`tests/rust_coverage.py`](../tests/rust_coverage.py) prints the count for each case. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table.
 - **Python's decisions are switched off for two real clients.** In `test_two_clients_work_with_every_python_decision_disabled` two client processes complete a read, two scoped denials, a write and an unbinding. The same 66 functions fail the test, and so do the tool's Python checks. The compiled worker table is counted too: it proved a caller 7 times. This test makes no status, surrender or discovery call.
 - **T1 to T9 and the broken client, replayed.** [`tests/rust_replay_suite.py`](../tests/rust_replay_suite.py) runs them through two client processes with the same functions off and the tool's Python checks off for a Rust authority. One case sends a worker's status, discovery and surrender, and one a worker's request, case and taken offer. See the [M6 replay record](../docs/rust-m6-replay.md).
 - **Races.** [`tests/rust_race_suite.py`](../tests/rust_race_suite.py) races an ending against a held read or commit, ordered by events. See the [M6 race record](../docs/rust-m6-races.md).
@@ -573,7 +735,7 @@ The synthetic provider uses a temporary file on macOS or Linux. The host opens i
 To challenge the tests, work in a disposable copy.
 
 - **Python engine.** Remove `check("release")` from [MetadataTool.invoke](../authorization.py) and rerun the first command. The protected client test must fail on disclosed bytes.
-- **Rust engine.** Remove `check(Phase::Release)?;` from `Gate::read` in [`host/src/gate.rs`](host/src/gate.rs), reinstall the binding and rerun the second command. On this branch all five cases failed, three of them on disclosed bytes. Removing `py.detach` from `run` in the [binding](python/src/lib.rs) was tried the same way: the shared case for an ending that waits for a commit failed. No other Rust guard was removed on this branch.
+- **Rust engine.** Remove `check(Phase::Release)?;` from `Gate::read` in [`host/src/gate.rs`](host/src/gate.rs), reinstall the binding and rerun the second command. On this branch all five cases failed, three of them on disclosed bytes. Removing `py.detach` from `run` in the [binding](python/src/lib.rs) was tried the same way: the shared case for an ending that waits for a commit failed. `python3 rust/guards.py ../guards-copy` removes every Rust guard once in the same way, and [the rule inventory](../docs/rust-m6-rules.md) names the test that failed for each.
 - **Fixture.** In a fresh copy, remove `self.path.unlink()` from the test fixture. The direct access test must detect the exposed file.
 
 None of these controls is available through the application API.

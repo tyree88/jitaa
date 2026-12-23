@@ -76,6 +76,10 @@ jobs:
       - run: python3 -B -m unittest discover -s tests -p rust_race_suite.py -v
       # Each shared case alone: fails when one fails or contradicts the list that names it.
       - run: PYTHONPATH=. python3 -B tests/rust_coverage.py
+      # The engine switch in both directions, through real client processes (#142).
+      - run: python3 -B -m unittest discover -s tests -p cutover_rehearsal.py -v
+      # Both packages built twice from this commit, then installed, rehearsed and rolled back in new environments.
+      - run: rust/package.sh "$RUNNER_TEMP/packages"
 
   postgres:
     runs-on: ubuntu-latest

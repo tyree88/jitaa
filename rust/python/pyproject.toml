@@ -4,3 +4,7 @@ build-backend = "maturin"
 
 [tool.maturin]
 locked = true
+
+[tool.maturin.sbom]
+# It would hold the paths of the machine that built the wheel. Cargo.lock lists the same crates.
+rust = false

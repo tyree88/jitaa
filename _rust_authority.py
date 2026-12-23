@@ -11,8 +11,17 @@ from types import MappingProxyType
 from weakref import ref
 
 import authorization
-from _ephemeral_authorization import Host
+from _ephemeral_authorization import BUILD as EXTENSION
 from authorization import _RUST, TERMINAL, Authority, Request, Unconfirmed, _only_rust, _uncopied, binding
+
+# rust/package.sh builds from `git archive`, which writes the commit here, in authorization.py and in the extension
+# (PFL-198). An authorization.py that a host loaded before this build was installed may have none.
+BUILD = "$Format:%H$"
+if not EXTENSION == BUILD == getattr(authorization, "BUILD", None):
+    raise ImportError("The Rust extension is from another build than this package. Install both from one build.")
+# Only after the check, so that an older extension is refused as another build. authorization.py takes the compiled
+# mediator and gate from here, so every Rust class passes the check.
+from _ephemeral_authorization import Conversations, Declassifier, Host  # noqa: E402, F401
 
 
 def _pushed(name, push):
@@ -148,6 +157,15 @@ class RustAuthority(Authority):
         with _ending():
             return self._host.close(owner, handle, outcome, authorization.COMMIT_WAIT)
 
+    def retire(self, abandon=()):
+        if isinstance(abandon, str):
+            raise TypeError("abandon takes a collection of request IDs")  # As the Python engine refuses it.
+        with _ending():
+            self._host.retire(list(abandon))
+
+    def unsettled(self):
+        return self._host.pending()
+
     def restrict(self, actor, level, resource):
         with _ending():
             self._host.restrict(actor, level, resource, authorization.COMMIT_WAIT)
@@ -208,7 +226,13 @@ class RustAuthority(Authority):
                 outcome = revoke(request_id)
             finally:  # Even when interrupted, or no later question about this write could start.
                 if authority := host():
-                    authority._host.answered(request_id, outcome if type(outcome) is str else None)
+                    try:
+                        compiled = authority._host
+                    except ValueError:
+                        # A limit is not Rust's own just now (PFL-238). The answer is not taken, and the question
+                        # still ends, or the write could never be retired once the limit is back (#142).
+                        compiled, outcome = authority._compiled, None
+                    compiled.answered(request_id, outcome if type(outcome) is str else None)
 
         def quiet(request_id):
             try:

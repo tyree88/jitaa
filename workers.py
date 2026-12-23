@@ -1,12 +1,28 @@
 """Host-owned worker bindings and optional Docker transport."""
 
 import json
+import os
 import select
 import subprocess
 from contextlib import ExitStack, suppress
 from types import MappingProxyType
 
 from authorization import METHODS
+
+
+# The suites and examples read this in the trusted host only. Authority refuses a name it does not know.
+ENGINE = os.environ.get("EPHEMERAL_ENGINE", "python")
+# EA_HOST names the host process that the JavaScript client starts. This one is Python: asked for another, it must
+# not decide in its place.
+if os.environ.get("EA_HOST") not in (None, "", "python", ENGINE):
+    raise ValueError("EA_HOST asks for another host than EPHEMERAL_ENGINE selects here")
+
+
+def bindings():
+    """With Rust selected, the compiled host also decides which worker a channel proves."""
+    if ENGINE == "rust":
+        from _ephemeral_authorization import Workers  # A missing extension stops here.
+        return Workers()
 
 
 IMAGE = "busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"

@@ -16,7 +16,7 @@ export default defineConfig({
     server('node test/server.mjs', 3111),
     // The application as a person starts it, for test/rust-setup.spec.mjs: with the Rust host and no service
     // where EA_RUST_SERVICE points, and with a host that does not exist.
-    server('node server.mjs', 3119, { EA_HOST: 'rust', EA_RUST_SERVICE: absent }),
+    server('node server.mjs', 3121, { EA_HOST: 'rust', EA_RUST_SERVICE: absent }),
     server('node server.mjs', 3120, { EA_HOST: 'other' }),
   ],
 })

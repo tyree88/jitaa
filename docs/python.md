@@ -20,7 +20,7 @@ python -m pip install --no-index ./ephemeral_agents-*.whl
 # Alternatively, use uv pip install --python /path/to/python --offline ./ephemeral_agents-*.whl
 ```
 
-From a source checkout, build with `uv build --wheel` or install with `python -m pip install .`. Build tools require setuptools 77 or newer. The distribution is ephemeral-agents. Its import is authorization. This preview packages the local Python authority only.
+From a source checkout, build with `uv build --wheel` or install with `python -m pip install .`. The build uses setuptools 84.2.1. The distribution is ephemeral-agents. Its import is authorization. This preview packages the local Python authority. Its [Rust engine](../rust/README.md#build-and-rehearse-both-packages) needs a second wheel from the same build.
 
 ## Complete example
 

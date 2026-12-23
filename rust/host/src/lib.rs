@@ -16,6 +16,7 @@ mod gate_tests;
 mod requests;
 #[cfg(test)]
 mod requests_tests;
+mod retire;
 mod sha256;
 #[cfg(test)]
 mod tests;
@@ -81,6 +82,8 @@ pub enum Refusal {
     Unconfirmed,
     /// Access has ended, but a write it covers may still land. End it again to ask its store again.
     MayLand,
+    /// The host is retired, but a call that it admitted has not returned.
+    InFlight,
     /// The host could not decide: its own log or clock called it back, or an earlier decision was cut short.
     Unavailable,
 }
@@ -270,6 +273,8 @@ pub struct Host {
     discoverable: HashSet<(String, String, String)>,
     /// The endings whose name the assigned worker may be told. None by default.
     revealed: Vec<State>,
+    /// Set for good by `retire`.
+    retired: bool,
 }
 
 impl Host {
@@ -300,6 +305,7 @@ impl Host {
             projection: None,
             discoverable: HashSet::new(),
             revealed: Vec::new(),
+            retired: false,
         }
     }
 

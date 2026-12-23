@@ -11,7 +11,7 @@ import _ephemeral_authorization
 import test_delegation
 from authorization import Authority
 from examples.delegation import rust_review
-from examples.delegation.review import Commissioner, Execution, Finding, Proposal, Review
+from examples.delegation.review import Commissioner, Execution, Finding, Proposal, Review, commissioner
 from examples.delegation.rust_review import RustCommissioner, RustExecution, RustReview
 from scenario import Scenario
 
@@ -339,6 +339,11 @@ class RustCommissionTests(unittest.TestCase):
             "release": ("approved", "cancelled", "completed", "expired", "wrong_recipient"),
             "cancelled": ("approved",), "completed": ("approved",), "expired": ("approved",),
         }.items() for reason in reasons} - seen, set())
+
+    def test_the_walkthrough_commissions_on_the_selected_engine(self):
+        for engine, expected in (("python", Commissioner), ("rust", RustCommissioner)):
+            with patch("examples.delegation.review.ENGINE", engine):
+                self.assertIs(type(commissioner()), expected)
 
 
 # Kept: construction, and what only starts a process, relays a message and checks its shape, or asks the host. Every

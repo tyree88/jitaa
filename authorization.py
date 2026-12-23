@@ -18,6 +18,9 @@ DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 # An approved adapter: its ID and the digest of its configuration (P46.5).
 BINDING = re.compile(IDENTIFIER.pattern + "@" + DIGEST.pattern)
 FIELDS = ("region", "status")
+# rust/package.sh builds from `git archive`, which writes the commit here, in _rust_authority.py and in the Rust
+# extension. _rust_authority.py loads only when all three are the same (PFL-198).
+BUILD = "$Format:%H$"
 # Seconds an ending waits for writes already past their commit check (P07). Real time: it bounds I/O.
 COMMIT_WAIT = 2.0
 # The only tool methods a host may route from a worker channel. The worker never names one.
@@ -195,7 +198,9 @@ class Authority:
         self._asking = set()  # request ids a store is being asked to refuse now
         self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
         self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
-        self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
+        # request id -> reference of a write no longer waited for, outcome still unknown. One with no fence only
+        # holds up a retirement, until its store call reports.
+        self._late = {}
         self.permissions = frozenset(permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
@@ -225,6 +230,7 @@ class Authority:
         self._restrictions = set()  # (level, resource)
         self.events = []
         self._owed = []  # Records of changes that stand but that the log has not taken yet, oldest first
+        self._retired = False  # Set for good by `retire`. Nothing is approved here again.
 
     def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None, adapter=None,
                 stands=False):
@@ -349,8 +355,8 @@ class Authority:
             raise PermissionError("Approval denied")
         key = (owner, request.request_key)
         with self._lock:
-            # A restricted resource refuses new approvals and retries alike.
-            if any(resource == request.resource for _, resource in self._restrictions):
+            # A retired authority and a restricted resource refuse new approvals and retries alike.
+            if self._retired or any(resource == request.resource for _, resource in self._restrictions):
                 raise PermissionError("Approval denied")
             # P29: a required narrower operation refuses new approvals and retries alike.
             if self._narrower_required(owner, request.resource):
@@ -418,6 +424,75 @@ class Authority:
                 self._record(assignment, owner, assignment.state, "approved", secrets.token_hex(12), now=now)
             self._confirm({assignment.reference})
             return assignment.state
+
+    def retire(self, abandon=()):
+        """Stop this authority for good, before another one takes its place (#142). One reading ends every open
+        assignment, and nothing is approved, read, released or committed here again. Start no other authority until
+        this returns.
+
+        It raises Unconfirmed while a call that this authority admitted is still in flight, a store call that it
+        allowed has not reported, a store has not answered whether a write landed, or a record is owed. Retire again
+        to ask the stores, and write the records, again. `abandon` is a collection of the request IDs of calls that
+        will never return: each is kept as a failure. A commit that was already allowed is never abandoned, because
+        only its store knows whether it landed.
+
+        Limit: when a commit fails on a store that has no `revoke`, the write is kept as `failed` and nothing waits for
+        it, though that store may still apply it. Check the store for each `failed` write before another authority
+        starts. No code does."""
+        if self._lock._is_owned():
+            # Its own log or clock called. That call could confirm while the record that called it is unwritten.
+            raise ConnectionError("The host cannot decide")
+        if isinstance(abandon, str):  # Its letters would each be taken as a request ID.
+            raise TypeError("abandon takes a collection of request IDs")
+        abandon = list(abandon)
+        if not all(isinstance(request_id, str) for request_id in abandon):
+            raise TypeError("A request ID is text")  # Before anything ends, as the Rust host refuses it.
+        for request_id in abandon:
+            request_id.encode()  # UnicodeEncodeError for a lone surrogate, which the Rust host cannot take either.
+        with self._lock:
+            if not self._retired or any(held.state in OPEN for held in self._assignments.values()):
+                now = self._decision_time()
+                if not self._retired:
+                    # The record that marks the retirement is owed with the flag, so an interrupt later in this call
+                    # cannot leave a retired authority without it.
+                    self._owed.append(self._event(None, None, "retire", "approved", secrets.token_hex(12), None, now))
+                    self._retired = True
+                # Every change comes before the first record, and each record is owed before the next change, as for
+                # a restriction. An interrupt in this loop leaves the rest open, so retiring again ends them (PFL-184).
+                event = None
+                for assignment in self._assignments.values():
+                    state = self._narrowed(assignment, now, "revoked")
+                    if state:
+                        if event:
+                            self._owed.append(event)
+                        event = self._event(assignment, None, state, "approved", secrets.token_hex(12), None, now)
+                        self._apply(assignment, state)
+                if event:
+                    self._audit(event, stands=True)
+            for request_id in abandon:
+                reference = self._invoked.get(request_id, (None, None))[1]
+                if reference is not None and request_id not in self._committing:
+                    self.fail(self._handles.get(reference), request_id)
+            for request_id in self._unknown(set(self._handles)):
+                if request_id in self._committing:
+                    self._ending.add(request_id)
+                self._ask(request_id)
+            settled = self._settled_log()
+            if self._committing or self._late:
+                raise Unconfirmed("Access ended, but a write may still land")
+            if self._invoked:
+                raise Unconfirmed("Access ended, but a call is still in flight")
+            if not settled:
+                raise Unconfirmed("Access ended, but its record is not written yet")
+
+    def unsettled(self):
+        """What is not settled yet: the request IDs of calls and writes by what each waits for, the phases of the
+        records that are owed, and the restrictions in force as level/resource. It holds no handle."""
+        with self._lock:
+            waiting = {name: list(getattr(self, f"_{name}"))
+                       for name in ("invoked", "committing", "late", "failing", "fences", "asking", "ending")}
+            return {**waiting, "owed": [event["phase"] for event in self._owed],
+                    "restrictions": [f"{level}/{resource}" for level, resource in self._restrictions]}
 
     @property
     def disclosed(self):
@@ -550,10 +625,11 @@ class Authority:
     def _failed(self, handle, request_id):
         """The assignment whose approved invoke this host-issued request ID names, or None."""
         assignment, invoked = self._assignments.get(handle), self._invoked.pop(request_id, None)
-        committing = self._committing.pop(request_id, None)
+        committing = self._committing.get(request_id)
         if committing:
             if request_id in self._fences:
                 self._late[request_id] = committing  # A failed call does not show that nothing will land.
+            del self._committing[request_id]  # Only once it is kept: an interrupt in between must not lose it.
             self._commits_done.notify_all()
         return assignment if assignment and invoked and invoked[1] == assignment.reference else None
 
@@ -564,8 +640,9 @@ class Authority:
         Waiting releases the lock, so a hung store never blocks other decisions, and an assignment can be approved
         and start a commit meanwhile: `covered()` is read again at each wake and at the end, so that commit counts.
         One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07). Keeping it drops its
-        registration, so when it returns `committed` quarantines its receipt (P20.3). The lock is held from here until
-        the ending is applied, so nothing registers in between.
+        registration, so when it returns `committed` quarantines its receipt (P20.3). Until its store call reports,
+        only a retirement still waits for it, also when an interrupt stops this ending while it keeps the failure
+        (PFL-229). The lock is held from here until the ending is applied, so nothing registers in between.
 
         A store that offers `revoke` is asked to refuse each covered write instead of only being waited for, once per
         ending and on a thread, so a hung store holds neither the lock nor the ending."""
@@ -585,6 +662,9 @@ class Authority:
             references = covered()
             for request_id, reference in list(self._committing.items()):
                 if reference in references:
+                    # Kept as late before it leaves `_committing`: `fail` reads the clock and writes a record, and an
+                    # interrupt in either must not leave a write that can still land in neither (PFL-229).
+                    self._late[request_id] = reference  # Its store call has not reported, with a fence or without.
                     self.fail(self._handles.get(reference), request_id)
 
     def _unknown(self, references):
@@ -671,6 +751,8 @@ class Authority:
                 self._ending.discard(request_id)
                 self.fail(handle, request_id)
                 del self._failing[request_id]
+                if request_id not in self._fences:
+                    self._late.pop(request_id, None)  # Its store call reported, and no store can be asked more.
 
     def _on(self, resource):
         """References of every assignment on a resource, for an ending that applies to all of them."""
@@ -881,7 +963,9 @@ class Authority:
             return {"reference": reference}
 
     def _governs(self, owner, case):
-        return case is not None and (owner, case["worker"], case["resource"]) in self.permissions
+        # Nobody governs a case on a retired authority, so no offer is made or withdrawn there (#142).
+        return (case is not None and not self._retired
+                and (owner, case["worker"], case["resource"]) in self.permissions)
 
     def escalations(self, owner):
         """The open cases this owner could grant. Workers never see this list."""
@@ -1427,23 +1511,25 @@ class MetadataTool:
                             lambda worker: self.authority.status(worker, message["handle"], request_id))
 
     def invoke(self, channel, message):
-        if mediate := getattr(self.authority, "mediate_read", None):
+        # One authority decides the whole request, even if the tool moves to another meanwhile (#142, PFL-185).
+        authority = self.authority
+        if mediate := getattr(authority, "mediate_read", None):
             return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle", "action", "resource"}, "invoke", request_id)
         handle, action, resource = message["handle"], message["action"], message["resource"]
         if action == "metadata.write":
             # The method fixes the operation. A write assignment never reads through invoke.
-            self._decide(channel, "invoke", request_id, lambda worker: self.authority.record_denial(
-                "invoke", "outside_assignment", request_id, worker, resource))
+            _decide(authority, lambda: self.verify(channel), "invoke", request_id, lambda worker:
+                    authority.record_denial("invoke", "outside_assignment", request_id, worker, resource))
             raise PermissionError("Access denied")
 
         def check(phase):
-            return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
-                worker, handle, action, resource, request_id, phase, binding(self.adapter, self.configuration)),
-                resource)
+            return _decide(authority, lambda: self.verify(channel), phase, request_id,
+                           lambda worker: authority.authorize(worker, handle, action, resource, request_id, phase,
+                                                              binding(self.adapter, self.configuration)), resource)
 
-        fields = check("invoke") or self.authority._projection_for(handle, self.field)
+        fields = check("invoke") or authority._projection_for(handle, self.field)
         # Never hold the authority lock across I/O. Cancellation may win before release.
         try:
             metadata = self.provider(resource, request_id)
@@ -1451,7 +1537,7 @@ class MetadataTool:
                 raise ValueError("Malformed provider result")
         except BaseException:
             # The read's outcome is uncertain. The host keeps the failure; policy decides the retry.
-            self.authority.fail(handle, request_id)
+            authority.fail(handle, request_id)
             raise
         # A pinned definition fixes the fields. The adapter's extra output never passes.
         check("release")
@@ -1459,46 +1545,48 @@ class MetadataTool:
 
     def write(self, channel, message):
         """P07: stage one status value, then commit it only if the assignment is still live."""
-        if mediate := getattr(self.authority, "mediate_write", None):
+        authority = self.authority  # As for a read: one authority decides the whole request.
+        if mediate := getattr(authority, "mediate_write", None):
             return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle", "resource", "value"}, "invoke", request_id)
         handle, resource, value = message["handle"], message["resource"], message["value"]
         if self.store is None or not IDENTIFIER.fullmatch(value):
-            self.authority.record_denial("invoke", "malformed_request", request_id)
+            authority.record_denial("invoke", "malformed_request", request_id)
             raise PermissionError("Access denied")
 
         def check(phase):
-            return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
-                worker, handle, "metadata.write", resource, request_id, phase,
-                binding(self.adapter, self.configuration)), resource)
+            return _decide(authority, lambda: self.verify(channel), phase, request_id,
+                           lambda worker: authority.authorize(worker, handle, "metadata.write", resource, request_id,
+                                                              phase, binding(self.adapter, self.configuration)),
+                           resource)
 
         check("invoke")
         try:
             staged = self.store.prepare(resource, value, request_id)
         except BaseException:
-            self.authority.fail(handle, request_id)
+            authority.fail(handle, request_id)
             raise
         # For a write, release is the commit decision. Nothing is visible before it passes.
         # A store with `revoke` can still refuse the write after it, so an ending need not trust this check.
-        self.authority.fence(request_id, getattr(self.store, "revoke", None))
+        authority.fence(request_id, getattr(self.store, "revoke", None))
         try:
             check("release")
         except BaseException:
-            self.authority.fence(request_id, None)
+            authority.fence(request_id, None)
             try:
                 self.store.abort(staged)
             except Exception:  # The denial stands, and never shows the worker the store's error (P14).
-                self.authority.record_denial("abort", "abort_failed", request_id, target=resource)
+                authority.record_denial("abort", "abort_failed", request_id, target=resource)
             raise
         try:
             self.store.commit(staged)
         except BaseException as error:
             # Whether the effect landed is uncertain. The host keeps the failure for review.
-            if self.authority.commit_failed(handle, request_id) and isinstance(error, Exception):
+            if authority.commit_failed(handle, request_id) and isinstance(error, Exception):
                 raise PermissionError("Access denied") from None  # As for any write that ended (P14).
             raise
-        if not self.authority.committed(request_id):
+        if not authority.committed(request_id):
             raise PermissionError("Access denied")
         return {"committed": True}
 
@@ -1970,7 +2058,7 @@ class _RustConversations(Conversations):
             raise ValueError("This mediator has only the Rust engine")
         _only_rust(self, "mediator", Conversations, _RustConversations, _MEDIATED)
         vars(self).update(_RUST[Conversations])  # It reads Rust's own limits back, whatever the class says later.
-        from _ephemeral_authorization import Conversations as Compiled
+        from _rust_authority import Conversations as Compiled  # It refuses an extension from another build.
         self.clock = clock
         self.verify = verify
         self.events = []
@@ -2095,7 +2183,7 @@ class Declassifier:
             # Rust has its own rules and limits, not those of a subclass or of a class that was changed.
             _only_rust(self, "declassifier", Declassifier, Declassifier)
             vars(self).update(_RUST[Declassifier])  # It reads Rust's own back, whatever the class says later.
-            from _ephemeral_authorization import Declassifier as Native
+            from _rust_authority import Declassifier as Native  # It refuses an extension from another build.
         elif engine != "python":
             raise ValueError("Unknown authorization engine")
         self._lock = RLock()  # With Rust, it guards only the policy kept here for reading back. Rust has its own.

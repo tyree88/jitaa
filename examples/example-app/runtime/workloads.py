@@ -7,6 +7,7 @@ import time
 from authorization import Authority, Capability, MetadataTool, binding
 from cluster import TargetChanged, WatchExpired, changed, checks, inventory, read_status, watch_cursor
 from pod import local_api, CONTEXT, PodAgent, Stopped, supervise
+from workers import ENGINE
 
 SECONDS = 120
 MAX_READS = 60
@@ -26,7 +27,7 @@ class Monitor(PodAgent):
         self.resource = target["uid"]
         self.cap = Capability("k8s-"+self.operation, 1, ("status",))
         config = {"context": CONTEXT, "target": self.target, "fields": self.fields, "mode": mode}
-        self.auth = Authority({("owner", alias, self.resource)}, time.monotonic,
+        self.auth = Authority({("owner", alias, self.resource)}, time.monotonic, engine=ENGINE,
                               capabilities=[self.cap], adapters={binding("k8s", config): {self.cap.digest}})
         self.auth.discoverable = {(alias, self.resource, self.cap.reference)}
         self.tool = MetadataTool(self.auth, self.verify, self.lookup, field="status",

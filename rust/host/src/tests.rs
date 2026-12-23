@@ -263,6 +263,9 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
         let malformed = host.define(defined(bad, &["region"]));
         assert_eq!(malformed, Err(Refusal::Malformed), "{bad}");
     }
+    let mut empty = region();
+    empty[0].fields.clear();
+    assert_eq!(host.define(empty), Err(Refusal::Malformed));
 }
 
 #[test]
@@ -474,6 +477,23 @@ fn an_approval_allows_only_its_own_operation() {
 }
 
 #[test]
+fn a_second_answer_about_a_write_changes_nothing() {
+    let (mut host, book) = recorded();
+    let handle = approved(&mut host, |r| r.action = "metadata.write".into()).unwrap();
+    let action = "metadata.write";
+    host.fence("r1", Some(Arc::new(|_| true)));
+    for ask in [READ, RELEASE] {
+        let writing = Use { action, ..ask };
+        assert_eq!(host.authorize(&handle, writing, Some(0.0)), Ok(()));
+    }
+    host.answered("r1", Some(Landed::Committed), Some(1.0));
+    host.answered("r1", Some(Landed::Revoked), Some(1.0));
+    // The write landed, so its commit is still waited for and no record says that it was refused.
+    assert_eq!(host.writes.committing.len(), 1);
+    assert_eq!(told(&book).last(), Some(&("release", "approved")));
+}
+
+#[test]
 fn only_the_assigned_worker_makes_an_expiry_final() {
     let mut host = host();
     let handle = approved(&mut host, |_| ()).unwrap();
@@ -549,6 +569,11 @@ fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
     host.adapt([]).unwrap();
     let withdrawn = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(withdrawn, Err(Denied::AdapterUnapproved));
+    // A required narrower operation is checked after the adapter.
+    host.require_narrower(["alpha".to_string()]).unwrap();
+    host.settle("owner", "alpha", Some(0.0)).unwrap();
+    let both = host.authorize(&handle, ask(Phase::Invoke, good), Some(0.0));
+    assert_eq!(both, Err(Denied::AdapterUnapproved));
 }
 
 #[test]
@@ -891,6 +916,7 @@ fn a_record_carries_aliases_and_no_secret() {
     assert!(host.surrender("worker-b", handle, "s1", Some(5.0)).is_err());
     let nobody = host.narrow(Narrowing::Restrict, "stranger", "owner", resource, None);
     assert_eq!(nobody, Err(Refusal::NotPermitted));
+    host.refuse("abort", "abort_failed", "r1", None, Some(resource), None);
 
     let book = book.lock().unwrap();
     let text = format!("{:?}", book.events);

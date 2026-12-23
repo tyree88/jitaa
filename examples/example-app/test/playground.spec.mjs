@@ -1,5 +1,15 @@
 import { test, expect } from '@playwright/test'
 
+const engine = process.env.EPHEMERAL_ENGINE ?? 'python'
+
+test.afterAll(async ({ request }) => {
+  const answers = await (await request.get('http://127.0.0.1:3119')).json()
+  expect(answers.some(answer => answer.allowed)).toBe(true)
+  for (const { allowed, ...answer } of answers) {
+    expect(answer).toEqual({ engine, by_rust: engine === 'rust' ? allowed : 0 })
+  }
+})
+
 async function click(page, name) {
   await page.getByRole('button', { name, exact: true }).click()
   if (['Stop workers', 'End run', 'Deny request'].includes(name)) {
@@ -380,6 +390,7 @@ for (const live of [false, true]) {
 }
 
 test('SQLite receipt survives host replacement without granting reads or publication', async ({ page, browser }) => {
+  test.skip(engine !== 'python', 'The SQLite store decides in Python only')
   const logs = []
   page.on('console', message => logs.push(message.text()))
   await page.goto('/playground')

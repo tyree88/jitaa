@@ -171,6 +171,13 @@ fn every_provider_failure_is_kept_for_review() {
     assert_eq!(lab.told(), failed.repeat(3));
     // A panic outside the host leaves it able to decide.
     assert!(lab.read(&handle, metadata).is_ok());
+    // A host that was never told which field to release takes any result as malformed.
+    let bare = Gate::new(host(), Box::new(|| Some(0.0)));
+    let handle = bare.approve("owner", None, false, request());
+    let handle = handle.ok().unwrap().handle;
+    let provider = |_: &str, _: &str| metadata();
+    let read = bare.read(proven, || None, &handle, "metadata.read", "alpha", provider);
+    assert_eq!(read, Err(Failed::Malformed));
 }
 
 /// A worker known by the channel number it was started with.
@@ -192,6 +199,27 @@ impl Worker for Peer {
     }
     fn proves(&self, channel: &u8) -> Result<bool, Unavailable> {
         Ok(self.channel == *channel)
+    }
+}
+
+/// A worker that is unbound while it proves its channel.
+struct Leaving<'a>(&'a Workers<Leaving<'a>>);
+
+impl Worker for Leaving<'_> {
+    type Channel = u8;
+    type Instance = ();
+
+    fn instance(&self) -> Result<(), Unavailable> {
+        Ok(())
+    }
+
+    fn is(&self, _: &()) -> Result<bool, Unavailable> {
+        Ok(true)
+    }
+
+    fn proves(&self, _: &u8) -> Result<bool, Unavailable> {
+        self.0.unbind("worker-a");
+        Ok(true)
     }
 }
 
@@ -221,6 +249,9 @@ fn a_channel_proves_one_live_instance_or_nobody() {
     assert_eq!(workers.verify(&1), Ok(None));
     assert_eq!(workers.bind("worker-a", peer(1, "pod-1")), Ok(false));
     assert_eq!(workers.verify(&1), Ok(None));
+    let leaving = Workers::default();
+    assert_eq!(leaving.bind("worker-a", Leaving(&leaving)), Ok(true));
+    assert_eq!(leaving.verify(&1), Ok(None));
 }
 
 #[test]
@@ -275,6 +306,51 @@ fn an_ending_waits_for_a_commit_already_allowed_and_nothing_else_does() {
         assert_eq!(write.join().unwrap(), Ok(()));
         assert_eq!(ending.join().unwrap(), Ok(State::Cancelled));
     });
+}
+
+/// A commit fails while an ending waits for the store's answer. `told`: the store can tell by then.
+fn fails_while_an_ending_waits(told: bool) {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    let answer = Arc::new(Mutex::new(None));
+    let (shelf, entered, go) = shelf(&lab, Some(Arc::clone(&answer)));
+    thread::scope(|scope| {
+        let write = scope.spawn(|| lab.write(&handle, &shelf));
+        entered.recv_timeout(LONG).unwrap();
+        let ending = scope.spawn(|| lab.cancel(&handle, LONG));
+        // The ending asked the store to refuse the commit, and the store could not tell yet.
+        let asked =
+            |host: &mut Host| !host.writes.ending.is_empty() && host.writes.asking.is_empty();
+        let waited = Instant::now();
+        while lab.gate.with(asked) != Ok(true) {
+            assert!(waited.elapsed() < LONG, "the ending never asked");
+            thread::sleep(Duration::from_millis(1));
+        }
+        if told {
+            *answer.lock().unwrap() = Some(Landed::Revoked);
+        }
+        go.send(Err(())).unwrap();
+        assert_eq!(write.join().unwrap(), Err(Failed::Denied));
+        if !told {
+            // The ending still waits, so the assignment is live and only the ending's question gives the denial.
+            let late = |host: &mut Host| host.writes.late.keys().next().cloned();
+            let id = lab.gate.with(late).unwrap().unwrap();
+            let refused = |host: &mut Host, now| host.answered(&id, Some(Landed::Revoked), now);
+            assert_eq!(lab.gate.timed(refused), Ok(()));
+        }
+        assert_eq!(ending.join().unwrap(), Ok(State::Cancelled));
+    });
+}
+
+#[test]
+fn a_commit_that_fails_while_an_ending_waits_shows_the_worker_only_a_denial() {
+    fails_while_an_ending_waits(true);
+}
+
+/// Without `ending` in `Host::failed` the first test passes whenever the ending wins the lock. This one cannot.
+#[test]
+fn a_commit_that_fails_before_its_store_can_tell_shows_the_worker_only_a_denial() {
+    fails_while_an_ending_waits(false);
 }
 
 #[test]
@@ -332,6 +408,19 @@ fn an_unknown_outcome_blocks_the_next_use_of_that_assignment_only() {
     assert_eq!(lab.write(&handle, &shelf), Err(Failed::Provider(())));
     assert_eq!(lab.write(&handle, &shelf), Err(Failed::Denied));
     assert_eq!(lab.told().last(), Some(&("invoke", "outcome_unknown")));
+    // A required narrower operation is checked before the unknown outcome.
+    let narrower = |resources: &[&str]| {
+        let resources = resources.iter().map(|name| name.to_string());
+        let required = lab.gate.with(|host| {
+            host.require_narrower(resources).unwrap();
+            host.settle("owner", "alpha", Some(0.0))
+        });
+        assert_eq!(required, Ok(Ok(())));
+    };
+    narrower(&["alpha"]);
+    assert_eq!(lab.write(&handle, &shelf), Err(Failed::Denied));
+    assert_eq!(lab.told().last(), Some(&("invoke", "narrower_required")));
+    narrower(&[]);
     *answer.lock().unwrap() = Some(Landed::Committed);
     let settled = Instant::now();
     while lab.gate.with(|host| host.undecided(1)) != Ok(false) {
@@ -379,6 +468,10 @@ fn an_ending_asks_again_when_an_older_question_fails() {
             assert!(waited.elapsed() < LONG, "the ending never asked");
             thread::sleep(Duration::from_millis(1));
         }
+        // Its own question could not tell either. An ending asks once.
+        assert_eq!(answer(None), Ok(()));
+        thread::sleep(SHORT);
+        assert_eq!(asked.lock().unwrap().len(), 2);
         assert_eq!(answer(Some(Landed::Revoked)), Ok(()));
         assert_eq!(ending.join().unwrap(), Ok(State::Cancelled));
     });
@@ -506,4 +599,7 @@ fn a_decision_cut_short_leaves_a_host_that_allows_nothing() {
     let read = lab.read(&handle, || panic!("a denied read reached the provider"));
     assert_eq!(read, Err(Failed::Denied));
     assert_eq!(lab.cancel(&handle, SHORT), Err(Refusal::Unavailable));
+    // A commit that returns now gets no receipt, and one that fails shows the worker only a denial.
+    assert!(!lab.gate.committed("w1"));
+    assert!(lab.gate.commit_failed(&handle, "w1", SHORT));
 }

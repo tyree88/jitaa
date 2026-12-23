@@ -14,7 +14,7 @@ Experiments on the product, such as the live red team, are in [ephemeral-agents-
 
 ## Use the Python library
 
-From a source checkout, use Python 3.12 or newer. The Python core runs locally without a cloud account, database or model. Installation from source needs setuptools 77+ at build time. These commands use a new environment on macOS or Linux.
+From a source checkout, use Python 3.12 or newer. The Python core runs locally without a cloud account, database or model. Installation from source downloads setuptools 84.2.1 at build time. These commands use a new environment on macOS or Linux.
 
 ```sh
 python3 -m venv .venv
@@ -198,7 +198,7 @@ python3 -m unittest discover -s tests -v
 
 To read the core implementation, start with [the example approval](tests/approval.example.json), then [the tool](authorization.py) and [the acceptance tests](tests/test_authorization.py).
 
-The host uses Python by default. With the [optional Rust binding](rust/README.md#run-the-protected-tool-with-rust), the host can select `engine="rust"`. The Rust host then decides every call from its own memory: approvals, state, restrictions, read limits and shared pools, adapters, failure reviews, required narrower operations, guarded reads and writes, a worker's own status, surrender and discovery, requests under a preapproval, cases for broader authority and offers, launch and bind checks, and each audit record. What Python still runs can refuse a call and can never allow one ([which checks](rust/README.md#run-the-protected-tool-with-rust)). The trusted Python process still supplies the provider, the store, the clock and the log. Messages between agents have their own [Rust mediator](rust/README.md#messages-between-agents-in-the-rust-host), and disclosure has its own [Rust gate](rust/README.md#disclosure-in-the-rust-host). The SQLite store has no Rust engine, and every example runs the Python engine.
+The host uses Python by default. With the [optional Rust binding](rust/README.md#run-the-protected-tool-with-rust), the host can select `engine="rust"`. The Rust host then decides every call from its own memory: approvals, state, restrictions, read limits and shared pools, adapters, failure reviews, required narrower operations, guarded reads and writes, a worker's own status, surrender and discovery, requests under a preapproval, cases for broader authority and offers, launch and bind checks, and each audit record. What Python still runs can refuse a call and can never allow one ([which checks](rust/README.md#run-the-protected-tool-with-rust)). The trusted Python process still supplies the provider, the store, the clock and the log. Messages between agents have their own [Rust mediator](rust/README.md#messages-between-agents-in-the-rust-host), and disclosure has its own [Rust gate](rust/README.md#disclosure-in-the-rust-host). The SQLite store has no Rust engine. The examples use Python by default. The Docker, SPIRE, PostgreSQL and Playground suites [run on either engine](rust/README.md#run-the-integration-suites-on-rust).
 
 Try the [broken SDK example](rust/README.md#try-the-broken-sdk) to see what a client receives when it keeps trusting a cancelled approval. The test-only control leaks a synthetic marker. The protected tool withholds it while a second worker continues reading.
 
