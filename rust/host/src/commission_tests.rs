@@ -636,3 +636,55 @@ fn a_finding_waits_for_its_record_and_wins_or_loses_against_a_cancellation() {
         host = shared.into_inner().unwrap();
     }
 }
+
+#[test]
+fn an_owners_no_stands_while_the_log_is_down_and_its_record_is_owed() {
+    // PFL-054: a no kept after a record that failed would stand for good, and the log would never hear of it.
+    let (mut host, book) = host();
+    book.lock().unwrap().1 = true;
+    let no = host.commission("owner", "one", proposal("alpha"), false, 60, NOW);
+    assert!(no.is_ok_and(|run| run.is_none()));
+    book.lock().unwrap().1 = false;
+    // The answer stands: the same key cannot say yes. Asking again writes the record that is owed.
+    let yes = host.commission("owner", "one", proposal("alpha"), true, 60, NOW);
+    assert_eq!(yes.err(), Some(Refusal::KeyReused));
+    assert_eq!(told(&book), [("approve", "declined")]);
+    assert!(host.approvals.is_empty());
+}
+
+#[test]
+fn only_its_own_launch_and_bind_start_a_commissioned_run() {
+    let (mut host, book) = host();
+    let run = approved(&mut host, "one", "alpha");
+    let handle = &run.receipt.handle;
+    let out_of_turn = Err(Denied::Refused("out_of_turn"));
+    // The general check answers neither step of a run: it would allow a second launch, or a bind before a claim.
+    for phase in [Phase::Launch, Phase::Launch, Phase::Bind] {
+        assert_eq!(ask(&mut host, &run, phase, "id"), out_of_turn);
+    }
+    assert_eq!(host.launch("owner", handle, NOW), Ok(()));
+    assert_eq!(ask(&mut host, &run, Phase::Bind, "id"), out_of_turn);
+    assert_eq!(host.claim(handle, "channel-one", NOW), Ok(()));
+    assert_eq!(host.bind(handle, &run.worker, NOW), Ok(()));
+    assert_eq!(ask(&mut host, &run, Phase::Launch, "id"), out_of_turn);
+    let allowed = |phase| {
+        told(&book)
+            .iter()
+            .filter(|told| **told == (phase, "approved"))
+            .count()
+    };
+    assert_eq!((allowed("launch"), allowed("bind")), (1, 1));
+    assert_eq!(ask(&mut host, &run, Phase::Invoke, "read"), Ok(()));
+}
+
+#[test]
+fn a_run_and_a_read_pool_exclude_each_other() {
+    // PFL-211, a limit and not a goal: a run has no read limit, so no pool can count it.
+    let (mut pooled, _) = host();
+    assert_eq!(pooled.pool(Some(10), HashMap::new()), Ok(()));
+    let run = pooled.commission("owner", "one", proposal("alpha"), true, 60, NOW);
+    assert_eq!(run.err(), Some(Refusal::Malformed));
+    let (mut host, _) = host();
+    approved(&mut host, "one", "alpha");
+    assert_eq!(host.pool(Some(10), HashMap::new()), Err(Refusal::Malformed));
+}

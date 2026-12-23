@@ -10,12 +10,6 @@ type Book = Arc<Mutex<(Vec<Event>, bool)>>;
 fn host() -> (Host, Book) {
     let book = Book::default();
     let kept = Arc::clone(&book);
-    let mut permissions = Vec::new();
-    for owner in ["owner", "backup"] {
-        for worker in ["worker-a", "worker-b"] {
-            permissions.push((owner.into(), worker.into(), "alpha".into()));
-        }
-    }
     let log = move |event: &Event| {
         let mut book = kept.lock().unwrap();
         if !book.1 {
@@ -23,7 +17,25 @@ fn host() -> (Host, Book) {
         }
         !book.1
     };
-    (Host::new(permissions, Box::new(log)), book)
+    (logged(log), book)
+}
+
+fn logged(log: impl Fn(&Event) -> bool + Send + Sync + 'static) -> Host {
+    let mut permissions = Vec::new();
+    for owner in ["owner", "backup"] {
+        for worker in ["worker-a", "worker-b"] {
+            permissions.push((owner.into(), worker.into(), "alpha".into()));
+        }
+    }
+    Host::new(permissions, Box::new(log))
+}
+
+/// The same host with a log that refuses the records of one phase, and only those, while the flag is set.
+fn refusing(phase: &'static str) -> (Host, Arc<Mutex<bool>>) {
+    let refuses = Arc::new(Mutex::new(true));
+    let flag = Arc::clone(&refuses);
+    let log = move |event: &Event| !(event.phase == phase && *flag.lock().unwrap());
+    (logged(log), refuses)
 }
 
 fn terms(owner: &str) -> Terms {
@@ -316,4 +328,41 @@ fn a_grant_waits_for_its_record_and_a_retry_keeps_its_handle() {
     for text in [&first.unwrap(), &case, "May I?", "secret-key"] {
         assert!(!records.contains(text), "{text}");
     }
+}
+
+// The two cases below pin an order: the host keeps the key that got the assignment before it writes the record of
+// the worker's call. With the record first, a refused record would leave the next key free to get a second one.
+#[test]
+fn a_request_whose_own_record_is_refused_still_issues_one_assignment() {
+    let (mut host, refuses) = refusing("request");
+    preapprove(&mut host, &[("worker-a", "alpha")]);
+    let ask = |host: &mut Host, key| host.request("worker-a", "alpha", key, "id", NOW);
+    // The approval is recorded and stands. Only the record of the worker's call is refused.
+    assert_eq!(ask(&mut host, "k0"), Err(Refusal::Unrecorded));
+    assert_eq!(ask(&mut host, "k1"), Err(Refusal::NotPermitted));
+    assert_eq!(ask(&mut host, "k0"), Err(Refusal::Unrecorded));
+    assert_eq!(host.approvals.len(), 1);
+    *refuses.lock().unwrap() = false;
+    let handle = ask(&mut host, "k0").unwrap();
+    assert_eq!(ask(&mut host, "k1"), Err(Refusal::NotPermitted));
+    assert_eq!(host.approvals.len(), 1);
+    assert_eq!(host.state(&handle), Some(State::Active));
+}
+
+#[test]
+fn a_take_whose_own_record_is_refused_still_issues_one_assignment() {
+    let (mut host, refuses) = refusing("take");
+    let case = host.escalate("worker-a", "alpha", "May I?", "id", NOW);
+    let case = case.unwrap();
+    assert_eq!(host.offer(&case, terms("owner"), NOW), Ok(()));
+    let ask = |host: &mut Host, key| host.take("worker-a", &case, key, "id", NOW);
+    assert_eq!(ask(&mut host, "k0"), Err(Refusal::Unrecorded));
+    assert_eq!(ask(&mut host, "k1"), Err(Refusal::NotPermitted));
+    assert_eq!(ask(&mut host, "k0"), Err(Refusal::Unrecorded));
+    assert_eq!(host.approvals.len(), 1);
+    *refuses.lock().unwrap() = false;
+    let handle = ask(&mut host, "k0").unwrap();
+    assert_eq!(ask(&mut host, "k1"), Err(Refusal::NotPermitted));
+    assert_eq!(host.approvals.len(), 1);
+    assert_eq!(host.state(&handle), Some(State::Active));
 }

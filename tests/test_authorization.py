@@ -1461,13 +1461,18 @@ class AuthorizationCases:
                 self.tool.surrender(self.host.worker(caller).channel, {"handle": target})
             replies.append(str(denied.exception))
         self.assertEqual(replies, ["Access denied", "Access denied"])
-        for service, method, error, reason in [
-            (self.tool, "verify", OSError, "verifier_unavailable"),
-            (self.auth, "surrender", ConnectionError, "authority_unavailable"),
-        ]:
-            with patch.object(service, method, side_effect=error), self.assertRaises(PermissionError):
-                self.surrender(handle)
-            self.assertEqual(self.auth.events[-1]["reason"], reason)
+        with patch.object(self.tool, "verify", side_effect=OSError), self.assertRaises(PermissionError):
+            self.surrender(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "verifier_unavailable")
+        self.assertEqual(self.read(handle), {"region": "east"})
+
+    # principle P28 P37.2
+    def test_an_unavailable_authority_denies_a_worker_without_claiming_an_end(self):
+        handle = self.approval()
+        for method, ask in (("status", self.status), ("surrender", self.surrender)):
+            with patch.object(self.auth, method, side_effect=ConnectionError), self.assertRaises(PermissionError):
+                ask(handle)
+            self.assertEqual(self.auth.events[-1]["reason"], "authority_unavailable")
         self.assertEqual(self.read(handle), {"region": "east"})
 
     def test_surrender_at_the_deadline_records_expiry(self):
@@ -1592,13 +1597,9 @@ class AuthorizationCases:
     # principle P28
     def test_unverifiable_status_never_claims_the_assignment_ended(self):
         handle = self.approval()
-        for service, method, error, reason in [
-            (self.tool, "verify", OSError, "verifier_unavailable"),
-            (self.auth, "status", ConnectionError, "authority_unavailable"),
-        ]:
-            with patch.object(service, method, side_effect=error), self.assertRaises(PermissionError):
-                self.status(handle)
-            self.assertEqual(self.auth.events[-1]["reason"], reason)
+        with patch.object(self.tool, "verify", side_effect=OSError), self.assertRaises(PermissionError):
+            self.status(handle)
+        self.assertEqual(self.auth.events[-1]["reason"], "verifier_unavailable")
         self.lab.now = float("nan")
         with self.assertRaises(PermissionError):
             self.status(handle)
@@ -3534,7 +3535,7 @@ class MemoryClockCases:
         self.fail_next_read()
         with self.refusing():
             self.denied_without_detail(lambda: self.auth.review(self.owner, handle))
-        self.denied(handle)
+        self.denied(handle)  # The failure is still unreviewed.
         self.assertEqual(self.auth.events[-1]["reason"], "review_required")
         self.auth.review(self.owner, handle)
         with self.refusing():

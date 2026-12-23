@@ -58,7 +58,9 @@ pub struct Receipt {
     pub definition: Option<String>,
 }
 
-/// Restricted reasons for the host. Only `Unconfirmed` and `MayLand` leave a change behind.
+/// Restricted reasons for the host. `Unconfirmed` and `MayLand` say that access has ended. Two more can leave a
+/// change behind: a `settle` that is `Unrecorded` stays settled, and an `approve` under a read pool makes every due
+/// expiry final, also when it is then refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Malformed,
@@ -157,6 +159,8 @@ pub enum Denied {
     Unavailable,
     /// The log did not take the record of an allow, so nothing was allowed.
     Unrecorded,
+    /// No channel proves the caller.
+    Unverified,
 }
 
 impl Denied {
@@ -186,6 +190,7 @@ impl Denied {
             Denied::Refused(reason) => reason,
             Denied::Unavailable => "authority_unavailable",
             Denied::Unrecorded => "unrecorded",
+            Denied::Unverified => "unverified",
         }
     }
 }
@@ -258,6 +263,8 @@ pub struct Host {
     projection: Option<String>,
     /// (worker, resource, reference) policy lets a worker discover.
     discoverable: HashSet<(String, String, String)>,
+    /// The endings whose name the assigned worker may be told. None by default.
+    revealed: Vec<State>,
 }
 
 impl Host {
@@ -287,7 +294,20 @@ impl Host {
             writes: Writes::default(),
             projection: None,
             discoverable: HashSet::new(),
+            revealed: Vec::new(),
         }
+    }
+
+    /// Replace the endings whose name the assigned worker may be told.
+    pub fn reveal(&mut self, endings: Vec<State>) {
+        self.revealed = endings;
+    }
+
+    /// What the assigned worker is told about its assignment: whether it is active, and how it ended only where
+    /// policy shows that.
+    pub fn told(&self, state: State) -> (bool, Option<State>) {
+        let ended = self.revealed.contains(&state).then_some(state);
+        (state == State::Active, ended)
     }
 
     /// The field that later unpinned approvals release. Approvals made before the first choice take it too.
@@ -313,6 +333,12 @@ impl Host {
         request_id: &str,
         now: Option<f64>,
     ) -> Result<Vec<(String, Vec<String>)>, Denied> {
+        if worker.is_empty() {
+            // A caller that no channel proves learns nothing, not even that nothing is listed.
+            let reason = Denied::Unverified.reason();
+            self.refuse("discover", reason, request_id, None, None, now);
+            return Err(Denied::Unverified);
+        }
         let policy = self.discoverable.iter();
         let mut found: Vec<_> = policy
             .filter(|(to, on, _)| to == worker && on == resource)
@@ -529,6 +555,14 @@ impl Host {
         ask: Use<'_>,
         now: Option<f64>,
     ) -> Result<(), Denied> {
+        // Only a run's own `launch` and `bind` start it, each once and in turn.
+        if matches!(ask.phase, Phase::Launch | Phase::Bind) && self.commissioned(handle) {
+            return Err(self.stopped(handle, ask.worker, ask.phase.name(), "out_of_turn", now));
+        }
+        self.used(handle, ask, now)
+    }
+
+    fn used(&mut self, handle: &str, ask: Use<'_>, now: Option<f64>) -> Result<(), Denied> {
         let invoked = match ask.phase {
             Phase::Release => self.invoked.remove(ask.request_id),
             _ => None,

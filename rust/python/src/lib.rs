@@ -195,6 +195,24 @@ fn adapter(named: &Py<PyAny>) -> Option<String> {
     ask(|py| named.call0(py)?.extract(py))?
 }
 
+/// A worker hears one denial, whatever stopped its request. An interrupt still reaches the host's caller.
+fn worker_hears<T>(py: Python<'_>, answer: PyResult<T>) -> PyResult<T> {
+    let plain = |error: PyErr| match error.is_instance_of::<PyException>(py) {
+        true => denied(),
+        false => error,
+    };
+    answer.map_err(plain)
+}
+
+/// The endings a worker may be told about.
+const ENDINGS: [State; 5] = [
+    State::Cancelled,
+    State::Completed,
+    State::Expired,
+    State::Revoked,
+    State::Surrendered,
+];
+
 fn worker_gets<T>(answer: Result<T, Failed<PyErr>>) -> PyResult<T> {
     answer.map_err(|why| match why {
         Failed::Denied => denied(),
@@ -304,6 +322,14 @@ impl Host {
 
     fn project(&self, py: Python<'_>, field: &str) -> PyResult<()> {
         self.set(py, |host| host.project(field))
+    }
+
+    /// The endings whose name the assigned worker may be told.
+    fn reveal(&self, py: Python<'_>, endings: HashSet<String>) -> PyResult<()> {
+        let named = |ending: &String| ENDINGS.into_iter().find(|state| name(*state) == ending);
+        let endings: Option<Vec<State>> = endings.iter().map(named).collect();
+        let endings = endings.ok_or_else(|| PyValueError::new_err("Invalid disclosure policy"))?;
+        self.set(py, |host| host.reveal(endings))
     }
 
     fn pool(
@@ -423,18 +449,30 @@ impl Host {
         self.set(py, |host| host.fields(handle))
     }
 
-    /// What policy lets this worker discover, as (reference, fields).
+    /// What policy lets this worker discover, as (reference, fields). No worker is a caller that nothing proves.
     fn discover(
         &self,
         py: Python<'_>,
-        worker: &str,
+        worker: Option<&str>,
         resource: &str,
         request_id: &str,
     ) -> PyResult<Vec<(String, Vec<String>)>> {
         self.timed(py, "", |host, now| {
-            Ok(host.discover(worker, resource, request_id, now))
+            Ok(host.discover(worker.unwrap_or_default(), resource, request_id, now))
         })?
         .map_err(|_| denied())
+    }
+
+    /// A worker's own request to list what it may discover. Rust reads the message, proves the worker and decides.
+    fn worker_discover(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+    ) -> PyResult<Vec<(String, Vec<String>)>> {
+        let [resource] = self.admitted(py, "discover", message, ["resource"])?;
+        let (worker, id) = self.caller(py, "discover", &verify)?;
+        worker_hears(py, self.discover(py, Some(&worker), &resource, &id))
     }
 
     /// Record a call that was refused before the host could decide it.
@@ -543,16 +581,46 @@ impl Host {
         })?)
     }
 
+    /// A worker's own request to give its assignment up.
+    fn worker_surrender(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+        wait: f64,
+    ) -> PyResult<&'static str> {
+        let [handle] = self.admitted(py, "surrender", message, ["handle"])?;
+        let (worker, id) = self.caller(py, "surrender", &verify)?;
+        worker_hears(py, self.surrender(py, Some(&worker), &handle, &id, wait))
+    }
+
+    /// Whether the assignment is active, and the name of its ending only where policy shows that.
     fn status(
         &self,
         py: Python<'_>,
         worker: Option<&str>,
         handle: &str,
         request_id: &str,
-    ) -> PyResult<&'static str> {
-        told(self.timed(py, "", |host, now| {
-            Ok(host.status(worker.unwrap_or_default(), handle, request_id, now))
-        })?)
+    ) -> PyResult<(bool, Option<&'static str>)> {
+        let worker = worker.unwrap_or_default();
+        let answer = self.timed(py, "", |host, now| {
+            let state = host.status(worker, handle, request_id, now);
+            Ok(state.map(|state| host.told(state)))
+        })?;
+        let (active, ended) = answer.map_err(|_| denied())?;
+        Ok((active, ended.map(name)))
+    }
+
+    /// A worker's own question whether its assignment is still active.
+    fn worker_status(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+    ) -> PyResult<(bool, Option<&'static str>)> {
+        let [handle] = self.admitted(py, "status", message, ["handle"])?;
+        let (worker, id) = self.caller(py, "status", &verify)?;
+        worker_hears(py, self.status(py, Some(&worker), &handle, &id))
     }
 
     fn resume(&self, py: Python<'_>, owner: &str, handle: &str) -> PyResult<&'static str> {
@@ -623,6 +691,19 @@ impl Host {
         })
     }
 
+    /// A worker's own request for the one assignment under its preapproval. Rust reads the message, proves the
+    /// worker and decides.
+    fn worker_request(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let [resource, key] = self.admitted(py, "request", message, ["resource", "request_key"])?;
+        let (worker, id) = self.caller(py, "request", &verify)?;
+        worker_hears(py, self.request(py, Some(&worker), &resource, &key, &id))
+    }
+
     /// Returns a fresh reference, whatever becomes of the case.
     fn escalate(
         &self,
@@ -636,6 +717,22 @@ impl Host {
         self.given(py, |host, now| {
             host.escalate(worker, resource, question, request_id, now)
         })
+    }
+
+    /// A worker's own case for broader authority.
+    fn worker_escalate(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let [resource, question] =
+            self.admitted(py, "escalate", message, ["resource", "question"])?;
+        let (worker, id) = self.caller(py, "escalate", &verify)?;
+        worker_hears(
+            py,
+            self.escalate(py, Some(&worker), &resource, &question, &id),
+        )
     }
 
     /// Returns (reference, worker, resource, question) of each open case, oldest first.
@@ -658,10 +755,11 @@ impl Host {
         duration: Bound<'_, PyAny>,
         reads: Option<Bound<'_, PyAny>>,
     ) -> PyResult<()> {
+        // A term that is no whole number goes to the host as one it refuses, after it checks who may answer.
         let terms = Terms {
             owner,
-            duration: count(&duration)?,
-            reads: reads.as_ref().map(count).transpose()?,
+            duration: count(&duration).unwrap_or(0),
+            reads: reads.as_ref().map(|reads| count(reads).unwrap_or(0)),
         };
         self.timed(py, "Offer denied", |host, now| {
             host.offer(reference, terms, now)
@@ -687,6 +785,18 @@ impl Host {
         self.given(py, |host, now| {
             host.take(worker, reference, request_key, request_id, now)
         })
+    }
+
+    /// A worker's own taking of the offer that answered its case.
+    fn worker_take(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        let [reference, key] = self.admitted(py, "take", message, ["reference", "request_key"])?;
+        let (worker, id) = self.caller(py, "take", &verify)?;
+        worker_hears(py, self.take(py, Some(&worker), &reference, &key, &id))
     }
 
     /// Who may propose a run of each role and who its finding is for, as {role: (requester, recipient)}.
@@ -830,6 +940,31 @@ fn undated(refusal: Refusal) -> Refusal {
 }
 
 impl Host {
+    /// The text fields of a worker's message. Any other message is recorded and refused.
+    fn admitted<const N: usize>(
+        &self,
+        py: Python<'_>,
+        phase: &'static str,
+        message: &Bound<'_, PyAny>,
+        keys: [&str; N],
+    ) -> PyResult<[String; N]> {
+        if let Some(fields) = admit(message, keys) {
+            return Ok(fields);
+        }
+        run(py, || self.gate.malformed(phase))?;
+        Err(denied())
+    }
+
+    /// The worker that `verify` names for a request about its own access, and the ID of that request.
+    fn caller(
+        &self,
+        py: Python<'_>,
+        phase: &'static str,
+        verify: &Py<PyAny>,
+    ) -> PyResult<(String, String)> {
+        run(py, || self.gate.caller(phase, || proof(verify)))?.ok_or_else(denied)
+    }
+
     fn set<T: Send>(
         &self,
         py: Python<'_>,
@@ -889,12 +1024,14 @@ struct Client(Py<PyAny>);
 impl Worker for Client {
     type Channel = Py<PyAny>;
 
-    fn instance(&self) -> Result<String, Unavailable> {
-        ask(|py| {
-            let instance = self.0.bind(py).getattr("instance_id")?;
-            Ok(instance.repr()?.to_string())
-        })
-        .ok_or(Unavailable)
+    type Instance = Py<PyAny>;
+
+    fn instance(&self) -> Result<Py<PyAny>, Unavailable> {
+        ask(|py| Ok(self.0.bind(py).getattr("instance_id")?.unbind())).ok_or(Unavailable)
+    }
+
+    fn is(&self, instance: &Py<PyAny>) -> Result<bool, Unavailable> {
+        ask(|py| self.0.bind(py).getattr("instance_id")?.eq(instance)).ok_or(Unavailable)
     }
 
     fn proves(&self, channel: &Py<PyAny>) -> Result<bool, Unavailable> {

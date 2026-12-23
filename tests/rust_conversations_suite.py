@@ -12,13 +12,20 @@ from time import sleep
 
 import _ephemeral_authorization
 import test_conversations
-from authorization import Conversations
+from authorization import Conversations, Unconfirmed
 
 
 class RustTalk:
-    """The shared cases, with proof that Rust decided them: Python holds no state to decide from."""
+    """The shared cases, with proof that Rust decided them: Python holds no state to decide from, and every function
+    of the Python mediator but the one that selects the engine fails the case that reaches it."""
 
     engine = "rust"
+
+    def run(self, result=None):
+        from rust_binding_suite import stopped  # That suite loads this one.
+
+        with stopped(self, Conversations, {"__new__"}):
+            return super().run(result)
 
     def mediator(self, *args):
         talk = super().mediator(*args)
@@ -72,6 +79,33 @@ class RustMediatorTests(unittest.TestCase):
         rust = type(Conversations(set(), lambda: 0, lambda channel: None, engine="rust"))
         public = {name for name in vars(Conversations) if not name.startswith("_")} - {"LIMIT", "REFERENCE"}
         self.assertEqual(public - set(vars(rust)), set())
+
+    def test_the_rust_mediator_has_only_these_functions_of_its_own(self):
+        # The shared cases turn every function of the Python mediator off, not these: they are the Rust path. Each
+        # passes data on, shapes a reply or keeps a copy of the policy to read back. A new one needs a reviewer.
+        rust = type(Conversations(set(), lambda: 0, lambda channel: None, engine="rust"))
+        self.assertEqual({name for name in vars(rust) if not name.startswith("__")}, {
+            "_decided", "_heard", "_proved", "policy", "preapproved", "permit", "revoke", "retire", "handoff",
+            "disclose", "invite", "accept", "leave", "ask", "reply", "receive"})
+
+    def test_the_byte_limit_of_a_rust_mediator_cannot_be_set(self):
+        # PFL-226: the Python engine reads a limit set on the object. Rust has its own, so one set here decides nothing.
+        talk = Conversations(set(), lambda: 0, lambda channel: None, engine="rust")
+        with self.assertRaisesRegex(AttributeError, "^Rust decides LIMIT, so it cannot be set$"):
+            talk.LIMIT = 10
+        self.assertEqual(talk.LIMIT, Conversations.LIMIT)
+
+    def test_an_ending_with_an_owed_record_raises_what_the_authority_raises(self):
+        class Refuses(list):
+            def append(self, event):
+                raise OSError("private-audit-detail")
+
+        talk = Conversations(self.POLICY, lambda: 0, lambda channel: channel, engine="rust")
+        one = talk.permit("operator", self.A, self.B, "check", 30)
+        talk.events = Refuses()
+        with self.assertRaisesRegex(RuntimeError, "^Access ended, but its record is not written yet$") as caught:
+            talk.revoke("operator", one)
+        self.assertIs(type(caught.exception), Unconfirmed)
 
     def step(self, pick, talk, rust, pairs):
         """One random call, made to both. Returns what it was and the two answers."""

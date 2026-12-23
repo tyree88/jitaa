@@ -121,6 +121,38 @@ class RustRequestTests(unittest.TestCase):
         self.assertLessEqual({("request", PermissionError), ("take", PermissionError), ("offer", PermissionError),
                               ("decline", PermissionError), ("escalate", "given")}, lost)
 
+    def test_terms_that_are_no_numbers_tell_a_stranger_nothing(self):
+        # Python checks who may answer a case before it reads the terms. Rust answers in the same order.
+        python, rust, _ = self.uses.pair()
+        ours = python.escalate("worker-a", "alpha", "May I?", "r")["reference"]
+        theirs = rust.escalate("worker-a", "alpha", "May I?", "r")
+        for owner, cases, expected in (("stranger", (ours, theirs), PermissionError),
+                                       ("operator", ("0" * 24,) * 2, PermissionError),
+                                       ("operator", (ours, theirs), ValueError)):
+            for terms in (("ten", 1), (10, "one"), (True, 1), (2 ** 70, 1), (10, 1.5)):
+                with self.subTest(owner=owner, terms=terms, known=cases[0] == ours):
+                    with self.assertRaises(expected):
+                        python.offer(owner, cases[0], duration=terms[0], reads=terms[1])
+                    with self.assertRaises(expected):
+                        rust.offer(owner, cases[1], *terms)
+        self.assertEqual(len(python.escalations("operator")), 1)  # Still open: no bad term became an offer.
+        self.assertEqual(len(rust.escalations("operator")), 1)
+
+    def test_the_limits_of_a_case_are_those_of_rust_alone(self):
+        # PFL-208, PFL-226: the Python engine reads both limits from the class or the object. Rust has its own, so a
+        # subclass or an object that changed one would get an engine that ignores it.
+        from _rust_authority import RustAuthority
+        from authorization import Authority
+
+        authority = Authority(self.uses.permissions, self.lab.clock, engine="rust")
+        for name in ("QUESTION_LIMIT", "ESCALATION_LIMIT"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(TypeError, f"^Rust decides {name}, "):
+                    type("Extra", (RustAuthority,), {name: 1})
+                with self.assertRaises(AttributeError):
+                    setattr(authority, name, 1)
+                self.assertEqual(getattr(authority, name), getattr(Authority, name))
+
     def test_threads_get_one_assignment_from_a_preapproval_and_from_an_offer(self):
         host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, [].append, lambda: 0)
         host.preapprove({("worker-a", "alpha"): ("owner", 10, 1)})
