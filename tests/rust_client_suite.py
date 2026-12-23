@@ -113,6 +113,12 @@ class ClientCases:
         self.assertEqual(self.trace(start), [])
         self.released(self.a.ask({"name": "a"}))
 
+    def test_a_fraction_inside_the_result_is_data(self):
+        # Only the frame's own serial and version are integers as written. Inside a result the same names are data.
+        record = {"serial": 1.5, "version": 1.0}
+        self.lab.order(reply={"result": {"region": record, "private": "p"}})
+        self.assertEqual(self.a.ask({"name": "a"}), {"result": {"region": record}})
+
     def test_requests_that_overlap_reach_the_host_one_at_a_time(self):
         reply = self.a.ask({"name": "a", "together": 4})
         calls = self.lab.calls()
@@ -328,6 +334,7 @@ class ClientCases:
             b'{"serial": 1, "result": {"a": {"k": 1, "k": 2}}}\n',
             b'{\xc2\xa0"serial": 1, "result": {"region": "x"}}\n',  # A space that JSON does not have
             b'{"serial": 1, "result": "private-detail"}\n',
+            b'{"serial": 1, "result": [{"region": "x"}]}\n',  # A result is one record, and a list is none
             b'{"serial": 1, "error": "private-detail"}\n',
             b'{"serial": 7, "error": "Access denied"}\n',  # A denial of some other request
             b'{"serial": true, "error": "Access denied"}\n',  # A denial names this request by its number, or none

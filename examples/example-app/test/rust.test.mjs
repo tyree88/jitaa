@@ -208,6 +208,10 @@ test('requests after the turn get nothing, and the next turn is judged by itself
     assert.deepEqual(events.filter(event => !['approve', 'invoke'].includes(event.phase)).map(event => event.phase),
       ['release', 'failed', 'failed', 'failed', 'failed', 'failed', 'failed'])
     assert.deepEqual(kinds, ['allowed', 'lookup', 'released'])
+    // Known, and fail closed: the service holds the evidence of a read only until that worker asks again under
+    // the same handle. So the finding of this turn can no longer be published.
+    assert.deepEqual(await host.command('publish', { alias: 'a', key: 'first', claim: first.matchesEast,
+      request: first.request }), { rejected: true })
     await host.command('approve', { alias: 'a', key: 'second', resource: 'alpha' })
     const second = await host.read('a', 'second', 'alpha')
     assert.deepEqual([second.reads, second.released, second.matchesEast], [1, true, true])
@@ -269,6 +273,83 @@ test('a lookup that outlasts the host fails the turn, and its late answer releas
     // No release, and the turn that failed left no live approval.
     assert.deepEqual((await host.log()).map(event => event.phase), ['approve', 'invoke', 'failed', 'cancelled'])
   })
+
+// A real worker process that asks with no pause: `quantity` times in its turn, and without end after it.
+const flood = new URL('./rust-flood-worker.mjs', import.meta.url)
+
+test('a worker that floods its own turn gets one row, and the page is told of every release',
+  { ...options, timeout: 30000 }, async t => {
+    const host = await openHost({ engine: 'rust', worker: flood, quantity: 400 })
+    t.after(() => host.close())
+    await host.start('a')
+    await host.command('approve', { alias: 'a', key: 'first', resource: 'alpha' })
+    const kinds = []
+    await assert.rejects(host.read('a', 'first', 'alpha', undefined, kind => { kinds.push(kind) }),
+      /Worker asked more than once/)
+    await host.stop('a')
+    // The approval was live for all 400 requests. Only the first one found a row.
+    const told = kind => kinds.filter(told => told === kind).length
+    assert.deepEqual({ lookups: told('lookup'), told: told('released'), released: releases(await host.log()) },
+      { lookups: 1, told: 1, released: 1 })
+  })
+
+test('workers that flood during the turn of another cannot fail that turn', { ...options, timeout: 30000 },
+  async t => {
+    const host = await openHost({ engine: 'rust', worker: flood, quantity: 1 })
+    t.after(() => host.close())
+    for (const alias of ['a', 'b', 'c']) await host.start(alias)
+    await host.command('approve', { alias: 'a', key: 'first', resource: 'alpha' })
+    for (const alias of ['b', 'c']) {
+      await host.command('approve', { alias, key: alias, resource: 'beta' })
+      assert.equal((await host.read(alias, alias, 'beta')).released, true)
+    }
+    // `b` and `c` now ask without end under their live approvals, and the bridge looks at the log for each of
+    // their requests. Looks that ran beside each other would read the same part of the log twice.
+    for (const alias of ['b', 'c']) await outcome(host, alias, 1)
+    const turn = await host.read('a', 'first', 'alpha', undefined, kind => kind === 'lookup' ? delay(300) : undefined)
+    assert.deepEqual([turn.reads, turn.released, turn.matchesEast], [1, true, true])
+    for (const alias of ['b', 'c', 'a']) await host.stop(alias)
+    const events = await host.log()
+    const at = phase => events.findIndex(event => event.request_id === turn.request && event.phase === phase)
+    for (const alias of ['b', 'c']) {
+      const asked = events.flatMap((event, index) =>
+        event.phase === 'invoke' && event.principal === alias ? [index] : [])
+      assert.ok(asked.filter(index => index < at('invoke')).length > 1, alias + ' asked before this turn')
+      assert.ok(asked.at(-1) > at('release'), alias + ' still asked after this turn')
+    }
+    assert.equal(releases(events), 3)
+  })
+
+test('after a failed turn the page shows what the host holds: one read, one release, no live permission',
+  { ...options, timeout: 30000 }, async t => {
+    const run = new Investigation()
+    t.after(() => run.expire())
+    await run.begin()
+    run.host = await openHost({ engine: 'rust', worker: flood, quantity: 400 })
+    for (const action of ['approve', 'read']) {
+      run.act(action, run.events.length)
+      await run.pending
+    }
+    assert.equal(run.phase, 'failed')
+    const events = await run.host.log()
+    const { permission, reads, releases: released } = run.workers.a
+    assert.deepEqual({ permission, reads, released }, { permission: 'Revoked', reads: 1, released: releases(events) })
+    // The bridge cancelled the approval of the failed turn and no other.
+    assert.equal(run.workers.b.permission, 'Active')
+    assert.deepEqual(events.filter(event => event.phase === 'cancelled').map(event => event.worker), ['a'])
+  })
+
+test('two turns that are asked for at once wait for each other', options, async t => {
+  const host = await openHost({ engine: 'rust' })
+  t.after(() => host.close())
+  await host.start('a')
+  await host.start('b')
+  await host.command('approve', { alias: 'a', key: 'first', resource: 'alpha' })
+  await host.command('approve', { alias: 'b', key: 'early', resource: 'beta' })
+  // One provider serves one turn. A second turn that opened beside the first would take its requests.
+  const turns = await Promise.all([host.read('a', 'first', 'alpha'), host.read('b', 'early', 'beta')])
+  assert.deepEqual(turns.map(turn => [turn.reads, turn.released]), [[1, true], [1, true]])
+})
 
 test('a name that the host does not bind starts no worker', options, async t => {
   const host = await openHost({ engine: 'rust' })

@@ -104,16 +104,17 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
 
   // The provider. The host asks it only after an approved invoke, and decides again before it releases.
   // A worker keeps its handle and its channel between turns, and the host would release under a live approval at
-  // any time. So the provider has a row only for the worker whose turn is open. With no row, the host has nothing
-  // to release.
+  // any time. So the provider has a row only for the first request of the worker whose turn is open: one turn is
+  // one read. With no row, the host has nothing to release.
   let turn
   listen(host.stdio[3], async ({ serial, resource, request }) => {
     const open = turn
     // The host logged who asks before it asked here.
     if (open) await decisions()
-    const asked = open?.events.find(event => event.request_id === request && event.phase === 'invoke')
+    const first = open?.events.find(event => event.phase === 'invoke' && event.principal === open.alias)
     let row
-    if (open && open === turn && asked?.principal === open.alias) {
+    // A turn that ended meanwhile is told nothing more. Its first request has its outcome by then.
+    if (open && open === turn && first?.request_id === request) {
       open.reads++
       open.progress('allowed', request)
       row = find.get(resource)
@@ -170,20 +171,24 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
       const asked = () => events.filter(event => event.phase === 'invoke' && event.principal === alias)
       const outcome = invoke => invoke.decision === 'deny' ? invoke
         : events.find(event => event.request_id === invoke.request_id && event.phase !== 'invoke')
-      // This wait ends: each look at the log has the deadline of `send`, and the host gives its provider 10 s.
-      while (!asked().every(outcome)) {
+      // Only the first request found a row, so the wait is for its outcome. A worker that keeps asking cannot
+      // hold the turn open. The wait ends: each look at the log has the deadline of `send`, and the host gives its
+      // provider 10 s.
+      while (asked().length && !outcome(asked()[0])) {
         await delay(10)
         await decisions()
       }
       // Every request of the turn counts, not only the last. A later denial does not undo a release.
-      const outcomes = asked().map(outcome)
-      const release = outcomes.find(event => event.phase === 'release' && event.decision === 'allow')
-      const last = release ?? outcomes.at(-1)
-      if (release) progress('released', release.request_id)
-      if (!last || outcomes.some(event => event.phase === 'failed')) throw new Error('Host refused turn')
+      const outcomes = asked().map(outcome).filter(Boolean)
+      const released = outcomes.filter(event => event.phase === 'release' && event.decision === 'allow')
+      const last = released[0] ?? outcomes.at(-1)
+      // The page is told of every release that the log holds for this turn.
+      for (const event of released) progress('released', event.request_id)
       // One turn is one request. A worker that asks again has left the turn that its answer could be judged by.
-      if (outcomes.length > 1) throw new Error('Worker asked more than once')
-      const effects = { reads: turn.reads, released: Boolean(release), reason: last.reason, request: last.request_id }
+      if (asked().length > 1) throw new Error('Worker asked more than once')
+      if (!last || outcomes.some(event => event.phase === 'failed')) throw new Error('Host refused turn')
+      const effects = { reads: turn.reads, released: released.length > 0, reason: last.reason,
+        request: last.request_id }
       if (!answer) return { ...effects, disconnected: true }
       return judged(effects, answer, example)
     } finally {
@@ -233,8 +238,9 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
       // One provider serves one turn at a time. Owner commands do not wait for it.
       const result = queue.then(() => read(alias, key, ...rest).catch(async error => {
         // A turn that failed leaves no live approval behind. Its worker stays, and has no open turn to ask in.
-        await command('cancel', { key }).catch(() => {})
-        throw error
+        // The error carries the state that the host reports for the approval, so the page can show it.
+        const ended = await command('cancel', { key }).catch(() => {})
+        throw Object.assign(error, { state: ended?.state })
       }))
       queue = result.catch(() => {})
       return result
