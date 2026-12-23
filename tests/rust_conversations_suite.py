@@ -1,17 +1,21 @@
 """#131: the compiled mediator alone decides who may talk. rust_binding_suite.py runs these cases."""
 
+import copy
 import gc
 import json
+import pickle
 import random
 import re
 import unittest
 import weakref
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from itertools import product
 from threading import Barrier, Event, Thread, get_ident
 from time import sleep
+from types import MappingProxyType
+from unittest.mock import patch
 
 import _ephemeral_authorization
 import test_conversations
@@ -106,11 +110,12 @@ class RustMediatorTests(unittest.TestCase):
 
     def test_the_rust_mediator_has_only_these_functions_of_its_own(self):
         # The shared cases turn every function of the Python mediator off, not these: they are the Rust path. Each
-        # passes data on, shapes a reply or keeps a copy of the policy to read back. A new one needs a reviewer.
+        # passes data on, shapes a reply or keeps a copy of the policy to read back, and `_native` asks at each call
+        # whether the limits and rules are still Rust's own. A new one needs a reviewer.
         rust = type(Conversations(set(), lambda: 0, lambda channel: None, engine="rust"))
         self.assertEqual({name for name in vars(rust) if not name.startswith("__")}, {
-            "_decided", "_heard", "_proved", "policy", "preapproved", "permit", "revoke", "retire", "handoff",
-            "disclose", "invite", "accept", "leave", "ask", "reply", "receive"})
+            "_native", "_decided", "_heard", "_proved", "policy", "preapproved", "permit", "revoke", "retire",
+            "handoff", "disclose", "invite", "accept", "leave", "ask", "reply", "receive"})
 
     def test_a_limit_of_a_rust_mediator_cannot_be_set(self):
         # PFL-226: the Python engine reads a limit set on the object. Rust has its own, so one set here decides nothing.
@@ -119,6 +124,97 @@ class RustMediatorTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(AttributeError, f"^Rust decides {name}, so it cannot be set$"):
                 setattr(talk, name, value)
             self.assertIs(getattr(talk, name), getattr(Conversations, name))
+
+    def asked(self, engine, change=lambda talk: None, base=None):
+        """One question, asked once the mediator exists and `change` was made. The reason of its record."""
+        talk = (base or Conversations)({("operator", self.A, self.B)}, lambda: 0, lambda channel: channel, engine=engine)
+        reference = talk.permit("operator", self.A, self.B, "check", 30)
+        change(talk)
+        with suppress(PermissionError):
+            talk.ask(self.A, {"conversation": reference, "text": "x" * 40})
+        return talk.events[-1]["reason"]
+
+    def test_a_limit_changed_after_a_rust_mediator_was_built_stops_its_calls(self):
+        # PFL-238: the mediator asked only when it was built. A limit changed afterwards was read back by the mediator
+        # and ignored by Rust, which sent what the same class refused on Python. Now it asks again at each call.
+        self.assertEqual((self.asked("python"), self.asked("rust")), ("approved", "approved"))
+        changes = ("LIMIT", 10), ("REFERENCE", re.compile("[a-f0-9]{8}"))
+        for name, value in changes:
+            for route in ("class", "dictionary", "object"):
+                with self.subTest(name=name, route=route), ExitStack() as undo:
+                    change = {"class": lambda talk: undo.enter_context(patch.object(Conversations, name, value)),
+                              "dictionary": lambda talk: vars(talk).update({name: value}),
+                              "object": lambda talk: object.__setattr__(talk, name, value)}[route]
+                    self.assertEqual(self.asked("python", change), "malformed_request")
+                    undo.close()
+                    with self.assertRaisesRegex(ValueError, "^This mediator has no Rust engine$"):
+                        self.asked("rust", change)
+        # Every call of a mediator that exists, and what it reads back while the class differs.
+        talk = Conversations(self.POLICY, lambda: 0, lambda channel: channel, engine="rust")
+        one = talk.permit("operator", self.A, self.B, "check", 30)
+        said = {"conversation": one, "text": "x"}
+        calls = {"permit": lambda: talk.permit("operator", self.A, self.C, "check", 30),
+                 "revoke": lambda: talk.revoke("operator", one), "retire": lambda: talk.retire(self.C),
+                 "handoff": lambda: talk.handoff("operator", one, self.B, self.C),
+                 "disclose": lambda: talk.disclose("operator", one),
+                 "invite": lambda: talk.invite(self.A, {"recipient": self.B, "purpose": "check"}),
+                 "accept": lambda: talk.accept(self.B, {"conversation": one}),
+                 "leave": lambda: talk.leave(self.B, {"conversation": one}),
+                 "ask": lambda: talk.ask(self.A, said), "reply": lambda: talk.reply(self.B, said),
+                 "receive": lambda: talk.receive(self.B, {}), "malformed": lambda: talk.ask(self.A, None),
+                 "policy": lambda: setattr(talk, "policy", set()),
+                 "preapproved": lambda: setattr(talk, "preapproved", self.PREAPPROVED)}
+        records = len(talk.events)
+        for name, value in changes:
+            shipped = getattr(Conversations, name)
+            with patch.object(Conversations, name, value):
+                self.assertIs(getattr(talk, name), shipped)  # Rust's own, not what the class says now.
+                for call, make in calls.items():
+                    with self.subTest(name=name, call=call):
+                        with self.assertRaisesRegex(ValueError, "^This mediator has no Rust engine$"):
+                            make()
+        # Nothing was decided or changed. As shipped again, the mediator decides again.
+        self.assertEqual((len(talk.events), talk.policy, len(talk.preapproved)), (records, frozenset(self.POLICY), 0))
+        self.assertEqual(talk.ask(self.A, said), {"sent": True})
+
+    def test_a_value_that_only_says_it_is_the_shipped_one_builds_no_rust_mediator(self):
+        # PFL-238: the rule compared with `==` and read its table through the class or the object. A value whose
+        # `__eq__` always agrees passed it, and a replaced table turned it off.
+        quiet = set(), lambda: 0, lambda channel: None
+        lax = type("Lax", (int,), {"__eq__": lambda self, other: True, "__hash__": None})(10)
+        for name, value in (("LIMIT", lax), ("LIMIT", 2000.0)):
+            with self.subTest(value=type(value)), patch.object(Conversations, name, value):
+                with self.assertRaisesRegex(ValueError, "^This mediator has no Rust engine$"):
+                    Conversations(*quiet, engine="rust")
+        with (patch.object(Conversations, "_RUST", MappingProxyType({}), create=True),
+              patch.object(Conversations, "LIMIT", 10)):
+            with self.assertRaisesRegex(ValueError, "^This mediator has no Rust engine$"):
+                Conversations(*quiet, engine="rust")
+        talk = Conversations(*quiet, engine="rust")
+        talk._RUST = {}  # A table on the object decides nothing.
+        with self.assertRaisesRegex(AttributeError, "^Rust decides LIMIT, so it cannot be set$"):
+            talk.LIMIT = 10
+        with patch.object(Conversations, "LIMIT", int("2000")):  # The same whole number in another object.
+            self.assertEqual(Conversations(*quiet, engine="rust").LIMIT, 2000)
+
+    def test_a_rule_given_to_a_subclass_after_its_mediator_was_built_stops_its_calls(self):
+        # PFL-238: the refusal of a replaced rule ran when the class was made only. Rust never asked a rule that a
+        # subclass got later, so the same subclass refused on Python and sent on Rust.
+        rust = type(Conversations(set(), lambda: 0, lambda channel: None, engine="rust"))
+        narrow = lambda talk: setattr(type(talk), "_allowed", lambda self, conversation: False)
+        self.assertEqual(self.asked("python", narrow, type("Late", (Conversations,), {})), "not_permitted")
+        with self.assertRaisesRegex(ValueError, "^This mediator has no Rust engine$"):
+            self.asked("rust", narrow, type("Late", (rust,), {}))
+        self.assertEqual(self.asked("rust", base=type("Plain", (rust,), {"label": "one"})), "approved")
+
+    def test_a_rust_mediator_cannot_be_copied(self):
+        # PFL-238: a shallow copy shared the compiled mediator. A policy set on the copy decided for the first one,
+        # which read back its old policy.
+        talk = Conversations(set(), lambda: 0, lambda channel: channel, engine="rust")
+        for copied in (copy.copy, copy.deepcopy, pickle.dumps):
+            with self.subTest(copied=copied.__name__):
+                with self.assertRaisesRegex(TypeError, "^A copy would share the compiled object$"):
+                    copied(talk)
 
     def test_the_policy_reads_back_as_a_copy_of_what_rust_took(self):
         # PFL-226: an edit of the set that the host passed in reaches neither Rust nor the copy read back here.

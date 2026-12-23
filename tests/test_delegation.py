@@ -5,7 +5,8 @@ from threading import Event
 from unittest.mock import Mock, patch
 import unittest
 
-from examples.delegation.review import Commissioner, Finding, Proposal, PublicationDenied, Specialist, discover
+from examples.delegation.review import (Commissioner, Finding, Proposal, PublicationDenied, Specialist,
+                                        UnsupportedFinding, discover)
 from scenario import Scenario
 
 
@@ -243,6 +244,22 @@ input()
             trace = str(run.review.authority.events)
             self.assertNotIn(run.review._handle, trace)
             self.assertNotIn("private", trace)
+
+    def test_an_unsupported_claim_raises_its_own_error(self):
+        # A caller tells a claim that the result does not support from a refused publication (`live.py`).
+        with self.assertRaises(UnsupportedFinding), self.review.start("owner", self.lab.metadata) as run:
+            exchange = run.worker.exchange
+            run.worker.exchange = lambda value, *, limit: (
+                {"matches_east": False} if "region" in value else exchange(value, limit=limit))
+            run.deliver("reviewer")
+        self.assertEqual((len(self.lab.calls), self.review.cancel("owner")), (1, "cancelled"))
+        # Any other refused publication is not that error.
+        review = self.approve("refused")
+        with self.assertRaises(PublicationDenied) as refused, review.start("owner", self.lab.metadata) as run:
+            assess = run._assess
+            run._assess = lambda: (assess(), review.cancel("owner"))[0]
+            run.deliver("reviewer")
+        self.assertNotIsInstance(refused.exception, UnsupportedFinding)
 
     def test_cancel_before_shutdown(self):
         with self.review.start("owner", self.lab.metadata) as run:
