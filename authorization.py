@@ -461,7 +461,7 @@ class Authority:
 
     @property
     def owner_reads(self):
-        return self._owner_reads
+        return MappingProxyType(self._owner_reads)  # A view: an edit in place would skip Rust (PFL-226).
 
     @owner_reads.setter
     def owner_reads(self, pools):
