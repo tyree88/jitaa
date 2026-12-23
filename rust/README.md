@@ -120,7 +120,7 @@ It ends with the versions it used and a SHA-256 hash of each wheel and each file
 
 The script builds from `git archive`, which writes the commit into both packages. The Python package compares the two when a host selects Rust, and raises `ImportError` when they differ. An install from a checkout has no commit to compare, so reinstall the extension after each change there ([PFL-198](../PITFALLS.md)).
 
-Run on 2026-12-22 from a clean clone of commit `0489f21`, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1 and maturin 1.16.0: every check passed. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records the run and the hashes at its last commit. The `rust-python-binding` job in CI runs the script on Linux for each pull request.
+Run on 2026-12-22 from a clean clone of commit `b04921b`, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1 and maturin 1.16.0: every check passed. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records the run and the hashes at its last commit. The `rust-python-binding` job in CI runs the script on Linux for each pull request.
 
 The wheels hold the two packages only. [Worker processes](../workers.py), the SQLite store and the SDK are not in them. The extension fits one Python version and platform, and pip refuses another.
 
