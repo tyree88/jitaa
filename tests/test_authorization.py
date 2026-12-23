@@ -5,9 +5,10 @@ import time
 import traceback
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from decimal import Decimal
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from threading import Barrier, Event, Thread, Timer
 from unittest.mock import Mock, patch
@@ -341,7 +342,14 @@ class AuthorizationCases:
         for abandon in ([1], [None], None, "ab"):
             with self.assertRaises(TypeError):
                 old.retire(abandon)
+        with self.assertRaises(UnicodeEncodeError):
+            old.retire(["\ud800"])  # Text that no log or store can hold. Both engines refuse it alike.
         self.assertEqual(self.read(reader), {"region": "east"})
+        # What a worker asked for and an owner has not granted yet: a preapproval, an offer and an open case.
+        old.preapproved = {(self.b, "alpha"): (self.owner, 30, 1)}
+        offered, waiting = (self.escalate(resource="beta")["reference"], self.escalate(self.b)["reference"])
+        answered, unanswered = (case["reference"] for case in old.escalations(self.owner))
+        old.offer(self.owner, answered, duration=10, reads=1)
         before, self.lab.now = len(old.events), 5
         self.assertIsNone(old.retire())
         # One reading ends them all, in the order they were issued. A lapsed one expires, so no clock revives it.
@@ -358,6 +366,16 @@ class AuthorizationCases:
         self.denied_write(writer)
         self.assertEqual(old.status(self.a, reader, "host"), {"active": False})
         self.assertEqual(old.close(self.owner, reader, "cancelled"), "revoked")
+        # Nothing that waited is granted or answered: no preapproval issues, no offer is taken, made or withdrawn.
+        for refused in (lambda: self.ask(self.b), lambda: self.take(offered), lambda: self.take(waiting, self.b),
+                        lambda: old.offer(self.owner, unanswered, duration=10, reads=1),
+                        lambda: old.decline(self.owner, answered), lambda: old.decline(self.owner, unanswered)):
+            with self.assertRaises(PermissionError):
+                refused()
+        self.assertEqual(old.escalations(self.owner), [])
+        self.assertEqual([(e["phase"], e["reason"]) for e in old.events[before + 4:] if e["decision"] == "allow"], [])
+        self.assertEqual([(e["phase"], e["reason"]) for e in old.events[-3:]],
+                         [("request", "approval_denied"), ("take", "approval_denied"), ("take", "pending")])
         count = len(old.events)
         self.assertIsNone(old.retire())  # Retiring again changes and records nothing.
         self.assertEqual((len(old.events), set(map(len, old.unsettled().values()))), (count, {0}))
@@ -3813,6 +3831,41 @@ class MemoryClockCases:
                 request_id = self.lab.writes[-1][2]
                 self.assertEqual(self.told(old, request_id), [("invoke", "approved"), ("release", "approved")])
                 self.assertEqual(self.told(self.auth, request_id), [])
+        # A step that fails after the tool moved is the admitting authority's too. It keeps the failure, and it is the
+        # one that fences the store, asks it, and takes the fence down. The new authority hears nothing, and the old
+        # one can then retire. With no failing step, the owner closes the assignment while the tool moves.
+        failed, kept = ("failed", "retry_permitted"), [("invoke", "approved"), ("release", "approved")]
+        for moves, fails, action, outcome in (
+                ("metadata", "metadata", "metadata.read", [kept[0], failed]),
+                ("prepare", "prepare", "metadata.write", [kept[0], failed]),
+                ("commit", "commit", "metadata.write", [*kept, failed]),
+                ("prepare", "commit", "metadata.write", [*kept, ("commit", "revoked")]),  # Its store has `revoke`.
+                ("prepare", None, "metadata.write", [kept[0], ("release", "cancelled")])):  # So has this one.
+            with self.subTest(moves=moves, fails=fails):
+                old, handle = self.auth, self.approval(action=action, request_key=f"lost-{moves}-{fails or 'closed'}")
+                steps = {name: getattr(self.lab, name) for name in (moves, fails) if name}
+
+                def step(name, *args):
+                    if name == moves:
+                        self.restart_authority()  # The host moves the tool while this call is in the provider or store.
+                        if not fails:
+                            old.close(self.owner, handle, "cancelled")
+                    if name == fails:
+                        raise TimeoutError("reply lost")
+                    return steps[name](*args)
+
+                with ExitStack() as patched:
+                    for name in steps:  # The tool holds the provider itself, and looks each store step up.
+                        place = (self.tool, "provider") if name == "metadata" else (self.lab, name)
+                        patched.enter_context(patch.object(*place, partial(step, name)))
+                    if moves != fails:
+                        patched.enter_context(patch.object(self.lab, "revoke", lambda _: "revoked", create=True))
+                    with self.assertRaises(TimeoutError if fails else PermissionError):
+                        (self.read if action == "metadata.read" else self.write)(handle)
+                request_id = [e["request_id"] for e in old.events if e["phase"] == "invoke"][-1]
+                self.assertEqual((self.told(old, request_id), self.told(self.auth, request_id)), (outcome, []))
+                self.assertIsNone(self.retired(old))
+                self.assertEqual(old.unsettled()["fences"], [])
 
     # principle P20.3 P22.2
     def test_an_interrupt_while_an_ending_gives_a_commit_up_cannot_let_a_retirement_outrun_it(self):

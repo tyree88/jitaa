@@ -444,6 +444,8 @@ class Authority:
         abandon = list(abandon)
         if not all(isinstance(request_id, str) for request_id in abandon):
             raise TypeError("A request ID is text")  # Before anything ends, as the Rust host refuses it.
+        for request_id in abandon:
+            request_id.encode()  # UnicodeEncodeError for a lone surrogate, which the Rust host cannot take either.
         with self._lock:
             if not self._retired or any(held.state in OPEN for held in self._assignments.values()):
                 now = self._decision_time()
@@ -958,7 +960,9 @@ class Authority:
             return {"reference": reference}
 
     def _governs(self, owner, case):
-        return case is not None and (owner, case["worker"], case["resource"]) in self.permissions
+        # Nobody governs a case on a retired authority, so no offer is made or withdrawn there (#142).
+        return (case is not None and not self._retired
+                and (owner, case["worker"], case["resource"]) in self.permissions)
 
     def escalations(self, owner):
         """The open cases this owner could grant. Workers never see this list."""
