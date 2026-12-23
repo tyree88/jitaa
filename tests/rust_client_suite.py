@@ -348,6 +348,23 @@ class ClientCases:
                     self.assertEqual(client.hear(), LOST)
                     self.assertEqual(client.ask({"name": "c"}), LOST)
 
+    def test_a_host_that_hangs_up_with_the_request_unread_is_no_result(self):
+        ours, theirs = socket.socketpair()
+        with ours:
+            ours.settimeout(WAIT)
+            ours.sendall(b'{"version":1}\n')
+            client = self.run_client(theirs)
+            client.ask({"name": "c", "handle": "A" + "0" * 64})
+            client.tell({"name": "c"})
+            # Look at the greeting and the request, and leave both unread. On Linux the client's read then fails
+            # with a reset, where Darwin gives it a plain end.
+            deadline = monotonic() + WAIT
+            while ours.recv(4096, socket.MSG_PEEK).count(b"\n") < 2:
+                self.assertLess(monotonic(), deadline)
+                sleep(0.01)
+        self.assertEqual(client.hear(), LOST)
+        self.assertEqual(client.ask({"name": "c"}), LOST)
+
     def test_no_common_version_starts_no_client(self):
         for reply in (b'{"version": 2}\n', b'{"version": true}\n', b'{"version":2,"version":1}\n',
                       b'{"serial": null, "error": "Access denied"}\n', b""):
