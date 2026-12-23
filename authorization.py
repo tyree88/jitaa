@@ -18,6 +18,9 @@ DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 # An approved adapter: its ID and the digest of its configuration (P46.5).
 BINDING = re.compile(IDENTIFIER.pattern + "@" + DIGEST.pattern)
 FIELDS = ("region", "status")
+# rust/package.sh builds from `git archive`, which writes the commit here, in _rust_authority.py and in the Rust
+# extension. _rust_authority.py loads only when all three are the same (PFL-198).
+BUILD = "$Format:%H$"
 # Seconds an ending waits for writes already past their commit check (P07). Real time: it bounds I/O.
 COMMIT_WAIT = 2.0
 # The only tool methods a host may route from a worker channel. The worker never names one.
@@ -2055,7 +2058,7 @@ class _RustConversations(Conversations):
             raise ValueError("This mediator has only the Rust engine")
         _only_rust(self, "mediator", Conversations, _RustConversations, _MEDIATED)
         vars(self).update(_RUST[Conversations])  # It reads Rust's own limits back, whatever the class says later.
-        from _ephemeral_authorization import Conversations as Compiled
+        from _rust_authority import Conversations as Compiled  # It refuses an extension from another build.
         self.clock = clock
         self.verify = verify
         self.events = []
@@ -2180,7 +2183,7 @@ class Declassifier:
             # Rust has its own rules and limits, not those of a subclass or of a class that was changed.
             _only_rust(self, "declassifier", Declassifier, Declassifier)
             vars(self).update(_RUST[Declassifier])  # It reads Rust's own back, whatever the class says later.
-            from _ephemeral_authorization import Declassifier as Native
+            from _rust_authority import Declassifier as Native  # It refuses an extension from another build.
         elif engine != "python":
             raise ValueError("Unknown authorization engine")
         self._lock = RLock()  # With Rust, it guards only the policy kept here for reading back. Rust has its own.

@@ -11,8 +11,17 @@ from types import MappingProxyType
 from weakref import ref
 
 import authorization
-from _ephemeral_authorization import Host
+from _ephemeral_authorization import BUILD as EXTENSION
 from authorization import _RUST, TERMINAL, Authority, Request, Unconfirmed, _only_rust, _uncopied, binding
+
+# rust/package.sh builds from `git archive`, which writes the commit here, in authorization.py and in the extension
+# (PFL-198). An authorization.py that a host loaded before this build was installed may have none.
+BUILD = "$Format:%H$"
+if not EXTENSION == BUILD == getattr(authorization, "BUILD", None):
+    raise ImportError("The Rust extension is from another build than this package. Install both from one build.")
+# Only after the check, so that an older extension is refused as another build. authorization.py takes the compiled
+# mediator and gate from here, so every Rust class passes the check.
+from _ephemeral_authorization import Conversations, Declassifier, Host  # noqa: E402, F401
 
 
 def _pushed(name, push):
