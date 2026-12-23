@@ -154,6 +154,52 @@ class ReplayT1ToT9(RustOnly, unittest.TestCase):
         self.assertEqual(self.decided(), {"approve": 1, "worker_status": 8, "worker_discover": 3, "worker_surrender": 2,
                                           "verify": 8})
 
+    def test_a_worker_asks_for_its_own_access_with_no_python_check(self):
+        """A request under a preapproval, a case and a taken offer. Rust reads the message, proves the worker and
+        decides (#131)."""
+        ask = lambda method, message, caller=None: self.host.worker(caller or self.a).invoke(self.tool, message, method)
+        self.auth.preapproved = {(self.a, "alpha"): (self.owner, 30, 1)}
+        wanted = {"resource": "alpha", "request_key": "ask"}
+        handle = ask("request", wanted)["handle"]
+        self.assertEqual(ask("request", wanted), {"handle": handle})  # The same key gets the same assignment again.
+        case = ask("escalate", {"resource": "beta", "question": "May I?"})["reference"]
+        offered = {"reference": case, "request_key": "take"}
+        refused = [lambda: ask("request", dict(wanted, request_key="other")),  # One preapproval, one assignment.
+                   lambda: ask("request", wanted, self.b), lambda: ask("request", {"resource": "alpha"}),
+                   lambda: ask("escalate", {"resource": "beta", "question": 1}),
+                   lambda: ask("take", offered),  # The owner has not answered yet.
+                   lambda: self.tool.request(None, wanted),  # No channel proves nobody.
+                   lambda: self.tool.escalate(None, {"resource": "beta", "question": "May I?"}),
+                   lambda: self.tool.take(None, offered)]
+        for call in refused:
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                call()
+        with patch.object(self.tool, "verify", side_effect=ConnectionError("private-detail")):
+            for method, message in (("request", wanted), ("escalate", {"resource": "beta", "question": "May I?"}),
+                                    ("take", offered)):
+                with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                    ask(method, message)
+        self.auth.offer(self.owner, self.auth.escalations(self.owner)[0]["reference"], duration=10, reads=1)
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            ask("take", offered, self.b)  # Another worker's case.
+        taken = ask("take", offered)["handle"]
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            ask("take", dict(offered, request_key="again"))  # One offer, one assignment.
+        self.assertEqual(self.attempt(handle), EAST)
+        self.assertEqual(self.attempt(taken, resource="beta"), ({"region": "west"}, 1))
+        self.assertEqual(self.records(), [
+            ("approve", "approved"), ("request", "approved"), ("request", "approved"), ("escalate", "pending"),
+            ("request", "already_issued"), ("request", "not_preapproved"), ("request", "malformed_request"),
+            ("escalate", "malformed_request"), ("take", "pending"), ("request", "not_preapproved"),
+            ("escalate", "unverified"), ("take", "unknown_case"), ("request", "verifier_unavailable"),
+            ("escalate", "verifier_unavailable"), ("take", "verifier_unavailable"), ("offer", "approved"),
+            ("take", "unknown_case"), ("approve", "approved"), ("take", "approved"), ("take", "already_taken"),
+            ("invoke", "approved"), ("release", "approved"), ("invoke", "approved"), ("release", "approved")])
+        self.assertNotIn("private-detail", json.dumps(self.auth.events))
+        # Two malformed messages are refused before any proof. A verifier that fails is not the compiled one.
+        self.assertEqual(self.decided(), {"worker_request": 7, "worker_escalate": 4, "worker_take": 6, "offer": 1,
+                                          "read": 2, "verify": 16})
+
     def test_t1_approval_retries_issue_one_assignment(self):
         first = self.approval()
         self.assertEqual(self.approval(), first)

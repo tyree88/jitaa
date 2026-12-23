@@ -166,7 +166,7 @@ The first run found four weaknesses in the suites of #129. It also noted two dec
 What is left in Python on the Rust path, none of which can allow a call:
 
 - `Authority.reading` and `bind_read`. Python checks the shape of the target, calls the verifier and runs the block. Rust decides both boundaries through `authorize`. No case of this suite calls them.
-- `MetadataTool.request`, `.escalate` and `.take` run the tool's Python checks and are then refused until #131. No case of this suite calls them. By reading, these tripwires would fail them.
+- `MetadataTool.request`, `.escalate` and `.take` were refused at the revision of this record. Since #131 Rust reads, proves and decides them, and `test_a_worker_asks_for_its_own_access_with_no_python_check` sends all three with these tripwires on.
 - `approve` builds the Python `Request`, as T1 shows, and checks the requester's name. The policy setters check the shape of a value before Rust gets it.
 - `workers.Host` unbinds an identity that no trusted mapping names.
 

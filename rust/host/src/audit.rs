@@ -37,16 +37,16 @@ impl Event {
 
 /// Writes one record and says whether it is written. The host calls it while it decides, so it must not wait
 /// for anything that needs the host.
-pub type Log = Box<dyn FnMut(&Event) -> bool + Send + Sync>;
+pub type Log<E = Event> = Box<dyn FnMut(&E) -> bool + Send + Sync>;
 
-pub(crate) struct Audit {
-    log: Log,
+pub(crate) struct Audit<E = Event> {
+    log: Log<E>,
     /// Records of changes that stand but that the log has not taken yet, oldest first.
-    owed: VecDeque<Event>,
+    owed: VecDeque<E>,
 }
 
-impl Audit {
-    pub fn new(log: Log) -> Self {
+impl<E> Audit<E> {
+    pub fn new(log: Log<E>) -> Self {
         let owed = VecDeque::new();
         Audit { log, owed }
     }
@@ -62,18 +62,20 @@ impl Audit {
         true
     }
 
-    pub fn owed(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.owed.iter().map(|event| event.phase)
-    }
-
     /// Write a record that must come first: whatever it allows may happen only if this is true.
-    pub fn written(&mut self, event: &Event) -> bool {
+    pub fn written(&mut self, event: &E) -> bool {
         self.settled() && (self.log)(event)
     }
 
     /// Keep the record of a change that stands whatever the log does. It is written before any later one. Apply
     /// every change of a call before `settled` writes, so an interrupted log cannot stop an ending halfway.
-    pub fn owe(&mut self, event: Event) {
+    pub fn owe(&mut self, event: E) {
         self.owed.push_back(event);
+    }
+}
+
+impl Audit {
+    pub fn owed(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.owed.iter().map(|event| event.phase)
     }
 }
