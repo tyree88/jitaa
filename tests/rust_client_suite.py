@@ -317,6 +317,9 @@ class ClientCases:
         for reply in (
             b'{"serial": 1, "result": {"region": "x"}, "error": "Access denied"}\n',
             b'{"serial": 1, "result": {"region": "x"}, "result": {"region": "y"}}\n',
+            b'{"serial": 1, "result": {"region": "x", "region": "y"}}\n',  # A repeated name at any depth
+            b'{"serial": 1, "result": {"a": {"k": 1, "k": 2}}}\n',
+            b'{\xc2\xa0"serial": 1, "result": {"region": "x"}}\n',  # A space that JSON does not have
             b'{"serial": 1, "result": "private-detail"}\n',
             b'{"serial": 1, "error": "private-detail"}\n',
             b'{"serial": 7, "error": "Access denied"}\n',  # A denial of some other request
@@ -346,7 +349,8 @@ class ClientCases:
                     self.assertEqual(client.ask({"name": "c"}), LOST)
 
     def test_no_common_version_starts_no_client(self):
-        for reply in (b'{"version": 2}\n', b'{"version": true}\n', b'{"serial": null, "error": "Access denied"}\n', b""):
+        for reply in (b'{"version": 2}\n', b'{"version": true}\n', b'{"version":2,"version":1}\n',
+                      b'{"serial": null, "error": "Access denied"}\n', b""):
             with self.subTest(reply):
                 ours, theirs = socket.socketpair()
                 with ours:

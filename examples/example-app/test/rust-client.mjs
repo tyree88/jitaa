@@ -27,6 +27,13 @@ for await (const line of createInterface({ input: process.stdin })) {
       // Go around the wrapper, on the only channel this process has.
       channel.write(order.raw)
       say({ line: String((await raw.next()).value) })
+    } else if ('unsent' in order) {
+      // A value that JSON cannot carry.
+      say({ result: await held.get(order.name)[0].invoke('metadata.read', 1n) })
+    } else if ('together' in order) {
+      // Reads that overlap on the one Worker.
+      const reads = Array.from({ length: order.together }, () => held.get(order.name)[1].read())
+      say({ results: await Promise.all(reads) })
     } else if ('invoke' in order) {
       say({ result: await held.get(order.name)[0].invoke(...order.invoke) })
     } else {
@@ -35,6 +42,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } catch (error) {
     if (error instanceof AccessDenied) say({ denied: error.message })
     else if (error instanceof HostUnavailable) say({ lost: error.message })
+    else if (error instanceof TypeError) say({ unsent: error.name })
     else throw error
   }
 }

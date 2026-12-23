@@ -3,9 +3,22 @@
 
 const VERSION = 1
 const LIMIT = 64 * 1024 // Bytes in one reply. The host's provider cannot send it more.
-// The host writes exactly these two fields. Matching all of it leaves no room for a third, a repeated one or a
-// second answer.
-const REPLY = /^\{\s*"serial"\s*:\s*(\d+|null)\s*,\s*"(result|error)"\s*:(.*)\}\s*$/s
+
+// One frame as JSON and nothing looser. JSON.parse keeps the last of two equal names and reads 1e400 as Infinity.
+function decode(text) {
+  let fields = -1 // The reviver also visits the whole value, under an empty name.
+  const frame = JSON.parse(text, function (name, value) {
+    if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('No finite number')
+    fields += !Array.isArray(this)
+    return value
+  })
+  // A repeated name, at any depth, leaves more names in the text than fields in the value.
+  const names = [...text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)].filter(match => match[1]).length
+  if (names !== fields || frame === null || typeof frame !== 'object' || Array.isArray(frame)) {
+    throw new Error('Not a frame')
+  }
+  return frame
+}
 
 export class AccessDenied extends Error {
   constructor() { super('Access denied') }
@@ -30,8 +43,8 @@ export class Worker {
     worker.#timeout = timeout
     channel.on('error', () => {}) // The read that follows reports it.
     await worker.#orEnd(async () => {
-      const reply = JSON.parse(await worker.#exchange({ versions: [VERSION] }))
-      if (reply?.version !== VERSION || Object.keys(reply).length !== 1) throw new Error('No common version')
+      const reply = await worker.#exchange({ versions: [VERSION] })
+      if (reply.version !== VERSION || Object.keys(reply).length !== 1) throw new Error('No common version')
     })
     return worker
   }
@@ -48,24 +61,25 @@ export class Worker {
 
   close() { this.#channel.destroy() }
 
-  #invoke(handle, action, resource) {
+  async #invoke(handle, action, resource) {
+    // A value that JSON cannot carry is the caller's error. It is thrown here, before the channel is touched.
+    JSON.stringify([handle, action, resource])
     // One request at a time. The host ends a channel that sends a second one before its answer.
     const answer = this.#last.then(() => this.#orEnd(async () => {
       const serial = ++this.#serial
-      const line = await this.#exchange({ serial, handle, action, resource })
-      const [, answered, kind, text] = REPLY.exec(line) ?? []
-      const value = JSON.parse(text)
+      const { serial: answered = null, ...reply } = await this.#exchange({ serial, handle, action, resource })
+      const names = Object.keys(reply).join()
       // The host may refuse a request without having read its serial. A result always names it.
-      if (kind === 'error' && value === 'Access denied' && [String(serial), 'null'].includes(answered)) return null
-      if (kind !== 'result' || answered !== String(serial) || value === null || typeof value !== 'object' ||
-          Array.isArray(value)) throw new Error('Unexpected answer')
-      return value
+      if (names === 'error' && reply.error === 'Access denied' && [serial, null].includes(answered)) return null
+      const { result } = reply
+      if (names !== 'result' || answered !== serial || result === null || typeof result !== 'object' ||
+          Array.isArray(result)) throw new Error('Unexpected answer')
+      return result
     }))
     this.#last = answer.catch(() => {})
-    return answer.then(value => {
-      if (value === null) throw new AccessDenied()
-      return value
-    })
+    const result = await answer
+    if (result === null) throw new AccessDenied()
+    return result
   }
 
   async #exchange(message) {
@@ -78,7 +92,7 @@ export class Worker {
         if (done || line.length + value.length > LIMIT) throw new Error('No whole answer')
         line = Buffer.concat([line, value])
       }
-      return new TextDecoder('utf-8', { fatal: true }).decode(line)
+      return decode(new TextDecoder('utf-8', { fatal: true }).decode(line))
     } finally {
       clearTimeout(timer)
     }
