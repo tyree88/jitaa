@@ -53,6 +53,9 @@ def _ending():
 
 class RustAuthority(Authority):
     _assignments = MappingProxyType({})  # Rust holds every assignment. The checked setters find none here.
+    # Rust copies these when the host is built. A change here would decide nothing, so neither can be set (PFL-226).
+    permissions = property(lambda self: self._permissions)
+    resources = property(lambda self: self._resources)
 
     def __init_subclass__(cls, **options):
         super().__init_subclass__(**options)
@@ -66,9 +69,9 @@ class RustAuthority(Authority):
         if engine != "rust":
             raise ValueError("This authority has only the Rust engine")
         me = ref(self)  # The garbage collector cannot see into the host, so it must not keep this object alive.
-        self.permissions = frozenset(permissions)
-        self._host = Host(self.permissions, lambda event: me()._write(event), lambda: me().clock())
-        self.resources = {resource for _, _, resource in self.permissions}
+        self._permissions = frozenset(permissions)
+        self._host = Host(self._permissions, lambda event: me()._write(event), lambda: me().clock())
+        self._resources = frozenset(resource for _, _, resource in self._permissions)
         self.clock, self.events = clock, []
         self._lock = RLock()  # Guards the policy kept here for reading back. Rust has its own.
         self.disclosed = disclosed
