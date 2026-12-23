@@ -407,6 +407,16 @@ class RustHostTests(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "^Rust decides authorize, "):
             type("Extra", (Mixed, RustAuthority), {})
 
+    def test_the_permissions_rust_copied_cannot_be_replaced_afterwards(self):
+        # Rust took its copy when the host was built. A change here would decide nothing: with the permissions
+        # emptied, Python refuses the next approval and Rust went on approving (PFL-226).
+        authority = Authority(self.permissions, self.lab.clock, engine="rust")
+        for name in ("permissions", "resources"):
+            with self.subTest(name=name), self.assertRaises(AttributeError):
+                setattr(authority, name, frozenset())
+        self.assertEqual(authority.permissions, frozenset(self.permissions))
+        self.assertIs(type(authority.resources), frozenset)  # No edit in place either.
+
     def test_a_replaced_instance_proves_nobody_whatever_its_name_looks_like(self):
         # The instance is compared as Python compares it. Its text can be the same for two instances (PFL-220).
         class Named:
