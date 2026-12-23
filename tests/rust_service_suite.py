@@ -5,7 +5,7 @@ import os
 import socket
 import subprocess
 import unittest
-from time import monotonic
+from time import monotonic, sleep
 
 from rust_service import BINARY, OWNER, WAIT, Lab
 
@@ -399,12 +399,33 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.lab.command("retire", alias="worker-b"), {"retired": True})
         self.assertEqual(self.lab.command("publish", **{**late, "handle": again}, request=request), "unsupported")
 
+    def test_an_assignment_is_over_at_its_deadline(self):
+        self.assertEqual(self.lab.approve("worker-a", key="never", duration=0), "malformed")
+        short = self.lab.approve("worker-a", key="short", duration=1)
+        finding = {"owner": OWNER, "worker": "worker-a", "handle": short["handle"], "claim": True}
+        request = self.one_lookup(self.a, short["handle"])["request"]
+        sleep(short["remaining"])  # The host counted this before it replied, so its deadline has passed.
+        before = len(self.lab.events())
+        # Time ends it before the owner can complete it, and the finding stays unpublished.
+        self.assertEqual(self.lab.command("publish", **finding, request=request), {"published": False, "state": "expired"})
+        self.assertEqual(self.a.read(short["handle"])["error"], DENIED)
+        self.assertEqual([(e["phase"], e["decision"], e["reason"]) for e in self.lab.events()[before:]],
+                         [("expired", "allow", "approved"), ("invoke", "deny", "expired")])
+        self.assertEqual(self.lab.calls(), [])
+        self.one_lookup(self.a, self.handle)
+
     def test_owner_limits_hold(self):
         once = self.lab.approve("worker-a", key="once", reads=1)["handle"]
         self.one_lookup(self.a, once)
         self.assertEqual(self.a.read(once)["error"], DENIED)
+        held = self.lab.approve("worker-a", key="held")["handle"]
+        request = self.one_lookup(self.a, held)["request"]
         self.assertEqual(
             self.lab.command("restrict", actor="steward", level="platform", resource="alpha"), {"restricted": True})
+        # The restriction ended the assignment, so the finding from before it stays unpublished.
+        self.assertEqual(
+            self.lab.command("publish", owner=OWNER, worker="worker-a", handle=held, request=request, claim=True),
+            {"published": False, "state": "revoked"})
         self.assertEqual(self.b.read(self.peer)["error"], DENIED)
         self.assertEqual(self.lab.approve("worker-b", key="late"), "not_permitted")
         self.assertEqual(self.lab.calls(), [])
