@@ -232,8 +232,12 @@ class OrderCases:
 class MemoryOrderTests(OrderCases, unittest.TestCase):
     @unittest.skipIf(ENGINE == "python", "Python decides preapprovals")
     def test_a_rust_host_refuses_a_preapproval(self):
+        host = self.open()
+        state = lambda: (host.commission, dict(host.choices), host.sampling, dict(host.authority.narrower))
+        before = state()
         with self.assertRaisesRegex(PermissionError, "^The Rust engine does not decide this yet$"):
-            self.open(eligible=True)
+            host.command("experiment", commission="report", mode="recommend", eligible=True, first="broad")
+        self.assertEqual(state(), before)  # A refused experiment changes nothing.
 
 
 @unittest.skipIf(ENGINE != "python", "The SQLite store decides in Python only")

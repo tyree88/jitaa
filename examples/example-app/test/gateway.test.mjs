@@ -118,12 +118,12 @@ test('revoke during upstream I/O withholds that result, blocks retries and leave
   assert.equal(requests.length,3)
 })
 
-test('an unknown engine ends the gateway session before the provider',async t=>{
-  const engine=process.env.EPHEMERAL_ENGINE
-  process.env.EPHEMERAL_ENGINE='unknown'
+for(const name of ['EPHEMERAL_ENGINE','EA_HOST']) test('an unknown '+name+' ends the gateway session before the provider',async t=>{
+  const before=process.env[name]
+  process.env[name]='unknown'
   t.after(()=>{
-    if(engine===undefined) delete process.env.EPHEMERAL_ENGINE
-    else process.env.EPHEMERAL_ENGINE=engine
+    if(before===undefined) delete process.env[name]
+    else process.env[name]=before
   })
   const {open,requests,source}=await setup(t)
   const a=await open('A')

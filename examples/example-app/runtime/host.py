@@ -360,6 +360,7 @@ class Host:
                 return next((e["reason"] for e in reversed(authority.events)
                              if e["request_id"] == request and e["decision"] == "deny"), "authority_unavailable")
         # The SQLite journal takes one release for each read, so there this decision is only in the memory log.
+        # shortcut: reads the engine's private state, replace it when the store has a publication check (#132, #139)
         with authority._lock:
             assignment, now = replace(authority._assignments[handle]), authority._sample()
             reason = ("clock_unavailable" if now is None else

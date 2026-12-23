@@ -12,6 +12,10 @@ from authorization import METHODS
 
 # The suites and examples read this in the trusted host only. Authority refuses a name it does not know.
 ENGINE = os.environ.get("EPHEMERAL_ENGINE", "python")
+# EA_HOST names the host process that the JavaScript client starts. This one is Python: asked for another, it must
+# not decide in its place.
+if os.environ.get("EA_HOST") not in (None, "", "python", ENGINE):
+    raise ValueError("EA_HOST asks for another host than EPHEMERAL_ENGINE selects here")
 
 
 def bindings():

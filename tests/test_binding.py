@@ -1,7 +1,10 @@
 """Binding must survive neither an ambiguous proof nor a change of execution."""
 
 import json
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from authorization import Authority, MetadataTool
 from scenario import Scenario
@@ -21,6 +24,18 @@ class Proof:
 
     def close(self):
         self.channel = None
+
+
+class SelectionTests(unittest.TestCase):
+    def test_a_python_host_stops_when_ea_host_names_another_engine(self):
+        for ea_host, engine, starts in ((None, None, True), ("", None, True), ("python", None, True),
+                                        ("python", "rust", True), ("rust", "rust", True),
+                                        ("rust", None, False), ("rust", "python", False), ("auto", None, False)):
+            with self.subTest(ea_host=ea_host, engine=engine):
+                env = {k: v for k, v in (("EA_HOST", ea_host), ("EPHEMERAL_ENGINE", engine)) if v is not None}
+                started = subprocess.run([sys.executable, "-B", "-c", "import workers"], env=env, capture_output=True,
+                                         cwd=Path(__file__).resolve().parents[1])
+                self.assertEqual(started.returncode == 0, starts, started.stderr)
 
 
 class BindingTests(unittest.TestCase):

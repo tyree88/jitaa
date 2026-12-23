@@ -20,14 +20,17 @@ for (const example of ['storage', 'release', 'order']) {
   })
 }
 
-test('an unknown engine stops the host before any approval', async t => {
-  process.env.EPHEMERAL_ENGINE = 'unknown'
+// EA_HOST names the host process that the JavaScript client starts. This one is Python, on the engine above.
+for (const [name, value] of [['EPHEMERAL_ENGINE', 'unknown'], ['EA_HOST', engine === 'rust' ? 'unknown' : 'rust']]) test(name + '=' + value + ' stops the host before any approval', async t => {
+  const before = process.env[name]
+  process.env[name] = value
   t.after(() => {
-    if (engine === 'python') delete process.env.EPHEMERAL_ENGINE
-    else process.env.EPHEMERAL_ENGINE = engine
+    if (before === undefined) delete process.env[name]
+    else process.env[name] = before
   })
-  await assert.rejects(openHost())
+  await assert.rejects(openHost().then(host => host.close()))
   const run = new Investigation()
+  t.after(() => run.expire())
   await run.begin()
   await run.act('approve', 1)
   assert.equal(run.phase, 'failed')
