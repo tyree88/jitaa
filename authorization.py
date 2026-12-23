@@ -428,9 +428,9 @@ class Authority:
 
         It raises Unconfirmed while a call that this authority admitted is still in flight, a store call that it
         allowed has not reported, a store has not answered whether a write landed, or a record is owed. Retire again
-        to ask the stores, and write the records, again. `abandon` names the request IDs of calls that will never
-        return: each is kept as a failure. A commit that was already allowed is never abandoned, because only its
-        store knows whether it landed.
+        to ask the stores, and write the records, again. `abandon` is a collection of the request IDs of calls that
+        will never return: each is kept as a failure. A commit that was already allowed is never abandoned, because
+        only its store knows whether it landed.
 
         Limit: when a commit fails on a store that has no `revoke`, the write is kept as `failed` and nothing waits for
         it, though that store may still apply it. Check the store for each `failed` write before another authority
@@ -438,6 +438,8 @@ class Authority:
         if self._lock._is_owned():
             # Its own log or clock called. That call could confirm while the record that called it is unwritten.
             raise ConnectionError("The host cannot decide")
+        if isinstance(abandon, str):  # Its letters would each be taken as a request ID.
+            raise TypeError("abandon takes a collection of request IDs")
         abandon = list(abandon)
         if not all(isinstance(request_id, str) for request_id in abandon):
             raise TypeError("A request ID is text")  # Before anything ends, as the Rust host refuses it.
@@ -616,10 +618,11 @@ class Authority:
     def _failed(self, handle, request_id):
         """The assignment whose approved invoke this host-issued request ID names, or None."""
         assignment, invoked = self._assignments.get(handle), self._invoked.pop(request_id, None)
-        committing = self._committing.pop(request_id, None)
+        committing = self._committing.get(request_id)
         if committing:
             if request_id in self._fences:
                 self._late[request_id] = committing  # A failed call does not show that nothing will land.
+            del self._committing[request_id]  # Only once it is kept: an interrupt in between must not lose it.
             self._commits_done.notify_all()
         return assignment if assignment and invoked and invoked[1] == assignment.reference else None
 
@@ -631,8 +634,8 @@ class Authority:
         and start a commit meanwhile: `covered()` is read again at each wake and at the end, so that commit counts.
         One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07). Keeping it drops its
         registration, so when it returns `committed` quarantines its receipt (P20.3). Until its store call reports,
-        only a retirement still waits for it. The lock is held from here until the ending is applied, so nothing
-        registers in between.
+        only a retirement still waits for it, also when an interrupt stops this ending while it keeps the failure
+        (PFL-229). The lock is held from here until the ending is applied, so nothing registers in between.
 
         A store that offers `revoke` is asked to refuse each covered write instead of only being waited for, once per
         ending and on a thread, so a hung store holds neither the lock nor the ending."""
@@ -652,8 +655,10 @@ class Authority:
             references = covered()
             for request_id, reference in list(self._committing.items()):
                 if reference in references:
-                    self.fail(self._handles.get(reference), request_id)
+                    # Kept as late before it leaves `_committing`: `fail` reads the clock and writes a record, and an
+                    # interrupt in either must not leave a write that can still land in neither (PFL-229).
                     self._late[request_id] = reference  # Its store call has not reported, with a fence or without.
+                    self.fail(self._handles.get(reference), request_id)
 
     def _unknown(self, references):
         """Request ids of fenced writes under these assignments whose outcome the store has not confirmed."""

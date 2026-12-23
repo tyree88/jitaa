@@ -261,6 +261,9 @@ class RustAuthorizationTests(RustCases, LocalWorkerCases, MemoryClockCases, Auth
              "host/src/retire.rs: a_commit_that_was_allowed_or_a_record_that_is_owed_blocks_retirement"),
         "test_an_interrupt_while_the_store_is_asked_still_keeps_the_failure":
             ("test_an_interrupted_commit_still_keeps_the_failure",),
+        # Rust keeps a failed commit as late in one call, which no interrupt can split.
+        "test_an_interrupt_as_a_failed_commit_is_kept_cannot_let_a_retirement_outrun_it":
+            ("test_an_interrupted_commit_still_keeps_the_failure",),
         "test_an_ending_asks_again_when_an_older_question_fails":
             ("host/src/gate_tests.rs: an_ending_asks_again_when_an_older_question_fails",),
         "test_a_write_started_while_an_ending_waits_is_waited_for_or_quarantined":

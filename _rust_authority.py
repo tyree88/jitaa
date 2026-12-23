@@ -126,6 +126,8 @@ class RustAuthority(Authority):
             return self._host.close(owner, handle, outcome, authorization.COMMIT_WAIT)
 
     def retire(self, abandon=()):
+        if isinstance(abandon, str):
+            raise TypeError("abandon takes a collection of request IDs")  # As the Python engine refuses it.
         with _ending():
             self._host.retire(list(abandon))
 

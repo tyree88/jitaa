@@ -337,7 +337,8 @@ class AuthorizationCases:
         reader, writer, lapsed = self.approval(), self.writer(), self.approval(request_key="short", duration=1)
         with patch.object(self.lab, "now", float("nan")), self.assertRaises(ValueError):
             old.retire()  # A retirement that cannot be dated changes nothing.
-        for abandon in ([1], [None], None):  # Nor does one that names something that is no request ID.
+        # Nor does one that names something that is no request ID, or one ID that is not in a collection.
+        for abandon in ([1], [None], None, "ab"):
             with self.assertRaises(TypeError):
                 old.retire(abandon)
         self.assertEqual(self.read(reader), {"region": "east"})
@@ -3812,6 +3813,89 @@ class MemoryClockCases:
                 request_id = self.lab.writes[-1][2]
                 self.assertEqual(self.told(old, request_id), [("invoke", "approved"), ("release", "approved")])
                 self.assertEqual(self.told(self.auth, request_id), [])
+
+    # principle P20.3 P22.2
+    def test_an_interrupt_while_an_ending_gives_a_commit_up_cannot_let_a_retirement_outrun_it(self):
+        # PFL-229: the Python engine took the commit out of `committing` before it kept it as `late`. Ctrl-C in the
+        # clock reading or the log write between the two left it in neither, and the retirement was confirmed.
+        enders = [
+            ("cancel", "alpha", lambda handle: self.auth.close(self.owner, handle, "cancelled")),
+            ("surrender", "alpha", lambda handle: self.auth.surrender(self.a, handle, "host")),
+            ("suspend", "beta", lambda handle: self.auth.suspend("beta-owner", "owner", "beta")),
+            ("restrict", "alpha", lambda handle: self.auth.restrict("organization", "organization", "alpha")),
+        ]
+        armed = []
+
+        def clock():
+            if armed == ["clock"]:
+                armed.clear()
+                raise KeyboardInterrupt
+            return self.lab.now
+
+        def interrupts(event):
+            if armed == ["log"] and event["phase"] == "failed":
+                armed.clear()
+                raise KeyboardInterrupt
+            return False
+
+        for name, resource, end in enders:
+            for where in ("log", "clock"):
+                with self.subTest(ender=name, interrupt=where):
+                    with patch.object(self.lab, "clock", clock):
+                        self.restart_authority()
+                    old = self.auth
+                    old.stewards = self.STEWARDS
+                    old.events = RefusingLog(old.events, interrupts)
+                    handle = self.approval(action="metadata.write", resource=resource, request_key=f"{name}-{where}")
+
+                    def during():
+                        armed.append(where)
+                        try:
+                            with self.assertRaises(KeyboardInterrupt):
+                                end(handle)
+                        finally:
+                            armed.clear()  # A reading or a record after this must not stop the whole run.
+                        for _ in range(2):  # The page says to retire again after an interrupt.
+                            with self.assertRaisesRegex(Unconfirmed, "^Access ended, but a write may still land$"):
+                                old.retire()
+                        left = old.unsettled()
+                        self.assertIn(self.lab.writes[-1][2], left["late"] + left["committing"])
+
+                    reply, request_id = self.late_commit(handle, resource, during)
+                    self.assertIsInstance(reply, PermissionError)
+                    self.assertEqual(self.told(old, request_id)[-1], ("commit", "quarantined"))
+                    self.assertIsNone(old.retire())
+                    left = old.unsettled()
+                    self.assertEqual([left[kind] for kind in ("invoked", "committing", "late", "owed")], [[]] * 4)
+
+    # principle P07 P22.2
+    def test_an_interrupt_as_a_failed_commit_is_kept_cannot_let_a_retirement_outrun_it(self):
+        # PFL-229, the same order in `_failed`: a write whose store call failed left `_committing` before it was kept
+        # as late. Ctrl-C between the two left it in neither, though its store had not said whether it landed.
+        old, handle, answer = self.auth, self.writer(), []
+
+        class Interrupted(dict):
+            def __setitem__(self, request_id, reference):
+                raise KeyboardInterrupt
+
+        def revoke(request_id):
+            if not answer:
+                raise TimeoutError("unreachable")
+            return answer[0]
+
+        with patch.object(self.lab, "revoke", revoke, create=True), patch("authorization.COMMIT_WAIT", 0.2):
+            with patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")), \
+                    patch.object(old, "_late", Interrupted()), self.assertRaises(KeyboardInterrupt):
+                self.tool.write(self.host.worker(self.a).channel,
+                                {"handle": handle, "resource": "alpha", "value": "held"})
+            request_id = self.lab.writes[-1][2]
+            with self.assertRaisesRegex(Unconfirmed, "^Access ended, but a write may still land$"):
+                old.retire()
+            left = old.unsettled()
+            self.assertEqual(left["committing"] + left["late"], [request_id])
+            answer.append("revoked")
+            self.assertIsNone(self.retired(old))
+        self.assertIn(("commit", "revoked"), self.told(old, request_id))
 
     # principle P22.1
     def test_an_interrupt_between_the_endings_of_a_retirement_loses_no_record(self):
