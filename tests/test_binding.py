@@ -5,6 +5,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from authorization import Authority, MetadataTool
 from scenario import Scenario
@@ -36,6 +37,13 @@ class SelectionTests(unittest.TestCase):
                 started = subprocess.run([sys.executable, "-B", "-c", "import workers"], env=env, capture_output=True,
                                          cwd=Path(__file__).resolve().parents[1])
                 self.assertEqual(started.returncode == 0, starts, started.stderr)
+
+    def test_the_live_walkthrough_stops_when_rust_is_selected(self):
+        # It commissions in Python only, so it never goes on as if the selected engine decided (PFL-197).
+        from examples.delegation import live
+        with patch.object(live, "ENGINE", "rust"), patch.object(sys, "argv", ["live"]):
+            with self.assertRaisesRegex(SystemExit, "no Rust engine"):
+                live.main()
 
 
 class WorkerStartTests(unittest.TestCase):
