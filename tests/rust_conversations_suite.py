@@ -88,6 +88,13 @@ class RustMediatorTests(unittest.TestCase):
             "_decided", "_heard", "_proved", "policy", "preapproved", "permit", "revoke", "retire", "handoff",
             "disclose", "invite", "accept", "leave", "ask", "reply", "receive"})
 
+    def test_the_byte_limit_of_a_rust_mediator_cannot_be_set(self):
+        # PFL-226: the Python engine reads a limit set on the object. Rust has its own, so one set here decides nothing.
+        talk = Conversations(set(), lambda: 0, lambda channel: None, engine="rust")
+        with self.assertRaisesRegex(AttributeError, "^Rust decides LIMIT, so it cannot be set$"):
+            talk.LIMIT = 10
+        self.assertEqual(talk.LIMIT, Conversations.LIMIT)
+
     def test_an_ending_with_an_owed_record_raises_what_the_authority_raises(self):
         class Refuses(list):
             def append(self, event):
