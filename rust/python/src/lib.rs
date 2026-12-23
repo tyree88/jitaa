@@ -823,7 +823,8 @@ impl Host {
             recipient,
             action,
         };
-        let seconds = count(&seconds)?;
+        // Seconds that are no whole number go to the host as a time it refuses, after it checks who may approve.
+        let seconds = count(&seconds).unwrap_or(0);
         let run = self.timed(py, "Approval denied", |host, now| {
             host.commission(owner, request_key, proposal, allow, seconds, now)
         })?;
