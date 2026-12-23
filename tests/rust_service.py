@@ -21,7 +21,7 @@ POLICY = {
     "versions": [1],
     "permissions": [[OWNER, worker, resource] for worker in ("worker-a", "worker-b", "worker-c")
                     for resource in ("alpha", "beta")],
-    "stewards": [["steward", "platform", "alpha"]],
+    "stewards": [["steward", "organization", "alpha"]],
     "reviewed": [],
     "field": "region",
 }
@@ -77,8 +77,12 @@ def provide(channel):
                 if "raw" in order:
                     reply = None
                     host.sendall(order["raw"].encode())
+                if order.get("half_close"):  # Say nothing more, and go on listening.
+                    reply = None
+                    host.shutdown(socket.SHUT_WR)
             try:
-                host.sendall(json.dumps(reply).encode() + b"\n" if reply else b"")
+                if reply:
+                    host.sendall(json.dumps(reply).encode() + b"\n")
             except BrokenPipeError:
                 return
 

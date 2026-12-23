@@ -388,6 +388,18 @@ fn a_handle_can_never_pass_as_an_alias() {
     assert!(!valid_alias(&receipt.handle) && !receipt.handle.contains(&receipt.reference));
 }
 
+#[test]
+fn asking_who_owns_an_assignment_changes_and_records_nothing() {
+    let (mut host, book) = recorded();
+    let handle = approved(&mut host, |_| ()).unwrap();
+    let before = told(&book);
+    assert!(host.owns("owner", &handle));
+    // "backup" may approve the same work, and still does not own this assignment.
+    assert!(!host.owns("backup", &handle) && !host.owns("owner", "unknown"));
+    let after = (told(&book), host.state(&handle));
+    assert_eq!(after, (before, Some(State::Active)));
+}
+
 const READ: Use<'static> = Use {
     phase: Phase::Invoke,
     worker: "worker-a",

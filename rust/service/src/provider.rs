@@ -2,10 +2,9 @@
 
 use crate::json::{Fields, Json};
 use crate::lock;
-use crate::wire::{fields, frame, send, Frame, TRUSTED_FRAME};
+use crate::wire::{end, fields, frame, send, Frame, TRUSTED_FRAME};
 use std::collections::HashMap;
 use std::io::{self, BufReader};
-use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
@@ -55,7 +54,7 @@ impl Provider {
             Ok(()) => reply.recv_timeout(PATIENCE).ok(),
             Err(_) => {
                 // Half a request may be on the wire, and the next one would be read as its other half.
-                let _ = self.replies.shutdown(Shutdown::Both);
+                end(&self.replies);
                 None
             }
         };
@@ -76,16 +75,18 @@ impl Provider {
             }
         }
         // One unreadable reply leaves every later one in doubt. Close first, so no new call can wait.
-        let _ = self.replies.shutdown(Shutdown::Both);
+        end(&self.replies);
         lock(&self.calls).1.clear();
     }
 }
 
-/// `result` is the record, or null when the lookup failed.
+/// `result` is the record, or null when the lookup failed. A record with a number beyond a 64-bit float is a
+/// failed lookup too: a client refuses that number, so its release would be recorded and never received.
 fn reply(line: &[u8]) -> Option<(u64, Option<Found>)> {
     let mut reply = fields(line)?;
     let serial = reply.whole("serial")?;
-    let record = Fields::new(reply.take("result")?);
+    let record = reply.take("result")?;
+    let record = readable(&record).then(|| Fields::new(record)).flatten();
     let finding = match reply.take("finding")? {
         Json::Null => None,
         Json::Bool(finding) => Some(finding),
@@ -93,4 +94,15 @@ fn reply(line: &[u8]) -> Option<(u64, Option<Found>)> {
     };
     reply.finish()?;
     Some((serial, record.map(|record| (record, finding))))
+}
+
+/// Every number in it fits a 64-bit float, which is what every client reads. The host passes a number on as
+/// written, so this is its only look at the value.
+fn readable(value: &Json) -> bool {
+    match value {
+        Json::Number(written) => written.parse::<f64>().is_ok_and(f64::is_finite),
+        Json::List(items) => items.iter().all(readable),
+        Json::Object(fields) => fields.iter().all(|(_, value)| readable(value)),
+        _ => true,
+    }
 }
