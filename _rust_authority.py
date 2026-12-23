@@ -12,7 +12,7 @@ from weakref import ref
 
 import authorization
 from _ephemeral_authorization import Host
-from authorization import TERMINAL, Authority, Request, Unconfirmed, binding
+from authorization import TERMINAL, Authority, Request, Unconfirmed, _as_shipped, binding
 
 
 def _pushed(name, push):
@@ -56,7 +56,8 @@ class RustAuthority(Authority):
     # Rust copies these when the host is built. A change here would decide nothing, so neither can be set (PFL-226).
     permissions = property(lambda self: self._permissions)
     resources = property(lambda self: self._resources)
-    # Rust has its own limits for a case. The Python engine reads these, so neither can be set here either.
+    # Rust has its own limits for a case. The Python engine reads these, so neither can be set here either, and one
+    # changed on `Authority` builds no Rust authority.
     QUESTION_LIMIT = property(lambda self: Authority.QUESTION_LIMIT)
     ESCALATION_LIMIT = property(lambda self: Authority.ESCALATION_LIMIT)
 
@@ -65,7 +66,7 @@ class RustAuthority(Authority):
         # Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently.
         # It never reads a limit of a subclass either.
         for name in ("authorize", "status", "surrender", "discover", "request", "escalate", "take",
-                     "QUESTION_LIMIT", "ESCALATION_LIMIT"):
+                     "QUESTION_LIMIT", "ESCALATION_LIMIT", "_RUST"):
             if getattr(cls, name) is not getattr(RustAuthority, name):
                 raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
 
@@ -73,6 +74,8 @@ class RustAuthority(Authority):
                  owner_reads=None, preapproved=None, capabilities=(), adapters=None, projection=None):
         if engine != "rust":
             raise ValueError("This authority has only the Rust engine")
+        if not _as_shipped(self):
+            raise ValueError("This authority has no Rust engine")
         me = ref(self)  # The garbage collector cannot see into the host, so it must not keep this object alive.
         self._permissions = frozenset(permissions)
         self._host = Host(self._permissions, lambda event: me()._write(event), lambda: me().clock())

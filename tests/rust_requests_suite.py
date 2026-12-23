@@ -152,6 +152,19 @@ class RustRequestTests(unittest.TestCase):
                 with self.assertRaises(AttributeError):
                     setattr(authority, name, 1)
                 self.assertEqual(getattr(authority, name), getattr(Authority, name))
+                with patch.object(Authority, name, 1):  # Changed on the class itself, which the Python engine reads.
+                    self.assertEqual(getattr(Authority(self.uses.permissions, self.lab.clock), name), 1)
+                    with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+                        Authority(self.uses.permissions, self.lab.clock, engine="rust")
+        # Unchanged, both engines hold the same two limits, to the character and to the reference.
+        for engine in ("python", "rust"):
+            authority = Authority({("owner", "worker-a", "alpha")}, lambda: 0, engine=engine)
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                authority.escalate("worker-a", "alpha", "é" * (Authority.QUESTION_LIMIT + 1), "r")
+            for _ in range(Authority.ESCALATION_LIMIT + 1):
+                authority.escalate("worker-a", "alpha", "é" * Authority.QUESTION_LIMIT, "r")
+            self.assertEqual([event["reason"] for event in authority.events],
+                             ["malformed_request", *["pending"] * Authority.ESCALATION_LIMIT, "limit"], engine)
 
     def test_threads_get_one_assignment_from_a_preapproval_and_from_an_offer(self):
         host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, [].append, lambda: 0)
@@ -175,6 +188,34 @@ class RustRequestTests(unittest.TestCase):
                 self.assertEqual(len(given), 1)
                 self.assertEqual(host.state(given[0]), "active")
 
+    def test_a_worker_that_asks_while_the_host_decides_hears_the_one_denial(self):
+        # A log that makes a worker's call gets no decision. The worker hears what it hears for any refusal, not
+        # that the host is busy. Each message is one the host grants a moment later.
+        heard, armed = {}, []
+
+        def log(event):
+            if armed.pop() if armed else False:
+                for name, message in asks.items():
+                    try:
+                        heard[name] = getattr(host, name)(lambda: "worker-a", message)
+                    except Exception as error:
+                        heard[name] = type(error), str(error)
+
+        host = _ephemeral_authorization.Host(
+            {("owner", "worker-a", name) for name in ("alpha", "beta")}, log, lambda: 0)
+        host.preapprove({("worker-a", "alpha"): ("owner", 10, 1)})
+        case = host.escalate("worker-a", "beta", "May I?", "r")
+        host.offer("owner", case, 10, 1)
+        asks = {"worker_request": {"resource": "alpha", "request_key": "ask"},
+                "worker_escalate": {"resource": "beta", "question": "And now?"},
+                "worker_take": {"reference": case, "request_key": "take"}}
+        armed.append(True)
+        host.refuse("invoke", "outside_assignment", "r", "worker-a", "alpha")
+        for name, message in asks.items():
+            with self.subTest(name=name):
+                self.assertEqual(heard[name], (PermissionError, "Access denied"))
+                self.assertIsInstance(getattr(host, name)(lambda: "worker-a", message), str)
+
     def test_a_withdrawal_waits_for_a_request_in_progress_and_stops_the_next(self):
         entered, release, withdrawn = Event(), Event(), Event()
 
@@ -183,8 +224,10 @@ class RustRequestTests(unittest.TestCase):
                 entered.set()
                 release.wait(5)
 
-        host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, log, lambda: 0)
-        host.preapprove({("worker-a", "alpha"): ("owner", 10, 1)})
+        # Two preapprovals. A request that asked again for the first would be denied with or without a withdrawal.
+        host = _ephemeral_authorization.Host(
+            {("owner", "worker-a", name) for name in ("alpha", "beta")}, log, lambda: 0)
+        host.preapprove({("worker-a", name): ("owner", 10, 1) for name in ("alpha", "beta")})
         with ThreadPoolExecutor(2) as pool:
             asked = pool.submit(host.request, "worker-a", "alpha", "ask", "r")
             self.assertTrue(entered.wait(5))
@@ -194,7 +237,7 @@ class RustRequestTests(unittest.TestCase):
             self.assertEqual(host.state(asked.result(5)), "active")
             self.assertTrue(withdrawn.wait(5))
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
-            host.request("worker-a", "alpha", "later", "r")
+            host.request("worker-a", "beta", "later", "r")
 
     def test_one_reading_decides_and_dates_a_grant(self):
         # Python reads the clock again for the record of the worker's call. Here no fault can come between them.

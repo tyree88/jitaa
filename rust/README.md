@@ -192,7 +192,7 @@ A worker can ask for access itself ([#131](https://github.com/tyree88/ephemeral-
 
 A worker's request key never becomes a key of the approval, so it cannot reach an approval that its owner made.
 
-**The worker's own call.** For `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, proves the worker and decides, in one compiled call, as it does for `status`, `surrender` and `discover`. `MetadataTool` runs no Python check for them. A malformed message, a verifier that fails and a caller that no channel proves get `Access denied` and the record that the Python engine writes. A subclass of `RustAuthority` cannot replace `request`, `escalate` or `take`, because the tool would never call it.
+**The worker's own call.** For `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, proves the worker and decides, in one compiled call, as it does for `status`, `surrender` and `discover`. `MetadataTool` runs no Python check for them. A malformed message, a verifier that fails and a caller that no channel proves get `Access denied` and the record that the Python engine writes. A subclass of `RustAuthority` cannot replace `request`, `escalate` or `take`, because the tool would never call it. A worker's call that a log or clock makes while the host decides gets no decision, and the worker hears the same `Access denied`, not that the host is busy.
 
 **Who may answer comes first.** An owner who cannot answer a case gets `Offer denied` whatever terms it sends, as in Python. Terms that are no whole numbers are refused only after that check.
 
@@ -207,7 +207,9 @@ The [host](host/src/commission.rs) also decides how a commissioned specialist st
 
 A refusal in step 3 or 4 ends the assignment. Without a usable time nothing can date that ending, so the assignment stays open until its deadline, but it never binds or reads. The caller starts and stops the process and must close it after any refusal.
 
-Only `launch` and `bind` take steps 2 and 4. The general `authorize` refuses both phases for a commissioned run, with the reason `out_of_turn`, so it cannot allow a second launch or a bind before the channel is claimed.
+Only `launch` and `bind` take steps 2 and 4. The general `authorize` refuses both phases for a commissioned run, with the reason `out_of_turn`, so it cannot allow a second launch or a bind before the channel is claimed. A `launch` of an assignment that no owner commissioned is refused and recorded as `not_commissioned`.
+
+**Who may approve comes first.** A caller who may not approve a proposal gets a `PermissionError` whatever seconds it sends, as from the Python `Commissioner`. Seconds that are no whole number, a `bool` included, are refused with `ValueError("Invalid request")` only after that check. The requester and the recipient of a proposal go into records, so each must be a name.
 
 The binding suite gives a Python authority and a bare compiled host the same random requests, cases, offers and starts. Replies, records, open cases and states must match. Rust alone records a denied proposal, a second launch, a reused channel and a start by someone other than the owner. A successful `claim` leaves no record: the `launch` before it and the `bind` after it do.
 
@@ -230,7 +232,7 @@ All of these are raised to trusted host code. Only `Access denied` is meant for 
 | --- | --- |
 | `ImportError` | `engine="rust"` without the extension. |
 | `ValueError("Unknown authorization engine")`, `ValueError("This authority has no Rust engine")`, `ValueError("This authority has only the Rust engine")` | The engine choice, above. |
-| `TypeError("Rust decides <name>, so a subclass cannot replace it")` | A subclass of `RustAuthority` replaces `authorize`, `status`, `surrender`, `discover`, `request`, `escalate` or `take`, or changes `QUESTION_LIMIT` or `ESCALATION_LIMIT`. Raised when the class is defined. Setting one of the two limits, `permissions` or `resources` on a Rust authority raises `AttributeError` ([PFL-226](../PITFALLS.md#rust-authorization-core)). |
+| `TypeError("Rust decides <name>, so a subclass cannot replace it")` | A subclass of `RustAuthority` replaces `authorize`, `status`, `surrender`, `discover`, `request`, `escalate` or `take`, or changes `QUESTION_LIMIT` or `ESCALATION_LIMIT`. Raised when the class is defined. Setting one of the two limits, `permissions` or `resources` on a Rust authority raises `AttributeError` ([PFL-226](../PITFALLS.md#rust-authorization-core)). A limit changed on `Authority` itself builds no Rust authority: `ValueError("This authority has no Rust engine")`. The Python engine would read the new value, and Rust keeps 200 characters and 32 references ([PFL-208](../PITFALLS.md#rust-authorization-core)). A limit changed on the class after a Rust authority was built is not seen by that authority. |
 | A `ValueError` of the Python API, such as `Expected 1 to 300 seconds` | The facade checks the shape of an approval and of each policy value first. |
 | `ValueError("Invalid request")` | A request that Rust finds malformed, or a pool that Rust refuses: a negative limit, a limit of 2^63 or more, or a pool while an open assignment has no read limit. |
 | `ValueError("Request key already used with different inputs")`, `ValueError("Unknown capability")`, `ValueError("Capability definitions are immutable")` | An approval or a registry change. |

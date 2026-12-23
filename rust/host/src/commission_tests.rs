@@ -88,15 +88,19 @@ fn only_an_independent_owner_approves_and_answers_once() {
     own.requester = "owner".into();
     let asked = host.commission("owner", "own", own, true, 60, NOW);
     assert_eq!(refused(asked), Some(Refusal::NotPermitted));
-    let changes: [fn(&mut Proposal); 2] = [
-        |p| p.resource = "gamma".into(),
-        |p| p.specialist = "shell".into(),
+    // Policy names the role and the resource. Who asked and who is told go into records, so each is a name.
+    type Change = fn(&mut Proposal);
+    let changes: [(Change, Refusal); 4] = [
+        (|p| p.resource = "gamma".into(), Refusal::NotPermitted),
+        (|p| p.specialist = "shell".into(), Refusal::NotPermitted),
+        (|p| p.requester = "two words".into(), Refusal::Malformed),
+        (|p| p.recipient = "two words".into(), Refusal::Malformed),
     ];
-    for change in changes {
+    for (change, refusal) in changes {
         let mut changed = proposal("alpha");
         change(&mut changed);
         let asked = host.commission("owner", "other", changed, true, 60, NOW);
-        assert_eq!(refused(asked), Some(Refusal::NotPermitted));
+        assert_eq!(refused(asked), Some(refusal));
     }
     for seconds in [0, 301] {
         let asked = host.commission("owner", "other", proposal("alpha"), true, seconds, NOW);
@@ -177,6 +181,22 @@ fn nothing_starts_without_an_open_approval_and_its_record() {
     let late = approved(&mut host, "three", "alpha").receipt.handle;
     let started = host.launch("owner", &late, Some(60.0));
     assert_eq!(started, Err(Denied::Decision(Denial::Expired)));
+
+    // An assignment that no owner commissioned has no launch to reserve.
+    let plain = Request {
+        worker: "region-check".into(),
+        action: "metadata.read".into(),
+        resource: "alpha".into(),
+        recipient: "region-check".into(),
+        duration: 60,
+        request_key: "plain".into(),
+        reads: None,
+        capability: None,
+    };
+    let plain = host.approve("owner", None, false, plain, || NOW);
+    let started = host.launch("owner", &plain.ok().unwrap().handle, NOW);
+    assert_eq!(started, Err(Denied::Refused("not_commissioned")));
+    assert!(told(&book).contains(&("launch", "not_commissioned")));
 }
 
 #[test]

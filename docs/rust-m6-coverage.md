@@ -14,7 +14,7 @@ The sections below this one record `7cf3af9` on `claude/rust-reads-129`, before 
 
 | Item | Value |
 | --- | --- |
-| Revision | `claude/rust-specialists-131`, with `claude/rust-reads-129` at `7cf3af9` merged in. The extension was built from `rust/` at that head. |
+| Revision | `claude/rust-specialists-131`, with `claude/rust-reads-129` at `a150338` merged in. The extension was built from `rust/` at that head. |
 | Command | `PYTHONPATH=<extension directory>:.:tests python -B tests/rust_coverage.py > table.md` |
 | Result | Exit 0. 187 cases, one row each. No case failed. |
 | Environment | Python 3.12.3, rustc 1.97.0, macOS on arm64. The machine ran other builds. No time here is a measurement. |

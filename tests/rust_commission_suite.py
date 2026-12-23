@@ -130,9 +130,26 @@ class RustCommissionTests(unittest.TestCase):
         return act, answers
 
     def test_a_bool_is_no_number_of_seconds(self):
+        self.now = 0  # With no clock every answer here would be a `ValueError`, also for 10 seconds.
         _, rust, _ = self.pair()
-        with self.assertRaises(ValueError):
-            rust.commission("owner", "k", ("discovery", ROLE, "alpha", "reviewer"), True, True)
+        proposal = "discovery", ROLE, "alpha", "reviewer"
+        for seconds in (True, 10.0, "10", None):
+            with self.subTest(seconds=seconds), self.assertRaisesRegex(ValueError, "^Invalid request$"):
+                rust.commission("owner", "k", proposal, True, seconds)
+        self.assertEqual(len(rust.commission("owner", "k", proposal, True, 10)), 4)
+
+    def test_seconds_that_are_no_number_tell_a_stranger_nothing(self):
+        # Python checks who may approve before it reads the seconds. Rust answers in the same order.
+        self.now = 0
+        python, rust, records = self.pair()
+        for seconds in (True, "ten", 10.5, 2 ** 70):
+            for actor, expected in (("discovery", PermissionError), ("owner", ValueError)):
+                with self.subTest(seconds=seconds, actor=actor):
+                    with self.assertRaises(expected):
+                        python.decide(actor, "k", Proposal("alpha"), allow=True, seconds=seconds)
+                    with self.assertRaises(expected):
+                        rust.commission(actor, "k", ("discovery", ROLE, "alpha", "reviewer"), True, seconds)
+        self.assertEqual(records, [])
 
     def told(self, events, alias):
         """Records with this run's random names replaced."""

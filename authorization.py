@@ -854,6 +854,7 @@ class Authority:
 
     QUESTION_LIMIT = 200
     ESCALATION_LIMIT = 32  # References a worker may hold at once, so it cannot flood owners or the host.
+    _RUST = MappingProxyType({"QUESTION_LIMIT": QUESTION_LIMIT, "ESCALATION_LIMIT": ESCALATION_LIMIT})  # See `_as_shipped`.
 
     def escalate(self, worker, resource, question, request_id):
         """P39: the verified worker makes its case for broader authority. It grants nothing, and every call
