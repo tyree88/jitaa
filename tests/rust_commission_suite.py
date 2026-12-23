@@ -10,6 +10,7 @@ from unittest.mock import patch
 import _ephemeral_authorization
 import test_delegation
 from authorization import Authority
+from examples.delegation import rust_review
 from examples.delegation.review import Commissioner, Execution, Finding, Proposal, Review
 from examples.delegation.rust_review import RustCommissioner, RustExecution, RustReview
 from scenario import Scenario
@@ -174,6 +175,13 @@ class RustCommissionTests(unittest.TestCase):
             "RustCommissioner": {"__init__", "decide", "name"},
             "RustReview": {"__init__", "releases", "_launch", "_host", "_claim", "_bind", "_execution"},
             "RustExecution": {"_invoke", "_supported", "deliver"}})
+        # A function of the module, or of a new parent, would decide where those three sets do not look.
+        self.assertEqual({name for name in vars(rust_review) if not name.startswith("__")}, {
+            "secrets", "time", "copy", "WeakKeyDictionary", "Workers", "Authority", "Commissioner", "Execution",
+            "PublicationDenied", "UnsupportedFinding", "Review", "Host", "RustCommissioner", "RustReview",
+            "RustExecution"})
+        self.assertEqual([owner.__mro__[1:] for owner in (RustCommissioner, RustReview, RustExecution)],
+                         [(Commissioner, object), (Review, object), (Execution, object)])
         for owner, kept in PYTHON:  # A kept name that is gone could hide a renamed rule.
             self.assertLessEqual(kept, set(vars(owner)), owner.__name__)
 

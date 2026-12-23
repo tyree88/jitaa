@@ -1,11 +1,14 @@
 """Access a worker asks for, decided by the compiled host alone. rust_binding_suite.py loads these cases."""
 
+import copy
 import logging
+import pickle
 import random
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, suppress
 from threading import Barrier, Event
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import patch
 
 import _ephemeral_authorization
@@ -165,6 +168,115 @@ class RustRequestTests(unittest.TestCase):
                 authority.escalate("worker-a", "alpha", "é" * Authority.QUESTION_LIMIT, "r")
             self.assertEqual([event["reason"] for event in authority.events],
                              ["malformed_request", *["pending"] * Authority.ESCALATION_LIMIT, "limit"], engine)
+
+    def flooded(self, engine, change=lambda authority: None, base=None):
+        """Four cases of one worker, made once the authority exists and `change` was made. The reason of each."""
+        from authorization import Authority
+
+        authority = (base or Authority)({("owner", "worker-a", "alpha")}, lambda: 0, engine=engine)
+        change(authority)
+        for case in range(4):
+            with suppress(PermissionError):
+                authority.escalate("worker-a", "alpha", "May I?", f"r{case}")
+        return [event["reason"] for event in authority.events]
+
+    def test_a_limit_of_a_case_changed_after_a_rust_authority_was_built_stops_its_calls(self):
+        # PFL-238: the authority asked only when it was built, and it read both limits back from the class. One changed
+        # afterwards was reported by the authority and ignored by Rust. Now it asks again at each call.
+        from _rust_authority import RustAuthority
+        from authorization import Authority, MetadataTool
+
+        self.assertEqual(self.flooded("python"), self.flooded("rust"))
+        for owner in (Authority, RustAuthority):
+            with self.subTest(owner=owner.__name__), ExitStack() as undo:
+                change = lambda authority: undo.enter_context(patch.object(owner, "ESCALATION_LIMIT", 2))
+                if owner is Authority:
+                    self.assertEqual(self.flooded("python", change), ["pending", "pending", "limit", "limit"])
+                    undo.close()
+                with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+                    self.flooded("rust", change)
+        # A value in the object's own dictionary decides nothing and reads back as nothing.
+        written = lambda authority: vars(authority).update(ESCALATION_LIMIT=2)
+        self.assertEqual(self.flooded("rust", written), ["pending"] * 4)
+        # Every kind of call of an authority that exists, and what it reads back while the class differs.
+        authority = Authority({("owner", "worker-a", "alpha")}, lambda: 0, engine="rust")
+        tool = MetadataTool(authority, lambda channel: channel, lambda *args, **options: {})
+        case = authority.escalate("worker-a", "alpha", "May I?", "r")["reference"]
+        calls = {"a worker's case": lambda: authority.escalate("worker-a", "alpha", "May I?", "r"),
+                 "an owner's offer": lambda: authority.offer("owner", case, duration=10, reads=1),
+                 "an approval": lambda: authority.approve("owner", worker="worker-a", action="metadata.read",
+                                                          resource="alpha", recipient="worker-a", duration=10,
+                                                          request_key="k"),
+                 "a use": lambda: authority.authorize("worker-a", "0" * 24, "metadata.read", "alpha", "r", "invoke"),
+                 "a worker's message": lambda: tool.escalate("worker-a", {"resource": "alpha", "question": "May I?"}),
+                 "a denial to record": lambda: authority.record_denial("invoke", "malformed_request", "r"),
+                 "a policy": lambda: setattr(authority, "stewards", ()),
+                 "a route": lambda: authority.route({})}
+        records = len(authority.events)
+        for name in ("QUESTION_LIMIT", "ESCALATION_LIMIT"):
+            shipped = getattr(Authority, name)
+            with patch.object(Authority, name, 1):
+                self.assertEqual(getattr(authority, name), shipped)  # Rust's own, not what the class says now.
+                for call, make in calls.items():
+                    with self.subTest(name=name, call=call):
+                        with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+                            make()
+        self.assertEqual(len(authority.events), records)  # Nothing was decided or recorded.
+        authority.offer("owner", case, duration=10, reads=1)  # As shipped again, the authority decides again.
+
+    def test_a_value_that_only_says_it_is_the_shipped_one_builds_no_rust_authority(self):
+        # PFL-238: the rule compared with `==` and read its table through the class. A value whose `__eq__` always
+        # agrees passed it, and a replaced table turned it off: the authority read 2 back and Rust enforced 32.
+        from authorization import Authority
+
+        lax = type("Lax", (int,), {"__eq__": lambda self, other: True, "__hash__": int.__hash__})(2)
+        for value in (lax, 32.0):
+            with self.subTest(value=type(value)), patch.object(Authority, "ESCALATION_LIMIT", value):
+                with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+                    self.flooded("rust")
+        with (patch.object(Authority, "_RUST", MappingProxyType({}), create=True),
+              patch.object(Authority, "ESCALATION_LIMIT", 2)):
+            self.assertEqual(self.flooded("python"), ["pending", "pending", "limit", "limit"])
+            with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+                self.flooded("rust")
+
+    def test_a_rule_that_skips_the_class_statement_stops_a_rust_authority(self):
+        # PFL-238: the refusal of a replaced call ran when the class was made only. A parent whose own hook does not
+        # pass the call on skipped it, and so did a call assigned after the class statement. Rust never asks either.
+        from _rust_authority import RustAuthority
+
+        class Quiet:
+            def __init_subclass__(cls, **options):
+                pass
+
+        def denies(self, *args, **options):
+            raise PermissionError("Access denied")
+
+        late = type("Late", (RustAuthority,), {})
+        late.escalate = denies
+        for mine in (type("Narrow", (Quiet, RustAuthority), {"escalate": denies}), late):
+            with self.subTest(mine=mine.__name__):
+                with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+                    self.flooded("rust", base=mine)
+        # Assigned once the authority exists: the next call that reaches Rust stops. And a subclass cannot replace the
+        # accessor of the compiled host, which is where each call asks.
+        after = lambda authority: setattr(type(authority), "authorize", denies)
+        with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+            self.flooded("rust", after, type("Late", (RustAuthority,), {}))
+        with self.assertRaisesRegex(TypeError, "^Rust decides _host, so a subclass cannot replace it$"):
+            type("Open", (RustAuthority,), {"_host": property(lambda self: self._compiled)})
+        self.assertEqual(self.flooded("rust", base=type("Plain", (RustAuthority,), {"label": "one"})), ["pending"] * 4)
+
+    def test_a_rust_authority_cannot_be_copied(self):
+        # PFL-238: a shallow copy shared the compiled host. A policy set on the copy decided for the first authority,
+        # which read back its old one.
+        from authorization import Authority
+
+        authority = Authority({("owner", "worker-a", "alpha")}, lambda: 0, engine="rust")
+        for copied in (copy.copy, copy.deepcopy, pickle.dumps):
+            with self.subTest(copied=copied.__name__):
+                with self.assertRaisesRegex(TypeError, "^A copy would share the compiled object$"):
+                    copied(authority)
 
     def test_threads_get_one_assignment_from_a_preapproval_and_from_an_offer(self):
         host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, [].append, lambda: 0)
