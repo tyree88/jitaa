@@ -28,7 +28,9 @@ for (const [name, value] of [['EPHEMERAL_ENGINE', 'unknown'], ['EA_HOST', engine
     if (before === undefined) delete process.env[name]
     else process.env[name] = before
   })
-  await assert.rejects(openHost().then(host => host.close()))
+  // EA_HOST=rust makes the JavaScript client start the Rust host (#135). A Python host started all the same stops.
+  await assert.rejects(openHost({ engine: 'python' }).then(host => host.close()))
+  if (value === 'rust') return // That run is the Rust host's own: rust.test.mjs and rust-setup.test.mjs.
   const run = new Investigation()
   t.after(() => run.expire())
   await run.begin()
