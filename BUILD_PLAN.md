@@ -229,7 +229,7 @@ Repeat the [M4 protected workload](docs/rust-m4-comparison.md) across the indepe
 
 [GitHub milestone 13](https://github.com/tyree88/ephemeral-agents/milestone/13) · [RUST14 · #129](https://github.com/tyree88/ephemeral-agents/issues/129) · [RUST15 · #130](https://github.com/tyree88/ephemeral-agents/issues/130)
 
-**In progress.** When Rust is selected, the [Rust host](rust/README.md#reads-in-the-rust-host) runs every guarded read and write in the same process, and Python decides none of them (#129). It can also decide which worker a channel proves. It is not a separate process yet. T1–T9 with Rust deciding alone are #130.
+**In progress.** When Rust is selected, the [Rust host](rust/README.md#reads-in-the-rust-host) decides every guarded read and write in the same process, and no Python check can allow one (#129). It also reads and decides a worker's own status, surrender and discovery, and it can decide which worker a channel proves. It is not a separate process yet. T1–T9 with Rust deciding alone are #130.
 
 **After M5.** Move the enforcement sequence from [Host](workers.py#L97) and [MetadataTool](https://github.com/tyree88/ephemeral-agents/blob/580897427b910ac33ffe647afb93268afeb40f95/authorization.py#L132) to Rust. Bind authenticated channel evidence to one execution. Validate the actual request, mediate the provider, filter its result and recheck live proof, recipient and authority at release. Never hold an authority lock across provider I/O. Keep identity and provider integrations behind trusted adapters.
 
