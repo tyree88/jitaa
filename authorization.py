@@ -497,7 +497,8 @@ class Authority:
         with self._lock:
             registry, defined = {}, dict(self._defined)
             for definition in definitions or ():
-                if not isinstance(definition, Capability):
+                # A subclass can give any digest, so the digest is computed here, as the Rust host computes it.
+                if not isinstance(definition, Capability) or definition.digest != Capability.digest.fget(definition):
                     raise ValueError("Invalid capability")
                 # A version never changes meaning, even after removal. Removal makes pinned assignments deny.
                 if defined.setdefault(definition.reference, definition.digest) != definition.digest:
@@ -854,7 +855,6 @@ class Authority:
 
     QUESTION_LIMIT = 200
     ESCALATION_LIMIT = 32  # References a worker may hold at once, so it cannot flood owners or the host.
-    _RUST = MappingProxyType({"QUESTION_LIMIT": QUESTION_LIMIT, "ESCALATION_LIMIT": ESCALATION_LIMIT})  # See `_as_shipped`.
 
     def escalate(self, worker, resource, question, request_id):
         """P39: the verified worker makes its case for broader authority. It grants nothing, and every call
@@ -1517,10 +1517,26 @@ class Conversation:
     preapproval: tuple = None  # The preapproval a worker opened it under; None when an owner permitted it
 
 
-def _as_shipped(gate):
-    """Rust has its own copy of each limit in `_RUST` and reads none from Python. It would ignore one that was changed
-    on the class, on a parent or on the object, so nothing with a changed one selects Rust (PFL-226)."""
-    return all(getattr(gate, name) == shipped for name, shipped in gate._RUST.items())
+def _only_rust(gate, kind, python, rust, decided=()):
+    """Stop unless Rust's limits and rules are the only ones that `gate` has. Rust has its own copy of each limit in
+    `_RUST` and reads none from Python, and it never asks a rule that a subclass replaces, so a changed one would
+    decide nothing (PFL-238). A Rust object asks when it is built and again before each call that reaches Rust: of
+    itself, of the class that the Python engine reads, and of its own class when that is a subclass. Unchanged means
+    the shipped object or the same whole number, never a value that only says it is equal."""
+    shipped = all(found is kept or type(found) is int and found == kept
+                  for holder in (gate, python) for name, kept in _RUST[python].items()
+                  for found in [getattr(holder, name)])
+    own = type(gate) is rust or decided and all(getattr(type(gate), name) is getattr(rust, name) for name in decided)
+    if not (shipped and own):
+        raise ValueError(f"This {kind} has no Rust engine")
+
+
+def _uncopied(self, protocol):
+    """`__reduce_ex__` of a Rust object. Its copy would share the compiled object: a policy set on one would decide for
+    both, and the other would read back its old one (PFL-238)."""
+    if vars(self).get("_compiled") is not None:
+        raise TypeError("A copy would share the compiled object")
+    return object.__reduce_ex__(self, protocol)
 
 
 class Conversations:
@@ -1528,7 +1544,6 @@ class Conversations:
 
     LIMIT = 2000  # Bytes of one message's JSON encoding, so a reply always fits one transport frame
     REFERENCE = re.compile(r"[a-f0-9]{24}")
-    _RUST = MappingProxyType({"LIMIT": LIMIT, "REFERENCE": REFERENCE})  # See `_as_shipped`.
 
     def __new__(cls, *args, engine="python", **kwargs):
         if engine == "rust":
@@ -1928,20 +1943,33 @@ class _RustConversations(Conversations):
         super().__init_subclass__(**options)
         # Rust decides with its own rules and limits. It would never ask one that a subclass replaces, and a replaced
         # call would never reach Rust. Each name is looked up as a call would find it, so a parent's counts too.
-        for name in sorted({*vars(Conversations), *vars(_RustConversations)}):
-            if not name.startswith("__") and getattr(cls, name) is not getattr(_RustConversations, name):
+        for name in _MEDIATED:
+            if getattr(cls, name) is not getattr(_RustConversations, name):
                 raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
 
+    __reduce_ex__ = _uncopied
+
     def __setattr__(self, name, value):
-        if name in self._RUST:  # Rust has its own. One set on this object would decide nothing (PFL-226).
+        if name in _RUST[Conversations]:  # Rust has its own. One set on this object would decide nothing (PFL-226).
             raise AttributeError(f"Rust decides {name}, so it cannot be set")
         super().__setattr__(name, value)
+
+    @property
+    def _native(self):
+        """The compiled mediator, for one call. A changed limit, and a rule that a subclass got past the check above,
+        stop here as they stop the construction."""
+        _only_rust(self, "mediator", Conversations, _RustConversations, _MEDIATED)
+        return self._compiled
+
+    @_native.setter
+    def _native(self, compiled):
+        self._compiled = compiled
 
     def __init__(self, policy, clock, verify, preapproved=(), *, engine="rust"):
         if engine != "rust":
             raise ValueError("This mediator has only the Rust engine")
-        if not _as_shipped(self):
-            raise ValueError("This mediator has no Rust engine")
+        _only_rust(self, "mediator", Conversations, _RustConversations, _MEDIATED)
+        vars(self).update(_RUST[Conversations])  # It reads Rust's own limits back, whatever the class says later.
         from _ephemeral_authorization import Conversations as Compiled
         self.clock = clock
         self.verify = verify
@@ -2033,6 +2061,11 @@ class _RustConversations(Conversations):
         return {"messages": [dict(zip(("conversation", "kind", "from", "text"), delivered))] if delivered else []}
 
 
+# Rust decides every one of these names, looked up as a call on a mediator finds them.
+_MEDIATED = tuple(sorted(name for name in {*vars(Conversations), *vars(_RustConversations)}
+                         if not name.startswith("__")))
+
+
 @dataclass
 class Disclosure:
     proposer: str
@@ -2056,13 +2089,12 @@ class Declassifier:
     LIFETIME = 60    # Seconds an approved decision waits for its recipient
     MAX_AGE = 300    # Seconds after which recorded evidence is too old to declassify
     OUTPUT_LIMIT = 64
-    _RUST = MappingProxyType({"LIFETIME": LIFETIME, "MAX_AGE": MAX_AGE, "TRANSFORMS": TRANSFORMS})  # See `_as_shipped`.
 
     def __init__(self, policy, clock, verify, release=None, protected=None, audiences=None, *, engine="python"):
         if engine == "rust":
             # Rust has its own rules and limits, not those of a subclass or of a class that was changed.
-            if type(self) is not Declassifier or not _as_shipped(self):
-                raise ValueError("This declassifier has no Rust engine")
+            _only_rust(self, "declassifier", Declassifier, Declassifier)
+            vars(self).update(_RUST[Declassifier])  # It reads Rust's own back, whatever the class says later.
             from _ephemeral_authorization import Declassifier as Native
         elif engine != "python":
             raise ValueError("Unknown authorization engine")
@@ -2090,9 +2122,23 @@ class Declassifier:
 
     def __setattr__(self, name, value):
         # Rust has its own limits and transformations. One set on a Rust gate would decide nothing (PFL-226).
-        if name in self._RUST and getattr(self, "_native", None) is not None:
+        if name in _RUST[Declassifier] and vars(self).get("_compiled") is not None:
             raise AttributeError(f"Rust decides {name}, so it cannot be set")
         super().__setattr__(name, value)
+
+    __reduce_ex__ = _uncopied
+
+    @property
+    def _native(self):
+        """The compiled gate of the Rust engine, for one call, and None with the Python engine. A limit or a rule that
+        is no longer Rust's own stops here, as it stops the construction."""
+        if self._compiled is not None:
+            _only_rust(self, "declassifier", Declassifier, Declassifier)
+        return self._compiled
+
+    @_native.setter
+    def _native(self, compiled):
+        self._compiled = compiled
 
     def _log(self):
         """What writes the compiled gate's records to the current `events`. It must not keep this gate alive."""
@@ -2444,3 +2490,10 @@ class Declassifier:
     @staticmethod
     def _finding(output, source, observed, transform):
         return {"output": output, "provenance": {"source": source, "observed_at": observed, "transform": transform}}
+
+
+# What Rust has its own copy of, with the value that this module shipped, by the class whose Python engine reads it.
+# It is kept here and not on a class or an object, where a replaced table would turn `_only_rust` off.
+_RUST = MappingProxyType({owner: MappingProxyType({name: getattr(owner, name) for name in names}) for owner, names in (
+    (Authority, ("QUESTION_LIMIT", "ESCALATION_LIMIT")), (Conversations, ("LIMIT", "REFERENCE")),
+    (Declassifier, ("LIFETIME", "MAX_AGE", "TRANSFORMS")))})

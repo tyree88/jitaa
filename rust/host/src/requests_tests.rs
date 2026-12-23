@@ -160,7 +160,7 @@ fn an_unbounded_preapproval_is_refused_and_the_old_policy_stays() {
 fn a_new_key_cannot_step_around_a_mandatory_review() {
     let (mut host, book) = host();
     preapprove(&mut host, &[("worker-a", "alpha")]);
-    host.require_review(["alpha".into()]);
+    host.require_review(["alpha".into()]).unwrap();
     let own = read("worker-a", "alpha", &terms("owner"), "own".into());
     let handle = host
         .approve("owner", None, false, own, || NOW)

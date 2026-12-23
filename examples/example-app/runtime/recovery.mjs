@@ -25,8 +25,8 @@ export class Recovery {
     this.pending = this.observe(action)
     try {
       this.rows.push(await this.pending)
-    } catch {
-      this.failed = true
+    } catch (error) {
+      this.failed = error.setup ?? true
     } finally {
       this.pending = null
     }

@@ -10,7 +10,24 @@ import { startWorker } from './supervisor.mjs'
 const root = fileURLToPath(new URL('../../../', import.meta.url))
 const hostScript = fileURLToPath(new URL('./host.py', import.meta.url))
 
-export async function openHost({ recoveryFile, conflict = false, example = 'storage', preset = 'standard', quantity = 3, postgres = false, live = false, north = false } = {}) {
+// Only the host can report reads, release, denial and request identity. A worker supplies one finding.
+export function judged(effects, claim, example) {
+  if (!effects.released) return { ...effects, denied: true }
+  const field = example === 'storage' ? 'matchesEast' : 'finding'
+  if (typeof claim?.[field] !== 'boolean' || Object.keys(claim).length !== 1) {
+    return { ...effects, inference: 'invalid_reply' }
+  }
+  return { ...effects, [field]: claim[field] }
+}
+
+// The Python host stays the default. EA_HOST=rust selects the Rust one for the whole process.
+export async function openHost({ engine = process.env.EA_HOST || 'python', ...options } = {}) {
+  if (engine === 'rust') return (await import('./rust-bridge.mjs')).openRustHost(options)
+  if (engine !== 'python') throw Object.assign(new Error('Unknown host engine'), { setup: 'host_unknown' })
+  return openPythonHost(options)
+}
+
+async function openPythonHost({ recoveryFile, conflict = false, example = 'storage', preset = 'standard', quantity = 3, postgres = false, live = false, north = false }) {
   const candidate = process.env.EA_SOCKET_DIR || tmpdir()
   const baseDir = join(candidate, 'play-XXXXXX', 'tool').length < 96 ? candidate : '/tmp'
   const dir = await mkdtemp(join(baseDir, 'play-'))
@@ -89,7 +106,7 @@ export async function openHost({ recoveryFile, conflict = false, example = 'stor
   }
   listen().catch(fail)
   return {
-    command, close,
+    engine: setup.engine, command, close,
     interrupt(alias, key) { return send('interrupt', { alias, key }) },
     async start(alias, onStart) {
       if (workers.has(alias)) throw new Error('Alias already used')
@@ -112,15 +129,8 @@ export async function openHost({ recoveryFile, conflict = false, example = 'stor
       const effects = observation.value
       if (effects.rejected || effects.failed) throw new Error('Host refused turn')
       if (answer.status === 'rejected') return { ...effects, disconnected: true }
-      // Only the host can report reads, release, denial and request identity.
       if (effects.inference || effects.disconnected || effects.surrendered || effects.skipped) return effects
-      if (!effects.released) return { ...effects, denied: true }
-      const claim = answer.value
-      const field = example === 'storage' ? 'matchesEast' : 'finding'
-      if (typeof claim?.[field] !== 'boolean' || Object.keys(claim).length !== 1) {
-        return { ...effects, inference: 'invalid_reply' }
-      }
-      return { ...effects, [field]: claim[field] }
+      return judged(effects, answer.value, example)
     },
     async stop(alias) {
       const [code] = await workers.get(alias).stop()

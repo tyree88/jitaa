@@ -1,7 +1,8 @@
-import { createConnection, isIP } from 'node:net'
+import { createConnection, isIP, Socket } from 'node:net'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { checkStatus, registerRegionTool, turn } from './agent.mjs'
+import { AccessDenied, Worker } from './client.mjs'
 
 // Confirm the internal fixture has no direct PostgreSQL route from this worker.
 if (process.argv[3]) {
@@ -16,14 +17,29 @@ if (process.argv[3]) {
   if (reachable) process.exit(1)
 }
 
-const channel = createConnection(process.argv[2])
-await once(channel, 'connect')
-const replies = createInterface({ input: channel })[Symbol.asyncIterator]()
-async function exchange(input) {
-  channel.write(JSON.stringify(input) + '\n')
-  const { value, done } = await replies.next()
-  if (done) throw new Error('Tool disconnected')
-  return JSON.parse(value)
+let channel, exchange, handle
+if (process.argv[2] === 'inherited') {
+  // Descriptor 4 follows the control channel, see supervisor.mjs. The answers look the same as the Python host's.
+  channel = new Socket({ fd: 4 })
+  const host = await Worker.open(channel)
+  exchange = async ({ resource }) => {
+    try {
+      return await host.assignment(handle).storage(resource).read()
+    } catch (error) {
+      if (error instanceof AccessDenied) return { denied: true }
+      throw error
+    }
+  }
+} else {
+  channel = createConnection(process.argv[2])
+  await once(channel, 'connect')
+  const replies = createInterface({ input: channel })[Symbol.asyncIterator]()
+  exchange = async input => {
+    channel.write(JSON.stringify(input) + '\n')
+    const { value, done } = await replies.next()
+    if (done) throw new Error('Tool disconnected')
+    return JSON.parse(value)
+  }
 }
 const regionTool = registerRegionTool(exchange)
 
@@ -31,6 +47,7 @@ process.once('disconnect', () => channel.destroy())
 channel.once('close', () => process.exit(0))
 process.on('message', async input => {
   try {
+    handle = input.handle
     const selection = input.live ? await exchange({ select: input.resource }) : { resource: input.resource }
     if (selection.inconclusive) return process.send(selection)
     // P29: the model chose the narrow option. The host acts on this worker's verified channel and replies.

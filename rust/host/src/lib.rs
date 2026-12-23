@@ -16,6 +16,7 @@ mod gate_tests;
 mod requests;
 #[cfg(test)]
 mod requests_tests;
+mod sha256;
 #[cfg(test)]
 mod tests;
 mod workers;
@@ -24,14 +25,18 @@ mod writes;
 use audit::{Audit, APPROVED};
 pub use audit::{Event, Log};
 pub use commission::{Commission, Finding, Proposal};
-use ephemeral_authorization::{evaluate, valid_alias, Decision, Input, MetadataAssignment};
-pub use ephemeral_authorization::{Denial, State};
+use ephemeral_authorization::{evaluate, Decision, Input, MetadataAssignment};
+pub use ephemeral_authorization::{valid_alias, Denial, State};
 pub use gate::{Clock, Failed, Gate, Store};
 pub use requests::{Case, Terms};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::Hash;
 pub use workers::{Unavailable, Worker, Workers};
 use writes::Writes;
 pub use writes::{Ask, Landed};
+
+/// The only fields that a release may carry. `Host::project` and `Host::define` take no other.
+const FIELDS: [&str; 2] = ["region", "status"];
 
 /// What an owner asks the host to approve. Nothing here is trusted until `Host::approve` checks it.
 #[derive(Clone, PartialEq)]
@@ -311,18 +316,28 @@ impl Host {
     }
 
     /// The field that later unpinned approvals release. Approvals made before the first choice take it too.
-    pub fn project(&mut self, field: &str) {
+    pub fn project(&mut self, field: &str) -> Result<(), Refusal> {
+        if !FIELDS.contains(&field) {
+            return Err(Refusal::Malformed);
+        }
         if self.projection.is_none() {
             for held in self.approvals.values_mut() {
                 held.projection = Some(field.into());
             }
         }
         self.projection = Some(field.into());
+        Ok(())
     }
 
     /// Replace what each worker may discover, given as (worker, resource, reference).
-    pub fn disclose(&mut self, entries: impl IntoIterator<Item = (String, String, String)>) {
-        self.discoverable = entries.into_iter().collect();
+    pub fn disclose(
+        &mut self,
+        entries: impl IntoIterator<Item = (String, String, String)>,
+    ) -> Result<(), Refusal> {
+        self.discoverable = whole(entries, |(worker, resource, reference)| {
+            valid_alias(worker) && valid_alias(resource) && valid_capability(reference)
+        })?;
+        Ok(())
     }
 
     /// The registered definitions policy lets this worker discover for a resource, by reference. It grants nothing.
@@ -373,23 +388,45 @@ impl Host {
     }
 
     /// Replace who may restrict which resource. Restrictions already in force stay.
-    pub fn govern(&mut self, stewards: impl IntoIterator<Item = (String, String, String)>) {
-        self.stewards = stewards.into_iter().collect();
+    pub fn govern(
+        &mut self,
+        stewards: impl IntoIterator<Item = (String, String, String)>,
+    ) -> Result<(), Refusal> {
+        self.stewards = whole(stewards, |(actor, level, resource)| {
+            let level = matches!(level.as_str(), "owner" | "organization");
+            !actor.is_empty() && level && valid_alias(resource)
+        })?;
+        Ok(())
     }
 
     /// Replace the adapters approved for each definition, given as (adapter, digest).
-    pub fn adapt(&mut self, approved: impl IntoIterator<Item = (String, String)>) {
-        self.adapters = approved.into_iter().collect();
+    pub fn adapt(
+        &mut self,
+        approved: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<(), Refusal> {
+        self.adapters = whole(approved, |(adapter, digest)| {
+            let configured = |(name, digest)| valid_alias(name) && valid_digest(digest);
+            adapter.split_once('@').is_some_and(configured) && valid_digest(digest)
+        })?;
+        Ok(())
     }
 
     /// Replace the resources where a settled commission must use the narrower operation.
-    pub fn require_narrower(&mut self, resources: impl IntoIterator<Item = String>) {
-        self.narrower = resources.into_iter().collect();
+    pub fn require_narrower(
+        &mut self,
+        resources: impl IntoIterator<Item = String>,
+    ) -> Result<(), Refusal> {
+        self.narrower = whole(resources, |resource| self.resources.contains(resource))?;
+        Ok(())
     }
 
     /// Replace the resources where the owner must review a provider failure before the next read.
-    pub fn require_review(&mut self, resources: impl IntoIterator<Item = String>) {
-        self.reviewed = resources.into_iter().collect();
+    pub fn require_review(
+        &mut self,
+        resources: impl IntoIterator<Item = String>,
+    ) -> Result<(), Refusal> {
+        self.reviewed = whole(resources, |resource| self.resources.contains(resource))?;
+        Ok(())
     }
 
     /// Replace the read pools. Refused while an open assignment has no read limit to count.
@@ -436,7 +473,14 @@ impl Host {
             fields,
         } in &definitions
         {
-            if !valid_capability(reference) || fields.is_empty() {
+            // One canonical form: fields that a release may carry, sorted, each once.
+            let known = fields.iter().all(|field| FIELDS.contains(&field.as_str()));
+            let canonical = known && fields.windows(2).all(|pair| pair[0] < pair[1]);
+            if !valid_capability(reference) || fields.is_empty() || !canonical {
+                return Err(Refusal::Malformed);
+            }
+            // An owner approves a definition by its digest, so the host takes no digest on trust.
+            if digest_of(reference, fields).as_ref() != Some(digest) {
                 return Err(Refusal::Malformed);
             }
             if defined.entry(reference.clone()).or_insert(digest.clone()) != digest {
@@ -543,6 +587,11 @@ impl Host {
     /// The state last decided for this handle, or `None` for one this generation never issued.
     pub fn state(&self, handle: &str) -> Option<State> {
         Some(self.held(handle)?.state)
+    }
+
+    /// Whether this owner approved the assignment. It changes nothing and records nothing.
+    pub fn owns(&self, owner: &str, handle: &str) -> bool {
+        self.held(handle).is_some_and(|held| held.owner == owner)
     }
 
     /// Decide one use from the host's own state and record the decision. `now` is one reading in seconds, or
@@ -1121,6 +1170,33 @@ fn well_formed(request: &Request) -> bool {
             .reads
             .is_none_or(|reads| (1..=1000).contains(&reads))
         && request.capability.as_deref().is_none_or(valid_capability)
+}
+
+/// A policy is taken whole or not at all: one entry outside the rule refuses the others with it.
+fn whole<T: Eq + Hash>(
+    entries: impl IntoIterator<Item = T>,
+    rule: impl Fn(&T) -> bool,
+) -> Result<HashSet<T>, Refusal> {
+    let entries: HashSet<T> = entries.into_iter().collect();
+    let formed = entries.iter().all(rule);
+    formed.then_some(entries).ok_or(Refusal::Malformed)
+}
+
+/// The digest that `authorization.py` gives a definition: SHA-256 of its JSON, keys in order, no spaces.
+/// Nothing is escaped here: `Host::define` first takes only a reference and fields that hold nothing to escape.
+fn digest_of(reference: &str, fields: &[String]) -> Option<String> {
+    let (name, version) = reference.split_once('@')?;
+    let fields: Vec<String> = fields.iter().map(|field| format!("\"{field}\"")).collect();
+    let fields = fields.join(",");
+    let canonical = format!(r#"{{"fields":[{fields}],"name":"{name}","version":{version}}}"#);
+    Some(format!("sha256:{}", sha256::hex(canonical.as_bytes())))
+}
+
+/// `sha256:` and 64 lowercase hexadecimal digits.
+fn valid_digest(digest: &str) -> bool {
+    let hex = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    let digits = digest.strip_prefix("sha256:");
+    digits.is_some_and(|digits| digits.len() == 64 && digits.bytes().all(hex))
 }
 
 /// `name@version`, with a version from 1 to 999 in its one canonical form.

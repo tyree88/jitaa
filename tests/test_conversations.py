@@ -368,6 +368,22 @@ class EngineTests(unittest.TestCase):
         type("Named", (_RustConversations,), {"label": "one"})  # A name of its own is no rule.
         type("Named", (type("Plain", (Conversations,), {"label": "one"}), _RustConversations), {})
 
+    def test_a_rule_that_skips_the_class_statement_builds_no_rust_mediator(self):
+        # PFL-238: the refusal above ran when the class was made only. A parent whose own hook does not pass the call
+        # on skipped it, and so did a rule assigned after the class statement.
+        class Quiet:
+            def __init_subclass__(cls, **options):
+                pass
+
+        for name, value in (("_allowed", lambda *_: False), ("ask", lambda self, channel, message: {"sent": True}),
+                            ("LIMIT", 10)):
+            late = type("Late", (_RustConversations,), {})
+            setattr(late, name, value)
+            for mine in (type("Narrow", (Quiet, _RustConversations), {name: value}), late):
+                with self.subTest(name=name, mine=mine.__name__):
+                    with self.assertRaisesRegex(ValueError, "^This mediator has no Rust engine$"):
+                        mine(*self.QUIET, engine="rust")
+
     def test_a_limit_changed_on_the_class_builds_no_rust_mediator(self):
         # PFL-226: the Python engine reads these from the class. Rust has its own and would ignore a changed one.
         for name, value in (("LIMIT", 10), ("REFERENCE", re.compile("[a-f0-9]{8}"))):

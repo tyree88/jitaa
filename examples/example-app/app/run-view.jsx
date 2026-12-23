@@ -44,6 +44,14 @@ export const modelErrors = {
   timeout: 'Inference timed out.',
   invalid_selection: 'Qwen did not select the expected tool and resource.',
   invalid_reply: 'Qwen returned an invalid or unsupported answer.',
+  // What the host needs before it can start, see EA_HOST in the README.
+  rust_service_required: 'The Rust service is required and did not start. Build it with “cargo build --manifest-path rust/service/Cargo.toml --locked” from the repository root, or set EA_RUST_SERVICE to that binary.',
+  rust_unserved_live: 'The Rust host does not serve Live Qwen. Choose Guided, or start the application without EA_HOST=rust.',
+  rust_unserved_postgres: 'The Rust host does not serve PostgreSQL. Choose synthetic data, or start the application without EA_HOST=rust.',
+  rust_unserved_north: 'The Rust host does not serve the north region. Start the application without EA_HOST=rust.',
+  rust_unserved_recoveryFile: 'The Rust host does not serve SQLite recovery. Start the application without EA_HOST=rust.',
+  rust_unserved_conflict: 'The Rust host does not serve SQLite recovery. Start the application without EA_HOST=rust.',
+  host_unknown: 'EA_HOST names no host. Set it to “python” or “rust”, or leave it out.',
 }
 
 export function eventLabel(event) {

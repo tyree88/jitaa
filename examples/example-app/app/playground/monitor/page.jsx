@@ -141,7 +141,7 @@ function Controls({ session, setup, example, onStart }) {
           : 'Local workers run scripted checks on synthetic data.'}</p>}
         {phase !== 'raced' && interrupted.map(e => <p key={e.seq}>{role(example,e.alias)} received no data because access was revoked after the lookup.</p>)}
         {phase !== 'finished' && outcome(latest) && <strong>{outcome(latest)}</strong>}
-        {events.filter(e => e.kind === 'inconclusive').map(e => <p key={e.seq}>{e.alias && role(example,e.alias)+' · '}{modelErrors[e.reason] || 'No confirmed assessment.'}</p>)}
+        {events.filter(e => e.kind === 'inconclusive' || e.kind === 'failure' && e.reason).map(e => <p key={e.seq}>{e.alias && role(example,e.alias)+' · '}{modelErrors[e.reason] || 'No confirmed assessment.'}</p>)}
       </div>
       <div className="opButtons">
         {command(phase === 'proposal' ? ['approveRun','Approve & run'] : primary, true)}

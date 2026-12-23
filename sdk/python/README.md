@@ -24,3 +24,43 @@ For a framework integration, open `with Agent() as agent:` outside the model loo
 For MCP servers, match the returned tool title and connection label in `annotations.title`. Invoke the descriptor’s exact `name` with an empty argument object. A connection-specific name prevents collisions. The owner supplies the upstream inputs and allowed structured result fields during approval. The method returns the allowed structured fields. Run blocking calls off your async event loop.
 
 Keep the key out of prompts, logs, source files and command-line arguments. A key initializes one MCP session. Closing the context ends the execution. A new run requires a new registration. Do not retry denials, timeouts or transport failures automatically. The provider may already have read the resource. The SDK does not intercept independent calls your process makes outside the gateway.
+
+## Read through the Rust host
+
+`ephemeral_agents.host` connects one worker process to the [Rust host](../../rust/README.md#the-rust-host-as-a-process). The supervisor that starts the worker passes down one connected socket and the handle of an approved assignment. The socket is the worker's identity, so the client has no name, key or provider credential to give.
+
+```python
+from ephemeral_agents.host import Worker
+
+with Worker(channel) as worker:  # The inherited socket or its descriptor
+    assignment = worker.assignment(handle)
+    direct = assignment.invoke("metadata.read", "alpha")
+    storage = assignment.storage("alpha")
+    bound = storage.read()
+```
+
+`read` is `invoke` with the operation and resource filled in. Both send the same request, and the host decides on each of them twice, before the provider is asked and before anything is released. The client has no call to release a result.
+
+| What you see | What it means |
+| --- | --- |
+| `PermissionError("Access denied")` | The host refused, or its provider failed. The host never says which. Do not retry by yourself. |
+| `ConnectionError("Host unavailable")` | No clear answer: the host has gone, stayed silent for `timeout` seconds or sent something unexpected. The channel is closed for good. The provider may have been asked already. |
+| `TypeError` or `ValueError` from `json` | The handle, action or resource cannot be written as JSON, for example `bytes`. Nothing was sent, the host recorded nothing and the channel stays open. |
+| `OSError` from `Worker(...)` | The channel is not an open socket. |
+
+An object stays bound to the handle it was made with. After a cancellation it keeps failing, even when the owner approves the same work again. Make a new one from the new handle. A worker sends one request at a time, and threads that share a `Worker` wait for each other.
+
+Limits of this client:
+
+- **A request has at most 256 bytes**, with its serial and handle. That leaves a resource about 120 ASCII characters. Any other character is sent escaped and takes 6 bytes or 12. A longer request gets `PermissionError`, and the host then ends the channel, so the next call is `ConnectionError`.
+- **A provider failure looks like a refusal.** The host records `failed` with `retry_permitted`, and the worker still sees only `Access denied`. The worker cannot tell the two apart. Its supervisor can, in the host's log ([PFL-223](../../PITFALLS.md)).
+- **It is not the other surfaces.** `Agent` above speaks to the MCP gateway and raises `PermissionError("Gateway session refused")` and `RuntimeError`. The in-process `MetadataTool` raises a provider's own exception again and records a value that is not text as `malformed_request`. This client has the errors of the table and no others.
+- **A forked child shares the channel**, and the serial count as it was at the fork. Only a program that the worker starts with `exec` is kept off the channel. Use a `Worker` in one process.
+- **Numbers.** A decimal with more digits than a Python float holds comes back rounded. A number that is not finite, such as `1e400`, is an unexpected answer, and so is an integer of more than 4,300 digits, which Python does not convert. The service sends neither: there a provider answer with a number beyond a 64-bit float is [no result](../../rust/README.md#the-rust-host-as-a-process).
+- **The raw reply** of an unexpected answer stays reachable from the error's `__context__`. It holds only bytes that the host sent to this worker's own channel.
+- **A reply is UTF-8.** A reply in another encoding, behind a byte order mark or with a byte that is not UTF-8 is an unexpected answer.
+- **A reply is one line.** What follows its newline is read as the next reply. So an answer that a host sends before its request is taken for the answer to that request, when it names its serial. A serial is an integer as written: `1.0` and `true` name none.
+- **The JavaScript client differs on two replies.** An integer that a 64-bit float cannot hold exactly, such as 9007199254740993, comes back from this client as it was sent, and from the [JavaScript client](../../examples/example-app/runtime/client.mjs) as the nearest float, 9007199254740992. An integer of 400 digits comes back from this client and is an unexpected answer there. On every other reply of the client suite the two clients do the same. The suite sends these two in `test_the_replies_on_which_the_clients_differ` and two answers in one write in `test_a_reply_ends_at_its_newline`. In both of these cases the test plays the host as well.
+- **A reply has at most 64 KiB**, with its newline. This client counts the bytes of that one line. The JavaScript client counts every byte that it has read and not yet handed on, also the bytes behind the newline. So a reply of 60 KiB whose last part arrives in one read with 10 KiB of the next reply comes back from this client, and ends the channel of the JavaScript client. That needs a host that sends a reply ahead of its request, which the service never does. No case of the client suite sends it, because the outcome depends on how the bytes arrive.
+
+The [client suite](../../tests/rust_client_suite.py) runs the broken client and publication cases with this client in its own process against the compiled service. In seven of its cases the test itself plays the host. Five of them send replies that the service cannot send. The other two are the two in the bullet above. All seven test the client's parser and nothing of the host.

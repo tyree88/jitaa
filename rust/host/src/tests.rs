@@ -2,13 +2,24 @@ use super::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Version 1 of the definition that releases the region.
-fn region(digest: &str) -> Vec<Definition> {
+/// A definition with the digest that the host computes for it.
+fn defined(reference: &str, fields: &[&str]) -> Vec<Definition> {
+    let fields: Vec<String> = fields.iter().map(|field| text(field)).collect();
     vec![Definition {
-        reference: "region@1".into(),
-        digest: digest.into(),
-        fields: vec!["region".into()],
+        reference: reference.into(),
+        digest: digest_of(reference, &fields).unwrap_or_default(),
+        fields,
     }]
+}
+
+/// Version 1 of the definition that releases the region.
+fn region() -> Vec<Definition> {
+    defined("region@1", &["region"])
+}
+
+/// A digest in the form that `adapt` takes.
+fn digest(of: &str) -> String {
+    format!("sha256:{}", of.repeat(64))
 }
 
 pub(crate) fn host() -> Host {
@@ -225,18 +236,19 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
         request_key: key.into(),
         ..request()
     };
-    host.define(region("first")).unwrap();
+    host.define(region()).unwrap();
     let receipt = host
         .approve("owner", None, false, pinned("one"), || Some(0.0))
         .ok();
-    assert_eq!(receipt.unwrap().definition.as_deref(), Some("first"));
+    assert_eq!(receipt.unwrap().definition, Some(region().remove(0).digest));
     host.define(vec![]).unwrap();
     let removed = host
         .approve("owner", None, false, pinned("two"), no_clock)
         .err();
     assert_eq!(removed, Some(Refusal::UnknownCapability));
-    assert_eq!(host.define(region("second")), Err(Refusal::Redefined));
-    host.define(region("first")).unwrap();
+    let changed = defined("region@1", &["region", "status"]);
+    assert_eq!(host.define(changed), Err(Refusal::Redefined));
+    host.define(region()).unwrap();
     assert!(host
         .approve("owner", None, false, pinned("two"), || Some(0.0))
         .is_ok());
@@ -248,9 +260,7 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
         "Region@1",
         "region@1@1",
     ] {
-        let mut entry = region("first");
-        entry[0].reference = bad.into();
-        let malformed = host.define(entry);
+        let malformed = host.define(defined(bad, &["region"]));
         assert_eq!(malformed, Err(Refusal::Malformed), "{bad}");
     }
 }
@@ -294,7 +304,8 @@ fn only_open_assignments_move_and_time_wins() {
 fn a_restriction_stops_its_resource_until_every_level_is_lifted() {
     let mut host = host();
     let entry = |level: &str| ("security".into(), level.into(), "alpha".into());
-    host.govern([entry("owner"), entry("organization")]);
+    host.govern([entry("owner"), entry("organization")])
+        .unwrap();
     let handle = host
         .approve("owner", None, false, request(), || Some(0.0))
         .ok()
@@ -341,7 +352,8 @@ fn a_restriction_stops_its_resource_until_every_level_is_lifted() {
 fn narrowing_moves_only_what_it_may() {
     let state_after = |how, cancelled, resource: &str, now| {
         let mut host = host();
-        host.govern([("security".into(), "owner".into(), resource.into())]);
+        host.govern([("security".into(), "owner".into(), resource.into())])
+            .unwrap();
         let handle = host
             .approve("owner", None, false, request(), || Some(0.0))
             .ok()
@@ -365,7 +377,8 @@ fn narrowing_moves_only_what_it_may() {
     }
     // Suspending a suspended assignment changes nothing, even past its deadline, as in Python.
     let mut host = host();
-    host.govern([("security".into(), "owner".into(), "alpha".into())]);
+    host.govern([("security".into(), "owner".into(), "alpha".into())])
+        .unwrap();
     let handle = host
         .approve("owner", None, false, request(), || Some(0.0))
         .ok()
@@ -386,6 +399,18 @@ fn a_handle_can_never_pass_as_an_alias() {
         .unwrap();
     assert_eq!((receipt.handle.len(), receipt.reference.len()), (65, 24));
     assert!(!valid_alias(&receipt.handle) && !receipt.handle.contains(&receipt.reference));
+}
+
+#[test]
+fn asking_who_owns_an_assignment_changes_and_records_nothing() {
+    let (mut host, book) = recorded();
+    let handle = approved(&mut host, |_| ()).unwrap();
+    let before = told(&book);
+    assert!(host.owns("owner", &handle));
+    // "backup" may approve the same work, and still does not own this assignment.
+    assert!(!host.owns("backup", &handle) && !host.owns("owner", "unknown"));
+    let after = (told(&book), host.state(&handle));
+    assert_eq!(after, (before, Some(State::Active)));
 }
 
 const READ: Use<'static> = Use {
@@ -414,7 +439,8 @@ fn cancel(host: &mut Host, handle: &str) {
 }
 
 fn steward(host: &mut Host) {
-    host.govern([("security".into(), "owner".into(), "alpha".into())]);
+    host.govern([("security".into(), "owner".into(), "alpha".into())])
+        .unwrap();
 }
 
 #[test]
@@ -492,8 +518,11 @@ fn resuming_does_not_release_a_read_that_was_suspended() {
 fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
     let mut host = host();
     let pair = |adapter: &str, digest: &str| (adapter.to_string(), digest.to_string());
-    host.define(region("digest")).unwrap();
-    host.adapt([pair("adapter", "digest"), pair("other", "another")]);
+    let (digest, another) = (region().remove(0).digest, digest("1"));
+    let (adapter, other) = (format!("adapter@{digest}"), format!("other@{digest}"));
+    host.define(region()).unwrap();
+    host.adapt([pair(&adapter, &digest), pair(&other, &another)])
+        .unwrap();
     let handle = approved(&mut host, |r| {
         (r.capability, r.reads) = (Some("region@1".into()), Some(1))
     })
@@ -503,12 +532,12 @@ fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
         adapter,
         ..READ
     };
-    for adapter in [None, Some("other"), Some("unknown")] {
+    for adapter in [None, Some(other.as_str()), Some("unknown")] {
         let refused = host.authorize(&handle, ask(Phase::Invoke, adapter), Some(0.0));
         assert_eq!(refused, Err(Denied::AdapterUnapproved));
     }
     // None of those refusals spent the only read.
-    let good = Some("adapter");
+    let good = Some(adapter.as_str());
     assert_eq!(
         host.authorize(&handle, ask(Phase::Invoke, good), Some(0.0)),
         Ok(())
@@ -516,8 +545,8 @@ fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
     host.define(vec![]).unwrap();
     let removed = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(removed, Err(Denied::CapabilityUnverified));
-    host.define(region("digest")).unwrap();
-    host.adapt([]);
+    host.define(region()).unwrap();
+    host.adapt([]).unwrap();
     let withdrawn = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(withdrawn, Err(Denied::AdapterUnapproved));
 }
@@ -527,7 +556,7 @@ fn a_settled_commission_uses_the_narrower_operation() {
     let mut host = host();
     let handle = approved(&mut host, |_| ()).unwrap();
     assert_eq!(host.authorize(&handle, READ, Some(0.0)), Ok(()));
-    host.require_narrower(["alpha".to_string()]);
+    host.require_narrower(["alpha".to_string()]).unwrap();
     assert_eq!(host.authorize(&handle, RELEASE, Some(0.0)), Ok(()));
     host.settle("owner", "alpha", Some(0.0)).unwrap();
     for ask in [READ, RELEASE] {
@@ -565,7 +594,7 @@ fn a_kept_failure_blocks_the_next_read_until_its_owner_reviews_it() {
     assert!(failed(&host));
 
     let (owner, late) = (Some(9.0), Some(10.0));
-    host.require_review(["alpha".to_string()]);
+    host.require_review(["alpha".to_string()]).unwrap();
     assert_eq!(
         host.authorize(&handle, READ, Some(0.0)),
         Err(Denied::ReviewRequired)
@@ -678,7 +707,7 @@ fn two_reservations_for_the_last_reads_admit_one() {
 fn nothing_is_granted_without_its_record() {
     let (mut host, book) = recorded();
     steward(&mut host);
-    host.require_review(["alpha".to_string()]);
+    host.require_review(["alpha".to_string()]).unwrap();
     fault(&book, Some(Fault::Refuses));
     assert_eq!(approved(&mut host, |_| ()), Err(Refusal::Unrecorded));
     assert!(host.approvals.is_empty() && host.requests.is_empty() && host.handles.is_empty());
@@ -837,8 +866,10 @@ fn an_interrupted_log_leaves_no_usable_approval_and_no_lost_ending() {
 fn a_record_carries_aliases_and_no_secret() {
     let (mut host, book) = recorded();
     let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
-    host.define(region("digest")).unwrap();
-    host.adapt([pair("adapter", "digest")]);
+    let digest = region().remove(0).digest;
+    let named = format!("adapter@{digest}");
+    host.define(region()).unwrap();
+    host.adapt([pair(&named, &digest)]).unwrap();
     let secret = "request-key";
     let request = Request {
         request_key: secret.into(),
@@ -849,7 +880,7 @@ fn a_record_carries_aliases_and_no_secret() {
         .approve("owner", Some("lead"), false, request, || Some(1.0))
         .ok()
         .unwrap();
-    let (handle, adapter) = (receipt.handle.as_str(), Some("adapter"));
+    let (handle, adapter) = (receipt.handle.as_str(), Some(named.as_str()));
     let ask = Use { adapter, ..READ };
     assert_eq!(host.authorize(handle, ask, Some(2.0)), Ok(()));
     let resource = "raw message";
@@ -878,8 +909,8 @@ fn a_record_carries_aliases_and_no_secret() {
         requested_resource: some("alpha"),
         phase: "invoke",
         reason: "approved",
-        capability: some("digest"),
-        adapter: some("adapter"),
+        capability: some(&digest),
+        adapter: some(&named),
         requester: some("lead"),
     };
     assert_eq!(book.events[1], invoke);
@@ -903,4 +934,317 @@ fn a_record_carries_aliases_and_no_secret() {
     assert_eq!(names, (&None, &None, &None));
     assert_eq!(book.events[5].principal, some("worker-b"));
     assert_eq!(book.events[6].reason, "not_steward");
+}
+
+/// What a policy outside the rules gets. The checks below also read the host afterwards: it kept what it had.
+const MALFORMED: Result<(), Refusal> = Err(Refusal::Malformed);
+
+fn text(value: &str) -> String {
+    value.into()
+}
+
+#[test]
+fn a_steward_needs_an_actor_a_known_level_and_a_formed_resource() {
+    let mut host = host();
+    let entry =
+        |actor: &str, level: &str, resource: &str| (text(actor), text(level), text(resource));
+    host.govern([entry("security", "owner", "alpha")]).unwrap();
+    let kept = host.stewards.clone();
+    for (actor, level, resource) in [
+        ("", "owner", "alpha"),
+        ("security", "platform", "alpha"),
+        ("security", "Owner", "alpha"),
+        ("security", "owner ", "alpha"),
+        ("security", "", "alpha"),
+        ("security", "owner", "Alpha"),
+        ("security", "owner", ""),
+    ] {
+        // One entry outside the rules refuses the good one that came with it.
+        let policy = [
+            entry("other", "organization", "beta"),
+            entry(actor, level, resource),
+        ];
+        assert_eq!(
+            host.govern(policy),
+            MALFORMED,
+            "{actor:?} {level:?} {resource:?}"
+        );
+        assert!(host.stewards == kept, "{actor:?} {level:?} {resource:?}");
+    }
+    // As in Python: any text names an actor, and the resource need not be one that a permission names.
+    let loose = entry("Security Team", "organization", "gamma");
+    host.govern([loose.clone()]).unwrap();
+    assert!(host.stewards == HashSet::from([loose]));
+}
+
+#[test]
+fn only_a_known_field_is_released() {
+    let mut host = host();
+    let handle = approved(&mut host, |_| ()).unwrap();
+    for field in ["private", "Region", "region ", ""] {
+        assert_eq!(host.project(field), MALFORMED, "{field:?}");
+        assert_eq!(host.projection, None, "{field:?}");
+        // The approval made before the first choice did not take the refused field either.
+        assert_eq!(host.fields(&handle), Vec::<String>::new(), "{field:?}");
+    }
+    host.project("status").unwrap();
+    assert_eq!(host.project("private"), MALFORMED);
+    assert_eq!(host.projection.as_deref(), Some("status"));
+    assert_eq!(host.fields(&handle), [text("status")]);
+
+    // Each has the digest of its own fields, so only the fields can refuse it.
+    let define = |host: &mut Host, fields: &[&str]| host.define(defined("leak@1", fields));
+    host.define(region()).unwrap();
+    let kept = (host.capabilities.clone(), host.defined.clone());
+    for fields in [
+        &["private"][..],
+        &["region", "private"],
+        &["Region"],
+        // One canonical form, as in Python: sorted, each field once.
+        &["status", "region"],
+        &["region", "region"],
+        &[],
+    ] {
+        assert_eq!(define(&mut host, fields), MALFORMED, "{fields:?}");
+        assert!(
+            (host.capabilities.clone(), host.defined.clone()) == kept,
+            "{fields:?}"
+        );
+    }
+    define(&mut host, &["region", "status"]).unwrap();
+}
+
+#[test]
+fn a_reviewed_or_narrower_resource_is_one_that_a_permission_names() {
+    let mut host = host();
+    let named = |resources: &[&str]| -> Vec<String> { resources.iter().map(|r| text(r)).collect() };
+    host.require_review(named(&["alpha"])).unwrap();
+    host.require_narrower(named(&["beta"])).unwrap();
+    for resource in ["gamma", "Alpha", "alpha ", ""] {
+        let policy = named(&["alpha", "beta", resource]);
+        assert_eq!(
+            host.require_review(policy.clone()),
+            MALFORMED,
+            "{resource:?}"
+        );
+        assert_eq!(host.require_narrower(policy), MALFORMED, "{resource:?}");
+        assert!(
+            host.reviewed == HashSet::from([text("alpha")]),
+            "{resource:?}"
+        );
+        assert!(
+            host.narrower == HashSet::from([text("beta")]),
+            "{resource:?}"
+        );
+    }
+    host.require_review(named(&["alpha", "beta"])).unwrap();
+    host.require_narrower(named(&[])).unwrap();
+}
+
+#[test]
+fn a_discovery_entry_names_a_worker_a_resource_and_a_version_in_their_forms() {
+    let mut host = host();
+    let entry = |worker: &str, resource: &str, reference: &str| {
+        (text(worker), text(resource), text(reference))
+    };
+    host.disclose([entry("worker-a", "alpha", "region@1")])
+        .unwrap();
+    let kept = host.discoverable.clone();
+    for (worker, resource, reference) in [
+        ("Worker A", "alpha", "region@1"),
+        ("", "alpha", "region@1"),
+        ("worker-a", "Alpha", "region@1"),
+        ("worker-a", "", "region@1"),
+        ("worker-a", "alpha", "region"),
+        ("worker-a", "alpha", "region@01"),
+        ("worker-a", "alpha", "region@1000"),
+        ("worker-a", "alpha", "Region@1"),
+    ] {
+        let policy = [
+            entry("worker-b", "beta", "region@2"),
+            entry(worker, resource, reference),
+        ];
+        assert_eq!(
+            host.disclose(policy),
+            MALFORMED,
+            "{worker:?} {resource:?} {reference:?}"
+        );
+        assert!(
+            host.discoverable == kept,
+            "{worker:?} {resource:?} {reference:?}"
+        );
+    }
+    // As in Python: the resource need not be one that a permission names, nor the version a registered one.
+    host.disclose([entry("worker-c", "gamma", "status@999")])
+        .unwrap();
+}
+
+#[test]
+fn an_adapter_approval_names_a_configured_adapter_and_a_digest() {
+    let mut host = host();
+    let pair = |adapter: &str, digest: &str| (text(adapter), text(digest));
+    let digest = digest("0");
+    let good = format!("adapter@{digest}");
+    host.adapt([pair(&good, &digest)]).unwrap();
+    let kept = host.adapters.clone();
+    // The digits of this one are letters, so its upper case differs in the digits too.
+    let upper = format!("sha256:{}", "A".repeat(64));
+    let (short, long) = (&digest[..digest.len() - 1], format!("{digest}0"));
+    for (adapter, approved) in [
+        ("adapter", digest.as_str()),
+        ("Bad Name", &digest),
+        (&format!("Adapter@{digest}"), &digest),
+        (&format!("adapter@{upper}"), &digest),
+        (&format!("adapter@{short}"), &digest),
+        (&format!("adapter@{long}"), &digest),
+        (&format!("@{digest}"), &digest),
+        (&good, "nonsense"),
+        (&good, &upper),
+        (&good, short),
+        (&good, &long),
+        (&good, &digest.replace("sha256:", "sha512:")),
+        (&good, &digest.replace('0', "g")),
+        (&good, ""),
+    ] {
+        let policy = [
+            pair(&format!("other@{digest}"), &digest),
+            pair(adapter, approved),
+        ];
+        assert_eq!(host.adapt(policy), MALFORMED, "{adapter:?} {approved:?}");
+        assert!(host.adapters == kept, "{adapter:?} {approved:?}");
+    }
+}
+
+#[test]
+fn the_host_computes_the_digest_that_python_computes() {
+    // SHA-256 of this many `a`, from `hashlib`. The lengths lie on each side of where a block ends.
+    for (length, digest) in [
+        (
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            1,
+            "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+        ),
+        (
+            55,
+            "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+        ),
+        (
+            56,
+            "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+        ),
+        (
+            63,
+            "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+        ),
+        (
+            64,
+            "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+        ),
+        (
+            65,
+            "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0",
+        ),
+        (
+            119,
+            "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb",
+        ),
+        (
+            120,
+            "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c",
+        ),
+        (
+            1000,
+            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3",
+        ),
+    ] {
+        assert_eq!(
+            sha256::hex("a".repeat(length).as_bytes()),
+            digest,
+            "{length}"
+        );
+    }
+    // `Capability(name, version, fields).digest` of `authorization.py`, for the shortest and the longest
+    // definition and for those between them.
+    let (short, long) = ("a".repeat(12), format!("0-_{}", "z".repeat(61)));
+    for (reference, fields, digest) in [
+        (
+            "region@1",
+            &["region"][..],
+            "c1f203bd8acbf1d31428c72df9a79cf34b51342c7f0cb62dc891b64aa1876005",
+        ),
+        (
+            "status@999",
+            &["status"],
+            "0cbb075a99b1f9b708592010273b0b47c7ddcc0f79d566519a11d376ef8ba4b8",
+        ),
+        (
+            "both@10",
+            &["region", "status"],
+            "94015e0189b46df2ff784240c8b83c2fc348606eb0e6e2494b7f7e4f455a8f91",
+        ),
+        (
+            "a@1",
+            &["region"],
+            "e48faf6906bb1ac0ad28e1078af0163b80aa59238b6d48ce71125ca6fb7ec6aa",
+        ),
+        (
+            &format!("{short}@1"),
+            &["region"],
+            "cd74c83ccf3e4e3567ac113a4484ced1e5e3469dd39c3859f38c906b4344244d",
+        ),
+        (
+            &format!("{short}a@1"),
+            &["region"],
+            "78bfd92f3b636cdf1f6a39ad5f45aad15102bd12494f52dada9a32969806d63b",
+        ),
+        (
+            &format!("{long}@999"),
+            &["region", "status"],
+            "b1bff5aa3d65d8e7edc6f566b6f9b9f75f5ccb2f4a7e023346e7a3a22f97fbf4",
+        ),
+    ] {
+        let given = defined(reference, fields).remove(0).digest;
+        assert_eq!(given, format!("sha256:{digest}"), "{reference}");
+    }
+}
+
+#[test]
+fn a_definition_is_taken_only_with_its_own_digest() {
+    let mut host = host();
+    host.define(region()).unwrap();
+    let kept = (host.capabilities.clone(), host.defined.clone());
+    // What an owner approved: the digest of the version that releases the region alone.
+    let approved = region().remove(0).digest;
+    let (upper, bare) = (approved.to_uppercase(), &approved["sha256:".len()..]);
+    for (reference, fields, digest) in [
+        // The same version with other fields under the approved digest.
+        ("region@1", &["region", "status"][..], approved.as_str()),
+        ("region@1", &["status"], &approved),
+        // The digest of another name, and of another version.
+        ("other@1", &["region"], &approved),
+        ("region@2", &["region"], &approved),
+        // A text in the right form that is the digest of nothing, and texts in no form.
+        ("other@1", &["region"], &digest("0")),
+        ("region@1", &["region"], &upper),
+        ("region@1", &["region"], bare),
+        ("region@1", &["region"], "digest"),
+        ("region@1", &["region"], ""),
+    ] {
+        let mut entry = defined(reference, fields);
+        entry[0].digest = digest.into();
+        // A definition that the host would take stands before it, and goes with it.
+        let policy = [defined("next@1", &["status"]), entry].concat();
+        assert_eq!(host.define(policy), MALFORMED, "{reference} {digest:?}");
+        assert!(
+            (host.capabilities.clone(), host.defined.clone()) == kept,
+            "{reference} {digest:?}"
+        );
+    }
+    // With its own digest, the changed version is refused for what it is.
+    let changed = defined("region@1", &["region", "status"]);
+    assert_eq!(host.define(changed), Err(Refusal::Redefined));
+    host.define(defined("other@1", &["region"])).unwrap();
 }
