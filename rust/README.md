@@ -189,7 +189,7 @@ It returns `Ok` only when no admitted call is in flight, every store call that t
 
 One case is outside what the host can see: a commit whose call failed on a store that cannot be asked is kept as `failed`, nothing waits for it, and that store may still apply it. The [cutover page](../docs/rust-m10-cutover.md#when-retirement-is-uncertain) has the manual check.
 
-`Authority(..., engine="rust").retire()` and `.unsettled()` pass through to the host, and the Python authority has the same two calls. The [shared cases](../tests/test_authorization.py) run them on both engines and compare answers, states and records: both refuse a `retire` from their own log or clock with `ConnectionError("The host cannot decide")`, and both check `abandon` before anything ends. A repeated `retire` reads the clock once on Rust and not on Python, which changes no answer. The [cutover page](../docs/rust-m10-cutover.md) has the procedure, the recovery steps and the recorded rehearsal in both directions.
+`Authority(..., engine="rust").retire()` and `.unsettled()` pass through to the host, and the Python authority has the same two calls. The [shared cases](../tests/test_authorization.py) run them on both engines and compare answers, states and records: both refuse a `retire` from their own log or clock with `ConnectionError("The host cannot decide")`, and both check `abandon` before anything ends, and refuse one ID as bare text. A repeated `retire` reads the clock once on Rust and not on Python, which changes no answer. The [cutover page](../docs/rust-m10-cutover.md) has the procedure, the recovery steps and the recorded rehearsal in both directions.
 
 ## What Rust refuses until #131
 
