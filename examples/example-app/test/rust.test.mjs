@@ -108,6 +108,33 @@ test('a host that dies with the provider answer unread is gone, and nothing is r
   await assert.rejects(host.close(), /Host cleanup unconfirmed/)
 })
 
+// While this thread waits here it reads nothing. The next write then meets a host that is already gone, before
+// this process has read the end of any channel. Darwin and Linux both fail that write.
+const block = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+
+test('an answer written to a host that has gone ends that host and not this process', options, async () => {
+  const host = await openHost({ engine: 'rust' })
+  await host.start('a')
+  await host.command('approve', { alias: 'a', key: 'first', resource: 'alpha' })
+  // The provider writes its answer on the stream that a readline interface reads.
+  await assert.rejects(host.read('a', 'first', 'alpha', undefined, kind => {
+    if (kind !== 'lookup') return
+    process.kill(host.pid, 'SIGKILL')
+    block()
+  }), /disconnected/)
+  await assert.rejects(host.read('a', 'first', 'alpha'), /disconnected/)
+  await assert.rejects(host.close(), /Host cleanup unconfirmed/)
+})
+
+test('a command written to a host that has gone ends that host and not this process', options, async () => {
+  const host = await openHost({ engine: 'rust' })
+  process.kill(host.pid, 'SIGKILL')
+  block()
+  await assert.rejects(host.command('retire', { alias: 'a' }), /disconnected/)
+  await assert.rejects(host.command('retire', { alias: 'a' }), /disconnected/)
+  await assert.rejects(host.close(), /Host cleanup unconfirmed/)
+})
+
 test('a worker that dies during the lookup gets nothing, and its read still counts', options, async t => {
   const host = await openHost({ engine: 'rust' })
   t.after(() => host.close())
