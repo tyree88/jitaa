@@ -16,6 +16,17 @@ CARGO_ENCODED_RUSTFLAGS=$(printf '%s=%s=/home\037%s=%s=/cargo\037%s=%s=/source' 
 export SOURCE_DATE_EPOCH CARGO_TARGET_DIR CARGO_ENCODED_RUSTFLAGS PIP_DISABLE_PIP_VERSION_CHECK=1
 
 for environment in build rust python other; do python3 -m venv "$out/$environment"; done
+# The only step that needs a package index: the build tools that both pyproject.toml files pin. Every build below
+# takes them from this folder.
+tools=$(git show HEAD:pyproject.toml HEAD:rust/python/pyproject.toml |
+  sed -n 's/^requires = \[\(.*\)\]$/\1/p' | tr -d '",')
+# $tools is not quoted: one word for each tool.
+"$out/build/bin/python" -m pip download -q --no-deps --dest "$out/tools" $tools || {
+  echo "The build tools are missing:" $tools >&2
+  echo "pip takes them from PyPI. With no network: PIP_NO_INDEX=1 PIP_FIND_LINKS=FOLDER_WITH_THEIR_WHEELS" >&2
+  exit 1
+}
+export PIP_NO_INDEX=1 PIP_FIND_LINKS="$out/tools"
 for wheels in wheels again; do
   # The same path each time: Rust hashes it into the extension.
   rm -rf "$out/source"
