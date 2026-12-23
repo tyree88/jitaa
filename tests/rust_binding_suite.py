@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import astuple
 from inspect import isbuiltin, isfunction
 from itertools import product
-from threading import Barrier, Event, Thread
+from threading import Barrier, Event, Thread, current_thread
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -662,6 +662,57 @@ class RustHostTests(unittest.TestCase):
         self.assertEqual([event["phase"] for event in auth.events].count("failed"), 1)
         pending = auth._host.pending()
         self.assertEqual((pending["committing"], len(pending["late"])), ([], 1))
+
+    def test_a_store_answer_that_finds_a_changed_limit_is_asked_for_again(self):
+        # PFL-238: no call reaches Rust while a limit is not Rust's own. The store's answer about a write comes on a
+        # thread. One that came then was dropped with its question left open, so no retirement asked again and the
+        # write could never be retired (#142).
+        auth, asked, asking, answer, in_commit, resume = self.auth, [], Event(), Event(), Event(), Event()
+        tool = MetadataTool(auth, lambda channel: channel, self.lab.metadata, store=self.lab)
+        handle = auth.approve(self.owner, **dict(EXAMPLE, action="metadata.write"))
+        commit = self.lab.commit
+
+        def held(staged):
+            in_commit.set()
+            resume.wait(5)
+            commit(staged)
+
+        def revoke(request_id):
+            asked.append(current_thread())
+            asking.set()
+            if len(asked) == 1:
+                answer.wait(5)
+            return "revoked"
+
+        with patch.object(self.lab, "commit", held), patch.object(self.lab, "revoke", revoke, create=True), \
+                ThreadPoolExecutor(1) as pool:
+            write = pool.submit(tool.write, self.a, dict(handle=handle, resource="alpha", value="held"))
+            try:
+                self.assertTrue(in_commit.wait(5))
+                with self.assertRaisesRegex(Unconfirmed, "a write may still land"):
+                    auth.retire()
+                self.assertTrue(asking.wait(5))
+                with patch.object(Authority, "QUESTION_LIMIT", 100):
+                    for refused in (auth.retire, auth.unsettled):
+                        with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+                            refused()
+                    answer.set()
+                    asked[0].join(5)  # The store answers while the limit is changed.
+                end = monotonic() + 5  # The shipped value is back, so a retirement asks the store again.
+                while True:
+                    try:
+                        self.assertIsNone(auth.retire())
+                        break
+                    except Unconfirmed:
+                        self.assertLess(monotonic(), end)
+                        sleep(0.01)
+            finally:
+                answer.set()
+                resume.set()
+            with self.assertRaises(PermissionError):
+                write.result(timeout=5)
+        self.assertEqual(len(asked), 2)
+        self.assertIn(("commit", "revoked"), [(event["phase"], event["reason"]) for event in auth.events])
 
     def test_an_interrupt_reaches_the_caller_after_the_decision(self):
         written, interrupts = [], True

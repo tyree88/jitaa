@@ -529,6 +529,35 @@ class CutoverCases:
         told = lambda built: [(e["phase"], e["reason"]) for e in built.events]
         self.record({"sources left out": sorted(answered), self.old: told(before), self.new: told(after)})
 
+    def test_a_limit_that_is_not_rusts_own_stops_the_switch_until_it_is_back(self):
+        # PR 248: a Rust authority asks at each call whether its limits are still the ones that Rust has, and
+        # refuses every call while they are not. So a Rust authority cannot be retired then, and none can be built.
+        refusal, old, self.lab.now = "^This authority has no Rust engine$", self.live, 1
+        handle = self.approve(old, self.a, "read")
+        first = self.reads(lambda: self.call(old, self.a, handle))
+        self.lab.now = 2
+        with patch.object(Authority, "QUESTION_LIMIT", 100):
+            with self.assertRaisesRegex(ValueError, refusal):
+                self.cutover()
+            self.assertEqual(len(self.sides), 1)  # No second authority was built.
+            if self.old == "rust":  # Step 2 was refused. It ended nothing, and nothing can be read from it.
+                with self.assertRaisesRegex(ValueError, refusal):
+                    old.authority.unsettled()
+                written = len(old.authority.events)
+            else:  # Step 4 was refused. The Python authority is retired, so no engine is live.
+                self.assertEqual(set(map(len, old.authority.unsettled().values())), {0})
+                with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+                    self.approve(old, self.a, "read-2")
+        if self.old == "rust":  # With the shipped value back it works as before, and it wrote nothing meanwhile.
+            self.assertEqual((self.reads(lambda: self.call(old, self.a, handle)), len(old.authority.events) - written),
+                             (({"region": "east"}, 1), 2))
+        new = self.cutover()  # The same steps again.
+        stale = self.reads(lambda: self.call(new, self.a, handle))
+        fresh = self.reads(lambda: self.call(new, self.a, self.approve(new, self.a, "read-3")))
+        self.assertEqual((first, stale, fresh), (({"region": "east"}, 1), (None, 0), ({"region": "east"}, 1)))
+        was, now = self.correlated(old, new)
+        self.record({"refused": "step 2" if self.old == "rust" else "step 4", self.old: was, self.new: now})
+
     def test_the_m7_outcomes_hold_on_the_engine_that_takes_over(self):
         # A commissioned run of the retiring engine, retired before its read and with its finding waiting for
         # publication. Each retirement confirms, because no call is in flight. Nothing is read or published after it.

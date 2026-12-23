@@ -217,7 +217,13 @@ class RustAuthority(Authority):
                 outcome = revoke(request_id)
             finally:  # Even when interrupted, or no later question about this write could start.
                 if authority := host():
-                    authority._host.answered(request_id, outcome if type(outcome) is str else None)
+                    try:
+                        compiled = authority._host
+                    except ValueError:
+                        # A limit is not Rust's own just now (PFL-238). The answer is not taken, and the question
+                        # still ends, or the write could never be retired once the limit is back (#142).
+                        compiled, outcome = authority._compiled, None
+                    compiled.answered(request_id, outcome if type(outcome) is str else None)
 
         def quiet(request_id):
             try:
