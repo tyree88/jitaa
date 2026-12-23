@@ -455,8 +455,8 @@ fn a_second_answer_about_a_write_changes_nothing() {
     let (mut host, book) = recorded();
     let handle = approved(&mut host, |r| r.action = "metadata.write".into()).unwrap();
     let action = "metadata.write";
+    host.fence("r1", Some(Arc::new(|_| true)));
     for ask in [READ, RELEASE] {
-        host.fence("r1", Some(Arc::new(|_| true)));
         let writing = Use { action, ..ask };
         assert_eq!(host.authorize(&handle, writing, Some(0.0)), Ok(()));
     }
@@ -540,6 +540,11 @@ fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
     host.adapt([]);
     let withdrawn = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(withdrawn, Err(Denied::AdapterUnapproved));
+    // A required narrower operation is checked after the adapter.
+    host.require_narrower(["alpha".to_string()]);
+    host.settle("owner", "alpha", Some(0.0)).unwrap();
+    let both = host.authorize(&handle, ask(Phase::Invoke, good), Some(0.0));
+    assert_eq!(both, Err(Denied::AdapterUnapproved));
 }
 
 #[test]

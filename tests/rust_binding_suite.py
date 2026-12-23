@@ -549,8 +549,12 @@ class RustHostTests(unittest.TestCase):
                      "review": lambda: auth.review(actor, handle)}
             for name, call in calls.items():
                 if actor != (self.a if name in ("surrender", "status") else self.owner):
-                    with self.subTest(actor=actor, call=name), self.assertRaises(PermissionError):
+                    # A worker's caller may pass the text on, so it names no reason.
+                    text = "^Access denied$" if name in ("surrender", "status") else " denied$"
+                    with self.subTest(actor=actor, call=name), self.assertRaisesRegex(PermissionError, text):
                         call()
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):  # A caller that nothing proves hears no more.
+            auth.discover(None, "alpha", "r")
         for steward in (("owner", "organization", "alpha"), ("organization", "owner", "alpha"),
                         ("organization", "organization", "beta")):
             for call in (auth.restrict, auth.suspend, auth.lift):
@@ -588,6 +592,7 @@ class RustHostTests(unittest.TestCase):
     def test_a_log_or_clock_that_calls_the_host_back_is_refused(self):
         # The host is deciding, so it cannot answer. It must neither wait for itself nor change under the decision.
         auth, handle = self.auth, self.auth.approve(self.owner, **EXAMPLE)
+        own = {"status": {"handle": handle}, "surrender": {"handle": handle}, "discover": {"resource": "alpha"}}
         calls = {
             "approve": lambda: auth.approve(self.owner, **EXAMPLE),
             "close": lambda: auth.close(self.owner, handle, "cancelled"),
@@ -599,8 +604,7 @@ class RustHostTests(unittest.TestCase):
             "discover": lambda: auth.discover(self.a, "alpha", "r"),
             # A worker's own requests get the plain denial, never the host's reason.
             **{method: lambda method=method, message=message: denied(getattr(tool, method), channel, message)
-               for method, message in (("status", {"handle": handle}), ("surrender", {"handle": handle}),
-                                       ("discover", {"resource": "alpha"}))},
+               for method, message in own.items()},
         }
         tool, channel = MetadataTool(auth, lambda channel: self.a, self.lab.metadata), object()
 
@@ -630,7 +634,9 @@ class RustHostTests(unittest.TestCase):
                 auth.authorize(self.a, handle, "metadata.read", "alpha", name, "release")
                 auth.clock = self.lab.clock
                 self.assertEqual(len(refused), 2)
-                self.assertLessEqual(set(refused), {ConnectionError, PermissionError})
+                # Only the host's own caller may hear that the host cannot decide.
+                heard = {PermissionError} if name in own else {ConnectionError, PermissionError}
+                self.assertLessEqual(set(refused), heard)
         self.assertEqual((auth._host.state(handle), auth.stewards), ("active", {self.STEWARD}))
         # An ending and a restriction stand whatever their log tries, and each record is written once.
         others = [auth.approve(self.owner, **dict(EXAMPLE, request_key=key)) for key in ("two", "three")]
@@ -764,6 +770,7 @@ class RustHostTests(unittest.TestCase):
                           for key in ("read", "write"))
         for name, call in {
             "a str subclass": lambda: tool.invoke(None, dict(READ, handle=Text(handle))),
+            "a misnamed field": lambda: tool.invoke(None, dict(handle=handle, action="metadata.read", target="alpha")),
             "a write without a store": lambda: tool.write(None, dict(handle=writer, resource="alpha", value="held")),
         }.items():
             with self.subTest(name), self.assertRaisesRegex(PermissionError, "^Access denied$"):
@@ -774,6 +781,8 @@ class RustHostTests(unittest.TestCase):
             "outcome": lambda: auth.close(self.owner, handle, "raw message"),
             "record phase": lambda: auth.record_denial("raw message", "malformed_request", "r"),
             "record reason": lambda: auth.record_denial("invoke", "raw message", "r"),
+            "ending": lambda: auth._host.reveal({"completed", "raw message"}),
+            "wait": lambda: auth._host.close(self.owner, handle, "cancelled", float("nan")),
         }.items():
             with self.subTest(name), self.assertRaises(ValueError):
                 call()
@@ -790,13 +799,16 @@ class RustHostTests(unittest.TestCase):
         self.assertEqual([event["time"] for event in self.auth.events], [2 ** 53])
 
     def test_a_worker_that_cannot_be_asked_proves_nothing(self):
-        def proves(channel):
+        def fails(*_):
             raise ConnectionError("private-runtime-detail")
 
-        bound = _ephemeral_authorization.Workers()
-        self.assertTrue(bound.bind(self.a, SimpleNamespace(instance_id="one", proves=proves)))
-        with self.assertRaisesRegex(OSError, "^Worker verification unavailable$"):
-            bound.verify("channel")
+        unreadable = type("Unreadable", (), {"__eq__": fails})()
+        for name, client in {"its proof": SimpleNamespace(instance_id="one", proves=fails),
+                             "its instance": SimpleNamespace(instance_id=unreadable, proves=lambda _: True)}.items():
+            bound = _ephemeral_authorization.Workers()
+            self.assertTrue(bound.bind(self.a, client))
+            with self.subTest(name), self.assertRaisesRegex(OSError, "^Worker verification unavailable$"):
+                bound.verify("channel")
 
     def test_two_clients_work_with_every_python_decision_disabled(self):
         # Two real client processes. Any call that Python would decide fails this test.

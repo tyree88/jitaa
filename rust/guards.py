@@ -4,10 +4,11 @@
 
 COPY is made if it is missing and refreshed from this checkout. Each guard gets the cheapest check first: the
 evaluator's tests (for rust/src), the host's tests, then the binding suite on an extension built from COPY for the
-interpreter in GUARDS_PYTHON (default: this one). --unit stops before the binding suite. GUARD=CASE,CASE runs
-only the binding suite's cases of those names and lists each one that fails, to show which shared cases notice. Build output goes to GUARDS_TARGET (default:
-COPY-target). One line per guard goes to stdout: guard, file:line, change, what failed,
-seconds. The checks run on the unchanged copy first, so a broken setup is never read as a guard that was noticed.
+interpreter in GUARDS_PYTHON (default: this one). --unit stops before the binding suite. GUARD=CASE,CASE runs only the
+binding suite's cases of those names and lists each one that fails, to show which shared cases notice. Build output
+goes to GUARDS_TARGET (default: COPY-target). One line per guard goes to stdout: guard, file:line, change, what
+failed, seconds. The checks run on the unchanged copy first, so a broken setup is never read as a guard that was
+noticed.
 """
 import os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
@@ -315,7 +316,13 @@ GUARDS = [
     ("B", "binding status: the reason of a refusal reaches the worker", "let (active, ended) = answer.map_err(|_| denied())?;", "let (active, ended) = answer.map_err(|why| PyPermissionError::new_err(why.reason()))?;"),
     ("B", "binding worker call: the host's error reaches the worker", "        true => denied(),\n        false => error,", "        true => error,\n        false => error,"),
     ("B", "binding worker call: malformed message not recorded", "        run(py, || self.gate.malformed(phase))?;\n        Err(denied())", "        Err(denied())"),
+    ("B", "binding discover: the reason of a refusal reaches the caller", "        })?\n        .map_err(|_| denied())", "        })?\n        .map_err(|why| PyPermissionError::new_err(why.reason()))"),
+    ("B", "binding worker call: a caller that nothing proves goes on as nobody", "run(py, || self.gate.caller(phase, || proof(verify)))?.ok_or_else(denied)", "Ok(run(py, || self.gate.caller(phase, || proof(verify)))?.unwrap_or_default())"),
     ("B", "binding reveal: unknown ending ignored", 'let endings = endings.ok_or_else(|| PyValueError::new_err("Invalid disclosure policy"))?;', "let endings = endings.unwrap_or_default();"),
+    ("B", "binding read: malformed message not recorded", '            run(py, || self.gate.malformed("invoke"))?;\n            return Err(denied());\n        };\n        let fetch', "            return Err(denied());\n        };\n        let fetch"),
+    ("B", "binding write: malformed message not recorded", '            run(py, || self.gate.malformed("invoke"))?;\n            return Err(denied());\n        };\n        let store', "            return Err(denied());\n        };\n        let store"),
+    ("B", "binding message: a missing field is empty", "let value = message.get_item(key).ok()??;", "let Some(value) = message.get_item(key).ok()? else { continue };"),
+    ("B", "binding wait: a wait that is no duration waits for ever", 'Duration::try_from_secs_f64(seconds).map_err(|_| PyValueError::new_err("Invalid wait"))', "Ok(Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))"),
     ("B", "binding record: any phase or reason name", 'found\n        .copied()\n        .ok_or_else(|| PyValueError::new_err("Unknown record name"))', "Ok(found.copied().unwrap_or_else(|| &*Box::leak(value.to_string().into_boxed_str())))"),
     ("B", "binding message: str subclass field", "        if !value.is_exact_instance_of::<PyString>() {\n            return None;\n        }\n", ""),
     ("B", "binding message: extra field", "(message.len() == N).then_some(fields)", "Some(fields)"),
