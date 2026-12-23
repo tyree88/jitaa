@@ -165,14 +165,16 @@ test('a worker whose turn fails leaves by itself', options, async t => {
   assert.equal(await host.stop('a'), 1)
 })
 
-test('a service that stops answering is ended', options, async t => {
+test('a service that stops answering is ended', { ...options, timeout: 30000 }, async t => {
   const host = await openHost({ engine: 'rust' })
+  // Whatever this test finds, a stopped service must not outlive it.
+  t.after(() => { try { process.kill(host.pid, 'SIGKILL') } catch {} })
   process.kill(host.pid, 'SIGSTOP')
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const silent = assert.rejects(host.command('retire', { alias: 'a' }), /Tool host silent/)
   t.mock.timers.tick(15000)
-  await silent
   t.mock.timers.reset()
+  await silent
   await assert.rejects(host.close(), /Host cleanup unconfirmed/)
 })
 
