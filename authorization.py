@@ -1515,11 +1515,18 @@ class Conversations:
     REFERENCE = re.compile(r"[a-f0-9]{24}")
 
     def __new__(cls, *args, engine="python", **kwargs):
-        if engine not in ("python", "rust"):
+        if engine == "rust":
+            if cls is Conversations:
+                cls = _RustConversations
+            elif not issubclass(cls, _RustConversations):
+                raise ValueError("This mediator has no Rust engine")
+        elif engine != "python":
             raise ValueError("Unknown conversation engine")
-        return super().__new__(_RustConversations if engine == "rust" else cls)
+        return super().__new__(cls)
 
     def __init__(self, policy, clock, verify, preapproved=(), *, engine="python"):
+        if engine != "python":  # Only __new__ selects an engine, so a subclass that passes one on gets no silent Python.
+            raise ValueError("This mediator has no Rust engine" if engine == "rust" else "Unknown conversation engine")
         self.policy = frozenset(policy)  # (owner, sender, recipient) the organization allows
         self.preapproved = preapproved
         self.clock = clock
@@ -1901,7 +1908,17 @@ class _RustConversations(Conversations):
     rules need, so a rule that did not reach Rust fails here instead of deciding. Replace `policy` or `preapproved`
     to change it: a set edited in place does not reach Rust."""
 
+    def __init_subclass__(cls, **options):
+        super().__init_subclass__(**options)
+        # Rust decides with its own rules and limit. It would never ask one that a subclass replaces, and a replaced
+        # call would never reach Rust.
+        for name in sorted(vars(cls)):
+            if not name.startswith("__") and (name in vars(Conversations) or name in vars(_RustConversations)):
+                raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
+
     def __init__(self, policy, clock, verify, preapproved=(), *, engine="rust"):
+        if engine != "rust":
+            raise ValueError("This mediator has only the Rust engine")
         from _ephemeral_authorization import Conversations as Compiled
         self.clock = clock
         self.verify = verify
@@ -1955,7 +1972,10 @@ class _RustConversations(Conversations):
         return self._decided("permit", (owner, sender, recipient, purpose, duration, questions, replies))
 
     def revoke(self, owner, reference):
-        self._decided("revoke", owner, reference)
+        try:
+            self._decided("revoke", owner, reference)
+        except RuntimeError as error:  # It ended and its record is owed, as `Authority` says it.
+            raise Unconfirmed(str(error)) from None
 
     def retire(self, worker):
         return self._decided("retire", worker)

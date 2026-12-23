@@ -9,11 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from threading import Barrier
 from time import sleep
-from unittest.mock import patch
 
 import _ephemeral_authorization
 import test_conversations
-from authorization import Conversations
+from authorization import Conversations, Unconfirmed
 
 
 class RustTalk:
@@ -23,9 +22,9 @@ class RustTalk:
     engine = "rust"
 
     def run(self, result=None):
-        from rust_binding_suite import off  # That suite loads this one.
+        from rust_binding_suite import stopped  # That suite loads this one.
 
-        with patch.multiple(Conversations, **off(Conversations, {"__new__"})):
+        with stopped(self, Conversations, {"__new__"}):
             return super().run(result)
 
     def mediator(self, *args):
@@ -80,6 +79,26 @@ class RustMediatorTests(unittest.TestCase):
         rust = type(Conversations(set(), lambda: 0, lambda channel: None, engine="rust"))
         public = {name for name in vars(Conversations) if not name.startswith("_")} - {"LIMIT", "REFERENCE"}
         self.assertEqual(public - set(vars(rust)), set())
+
+    def test_the_rust_mediator_has_only_these_functions_of_its_own(self):
+        # The shared cases turn every function of the Python mediator off, not these: they are the Rust path. Each
+        # passes data on, shapes a reply or keeps a copy of the policy to read back. A new one needs a reviewer.
+        rust = type(Conversations(set(), lambda: 0, lambda channel: None, engine="rust"))
+        self.assertEqual({name for name in vars(rust) if not name.startswith("__")}, {
+            "_decided", "_heard", "_proved", "policy", "preapproved", "permit", "revoke", "retire", "handoff",
+            "disclose", "invite", "accept", "leave", "ask", "reply", "receive"})
+
+    def test_an_ending_with_an_owed_record_raises_what_the_authority_raises(self):
+        class Refuses(list):
+            def append(self, event):
+                raise OSError("private-audit-detail")
+
+        talk = Conversations(self.POLICY, lambda: 0, lambda channel: channel, engine="rust")
+        one = talk.permit("operator", self.A, self.B, "check", 30)
+        talk.events = Refuses()
+        with self.assertRaisesRegex(RuntimeError, "^Access ended, but its record is not written yet$") as caught:
+            talk.revoke("operator", one)
+        self.assertIs(type(caught.exception), Unconfirmed)
 
     def step(self, pick, talk, rust, pairs):
         """One random call, made to both. Returns what it was and the two answers."""

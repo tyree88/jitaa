@@ -124,10 +124,32 @@ def python_decided(*_, **__):
 KEPT = {"__new__", "__init__", "_requester", "reading", "bind_read"}
 
 
+TRIPPED = []  # Each Python function that ran while it was off. A handler can swallow its error, not this entry.
+
+
 def off(host, kept):
     """Every function that a Python class defines except `kept`. Patched in, each fails the call that reaches it."""
-    return dict.fromkeys(sorted(name for name, value in vars(host).items() if name not in kept and (
-        isfunction(value) or isinstance(value, (staticmethod, classmethod)))), python_decided)
+    def tripwire(name):
+        def decided(*_, **__):
+            TRIPPED.append(f"{host.__name__}.{name}")
+            python_decided()
+
+        return decided
+
+    return {name: tripwire(name) for name, value in sorted(vars(host).items()) if name not in kept and (
+        isfunction(value) or isinstance(value, (staticmethod, classmethod)))}
+
+
+def stopped(case, host, kept):
+    """The patch that turns the Python functions of `host` off for one case. The case also fails when one ran and a
+    broad handler or a compiled call swallowed its error."""
+    def untripped():
+        ran, TRIPPED[:] = TRIPPED[:], []
+        case.assertEqual(ran, [], "a Python function ran while it was off")
+
+    TRIPPED.clear()
+    case.addCleanup(untripped)
+    return patch.multiple(host, **off(host, kept))
 
 
 PYTHON_DECISIONS = off(Authority, KEPT)
@@ -142,7 +164,7 @@ class RustCases:
 
     def run(self, result=None):
         Counted.calls.clear()  # Here, not in setUp: some cases call setUp again.
-        with patch.multiple(Authority, **PYTHON_DECISIONS):
+        with stopped(self, Authority, KEPT):
             return super().run(result)
 
     def bindings(self):
