@@ -5,7 +5,8 @@ const NOW: Option<f64> = Some(0.0);
 
 type Book = Arc<Mutex<(Vec<Event>, bool)>>;
 
-/// A host whose policy lets the owner approve one role on two resources. The log refuses while the flag is set.
+/// A host whose policy lets the owner approve one role on two resources, proposed by discovery for the reviewer.
+/// The log refuses while the flag is set.
 fn host() -> (Host, Book) {
     let book = Book::default();
     let kept = Arc::clone(&book);
@@ -18,7 +19,14 @@ fn host() -> (Host, Book) {
         !book.1
     };
     let permissions = [scope("alpha"), scope("beta")];
-    (Host::new(permissions, Box::new(log)), book)
+    let mut host = Host::new(permissions, Box::new(log));
+    host.route([route()]);
+    (host, book)
+}
+
+fn route() -> (String, (String, String)) {
+    let between = ("discovery".into(), "reviewer".into());
+    ("region-check".into(), between)
 }
 
 fn proposal(resource: &str) -> Proposal {
@@ -27,6 +35,7 @@ fn proposal(resource: &str) -> Proposal {
         specialist: "region-check".into(),
         resource: resource.into(),
         recipient: "reviewer".into(),
+        action: "metadata.read".into(),
     }
 }
 
@@ -88,16 +97,24 @@ fn only_an_independent_owner_approves_and_answers_once() {
     own.requester = "owner".into();
     let asked = host.commission("owner", "own", own, true, 60, NOW);
     assert_eq!(refused(asked), Some(Refusal::NotPermitted));
-    let changes: [fn(&mut Proposal); 2] = [
+    // Policy lists what an owner approves. Anything else is no proposal of this host.
+    let changes: [fn(&mut Proposal); 5] = [
         |p| p.resource = "gamma".into(),
         |p| p.specialist = "shell".into(),
+        |p| p.requester = "worker".into(),
+        |p| p.recipient = "peer".into(),
+        |p| p.action = "metadata.write".into(),
     ];
     for change in changes {
         let mut changed = proposal("alpha");
         change(&mut changed);
         let asked = host.commission("owner", "other", changed, true, 60, NOW);
-        assert_eq!(refused(asked), Some(Refusal::NotPermitted));
+        assert_eq!(refused(asked), Some(Refusal::Malformed));
     }
+    host.route([]);
+    let asked = host.commission("owner", "other", proposal("alpha"), true, 60, NOW);
+    assert_eq!(refused(asked), Some(Refusal::Malformed));
+    host.route([route()]);
     for seconds in [0, 301] {
         let asked = host.commission("owner", "other", proposal("alpha"), true, seconds, NOW);
         assert_eq!(refused(asked), Some(Refusal::Malformed));
@@ -351,6 +368,11 @@ fn a_finding_needs_its_own_current_evidence_once() {
     assert_eq!(host.publish(handle, finding(&run, "r1"), NOW), unverified);
     assert_eq!(ask(&mut host, &run, Phase::Invoke, "r1"), Ok(()));
     assert_eq!(host.publish(handle, finding(&run, "r1"), NOW), unverified);
+    // A release that a peer asks for this run's read is no evidence for this run, and it spends the read.
+    assert_eq!(ask(&mut host, &peer, Phase::Release, "r1"), Ok(()));
+    assert_eq!(host.publish(handle, finding(&run, "r1"), NOW), unverified);
+    assert_eq!(host.state(handle), Some(State::Active));
+    assert_eq!(ask(&mut host, &run, Phase::Invoke, "r1"), Ok(()));
     assert_eq!(ask(&mut host, &run, Phase::Release, "r1"), Ok(()));
 
     // The peer's evidence, another recipient, a dead worker and a peer's channel support nothing.
@@ -391,6 +413,33 @@ fn a_finding_needs_its_own_current_evidence_once() {
     assert_eq!(effects(&book)[2], 1);
     let records = format!("{:?}", book.lock().unwrap().0);
     assert!(!records.contains("east") && !records.contains(own.as_str()));
+}
+
+#[test]
+fn a_wrong_recipient_is_refused_before_any_read() {
+    let (mut host, book) = host();
+    let run = started(&mut host, "one", "alpha");
+    let handle = &run.receipt.handle;
+    let before = told(&book);
+    // The right one grants nothing yet, so it leaves no record.
+    assert_eq!(host.addressed(handle, "reviewer", NOW), Ok(()));
+    assert_eq!(told(&book), before);
+    for recipient in ["discovery", "owner", ""] {
+        let asked = host.addressed(handle, recipient, NOW);
+        assert_eq!(asked, Err(Denied::Refused("wrong_recipient")));
+        assert_eq!(told(&book).last(), Some(&("publish", "wrong_recipient")));
+    }
+    let asked = host.addressed("no-such-run", "reviewer", NOW);
+    assert_eq!(asked, Err(Denied::Refused("unknown_assignment")));
+    assert_eq!(told(&book).len(), before.len() + 4);
+    let records = format!("{:?}", book.lock().unwrap().0);
+    assert!(!records.contains(handle.as_str()) && !records.contains("no-such-run"));
+    // A refusal spends nothing: the run still reads and publishes.
+    assert_eq!(effects(&book), [0, 0, 0]);
+    assert_eq!(ask(&mut host, &run, Phase::Invoke, "r1"), Ok(()));
+    assert_eq!(ask(&mut host, &run, Phase::Release, "r1"), Ok(()));
+    assert_eq!(host.publish(handle, finding(&run, "r1"), NOW), Ok(()));
+    assert_eq!(effects(&book), [1, 1, 1]);
 }
 
 #[test]

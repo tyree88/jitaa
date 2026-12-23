@@ -132,6 +132,23 @@ class LaunchTests(unittest.TestCase):
                 self.fail()
             self.assertIsNotNone(started[0].poll())
 
+    def test_a_channel_that_cannot_be_kept_leaves_no_started_process(self):
+        class Unkept:
+            __slots__ = ()  # Nothing can refer to it weakly, so no host can tell it from the channels of other runs.
+
+        started = []
+
+        def launch(alias):
+            started.append(Specialist(alias))
+            self.addCleanup(started[0].close)
+            started[0].channel = Unkept()
+            return started[0]
+
+        with self.assertRaises(TypeError), self.review.start("owner", self.lab.metadata, launch):
+            self.fail()
+        self.assertIsNotNone(started[0].process.poll())
+        self.assertEqual(self.review.cancel("owner"), "cancelled")
+
     def test_reused_channel(self):
         with self.review.start("owner", self.lab.metadata) as a:
             self.assertEqual(a.worker.exchange("ready"), "ready")
@@ -298,9 +315,14 @@ input()
             review.authority.authorize(review.alias, review._handle, "metadata.read", "alpha", "retry", "invoke")
             review.authority.fail(review._handle, "retry")
 
+        def resume_then_narrow(review):  # The suspension since the read outranks the later rule, as at a release.
+            resume(review)
+            narrow(review)
+
         for name, reason, change in (("a", "suspended", suspend), ("b", "suspended", resume),
                                      ("c", "revoked", restrict),
-                                     ("d", "narrower_required", narrow), ("e", "review_required", fail)):
+                                     ("d", "narrower_required", narrow), ("e", "review_required", fail),
+                                     ("f", "suspended", resume_then_narrow)):
             with self.subTest(reason=reason, change=name):
                 self.host = self.commissioner(lambda: self.now)
                 review, peer = self.approve(name), self.approve(name + "-peer", "beta")

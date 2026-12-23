@@ -13,6 +13,8 @@ pub struct Proposal {
     pub resource: String,
     /// Who the finding is for.
     pub recipient: String,
+    /// What the run would do. A commissioned run only reads.
+    pub action: String,
 }
 
 /// An approved run. No `Debug`: the receipt holds a bearer secret.
@@ -58,6 +60,8 @@ pub(crate) struct Commissions {
     answers: HashMap<(String, String), (Answer, Option<Commission>)>,
     /// How far the run of an approval has come, by the approval's number.
     stages: HashMap<u64, Stage>,
+    /// Who may propose a run of each role, and who its finding is for. A role that policy leaves out gets no run.
+    routes: HashMap<String, (String, String)>,
     /// Who each run's finding is for.
     recipients: HashMap<u64, String>,
     /// The last read whose result a run's worker got, and how often its assignment was suspended by then. One
@@ -68,6 +72,11 @@ pub(crate) struct Commissions {
 }
 
 impl Host {
+    /// Replace who may propose a run of each role and who its finding is for, given as role -> (requester, recipient).
+    pub fn route(&mut self, roles: impl IntoIterator<Item = (String, (String, String))>) {
+        self.commissions.routes = roles.into_iter().collect();
+    }
+
     /// The owner answers one proposal, once per request key. The same answer again returns the same run, and a
     /// different one conflicts. Time starts at the approval, so a slow start spends it.
     pub fn commission(
@@ -80,11 +89,16 @@ impl Host {
         now: Option<f64>,
     ) -> Result<Option<Commission>, Refusal> {
         let (requester, specialist) = (&proposal.requester, &proposal.specialist);
-        // Whoever proposes or does the work never approves it.
-        let scope = (owner.into(), specialist.clone(), proposal.resource.clone());
-        if !self.permissions.contains(&scope) || owner == requester || owner == specialist {
+        // Whoever proposes or does the work never approves it. Nor does anyone whom policy lets approve nothing.
+        let owns = self.permissions.iter().any(|(by, ..)| by == owner);
+        if !owns || owner == requester || owner == specialist {
             return Err(Refusal::NotPermitted);
         }
+        // Policy lists what an owner approves: the role on this resource, who proposes it and who gets its finding.
+        let scope = (owner.into(), specialist.clone(), proposal.resource.clone());
+        let route = (requester.clone(), proposal.recipient.clone());
+        let listed = self.permissions.contains(&scope)
+            && self.commissions.routes.get(specialist) == Some(&route);
         let worker = random_hex::<12>()?;
         let request = Request {
             worker: worker.clone(),
@@ -96,7 +110,9 @@ impl Host {
             reads: None,
             capability: None,
         };
-        if !well_formed(&request)
+        if !listed
+            || proposal.action != request.action
+            || !well_formed(&request)
             || ![requester, &proposal.recipient]
                 .iter()
                 .all(|a| valid_alias(a))
@@ -226,14 +242,32 @@ impl Host {
         answer
     }
 
-    fn supported(&mut self, handle: &str, finding: Finding<'_>, now: f64) -> Result<(), Denied> {
+    /// Refuse a finding for anyone but the run's recipient before a read is spent on it. `publish` asks again.
+    pub fn addressed(
+        &mut self,
+        handle: &str,
+        recipient: &str,
+        now: Option<f64>,
+    ) -> Result<(), Denied> {
+        let meant = self.meant(handle, recipient).map(|_| ());
+        meant.map_err(|refused| self.stopped(handle, "", "publish", refused.reason(), now))
+    }
+
+    /// The run's number, if its finding is for this recipient.
+    fn meant(&self, handle: &str, recipient: &str) -> Result<u64, Denied> {
         let unknown = Denied::Decision(Denial::UnknownAssignment);
         let serial = *self.handles.get(handle).ok_or(unknown)?;
-        let request = self.held(handle).ok_or(unknown)?.request.clone();
-        let recipient = self.commissions.recipients.get(&serial);
-        if recipient.ok_or(Denied::Refused("not_commissioned"))? != finding.recipient {
+        let named = self.commissions.recipients.get(&serial);
+        if named.ok_or(Denied::Refused("not_commissioned"))? != recipient {
             return Err(Denied::Decision(Denial::WrongRecipient));
         }
+        Ok(serial)
+    }
+
+    fn supported(&mut self, handle: &str, finding: Finding<'_>, now: f64) -> Result<(), Denied> {
+        let unknown = Denied::Decision(Denial::UnknownAssignment);
+        let request = self.held(handle).ok_or(unknown)?.request.clone();
+        let serial = self.meant(handle, finding.recipient)?;
         if finding.worker != request.worker {
             return Err(Denied::Decision(Denial::WrongWorker));
         }
