@@ -38,6 +38,15 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(started.returncode == 0, starts, started.stderr)
 
 
+class WorkerStartTests(unittest.TestCase):
+    def test_a_worker_process_loads_no_test_tools(self):
+        # Every local worker is a new process that imports scenario, so a slow import there slows every suite.
+        code = "import sys, scenario; print(*sorted({'asyncio', 'unittest'} & set(sys.modules)))"
+        started = subprocess.run([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "..:."}, capture_output=True,
+                                 text=True, cwd=Path(__file__).resolve().parent)
+        self.assertEqual((started.stdout, started.stderr), ("\n", ""))
+
+
 class BindingTests(unittest.TestCase):
     def test_ambiguous_and_replaced_instance(self):
         host = Host(lambda _: Proof())
