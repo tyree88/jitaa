@@ -12,7 +12,7 @@ from weakref import ref
 
 import authorization
 from _ephemeral_authorization import Host
-from authorization import TERMINAL, Authority, Request, Unconfirmed, binding
+from authorization import TERMINAL, Authority, Request, Unconfirmed, _as_shipped, binding
 
 
 def _pushed(name, push):
@@ -52,15 +52,21 @@ def _ending():
 
 
 class RustAuthority(Authority):
-    _assignments = MappingProxyType({})  # Rust holds every assignment. The checked setters find none here.
+    _assignments = _issued = MappingProxyType({})  # Rust holds every assignment. The checked setters find none here.
     # Rust copies these when the host is built. A change here would decide nothing, so neither can be set (PFL-226).
     permissions = property(lambda self: self._permissions)
     resources = property(lambda self: self._resources)
+    # Rust has its own limits for a case. The Python engine reads these, so neither can be set here either, and one
+    # changed on `Authority` builds no Rust authority.
+    QUESTION_LIMIT = property(lambda self: Authority.QUESTION_LIMIT)
+    ESCALATION_LIMIT = property(lambda self: Authority.ESCALATION_LIMIT)
 
     def __init_subclass__(cls, **options):
         super().__init_subclass__(**options)
         # Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently.
-        for name in ("authorize", "status", "surrender", "discover"):
+        # It never reads a limit of a subclass either.
+        for name in ("authorize", "status", "surrender", "discover", "request", "escalate", "take",
+                     "QUESTION_LIMIT", "ESCALATION_LIMIT", "_RUST"):
             if getattr(cls, name) is not getattr(RustAuthority, name):
                 raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
 
@@ -68,6 +74,8 @@ class RustAuthority(Authority):
                  owner_reads=None, preapproved=None, capabilities=(), adapters=None, projection=None):
         if engine != "rust":
             raise ValueError("This authority has only the Rust engine")
+        if not _as_shipped(self):
+            raise ValueError("This authority has no Rust engine")
         me = ref(self)  # The garbage collector cannot see into the host, so it must not keep this object alive.
         self._permissions = frozenset(permissions)
         self._host = Host(self._permissions, lambda event: me()._write(event), lambda: me().clock())
@@ -105,6 +113,7 @@ class RustAuthority(Authority):
     narrower = _pushed("narrower", lambda self, policy: self._host.require_narrower(
         {resource for resource, mode in policy.items() if mode == "require"}))
     discoverable = _pushed("discoverable", lambda self, entries: self._host.disclose(entries))
+    preapproved = _pushed("preapproved", lambda self, policy: self._host.preapprove(dict(policy)))
     projection = _pushed("projection", lambda self, field: self._host.project(field))
 
     def _pool(self):
@@ -212,6 +221,15 @@ class RustAuthority(Authority):
     def mediate_discover(self, tool, channel, message):
         return _listing(self._host.worker_discover(lambda: tool.verify(channel), message))
 
+    def mediate_request(self, tool, channel, message):
+        return {"handle": self._host.worker_request(lambda: tool.verify(channel), message)}
+
+    def mediate_escalate(self, tool, channel, message):
+        return {"reference": self._host.worker_escalate(lambda: tool.verify(channel), message)}
+
+    def mediate_take(self, tool, channel, message):
+        return {"handle": self._host.worker_take(lambda: tool.verify(channel), message)}
+
     def mediate_write(self, tool, channel, message):
         self._configure(tool)
         revoke = getattr(tool.store, "revoke", None)
@@ -223,28 +241,21 @@ class RustAuthority(Authority):
         if self._projection is None:  # A tool moved to a new authority configures it, as when it was built.
             self.projection = tool.field
 
-    # Requests under a preapproval and cases for broader authority come with #131. Until then Rust holds neither.
-    def _missing(self, *args, **fields):
-        raise PermissionError("The Rust engine does not decide this yet")
+    def request(self, worker, resource, request_key, request_id):
+        return {"handle": self._host.request(worker, resource, request_key, request_id)}
 
-    escalations = offer = decline = _missing
+    def escalate(self, worker, resource, question, request_id):
+        return {"reference": self._host.escalate(worker, resource, question, request_id)}
 
-    @property
-    def preapproved(self):
-        return MappingProxyType({})
+    def escalations(self, owner):
+        return [dict(zip(("reference", "worker", "resource", "question"), case))
+                for case in self._host.escalations(owner)]
 
-    @preapproved.setter
-    def preapproved(self, policy):
-        if policy:
-            self._missing()
+    def offer(self, owner, reference, *, duration, reads):
+        self._host.offer(owner, reference, duration, reads)
 
-    def _lacking(phase):
-        def refuse(self, worker, target, _, request_id):
-            # The worker gets the denial of any other refusal, and Rust records it (P14). A taken reference is no target.
-            self._host.refuse(phase, "authority_unavailable", request_id, worker, None if phase == "take" else target)
-            raise PermissionError("Access denied")
+    def decline(self, owner, reference):
+        self._host.decline(owner, reference)
 
-        return refuse
-
-    request, escalate, take = _lacking("request"), _lacking("escalate"), _lacking("take")
-    del _lacking
+    def take(self, worker, reference, request_key, request_id):
+        return {"handle": self._host.take(worker, reference, request_key, request_id)}

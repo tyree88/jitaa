@@ -5,11 +5,17 @@
 #![forbid(unsafe_code)]
 
 mod audit;
-mod conversations;
+mod commission;
+#[cfg(test)]
+mod commission_tests;
+pub mod conversations;
 pub mod disclosure;
 mod gate;
 #[cfg(test)]
 mod gate_tests;
+mod requests;
+#[cfg(test)]
+mod requests_tests;
 #[cfg(test)]
 mod tests;
 mod workers;
@@ -17,10 +23,11 @@ mod writes;
 
 use audit::{Audit, APPROVED};
 pub use audit::{Event, Log};
-pub use conversations::{Conversations, Exchange, Kind, Message, Terms};
+pub use commission::{Commission, Proposal};
 use ephemeral_authorization::{evaluate, valid_alias, Decision, Input, MetadataAssignment};
 pub use ephemeral_authorization::{Denial, State};
 pub use gate::{Clock, Failed, Gate, Store};
+pub use requests::{Case, Terms};
 use std::collections::{BTreeMap, HashMap, HashSet};
 pub use workers::{Unavailable, Worker, Workers};
 use writes::Writes;
@@ -146,6 +153,8 @@ pub enum Denied {
     ReviewRequired,
     BudgetExhausted,
     ClockUnavailable,
+    /// A step of a commissioned run that came out of turn.
+    Refused(&'static str),
     /// The host could not decide. See `Refusal::Unavailable`.
     Unavailable,
     /// The log did not take the record of an allow, so nothing was allowed.
@@ -178,6 +187,7 @@ impl Denied {
             Denied::ReviewRequired => "review_required",
             Denied::BudgetExhausted => "budget_exhausted",
             Denied::ClockUnavailable => "clock_unavailable",
+            Denied::Refused(reason) => reason,
             Denied::Unavailable => "authority_unavailable",
             Denied::Unrecorded => "unrecorded",
             Denied::Unverified => "unverified",
@@ -245,6 +255,9 @@ pub struct Host {
     owner_reads: HashMap<String, i64>,
     /// Request ID of an allowed invoke, its approval and how often that was suspended by then.
     invoked: HashMap<String, (u64, u32)>,
+    /// Preapprovals, cases and offers.
+    asked: requests::Requests,
+    commissions: commission::Commissions,
     writes: Writes,
     /// The field an unpinned approval may release.
     projection: Option<String>,
@@ -276,6 +289,8 @@ impl Host {
             organization_reads: None,
             owner_reads: HashMap::new(),
             invoked: HashMap::new(),
+            asked: Default::default(),
+            commissions: Default::default(),
             writes: Writes::default(),
             projection: None,
             discoverable: HashSet::new(),
@@ -540,6 +555,14 @@ impl Host {
         ask: Use<'_>,
         now: Option<f64>,
     ) -> Result<(), Denied> {
+        // Only a run's own `launch` and `bind` start it, each once and in turn.
+        if matches!(ask.phase, Phase::Launch | Phase::Bind) && self.commissioned(handle) {
+            return Err(self.stopped(handle, ask.worker, ask.phase.name(), "out_of_turn", now));
+        }
+        self.used(handle, ask, now)
+    }
+
+    fn used(&mut self, handle: &str, ask: Use<'_>, now: Option<f64>) -> Result<(), Denied> {
         let invoked = match ask.phase {
             Phase::Release => self.invoked.remove(ask.request_id),
             _ => None,
@@ -613,6 +636,9 @@ impl Host {
         }
         if matches!(ask.phase, Phase::Launch | Phase::Bind) {
             return Ok(());
+        }
+        if self.unbound(serial) {
+            return Err(Denied::Refused("unbound"));
         }
         // Resuming never releases a read that was in flight when it was suspended.
         if invoked.is_some_and(|(_, suspensions)| suspensions != held.suspensions) {

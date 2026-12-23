@@ -807,7 +807,8 @@ class Authority:
 
     @property
     def preapproved(self):
-        return self._preapproved
+        # Read-only: a withdrawal made in place would not reach the host that decides.
+        return MappingProxyType(self._preapproved)
 
     @preapproved.setter
     def preapproved(self, policy):
@@ -853,6 +854,7 @@ class Authority:
 
     QUESTION_LIMIT = 200
     ESCALATION_LIMIT = 32  # References a worker may hold at once, so it cannot flood owners or the host.
+    _RUST = MappingProxyType({"QUESTION_LIMIT": QUESTION_LIMIT, "ESCALATION_LIMIT": ESCALATION_LIMIT})  # See `_as_shipped`.
 
     def escalate(self, worker, resource, question, request_id):
         """P39: the verified worker makes its case for broader authority. It grants nothing, and every call
@@ -1380,6 +1382,8 @@ class MetadataTool:
 
     def request(self, channel, message):
         """The verified worker asks for its own assignment under preapproved policy."""
+        if mediate := getattr(self.authority, "mediate_request", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"resource", "request_key"}, "request", request_id)
         return self._decide(channel, "request", request_id, lambda worker: self.authority.request(
@@ -1387,6 +1391,8 @@ class MetadataTool:
 
     def escalate(self, channel, message):
         """P39: the verified worker makes its case for broader authority. The reply never depends on the outcome."""
+        if mediate := getattr(self.authority, "mediate_escalate", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"resource", "question"}, "escalate", request_id)
         return self._decide(channel, "escalate", request_id, lambda worker: self.authority.escalate(
@@ -1394,6 +1400,8 @@ class MetadataTool:
 
     def take(self, channel, message):
         """The verified worker takes the owner's offer, decided afresh under current policy."""
+        if mediate := getattr(self.authority, "mediate_take", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"reference", "request_key"}, "take", request_id)
         return self._decide(channel, "take", request_id, lambda worker: self.authority.take(

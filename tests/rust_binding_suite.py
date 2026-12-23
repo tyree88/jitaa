@@ -25,7 +25,10 @@ from _rust_authority import RustAuthority
 from _sqlite_approval import _SQLiteApprovals
 from authorization import Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from rust_conversations_suite import *  # Its cases run with this suite. The names below come after, so they win.
-from rust_disclosure_cases import RustCollaborationTests, RustDeclassificationTests, RustDisclosureTests  # Collected here.
+from rust_commission_suite import RustCommissionTests  # noqa: F401 (collected here)
+from rust_disclosure_cases import (  # noqa: F401 (collected here)
+    RustCollaborationTests, RustDeclassificationTests, RustDisclosureTests)
+from rust_requests_suite import RustRequestTests  # noqa: F401 (collected here)
 from scenario import LocalWorker, Scenario
 from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases, RefusingLog
 from test_broken_sdk import BrokenSDKCases
@@ -111,7 +114,8 @@ for name in ("invoked", "committing", "late", "failing", "fences"):
 # What the compiled host is asked to decide. The rest sets policy, reads back, or writes down what its caller decided
 # (`refuse`, `fail`, `committed`, `commit_failed`), so a case that reaches only those proves no decision by Rust.
 DECISIONS = {"approve", "read", "write", "authorize", "close", "surrender", "status", "resume", "restrict", "suspend",
-             "lift", "review", "settle", "discover", "worker_status", "worker_surrender", "worker_discover"}
+             "lift", "review", "settle", "discover", "worker_status", "worker_surrender", "worker_discover",
+             "request", "escalate", "offer", "decline", "take", "worker_request", "worker_escalate", "worker_take"}
 
 
 def python_decided(*_, **__):
@@ -161,7 +165,7 @@ class RustCases:
     """Shared cases on the compiled host and worker table, with every Python decision disabled.
     A case that Rust never decides fails (PFL-177)."""
 
-    UNDECIDED = REFUSED = frozenset()
+    UNDECIDED = frozenset()
 
     def run(self, result=None):
         Counted.calls.clear()  # Here, not in setUp: some cases call setUp again.
@@ -175,59 +179,7 @@ class RustCases:
         super().tearDown()
         decided = DECISIONS & set(Counted.calls)
         name = self._testMethodName
-        if name not in self.REFUSED:  # Such a case stops where Rust refuses, perhaps before any decision.
-            self.assertEqual(bool(decided), name not in self.UNDECIDED, f"{name}: Rust decided {sorted(decided)}")
-
-
-LACKS = "The Rust engine does not decide this yet"
-WORKER_LATER, OWNER_LATER = ("request", "escalate", "take"), ("escalations", "offer", "decline")  # #131
-LATER = WORKER_LATER + OWNER_LATER
-
-
-class Refused(BaseException):
-    """Ends a case, or one subtest of it, at a call that Rust lacks. No case takes it for a denial."""
-
-
-class Seen(unittest.TestResult):
-    """One case: its first real problem, and the first call that Rust refused."""
-
-    problem = refused = None
-
-    def addError(self, test, err):
-        if not isinstance(err[1], Refused):
-            self.problem = self.problem or err[1]
-
-    addFailure = addError
-
-    def addSubTest(self, test, subtest, err):
-        if err:
-            self.addError(test, err)
-
-    def later(self, name, real):
-        """An entry point of #131. The case stops where Rust refuses it, or cannot run it."""
-
-        def call(*args, **kwargs):
-            try:
-                return real(*args, **kwargs)
-            except PermissionError as error:
-                if str(error) != LACKS and name not in WORKER_LATER:  # Those three are never granted on Rust.
-                    raise
-                self.refused = self.refused or (name, type(error).__name__)
-                raise Refused(name) from None
-
-        return call
-
-
-def run(native, name, body=None):
-    """Run one case alone, on its own result. With a body, the class gets it under that name."""
-    case = (native if body is None else type(native.__name__, (native,), {name: body}))(name)
-    seen = Seen()
-    refusing = {call: seen.later(call, getattr(RustAuthority, call)) for call in LATER}
-    policy = RustAuthority.preapproved
-    with patch.multiple(RustAuthority, _missing=seen.later("preapproved", RustAuthority._missing), **refusing,
-                        preapproved=property(policy.fget, seen.later("preapproved =", policy.fset))):
-        case.run(seen)
-    return seen
+        self.assertEqual(bool(decided), name not in self.UNDECIDED, f"{name}: Rust decided {sorted(decided)}")
 
 
 class RustBrokenSDKTests(RustCases, BrokenSDKCases, unittest.TestCase):
@@ -297,33 +249,17 @@ class RustAuthorizationTests(RustCases, LocalWorkerCases, MemoryClockCases, Auth
         "test_an_unavailable_authority_denies_a_worker_without_claiming_an_end":
             ("test_a_log_or_clock_that_calls_the_host_back_is_refused",),
         "test_pools_refuse_while_an_unbudgeted_assignment_is_live": ("test_a_policy_rust_refuses_changes_neither",),
+        # Four of the cases for #131. Each expects Python's second clock reading, replaces its `approve`, or reads its
+        # `_references`, so on Rust it would fail or pass without the fault it is about.
+        **dict.fromkeys((
+            "test_a_clock_fault_after_a_grant_commits_keeps_the_handle",
+            "test_request_survives_a_clock_fault_after_approval",
+        ), ("test_one_reading_decides_and_dates_a_grant",)),
+        "test_a_worker_cannot_flood_the_owner_queue":
+            ("host/src/requests_tests.rs: a_worker_holds_at_most_32_references",),
+        "test_withdrawal_waits_for_a_request_in_progress":
+            ("test_a_withdrawal_waits_for_a_request_in_progress_and_stops_the_next",),
     }
-    # Requests under a preapproval and cases for broader authority. Rust refuses them all until #131.
-    REFUSED = frozenset({
-        "test_a_case_for_more_authority_grants_nothing_until_an_offer_is_freshly_approved",
-        "test_a_change_that_restores_access_needs_its_record_first",
-        "test_a_clock_fault_after_a_grant_commits_keeps_the_handle",
-        "test_a_recommended_narrower_operation_leaves_the_choice_to_the_agent",
-        "test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call",
-        "test_a_taken_offer_cannot_step_around_a_mandatory_review",
-        "test_a_withdrawn_or_overtaken_offer_restores_nothing",
-        "test_a_worker_cannot_flood_the_owner_queue",
-        "test_an_explanation_alone_never_makes_an_exception",
-        "test_an_owner_decision_reads_the_clock_once_and_any_fault_changes_nothing",
-        "test_discovery_grants_nothing_and_reads_nothing",
-        "test_discovery_keeps_its_policy_and_issues_nothing",
-        "test_eligibility_is_not_a_grant",
-        "test_every_outcome_short_of_a_grant_looks_the_same",
-        "test_malformed_or_unverified_requests_are_denied",
-        "test_naming_a_requester_changes_the_record_not_the_decision",
-        "test_one_preapproval_issues_one_assignment",
-        "test_only_an_owner_who_governs_a_case_sees_or_answers_it",
-        "test_preapproved_request_obeys_restrictions_and_budgets",
-        "test_preapproved_worker_requests_a_bounded_assignment",
-        "test_request_survives_a_clock_fault_after_approval",
-        "test_withdrawal_waits_for_a_request_in_progress",
-        "test_worker_request_keys_never_reach_the_owner_keys",
-    })
     # Shared cases that end before any decision: they check a shape, a digest or the provider itself.
     UNDECIDED = frozenset({
         "test_agent_identities_are_validated", "test_bounded_request", "test_digests_cover_name_version_and_fields",
@@ -340,7 +276,7 @@ SHARED = ((test_authorization.AuthorizationTests, RustAuthorizationTests),
           (test_broken_sdk.PythonBrokenSDKTests, RustBrokenSDKTests))
 for name in RustBrokenSDKTests.NOT_SHARED:
     setattr(RustBrokenSDKTests, name, None)
-for name in (*RustAuthorizationTests.NOT_SHARED, *RustAuthorizationTests.REFUSED):
+for name in RustAuthorizationTests.NOT_SHARED:
     setattr(RustAuthorizationTests, name, None)
 
 
@@ -397,7 +333,7 @@ class RustHostTests(unittest.TestCase):
 
     def test_a_subclass_cannot_replace_a_decision_that_rust_never_asks_for(self):
         # Rust runs the whole read, so an `authorize` of a subclass would never be called: a rule skipped silently.
-        for name in ("authorize", "status", "surrender", "discover"):
+        for name in ("authorize", "status", "surrender", "discover", "request", "escalate", "take"):
             with self.subTest(name=name), self.assertRaisesRegex(TypeError, f"^Rust decides {name}, "):
                 type("Extra", (RustAuthority,), {name: lambda self, *args: None})
 
@@ -880,37 +816,13 @@ class RustHostTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     setattr(auth, name, value)
                 self.assertEqual(getattr(auth, name), before)
+        with self.assertRaises(TypeError):  # Changed in place it would not reach Rust, so it is read-only.
+            auth.preapproved[self.a, "alpha"] = (self.owner, 30, 1)
         auth.close(self.owner, open_ended, "completed")  # Once it has ended, a pool can count everything live.
         auth.organization_reads = 2
         budgeted = auth.approve(self.owner, **dict(EXAMPLE, request_key="budgeted", reads=2))
         tool = MetadataTool(auth, lambda channel: channel, self.lab.metadata)
         self.assertEqual(tool.invoke(self.a, dict(READ, handle=budgeted)), {"region": "east"})
-
-    def test_what_rust_does_not_decide_yet_is_refused(self):
-        with self.assertRaisesRegex(PermissionError, "^The Rust engine does not decide this yet$"):
-            self.authority(preapproved={(self.a, "alpha"): (self.owner, 5, 1)})
-        for name in OWNER_LATER:
-            with self.subTest(name=name), self.assertRaisesRegex(PermissionError, f"^{LACKS}$"):
-                getattr(self.auth, name)(self.owner, "0" * 24, duration=10, reads=1)
-
-    # Two defects that the coverage run of #130 found (docs/rust-m6-coverage.md), fixed with PFL-203.
-    def test_a_worker_call_that_rust_lacks_is_a_plain_denial_with_its_record(self):
-        # P14: a request, a case or a take gets the denial that any other call gets, and the log shows it.
-        tool = MetadataTool(self.auth, lambda channel: channel, self.lab.metadata)
-        messages = {"request": dict(resource="alpha", request_key="k"),
-                    "escalate": dict(resource="alpha", question="Why?"),
-                    "take": dict(reference="0" * 24, request_key="k")}
-        for phase, message in messages.items():
-            with self.subTest(phase=phase):
-                with self.assertRaisesRegex(PermissionError, "^Access denied$"):
-                    getattr(tool, phase)(self.a, message)
-                event = self.auth.events[-1]
-                self.assertEqual((event["phase"], event["decision"], event["principal"]), (phase, "deny", self.a))
-
-    def test_a_preapproval_set_later_is_refused_like_one_given_at_the_start(self):
-        with self.assertRaisesRegex(PermissionError, f"^{LACKS}$"):
-            self.auth.preapproved = {(self.a, "alpha"): (self.owner, 5, 1)}
-        self.assertFalse(self.auth.preapproved)
 
     def pair(self):
         """A Python authority and a bare compiled host under the same policy, each with a log. Neither sees the other."""
@@ -1152,7 +1064,7 @@ class ReferenceCoverageTests(unittest.TestCase):
         names = unittest.TestLoader().getTestCaseNames
         for reference, native in SHARED:
             with self.subTest(native=native.__name__):
-                named = {*native.NOT_SHARED, *native.REFUSED}
+                named = set(native.NOT_SHARED)
                 self.assertEqual(set(names(reference)) - set(names(native)), named)
 
     def test_a_python_function_that_ran_fails_its_case_although_a_handler_took_its_error(self):
@@ -1189,11 +1101,3 @@ class ReferenceCoverageTests(unittest.TestCase):
                             self.assertTrue(re.search(rf"#\[test\]\s+fn {test}\(\)", source), "It is not a test")
                         else:
                             self.assertIn(check, here)
-
-    def test_a_refused_case_fails_only_at_a_call_that_rust_lacks(self):
-        # Such a case still runs on Rust up to each of those calls. All of it that runs must pass.
-        for name in sorted(RustAuthorizationTests.REFUSED):
-            with self.subTest(case=name):
-                seen = run(RustAuthorizationTests, name, getattr(test_authorization.AuthorizationTests, name))
-                self.assertIsNone(seen.problem)
-                self.assertIsNotNone(seen.refused, "Rust refused nothing, so the case belongs to the shared ones")

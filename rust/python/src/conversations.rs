@@ -1,13 +1,14 @@
 //! The compiled mediator for messages between workers. No Python rule stands behind it.
 
 use crate::{ask, count, readings, refused, run};
-use ephemeral_host::{Exchange, Gate, Kind, Refusal, Terms};
+use ephemeral_host::conversations::{Exchange, Kind, Terms};
+use ephemeral_host::{Gate, Refusal};
 use pyo3::exceptions::{PyPermissionError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 use std::collections::HashSet;
 
-type Talk = ephemeral_host::Conversations;
+type Talk = ephemeral_host::conversations::Conversations;
 
 fn malformed<E>(_: E) -> PyErr {
     PyValueError::new_err("Invalid conversation")
