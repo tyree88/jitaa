@@ -650,6 +650,37 @@ class RustHostTests(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, "^Approval denied$"):  # The log lifted nothing.
             auth.approve(self.owner, **dict(EXAMPLE, request_key="after"))
 
+    def test_the_compiled_host_answers_no_call_while_it_decides(self):
+        # A call that could not run must not answer as if it had: nothing was set, kept or read.
+        heard, calls = {}, {}
+
+        def log(event):
+            for name, call in calls.items():
+                try:
+                    heard[name] = call()
+                except ConnectionError as error:
+                    heard[name] = str(error)
+
+        host = self.bare(log)
+        handle = host.approve(self.owner, None, astuple(Request(**EXAMPLE)))[0]
+        calls.update({
+            "govern": lambda: host.govern({self.STEWARD}),
+            "adapt": lambda: host.adapt({(self.GOOD, self.REGION.digest)}),
+            "require_narrower": lambda: host.require_narrower({"alpha"}),
+            "require_review": lambda: host.require_review({"alpha"}),
+            "disclose": lambda: host.disclose({(self.a, "alpha", self.REGION.reference)}),
+            "project": lambda: host.project("status"),
+            "reveal": lambda: host.reveal({"cancelled"}),
+            "fence": lambda: host.fence("call-1", None),
+            "fail": lambda: host.fail(handle, "call-1"),
+            "answered": lambda: host.answered("call-1", None),
+            "fields": lambda: host.fields(handle),
+            "state": lambda: host.state(handle),
+            "pending": host.pending,
+        })
+        self.assertEqual(host.authorize("invoke", self.a, handle, "metadata.read", "alpha", "call-1"), "approved")
+        self.assertEqual(heard, dict.fromkeys(calls, "The host cannot decide"))
+
     def test_a_restriction_from_another_thread_waits_for_a_record_and_still_applies(self):
         # The host decides one call at a time, record included. So a restriction cannot fall between a grant and
         # its record, or between a lift and its record: it waits, then it ends the grant and outlives the lift.
@@ -928,6 +959,8 @@ class RustHostTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     setattr(auth, name, value)
                 self.assertEqual(getattr(auth, name), before)
+        with self.assertRaisesRegex(ValueError, "^Capability definitions are immutable$"):  # Rust's own refusal.
+            auth._host.define([(changed.reference, changed.digest, changed.fields)])
         auth.close(self.owner, open_ended, "completed")  # Once it has ended, a pool can count everything live.
         auth.organization_reads = 2
         budgeted = auth.approve(self.owner, **dict(EXAMPLE, request_key="budgeted", reads=2))

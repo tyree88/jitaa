@@ -6,9 +6,9 @@ COPY is made if it is missing and refreshed from this checkout. Each guard gets 
 evaluator's tests (for rust/src), the host's tests, then the binding suite on an extension built from COPY for the
 interpreter in GUARDS_PYTHON (default: this one). --unit stops before the binding suite. GUARD=CASE,CASE runs only the
 binding suite's cases of those names and lists each one that fails, to show which shared cases notice. Build output
-goes to GUARDS_TARGET (default: COPY-target). One line per guard goes to stdout: guard, file:line, change, what
-failed, seconds. The checks run on the unchanged copy first, so a broken setup is never read as a guard that was
-noticed.
+goes to GUARDS_TARGET (default: COPY-target). Build nothing else there: Cargo would take a build of the copy, with a
+guard removed, for this checkout's. One line per guard goes to stdout: guard, file:line, change, what failed, seconds.
+The checks run on the unchanged copy first, so a broken setup is never read as a guard that was noticed.
 """
 import os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
@@ -327,6 +327,26 @@ GUARDS = [
     ("B", "binding status: a refusal is answered as not active", "let (active, ended) = answer.map_err(|_| denied())?;", "let (active, ended) = answer.unwrap_or((false, None));"),
     ("B", "binding verify: an outage is answered as nobody", "run(py, || self.workers.verify(&channel))?.map_err(unverified)", "Ok(run(py, || self.workers.verify(&channel))?.unwrap_or_default())"),
     ("B", "binding bind: a worker that cannot be read is bound", "run(py, || self.workers.bind(alias, client))?.map_err(unverified)", "Ok(run(py, || self.workers.bind(alias, client))?.unwrap_or(true))"),
+    ("B", "binding define: a refusal is answered as done", 'self.changed(py, "", |host| host.define(definitions))', 'self.changed(py, "", |host| host.define(definitions)).or(Ok(()))'),
+    ("B", "binding pool: a refusal is answered as done", 'self.changed(py, "", |host| host.pool(organization, owners))', 'self.changed(py, "", |host| host.pool(organization, owners)).or(Ok(()))'),
+    ("B", "binding settle: a refusal is answered as done", "            host.settle(owner, resource, now)\n        })", "            host.settle(owner, resource, now)\n        })\n        .or(Ok(()))"),
+    ("B", "binding review: a refusal is answered as done", "            host.review(owner, handle, now)\n        })", "            host.review(owner, handle, now)\n        })\n        .or(Ok(()))"),
+    ("B", "binding resume: a refusal is answered as active", '            host.resume(owner, handle, now).map_err(undated)\n        })\n        .map(name)', '            host.resume(owner, handle, now).map_err(undated)\n        })\n        .map(name)\n        .or(Ok("active"))'),
+    ("B", "binding lift: a refusal is answered as done", "            host.lift(actor, level, resource, now).map_err(undated)\n        })", "            host.lift(actor, level, resource, now).map_err(undated)\n        })\n        .or(Ok(()))"),
+    ("B", "binding restrict: a refusal is answered as done", '            .map_err(|refusal| refused(undated(refusal), "Restriction denied"))', '            .or(Ok(()))'),
+    ("B", "binding govern: a host that cannot decide answers done", "self.set(py, |host| host.govern(stewards))", "self.set(py, |host| host.govern(stewards)).or(Ok(()))"),
+    ("B", "binding adapt: a host that cannot decide answers done", "self.set(py, |host| host.adapt(approved))", "self.set(py, |host| host.adapt(approved)).or(Ok(()))"),
+    ("B", "binding require narrower: a host that cannot decide answers done", "self.set(py, |host| host.require_narrower(resources))", "self.set(py, |host| host.require_narrower(resources)).or(Ok(()))"),
+    ("B", "binding require review: a host that cannot decide answers done", "self.set(py, |host| host.require_review(resources))", "self.set(py, |host| host.require_review(resources)).or(Ok(()))"),
+    ("B", "binding disclose: a host that cannot decide answers done", "self.set(py, |host| host.disclose(entries))", "self.set(py, |host| host.disclose(entries)).or(Ok(()))"),
+    ("B", "binding project: a host that cannot decide answers done", "self.set(py, |host| host.project(field))", "self.set(py, |host| host.project(field)).or(Ok(()))"),
+    ("B", "binding reveal: a host that cannot decide answers done", "self.set(py, |host| host.reveal(endings))", "self.set(py, |host| host.reveal(endings)).or(Ok(()))"),
+    ("B", "binding fence: a host that cannot decide answers done", "self.set(py, |host| host.fence(request_id, ask.map(asking)))", "self.set(py, |host| host.fence(request_id, ask.map(asking))).or(Ok(()))"),
+    ("B", "binding fail: a host that cannot decide answers done", "            host.fail(handle, request_id, now);\n            Ok(())\n        })", "            host.fail(handle, request_id, now);\n            Ok(())\n        })\n        .or(Ok(()))"),
+    ("B", "binding answered: a host that cannot decide answers done", "            host.answered(request_id, outcome, now);\n            Ok(())\n        })", "            host.answered(request_id, outcome, now);\n            Ok(())\n        })\n        .or(Ok(()))"),
+    ("B", "binding fields: a host that cannot decide answers no fields", "self.set(py, |host| host.fields(handle))", "self.set(py, |host| host.fields(handle)).or(Ok(Vec::new()))"),
+    ("B", "binding state: a host that cannot decide answers no state", "self.set(py, |host| host.state(handle).map(name))", "self.set(py, |host| host.state(handle).map(name)).or(Ok(None))"),
+    ("B", "binding pending: a host that cannot decide answers nothing pending", "self.set(py, |host| host.pending().into_iter().collect())", "self.set(py, |host| host.pending().into_iter().collect()).or(Ok(HashMap::new()))"),
     ("B", "binding reveal: unknown ending ignored", 'let endings = endings.ok_or_else(|| PyValueError::new_err("Invalid disclosure policy"))?;', "let endings = endings.unwrap_or_default();"),
     ("B", "binding read: malformed message not recorded", '            run(py, || self.gate.malformed("invoke"))?;\n            return Err(denied());\n        };\n        let fetch', "            return Err(denied());\n        };\n        let fetch"),
     ("B", "binding write: malformed message not recorded", '            run(py, || self.gate.malformed("invoke"))?;\n            return Err(denied());\n        };\n        let store', "            return Err(denied());\n        };\n        let store"),
