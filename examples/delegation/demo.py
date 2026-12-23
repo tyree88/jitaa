@@ -1,10 +1,10 @@
 """Deterministic, offline walkthrough. Run from the repo root with python3 -m."""
 
-from .review import Commissioner, discover
+from .review import commissioner, discover
 
 
 def main():
-    host = Commissioner()
+    host = commissioner()
     calls = []
     rows = {"alpha": "east", "beta": "west"}
 

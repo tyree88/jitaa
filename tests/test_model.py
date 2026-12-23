@@ -3,7 +3,6 @@ import unittest
 from unittest.mock import patch
 
 from examples.delegation.reasoning import ModelError, Session
-from scenario import outage
 
 
 def response(**message):
@@ -165,7 +164,7 @@ class HandoffTests(unittest.TestCase):
     def test_authority_outage(self):
         self.infer.return_value = selection()
         with self.review.start("owner", self.read, self.launch) as run:
-            with outage(self.review.authority):
+            with patch.object(self.review.authority, "authorize", side_effect=ConnectionError):
                 with self.assertRaises(PermissionError):
                     run.deliver("reviewer")
         self.assertEqual(self.calls, [])

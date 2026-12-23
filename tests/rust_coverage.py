@@ -3,8 +3,7 @@
     PYTHONPATH=<directory of the extension>:.:tests python -B tests/rust_coverage.py > table.md
 
 One row per case of the Python reference classes. Each case runs alone on the Rust engine with every Python decision
-disabled. A case without a compiled decision is uncovered, never passing. Exits 1 when a case fails or contradicts
-the list that names it."""
+disabled. A case without a compiled decision is uncovered, never passing. Exits 1 when a case fails."""
 
 import platform
 import sys
@@ -25,17 +24,14 @@ def rows(reference, native):
             checks = "; ".join(f"`{check}`" for check in native.NOT_SHARED[name])
             yield name, Counter(), "not shared", f"Rust checks: {checks}"
             continue
-        seen = suite.run(native, name, getattr(reference, name) if name in native.REFUSED else None)
+        result = unittest.TestResult()
+        native(name).run(result)
         calls = Counter(suite.Counted.calls)
-        stop = seen.refused and f"stops at `{seen.refused[0]}`" + (
-            "" if seen.refused[1] == "PermissionError" else f" ({seen.refused[1]}, not the refusal)")
-        if seen.problem:
-            problem = f"{type(seen.problem).__name__}: {str(seen.problem)[:80]}"
-            yield name, calls, "FAILED", f"{stop}; {problem}" if stop else problem
-        elif name in native.REFUSED:
-            yield name, calls, "refused until #131" if stop else "WRONG LIST", stop or "Rust refused nothing"
+        problems = result.errors + result.failures
+        if problems:
+            yield name, calls, "FAILED", problems[0][1].strip().splitlines()[-1][:120]
         else:
-            yield name, calls, "decided by Rust" if suite.DECISIONS & set(calls) else "uncovered", stop or ""
+            yield name, calls, "decided by Rust" if suite.DECISIONS & set(calls) else "uncovered", ""
 
 
 def listed(calls, kinds):
@@ -63,7 +59,7 @@ def main():
     print(f"| all | all | {sum(statuses.values())} |")
     print(f"\nCompiled decisions in the cases that Rust decides: {listed(decisions, KINDS)}. "
           f"Total {sum(decisions.values())}.")
-    return int(any(status in ("FAILED", "WRONG LIST") for _, status in statuses))
+    return int(any(status == "FAILED" for _, status in statuses))
 
 
 if __name__ == "__main__":

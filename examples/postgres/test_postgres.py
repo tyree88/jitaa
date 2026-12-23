@@ -9,7 +9,7 @@ from engine import EngineProof
 from fixture import docker, fixture
 from examples.postgres.provider import Postgres, Unavailable
 from gateway import Gateway, IMAGE
-from examples.delegation.review import Commissioner, Finding, PROGRAM, discover
+from examples.delegation.review import Finding, PROGRAM, commissioner, discover
 from workers import DockerWorker
 
 
@@ -203,7 +203,7 @@ class DelegationTests(EngineProof, unittest.TestCase):
             return DockerWorker(IMAGE, ("python", "-I", "-S", "-u", "-c", PROGRAM.read_text()))
 
         with fixture() as lab:
-            host = Commissioner()
+            host = commissioner()
             reader = Postgres(lab.reader)
             alpha, beta = discover([{"resource": "alpha"}, {"resource": "beta"}])
             self.assertIsNone(host.decide("owner", "denied", beta, allow=False))
@@ -242,8 +242,9 @@ class DelegationTests(EngineProof, unittest.TestCase):
                     run.deliver("reviewer")
                 self.assertEqual(lab.lookups(), 3)
                 self.assertEqual(race.authority.events[-1]["phase"], "release")
-            self.assert_decided(first.authority, ("invoke", "approved"), ("release", "approved"), ("invoke", "cancelled"))
-            self.assert_decided(race.authority, ("invoke", "approved"), ("release", "cancelled"))
+            self.assert_decided(first.authority, ("invoke", "approved"), ("release", "approved"), ("invoke", "cancelled"),
+                                worker=first.alias)
+            self.assert_decided(race.authority, ("invoke", "approved"), ("release", "cancelled"), worker=race.alias)
 
             with approve("fresh").start("owner", reader, launch) as fresh:
                 self.assertEqual(fresh.deliver("reviewer"), Finding(False))

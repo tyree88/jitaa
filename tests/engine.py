@@ -64,13 +64,14 @@ class EngineProof:
             if not host.agents:  # The shared case for organizational agents opens a Python host of its own.
                 self.assertIs(type(host._bindings), Workers, "Python decided which worker a channel proves")
 
-    def decisions(self, authority):
-        """Each decision on a read, in order."""
+    def decisions(self, authority, worker=None):
+        """Each decision on a read, in order. One compiled host can keep the log of many runs, so name the worker."""
         return [(event["phase"], event["reason"]) for event in authority.events
-                if event["phase"] in ("invoke", "release") and event["operation"] != "metadata.write"]
+                if event["phase"] in ("invoke", "release") and event["operation"] != "metadata.write"
+                and worker in (None, event["principal"])]
 
-    def assert_decided(self, authority, *expected):
-        self.assertEqual(self.decisions(authority), list(expected))
+    def assert_decided(self, authority, *expected, worker=None):
+        self.assertEqual(self.decisions(authority, worker), list(expected))
 
 
 class EngineCases(EngineProof, AuthorizationCases):
@@ -112,6 +113,6 @@ class EngineCases(EngineProof, AuthorizationCases):
 
 
 if ENGINE == "rust":
-    # The binding suite names, for each of these, the Rust test of the same rule or the rule Rust still lacks (#131).
-    for name in (*RustAuthorizationTests.NOT_SHARED, *RustAuthorizationTests.REFUSED):
+    # The binding suite names, for each of these, the Rust test of the same rule.
+    for name in RustAuthorizationTests.NOT_SHARED:
         setattr(EngineCases, name, None)

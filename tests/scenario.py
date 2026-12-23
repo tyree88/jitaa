@@ -4,20 +4,7 @@ import json
 import multiprocessing
 from dataclasses import dataclass, field
 
-from authorization import Authority, METHODS
-
-
-class RefusingLog(list):
-    def append(self, event):
-        raise OSError("log unavailable")
-
-
-def outage(authority):
-    """A host that cannot decide. Python cannot be reached. The compiled host cannot write the record it owes."""
-    from unittest.mock import patch  # Not above: each worker process imports this file, and mock loads asyncio.
-    if type(authority) is Authority:
-        return patch.object(authority, "authorize", side_effect=ConnectionError)
-    return patch.object(authority, "events", RefusingLog())
+from authorization import METHODS
 
 
 @dataclass

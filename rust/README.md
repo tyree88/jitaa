@@ -9,7 +9,7 @@ This directory holds three crates and one benchmark.
 | [`python`](python/src/lib.rs) | A private [PyO3](https://pyo3.rs) extension that puts the host behind the Python API. |
 | [`bench`](bench/run.py) | The M4 comparison and its archived results. |
 
-The default Python engine does not use Rust. With `engine="rust"` the Rust host decides every call, and the Python checks that remain can allow none ([below](#run-the-protected-tool-with-rust)). Some calls are [refused until #131](#what-rust-refuses-until-131).
+The default Python engine does not use Rust. With `engine="rust"` the Rust host decides every call, and the Python checks that remain can allow none ([below](#run-the-protected-tool-with-rust)).
 
 See the [M4 results and reproduction steps](../docs/rust-m4-results.md) for the archived timings. They were measured at an older revision, when Python decided each call beside Rust, so they do not describe this host. [Decision timing on this branch](#decision-timing-on-this-branch) has one new run. Run `python3 -B rust/bench/report.py < rust/bench/m4-v1.jsonl` from the repository root to check the archived comparison without a Rust installation.
 
@@ -61,7 +61,7 @@ tool = MetadataTool(authority, host.verify, provider)
 
 **One engine decides each call** ([#129](https://github.com/tyree88/ephemeral-agents/issues/129)). `Authority(..., engine="rust")` returns a [`RustAuthority`](../_rust_authority.py). It holds no assignment, no state and no count, so no Python check can stand in for one that Rust lacks. The Python engine in [`authorization.py`](../authorization.py) stays the default and is the reference in the tests. No call is decided by both.
 
-A green suite is not the coverage. [`tests/rust_coverage.py`](../tests/rust_coverage.py) runs each shared case alone and counts the compiled decisions in it. A case without one is uncovered, never passing. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table, the cases Rust refuses and the rules it still lacks.
+A green suite is not the coverage. [`tests/rust_coverage.py`](../tests/rust_coverage.py) runs each shared case alone and counts the compiled decisions in it. A case without one is uncovered, never passing. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table, the cases that are not shared and the rules it still lacks.
 
 ```sh
 PYTHONPATH=.:tests .venv/bin/python -B tests/rust_coverage.py
@@ -83,6 +83,7 @@ What the Rust host decides:
 | `close`, `surrender`, `status`, `resume`, `restrict`, `suspend`, `lift` | [Assignment state](#assignment-state-in-the-rust-host) |
 | `tool.invoke` and `tool.write`, `authorize` for `invoke`, `release`, `launch` and `bind`, `discover`, `settle`, `fail`, `review` | [Reads, writes and other uses](#reads-in-the-rust-host) |
 | `tool.status`, `tool.surrender` and `tool.discover`: the worker's message, the proof, the decision and which ending the worker is told | [A worker's own requests](#reads-in-the-rust-host) |
+| `request`, `escalate`, `escalations`, `offer`, `decline`, `take` and the `preapproved` policy | [Requests, cases and offers](#requests-cases-and-offers-in-the-rust-host) |
 | Which worker a channel proves, when the host is built with the compiled `Workers` | [Worker binding](#worker-binding-in-the-rust-host) |
 | Every audit record | [Records](#records-in-the-rust-host) |
 
@@ -91,12 +92,11 @@ What Python still runs on the Rust path. None of it can allow a call: each step 
 - **Shape checks before Rust.** `approve` builds the Python `Request`, which checks the fields of an approval, and checks the name of a requester. `settle` checks that the owner is text. Each policy setter checks the shape of its value before Rust gets it. A policy that Rust refuses changes neither side.
 - **The policy it was given, for reading back.** Rust decides from its own copy.
 - **`reading`, and `bind_read` which is built on it.** Python checks the shape of the target, calls the verifier and runs the block. Python refuses a malformed target or a failed proof, and Rust writes the denial. Rust decides both boundaries through `authorize`. So "Rust runs the whole call" holds for `MetadataTool` only.
-- **`MetadataTool.request`, `.escalate` and `.take`.** The tool's Python checks read the message and ask the verifier. The facade then [refuses the call](#what-rust-refuses-until-131). [PR 236](https://github.com/tyree88/ephemeral-agents/pull/236) is open to move these calls to Rust.
 - **Records and replies.** It appends each record that Rust writes to `authority.events`, gives each reply the shape of the Python engine and turns the two "access ended" errors into `Unconfirmed`.
 
-For `tool.invoke`, `tool.write`, `tool.status`, `tool.surrender` and `tool.discover`, Rust reads the worker's message, asks the verifier and decides. The tool's Python checks do not run for them.
+For `tool.invoke`, `tool.write`, `tool.status`, `tool.surrender`, `tool.discover`, `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, asks the verifier and decides. The tool's Python checks do not run for them.
 
-`Conversations`, `Declassifier` and the SQLite store have no Rust engine. Docker, SPIRE, PostgreSQL and the Playground use Python unless you [select Rust](#run-the-integration-suites-on-rust).
+The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Docker, SPIRE, PostgreSQL, the Playground and the delegation walkthrough use Python unless you [select Rust](#run-the-integration-suites-on-rust).
 
 ## Run the integration suites on Rust
 
@@ -121,8 +121,7 @@ Each suite proves which engine ran. [The proof](../tests/engine.py) keeps each r
 
 These suites run fewer cases on Rust:
 
-- The Docker and SPIRE suites leave out the shared cases that the [binding suite](../tests/rust_binding_suite.py) leaves out. It names, for each one, the Rust test of the same rule, or that Rust refuses the call until [#131](https://github.com/tyree88/ephemeral-agents/issues/131).
-- The Playground's order experiment cannot make a pickup check eligible in advance, because Rust has no preapprovals yet. Rust refuses it.
+- The Docker and SPIRE suites leave out the shared cases that the [binding suite](../tests/rust_binding_suite.py) leaves out. It names, for each one, the Rust test of the same rule.
 - The Playground's SQLite recovery page has no Rust engine. A Rust host refuses to open that store.
 
 ## Approvals in the Rust host
@@ -208,18 +207,58 @@ With `engine="rust"` the log is `authority.events`. The facade appends each reco
 
 The log and what is owed live in memory, so a restart loses both, with every handle.
 
-## What Rust refuses until #131
+## Requests, cases and offers in the Rust host
 
-Requests under a preapproval and cases for broader authority are not in Rust yet ([#131](https://github.com/tyree88/ephemeral-agents/issues/131)). Each call below ends without a grant ([PFL-203](../PITFALLS.md#rust-authorization-core)).
+A worker can ask for access itself ([#131](https://github.com/tyree88/ephemeral-agents/issues/131)). The [host](host/src/requests.rs) decides each step and sends every grant through its own approval, so permissions, restrictions, read pools and a mandatory review apply as usual.
 
-- **The owner's calls.** `escalations`, `offer` and `decline` raise `PermissionError("The Rust engine does not decide this yet")`, whatever their arguments. They write no record.
-- **The worker's calls.** `request`, `escalate` and `take` raise `PermissionError("Access denied")`, the denial of any other refused call. Rust records each as a denial with the reason `authority_unavailable` and the worker, and with the resource when policy knows that name. A `take` names no target, because its reference is not a resource. A malformed message or a failed proof is refused before that by the tool's Python checks, with its own record.
-- **A preapproval.** A `preapproved` policy that is not empty raises the first error, in the constructor and when it is assigned later. `authority.preapproved` always reads back empty.
-- The SQLite store refuses `engine="rust"`.
+- **A preapproval issues one assignment.** Only the request key that got it gets the same handle again. Another key cannot chain deadlines or drain a pool. Withdrawal stops every later issue, and a new grant allows one more.
+- **A case grants nothing.** Every ask returns a fresh reference, and asking again joins the open case. A worker holds at most 32 references. One more reads the same to the worker and names no case.
+- **An offer issues one assignment.** Only an owner who could grant the case sees or answers it. Taking the offer is a new approval under current policy.
+- **A worker never learns why.** A pending, declined, withdrawn, unknown or taken case gives the same reply.
 
-The tests check each error text, that each worker call leaves a denial record of its own phase that names the worker, and that a preapproval set later reads back empty. No test checks the reason `authority_unavailable` or the missing target of a `take`. Both are read from [`_rust_authority.py`](../_rust_authority.py).
+A worker's request key never becomes a key of the approval, so it cannot reach an approval that its owner made.
 
-Twenty-three shared cases need these calls, so they are not cases of the Rust suite. One check runs each of them on Rust up to every call that Rust refuses, and all that runs must pass. They are listed in `REFUSED` in the [binding suite](../tests/rust_binding_suite.py). Among them are two of the seven shared discovery cases, the two cases named for the narrower operation and the case that names a requester. The [M6 coverage record](../docs/rust-m6-coverage.md#the-twenty-three-refused-cases) lists which rules each refusal hides and what else checks them on Rust.
+**The worker's own call.** For `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, proves the worker and decides, in one compiled call, as it does for `status`, `surrender` and `discover`. `MetadataTool` runs no Python check for them. A malformed message, a verifier that fails and a caller that no channel proves get `Access denied` and the record that the Python engine writes. A subclass of `RustAuthority` cannot replace `request`, `escalate` or `take`, because the tool would never call it.
+
+**Who may answer comes first.** An owner who cannot answer a case gets `Offer denied` whatever terms it sends, as in Python. Terms that are no whole numbers are refused only after that check.
+
+## Specialists in the Rust host
+
+The [host](host/src/commission.rs) also decides how a commissioned specialist starts:
+
+1. An owner answers a proposal once per request key. Whoever proposes or does the work cannot approve it. A denial is final for its key. It stands while the log is down: its record is owed, and it is written before any later record or when the owner answers again. Policy lists what an owner can approve: the role on a resource, and through `route` who proposes a run of that role and who gets its finding. A commissioned run only reads. The host refuses any other proposal.
+2. The approval mints one worker alias and reserves one launch. Time runs from the approval, so a slow start spends it.
+3. The started worker's private channel goes to that run. A channel serves one run ever.
+4. The identity that the channel proves is bound. Until then the host refuses every read and release of that run.
+
+A refusal in step 3 or 4 ends the assignment. Without a usable time nothing can date that ending, so the assignment stays open until its deadline, but it never binds or reads. The caller starts and stops the process and must close it after any refusal.
+
+Only `launch` and `bind` take steps 2 and 4. The general `authorize` refuses both phases for a commissioned run, with the reason `out_of_turn`, so it cannot allow a second launch or a bind before the channel is claimed.
+
+The binding suite gives a Python authority and a bare compiled host the same random requests, cases, offers and starts. Replies, records, open cases and states must match. Rust alone records a denied proposal, a second launch, a reused channel and a start by someone other than the owner. A successful `claim` leaves no record: the `launch` before it and the `bind` after it do.
+
+### Publishing a finding
+
+A result released to the specialist is not yet a finding for the reviewer ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). `publish` is a separate decision, and it completes the assignment in the same call:
+
+- The recipient, the worker that the channel proves now and the request ID must match one read that this run invoked and got released. A release that another run asked for is no evidence.
+- `addressed` asks about the recipient before the read, so a finding for anyone else spends no read. The host records that refusal. The Python example refuses it without a record.
+- Every rule of a release applies again, with the current time and policy. A suspension since the read's invoke stops the finding, even after a resumption. So does a failure that waits for a mandatory review.
+- The trusted Python adapter says which one claim the result supports. A claim that differs spends the evidence, so the opposite claim cannot follow it. Neither claim is recorded.
+- The record is written before anything is published. Each finding uses its evidence once, and a refusal never touches another run.
+
+Trace provider reads, releases and findings apart. A cancellation before the read leaves 0/0/0, during the read 1/0/0, after the release 1/1/0, and a finished run leaves 1/1/1.
+
+```sh
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustRequest -k RustCommission -k RustLaunch -v
+```
+
+`Authority(engine="rust")` sends every request, case and offer to the host and adds no check of its own. [RustCommissioner](../examples/delegation/rust_review.py) runs the [delegation example](../examples/delegation/README.md) on the host. Python starts the worker processes, relays their messages and works out the supported claim. The shared delegation cases run on it with real processes. It is not the default, and the demo, the model runs and PostgreSQL still use Python.
+
+Limits of a commissioned run in this host ([PFL-211](../PITFALLS.md#rust-authorization-core)):
+
+- **No read pool.** A run has no read limit and pins no capability. A host with a read pool therefore approves no run, and a host with an open run accepts no pool.
+- **Only the binding suite commissions through it.** `RustCommissioner` runs the shared delegation cases on this host. `test_independent_reviews` is not one of them, the delegation example as it ships runs on the Python engine, and Rust is not the default.
 
 ## Errors a developer sees
 
@@ -229,14 +268,13 @@ All of these are raised to trusted host code. Only `Access denied` is meant for 
 | --- | --- |
 | `ImportError` | `engine="rust"` without the extension. |
 | `ValueError("Unknown authorization engine")`, `ValueError("This authority has no Rust engine")`, `ValueError("This authority has only the Rust engine")` | The engine choice, above. |
-| `TypeError("Rust decides <name>, so a subclass cannot replace it")` | A subclass of `RustAuthority` replaces `authorize`, `status`, `surrender` or `discover`. Raised when the class is defined. |
-| `PermissionError("The Rust engine does not decide this yet")` | An owner's `escalations`, `offer` or `decline`, or a `preapproved` policy that is not empty. They wait for #131. |
+| `TypeError("Rust decides <name>, so a subclass cannot replace it")` | A subclass of `RustAuthority` replaces `authorize`, `status`, `surrender`, `discover`, `request`, `escalate` or `take`, or changes `QUESTION_LIMIT` or `ESCALATION_LIMIT`. Raised when the class is defined. Setting one of the two limits, `permissions` or `resources` on a Rust authority raises `AttributeError` ([PFL-226](../PITFALLS.md#rust-authorization-core)). |
 | A `ValueError` of the Python API, such as `Expected 1 to 300 seconds` | The facade checks the shape of an approval and of each policy value first. |
 | `ValueError("Invalid request")` | A request that Rust finds malformed, or a pool that Rust refuses: a negative limit, a limit of 2^63 or more, or a pool while an open assignment has no read limit. |
 | `ValueError("Request key already used with different inputs")`, `ValueError("Unknown capability")`, `ValueError("Capability definitions are immutable")` | An approval or a registry change. |
 | `ValueError("Invalid authority time")` | An approval without a usable clock reading, or with a deadline that is not after it. |
-| `PermissionError("Approval denied")`, `("Closure denied")`, `("Resumption denied")`, `("Restriction denied")`, `("Review denied")` | Policy does not allow that owner or steward act. A bad clock gives a steward or a resuming owner the same denial. |
-| `PermissionError("Access denied")` | A use, a surrender, a status call or a discovery is denied, or the log refused the record of something that grants. Also a worker's `request`, `escalate` or `take`, which wait for #131. |
+| `PermissionError("Approval denied")`, `("Closure denied")`, `("Resumption denied")`, `("Restriction denied")`, `("Review denied")`, `("Offer denied")`, `("Decline denied")` | Policy does not allow that owner or steward act. A bad clock gives a steward or a resuming owner the same denial. |
+| `PermissionError("Access denied")` | A use, a surrender, a status call, a discovery, a request, a case or a taken offer is denied, or the log refused the record of something that grants. |
 | `Unconfirmed("Access ended, but its record is not written yet")`, `Unconfirmed("Access ended, but a write may still land")` | `close`, `restrict` or `suspend` ended access, but the record is owed or a store has not said what became of a write. Repeat the call. `Unconfirmed` is a `RuntimeError`. |
 | `ConnectionError("The host cannot decide")` | The log or the clock called the host back, or an earlier decision was cut short. Through the protected tool the worker gets `Access denied`. |
 | `ValueError("Invalid metadata phase")`, `ValueError("Invalid outcome")`, `ValueError("Unknown record name")` | A phase, a closing outcome or a record name outside the fixed lists. |
@@ -270,12 +308,12 @@ PYTHONPATH=.:tests .venv/bin/python -B tests/rust_coverage.py
 
 The `rust-python-binding` job of [CI](../.github/workflows/offline.yml) runs the four Python lines.
 
-- **The shared cases run on Rust alone.** `RustAuthorizationTests` runs the cases of [`tests/test_authorization.py`](../tests/test_authorization.py) with two local worker processes and a synthetic provider. While a case runs, 66 functions of the Python `Authority` class are each replaced by one that fails the case. That is every function the class defines but five: `__new__`, `__init__`, the requester check of `approve`, `reading` and `bind_read` ([what they do](#run-the-protected-tool-with-rust)). The list is built from the class, so a function added later is off as well. The policy setters are properties, not functions, and stay: they are the shape checks.
+- **The shared cases run on Rust alone.** `RustAuthorizationTests` runs the cases of [`tests/test_authorization.py`](../tests/test_authorization.py) with two local worker processes and a synthetic provider. While a case runs, 66 functions of the Python `Authority` class are each replaced by one that fails the case. That is every function the class defines but five: `__new__`, `__init__`, the requester check of `approve`, `reading` and `bind_read` ([what they do](#run-the-protected-tool-with-rust)). The list is built from the class, so a function added later is off as well. A function that ran fails its case also when a handler took its error ([PFL-209](../PITFALLS.md#rust-authorization-core)). The policy setters are properties, not functions, and stay: they are the shape checks.
 - **Each case must reach a Rust decision.** Each case counts the calls that the compiled host decides, and a case that passes without one fails. A call counts only once it reached the host: one that fails while its arguments are converted does not. A call that only writes down what its caller decided (`refuse`, `fail`, `committed`, `commit_failed`) does not count either ([PFL-206](../PITFALLS.md#rust-authorization-core)).
 - **What the count does not prove.** It shows that Rust decided something in the case. It does not show that Rust decided every rule the case names. The shared cases do not switch off the tool's own Python checks (`MetadataTool._admit`, `MetadataTool._decide` and the module's `_decide`). The two-client test and the replay suite below do.
-- **Not every shared case runs.** Fifteen cases steer the Python engine from inside: thirteen of `test_authorization.py` and two broken-client cases. They are listed in `NOT_SHARED`, each with the Rust tests of the same rule. Twenty-three are [refused until #131](#what-rust-refuses-until-131). Seven end before any decision and are listed in `UNDECIDED`. Three checks keep the lists honest: one fails if a Python case is missing from Rust and not in one of the first two lists, one fails if a named Rust check is not a test, and one runs each refused case up to the call that Rust refuses. [`tests/rust_coverage.py`](../tests/rust_coverage.py) prints the count for each case. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table.
+- **Not every shared case runs.** Nineteen cases steer the Python engine from inside: seventeen of `test_authorization.py` and two broken-client cases. They are listed in `NOT_SHARED`, each with the Rust tests of the same rule. No case is refused: Rust decides the calls that waited for #131. Seven end before any decision and are listed in `UNDECIDED`. Two checks keep the lists honest: one fails if a Python case is missing from Rust and not in `NOT_SHARED`, and one fails if a named Rust check is not a test. [`tests/rust_coverage.py`](../tests/rust_coverage.py) prints the count for each case. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table.
 - **Python's decisions are switched off for two real clients.** In `test_two_clients_work_with_every_python_decision_disabled` two client processes complete a read, two scoped denials, a write and an unbinding. The same 66 functions fail the test, and so do the tool's Python checks. The compiled worker table is counted too: it proved a caller 7 times. This test makes no status, surrender or discovery call.
-- **T1 to T9 and the broken client, replayed.** [`tests/rust_replay_suite.py`](../tests/rust_replay_suite.py) runs them through two client processes with the same functions off and the tool's Python checks off for a Rust authority. One case sends a worker's status, discovery and surrender. See the [M6 replay record](../docs/rust-m6-replay.md).
+- **T1 to T9 and the broken client, replayed.** [`tests/rust_replay_suite.py`](../tests/rust_replay_suite.py) runs them through two client processes with the same functions off and the tool's Python checks off for a Rust authority. One case sends a worker's status, discovery and surrender, and one a worker's request, case and taken offer. See the [M6 replay record](../docs/rust-m6-replay.md).
 - **Races.** [`tests/rust_race_suite.py`](../tests/rust_race_suite.py) races an ending against a held read or commit, ordered by events. See the [M6 race record](../docs/rust-m6-races.md).
 - **A random comparison.** A Python authority and a bare compiled host get the same 240,000 calls: 8,000 rounds of 30, from one fixed seed, with broken clocks and a log that refuses records. They must give the same answers, states, unsettled writes and questions to a store. They must give the same records, with one exception: generated request IDs are not compared. The test only requires that each Rust record has one and that it is not a handle. Neither host sees the other. The times are whole numbers up to 11, NaN, infinity and an unreadable clock. The list of endings a worker may be told changes at random, and a discovery comes from either worker or from a caller that no channel proves.
 - **What the random comparison does not reach.** It drives the bare host step by step. It never calls the compiled `read`, `write`, `refuse` or a worker's own request, the `Workers` table or the facade. One seed does not find every difference: another seed found one that the fixed seed still does not find ([PFL-204](../PITFALLS.md#rust-authorization-core)).
@@ -324,7 +362,7 @@ Resolved:
 | 235.1 An engine passed from a subclass's constructor fell back to Python without an error, and `RustAuthority` accepted `engine="python"`. | Each constructor refuses the other engine (`c9f1140`, `test_the_engine_is_chosen_once_and_never_falls_back`). The test uses a direct subclass of `Authority`. A subclass of the SQLite store that passes the engine this way was not tested. |
 | 235.2 A subclass of `RustAuthority` that replaced `authorize` was skipped without an error. | A class that replaces `authorize`, `status`, `surrender` or `discover` is refused when it is defined (`c9f1140`, `test_a_subclass_cannot_replace_a_decision_that_rust_never_asks_for`). |
 | 235.3 Python decided what a worker learns about an ending. | Rust holds the list and chooses the reply (`1044411`, `Host::reveal` and `Host::told`). Tests: `a_worker_asks_about_its_own_access_only_through_a_proof` in the [host crate](host/src/gate_tests.rs), `test_a_worker_asks_about_its_own_access_with_no_python_check` in the [replay suite](../tests/rust_replay_suite.py), and the random comparison. |
-| 235.4 A worker's `request` or `take` raised the internal text and left no record. `offer` with keywords raised `TypeError`. | [What Rust refuses until #131](#what-rust-refuses-until-131) (`c9f1140`, `test_a_worker_call_that_rust_lacks_is_a_plain_denial_with_its_record`, `test_what_rust_does_not_decide_yet_is_refused`). The reason in the record has no test. |
+| 235.4 A worker's `request` or `take` raised the internal text and left no record. `offer` with keywords raised `TypeError`. | Rust decides these calls since #131, so the refusal of `c9f1140` and its two tests are gone ([requests, cases and offers](#requests-cases-and-offers-in-the-rust-host)). A denied worker call gets `Access denied` and the record of the Python engine, and `offer` takes its terms by keyword. |
 | 235.5 Two of the three proofs that Rust decided accepted a Python decision. | [How the host is checked](#how-the-host-is-checked) (`c9f1140`). A worker's status, surrender and discovery run no Python check since `1044411`. The review asked for those three calls in the two-client test. They are in the replay suite instead. |
 | 235.12, first half: Python decided that a missing channel names nobody. | With `bindings`, `workers.Host.verify` asks the compiled table first (`1044411`). `test_a_worker_asks_about_its_own_access_with_no_python_check` sends a status and a discovery with no channel, and counts both among the compiled proofs. |
 | 235 Rust side, F1 A replaced worker instance whose ID printed the same still proved its alias. | The compiled table compares the ID objects as Python does (`7cf3af9`, `test_a_replaced_instance_proves_nobody_whatever_its_name_looks_like`). That test failed on the extension of `978bb6b` with `'worker-a' != None`, and passes on the extension of `7cf3af9`. |
@@ -360,6 +398,54 @@ Open from the Rust-side review of PR 235. None is fixed, and none was run again 
 | F8 [`python/src/lib.rs`](python/src/lib.rs) | For an assignment with no pinned capability, an interrupt inside the `adapter` callback does not stop the read or the write: the provider still ran, a write still committed, and the caller got the interrupt and no result. An ordinary exception there is swallowed: the read returned its result, with no adapter in either record. By the review's reading, a pinned assignment is denied. |
 | F9 [`host/src/gate.rs`](host/src/gate.rs), [`host/src/lib.rs`](host/src/lib.rs) | The `principal` and the `adapter` of a record are written as the trusted callbacks give them. A verifier that returns a handle as the worker name puts that handle into the `wrong_worker` record. A 1 MB name gives 1 MB records. |
 | Known limit, PFL-127 | Against a store that cannot be asked, an ending is confirmed once it stops waiting, and the commit can land afterwards. The review counted 838 commits that landed after 1,500 confirmed endings, with waits of 0, 0.2 ms and 50 ms and not with the two-second default. The host records such a write as a failure that may land late. |
+
+## Messages between agents in the Rust host
+
+With `engine="rust"`, `Conversations` lets a [compiled mediator](host/src/conversations.rs) decide every message rule ([#131](https://github.com/tyree88/ephemeral-agents/issues/131)): permits, preapproved invitations, direction, deadlines, question and reply limits, endings, handoff, disclosure, retirement and the 2,000-byte limit. It checks policy again at each delivery. Python verifies the channel, checks a message's keys and types, and passes the data on. It keeps no conversation. It keeps a copy of the policy and of the preapprovals to read back, and no rule reads that copy. The Python engine stays the default.
+
+- **Records follow the host's rules.** A permit, invitation, acceptance, message, handoff or disclosure waits for its record. `revoke` and `leave` end a conversation first and owe theirs. No record holds message text.
+- **Nothing waiting is lost at a delivery.** A message leaves the inbox only after its delivery, or the reason it was withheld, is on record. A broken clock, a verifier fault or a refused record leaves it there. An ending drops what waits, also while its record is owed.
+- **Only the class itself selects Rust** ([PFL-208](../PITFALLS.md#rust-authorization-core)). A subclass that asks for `engine="rust"`, or passes it on from its own constructor, gets `ValueError("This mediator has no Rust engine")`. A subclass of the Rust mediator cannot replace a rule, a call or the byte limit: that is a `TypeError`. The byte limit cannot be set on a Rust mediator either (`AttributeError`), because Rust has its own and the Python engine would read the new one ([PFL-226](../PITFALLS.md#rust-authorization-core)). `policy` and `preapproved` go to Rust through their setters and read back as copies that cannot be edited. The clock, the verifier and `events` are read at each call, so replacing one takes effect. `revoke` raises `Unconfirmed` while its record is owed, as the authority does.
+- **Differences from the Python engine.** A time of 2<sup>53</sup> seconds or more counts as a broken clock, because a float that large skips seconds. Replace `policy` or `preapproved` to change it, since a set edited in place does not reach Rust. With a refused record, the Python engine raises the log's own error after the change, and a message it was delivering is gone. Records carry `time` and `deadline` as floats, such as `30.0`, where Python writes the reading as it got it. `revoke(None, ...)` and `retire(None)` raise `TypeError` and write no record, where Python records `not_owner` or answers. `leave` answers while its record is owed and does not say so.
+
+The mediator has its own state behind the same [gate](host/src/gate.rs) as the host. One call decides at a time, at one reading of the clock the mediator is given, and a log or clock that calls it back gets no answer. It lives in memory, so a restart ends every conversation. The binding suite runs every shared conversation case with both engines. On Rust each case runs with every function of the Python mediator turned off, and a function that ran fails the case even when a handler took its error ([PFL-209](../PITFALLS.md#rust-authorization-core)). The suite also compares the Python class with the bare compiled mediator over 60,000 random calls, with broken clocks and verifier faults mixed in. That comparison does not pass through the class that `engine="rust"` returns. The shared cases do.
+
+Still open: the pairs of indistinguishable states in [`test_indistinguishable.py`](../tests/test_indistinguishable.py) build the Python engine only, and `revoke`, `handoff` and `disclose` record the owner that the host names without checking that it is an alias, on both engines ([PFL-181](../PITFALLS.md#rust-authorization-core)).
+
+## Disclosure in the Rust host
+
+`Declassifier(..., engine="rust")` lets the compiled [disclosure gate](host/src/disclosure.rs) alone decide what one agent may tell another ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). Rust holds the evidence, decisions, delivered answers and findings, computes the answer and writes each record of a decision. Python verifies the channel, checks the message shape and formats the reply. Rust calls Python for each record, for the clock and for the host's own release check. The Python engine stays the default.
+
+Python writes one record itself. When the compiled call fails with anything but a denial, for example because a release check called the gate back, Python refuses the call and writes `authority_unavailable` at its own reading of the clock. That record can only refuse. Its `time` is the reading as Python got it, such as `7`, where the records that Rust writes carry `7.0`.
+
+Only the class itself selects Rust ([PFL-208](../PITFALLS.md#rust-authorization-core)). The compiled gate has its own lifetime, age limit and rules, so a subclass that asks for `engine="rust"` gets `ValueError("This declassifier has no Rust engine")` instead of a gate that ignores what the subclass changed. `LIFETIME` and `MAX_AGE` cannot be set on one Rust gate either (`AttributeError`): the Python engine would read the new value and Rust would not ([PFL-226](../PITFALLS.md#rust-authorization-core)). The four policies go to Rust through their setters and read back as copies that cannot be edited. The clock, the verifier, the release check and `events` are read at each call, so replacing one takes effect.
+
+The rules are the ones in [`Declassifier`](../authorization.py), in the same order. Four things differ:
+
+- **An approval waits for its record.** If the log refuses it, nothing is proposed, delivered or recalled, and the caller gets the generic denial. A withheld or expired answer stays closed, and its record is written before any later one. The Python engine still changes state first and shows the log's error ([PFL-188](../PITFALLS.md#rust-authorization-core)).
+- **Numbers are 64-bit.** A larger value, parameter or bound is refused with `ValueError`. Nothing is rounded.
+- **A clock reading of 2^53 seconds or more is unusable.** Past it a float skips whole seconds, so old evidence could pass as fresh.
+- **Times come back as floats**, so `observed_at` is `0.0` where an integer clock gave `0`.
+
+The disclosure gate keeps its state behind the same [lock](host/src/gate.rs) as the host: one call decides at a time, at one reading of the clock. A release check, log or clock that calls it back gets an error, which counts as a refusal. Only `True` from the release check releases the answer. Everything is in memory, so a restart loses the history that the inference limit counts.
+
+The binding suite runs every shared case with Rust. For each case it turns off every function of the Python class except the seventeen that the Rust path needs: construction, the refusal of a limit set on the object, the checks of a message's shape, the release check, the calls that pass a message on, and the two that write the one record above. The list is `KEPT` in [the suite](../tests/rust_disclosure_cases.py). A function that ran while it was off fails its case, also when a handler took its error ([PFL-209](../PITFALLS.md#rust-authorization-core)). That shows that no Python function outside the list runs. It does not show that the seventeen hold no rule: a rule written inside one of them is found only by a case that compares the outcome. The suite also compares the Python class with the bare compiled gate over 240,000 random calls with broken clocks and changing policy. After you build the extension [as above](#run-the-protected-tool-with-rust):
+
+```sh
+.venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustDisclosure -k RustDeclassification -k RustCollaboration
+```
+
+Not here yet: facts that span several sources, and storage. The delegation example publishes its findings through the host, as [Publishing a finding](#publishing-a-finding) describes.
+
+Still open, from the [review of PR 233](https://github.com/tyree88/ephemeral-agents/pull/233#issuecomment-7972325237):
+
+- **The bare compiled gate accepts more than the class does.** Its release check takes any object that pyo3 reads as a `bool`, which includes one that poses as `numpy.bool_`, and its `recall` reads the threshold `True` as 1. Neither is reachable through `Declassifier(..., engine="rust")`, which releases only on `True` itself and checks every number before the call.
+- **The gate's lock is held while the release check runs.** Another thread's proposal or policy change waits until the check returns. Nothing deadlocks, a call from inside the check is refused, and the Python engine does the same. A release check that does slow I/O holds up every disclosure.
+- **A denial made while the log refuses is dropped.** Only an approval waits for its record, and only a withheld or expired answer is owed one.
+- **`recall` asks no release check, on either engine.** After the release check turns to `False`, a collection is refused, and a retained finding still answers a permitted `recall` until the host calls `forget`.
+- **Python keeps a second copy of each policy** to read back. No decision reads it.
+- **`record` words a broken clock differently**: `ValueError("Invalid evidence")` on Python and `ValueError("Invalid authority time")` on Rust.
+- [`docs/architecture-principles.md`](../docs/architecture-principles.md) still links P36, P33, P34 and P09 to the Python engine's tests only.
 
 ## Decision contract
 
