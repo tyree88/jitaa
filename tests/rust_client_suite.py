@@ -261,8 +261,9 @@ class ClientCases:
         self.assertEqual(client.ask({"name": "c"}), LOST)
         self.assertEqual(self.lab.calls(), [])
 
-    # In the next three the test plays the host. They are negatives of the client's parser on a scripted peer:
-    # the compiled service cannot send these replies.
+    # In the next four the test plays the host. They are negatives of the client's parser on a scripted peer:
+    # the compiled service cannot send these replies. It passes a number on as written, and a provider answer
+    # with one beyond a 64-bit float is no result there (rust_service_suite).
 
     def test_a_reply_outside_the_protocol_is_no_result(self):
         for reply in (
@@ -276,6 +277,7 @@ class ClientCases:
             b'{"result": {"region": "x"}}\n',
             b'{"serial": 1, "result": {"region": NaN}}\n',
             b'{"serial": 1, "result": {"region": 1e400}}\n',  # No finite number
+            b'{"serial": 1, "result": {"region": ' + b"9" * 5000 + b'}}\n',  # More digits than a client converts
             b'{"serial": 1, "result": {"region": "x"}}',  # Whole, but the line never ended
             b'private-detail\n',
             b"[]\n",

@@ -4,7 +4,7 @@
 use crate::json::{Fields, Json};
 use crate::lock;
 use crate::provider::Provider;
-use crate::wire::{agree, fields, frame, send, Frame, WORKER_FRAME};
+use crate::wire::{agree, end, fields, frame, send, Frame, WORKER_FRAME};
 use ephemeral_host::{
     name, valid_alias, Ending, Event, Gate, Host, Narrowing, Refusal, Request, State, Unavailable,
     Worker, Workers,
@@ -12,7 +12,6 @@ use ephemeral_host::{
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{self, BufReader, ErrorKind, Read};
-use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -77,7 +76,11 @@ impl Service {
         };
         let permissions = triples(policy.list("permissions")?)?;
         let mut host = Host::new(permissions, Box::new(keep));
-        host.govern(triples(policy.list("stewards")?)?);
+        let stewards = triples(policy.list("stewards")?)?;
+        // The form that the in-process authority asks of a steward's resource. Its other policy checks are not here.
+        let formed = |(_, _, resource): &(String, String, String)| valid_alias(resource);
+        stewards.iter().all(formed).then_some(())?;
+        host.govern(stewards);
         host.require_review(texts(policy.list("reviewed")?)?);
         host.project(&policy.text("field")?);
         let provider: u32 = policy.whole("provider")?;
@@ -294,16 +297,16 @@ impl Service {
         let key = (worker, handle);
         // Held until the completion is decided, so that no later request of this worker comes between.
         let mut evidence = lock(&self.evidence);
-        if evidence.get(&key) != Some(&(request, claim)) || !self.workers.live(&key.0) {
-            evidence.remove(&key);
+        // First, so that another owner uses nothing up and does not learn whether its claim matched.
+        let owns = self.gate.with(|host| host.owns(&owner, &key.1));
+        if !owns.map_err(refusal)? {
+            return Err("not_permitted");
+        }
+        // The owner uses the evidence up, also with a wrong claim: its second guess would be right.
+        if evidence.remove(&key) != Some((request, claim)) || !self.workers.live(&key.0) {
             return Err("unsupported");
         }
-        let closed = self.close(&owner, &key.1, Ending::Complete);
-        // Only the assignment's owner uses the evidence up.
-        if closed != Err("not_permitted") {
-            evidence.remove(&key);
-        }
-        let state = closed?;
+        let state = self.close(&owner, &key.1, Ending::Complete)?;
         Ok(Json::object([
             ("published", Json::Bool(state == State::Completed)),
             ("state", Json::text(name(state))),
@@ -328,13 +331,6 @@ fn quiet(mut channel: &UnixStream) -> bool {
         end(channel);
     }
     quiet
-}
-
-/// One direction at a time. Darwin refuses to shut both at once after the peer shut its own, and then leaves
-/// ours open: a reply under way would still arrive.
-fn end(channel: &UnixStream) {
-    let _ = channel.shutdown(Shutdown::Write);
-    let _ = channel.shutdown(Shutdown::Read);
 }
 
 /// These fields and no others.

@@ -242,13 +242,62 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.a.read(self.handle), {"serial": 2, "error": DENIED})
         self.assertEqual([e["reason"] for e in self.lab.events() if e["phase"] == "failed"], ["retry_permitted"] * 2)
         self.lab.calls()
-        self.one_lookup(self.b, self.peer)
-        # A reply for a request nobody made changes nothing. One that cannot be read ends the provider.
+        serial = self.one_lookup(self.b, self.peer)["serial"] + 1
+        # A reply for a request nobody made changes nothing. One that cannot be read ends the provider, also when
+        # it answers this request and only has a field too many.
         self.lab.order(raw='{"serial": 99, "result": {"region": "x"}, "finding": null}\n'
-                                       '{"serial": 1, "result": {"region": "private"}, "secret": 1}\n')
+                           f'{{"serial": {serial}, "result": {{"region": "private"}}, "finding": null, "secret": 1}}\n')
         self.assertEqual(self.b.read(self.peer)["error"], DENIED)
         self.lab.calls()
         self.assertEqual(self.b.read(self.peer)["error"], DENIED)
+        self.assertEqual(self.lab.calls(), [])
+
+    def test_a_number_that_no_client_can_read_is_no_result(self):
+        # The host passes a number on as the provider wrote it. One beyond a 64-bit float is no value to a client:
+        # the Python client refuses `1e400` and an integer of 5,000 digits. Its release would be recorded and
+        # never received.
+        serial = self.one_lookup(self.a, self.handle)["serial"]
+        answer = '{{"serial": {}, "result": {}, "finding": true}}\n'
+        region = '{{"region": {}, "private": 1}}'
+        for name, record in {
+            "a float": region.format("1e400"),
+            "a negative float": region.format("-1E+400"),
+            "5,000 digits": region.format("9" * 5000),
+            "310 digits": region.format("1" + "0" * 309),
+            "nested": region.format('{"nested": [0, 1e400]}'),
+            "in a field that is not released": '{"region": "x", "private": 1e400}',
+        }.items():
+            with self.subTest(name):
+                serial += 1
+                before = len(self.lab.events())
+                self.lab.order(raw=answer.format(serial, record))
+                reply = self.a.send(self.a.request(self.handle))
+                denial = f'{{"serial":{self.a.serial},"error":"{DENIED}"}}\n'
+                # Compared as text, and never printed: Python cannot even parse the longest of them.
+                self.assertTrue(reply == denial, "the answer was released")
+                self.assertEqual([(e["phase"], e["reason"]) for e in self.lab.events()[before:]],
+                                 [("invoke", "approved"), ("failed", "retry_permitted")])
+                # The provider is still asked: one answer that is no result does not end it.
+                self.assertEqual(len(self.lab.calls()), 1)
+        # The largest float, a long decimal and the largest power of ten leave as they were written.
+        for number in ("1.7976931348623157e308", "-0." + "3" * 400, "1" + "0" * 308):
+            with self.subTest(number[:24]):
+                serial += 1
+                self.lab.order(raw=answer.format(serial, region.format(number)))
+                self.assertEqual(self.a.send(self.a.request(self.handle)),
+                                 f'{{"serial":{self.a.serial},"result":{{"region":{number}}}}}\n')
+
+    def test_a_provider_that_stops_answering_fails_each_read_at_once(self):
+        # Darwin refuses to shut both directions at once after the peer shut its own (PFL-215). The host then went
+        # on asking a provider whose answers nobody read, and each read waited ten seconds for one.
+        self.lab.order(half_close=True)
+        self.assertEqual(self.a.read(self.handle)["error"], DENIED)
+        self.assertEqual(len(self.lab.calls()), 1)
+        started = monotonic()
+        self.b.child.tell({"send": self.b.request(self.peer).encode().hex()})
+        reply = json.loads(self.b.child.lines.get(timeout=10 + 2 * WAIT))
+        self.assertEqual(json.loads(reply), {"serial": 1, "error": DENIED})
+        self.assertLess(monotonic() - started, WAIT)
         self.assertEqual(self.lab.calls(), [])
 
     def test_a_lost_host_leaves_no_access_behind(self):
@@ -293,6 +342,8 @@ class ServiceTests(unittest.TestCase):
             "open": {},
             "log": {"after": "0"},
             "approve": {"owner": OWNER},
+            "bind": {"alias": "worker-c", "channel": self.lab.unused[0], "force": True},
+            "retire": {"alias": "worker-b", "force": True},
         }.items():
             with self.subTest(op):
                 self.assertEqual(self.lab.command(op, **fields), "malformed")
@@ -334,9 +385,14 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(lab.opened, "malformed")
         self.assertEqual(lab.command("bind", alias="worker-a", channel=lab.unused[0]), "not_open")
         self.assertEqual(lab.command("log", after=0), "not_open")
-        other = Lab({"versions": [2]})
-        self.addCleanup(other.close)
-        self.assertEqual(other.opened, "malformed")
+        # A rule that this service does not serve is refused with the whole policy, never taken and ignored. So is
+        # a steward's resource outside the form that the in-process authority asks for.
+        for policy in ({"versions": [2]}, {"narrower": ["alpha"]}, {"pools": {OWNER: 1}},
+                       {"stewards": [["steward", "organization", "Alpha"]]}):
+            with self.subTest(policy):
+                other = Lab(policy)
+                self.addCleanup(other.close)
+                self.assertEqual(other.opened, "malformed")
 
     def test_only_inherited_sockets_become_channels(self):
         ours, theirs = socket.socketpair()
@@ -351,6 +407,11 @@ class ServiceTests(unittest.TestCase):
                 done = subprocess.run([BINARY, *names], pass_fds=[ours.fileno(), read], stdin=subprocess.DEVNULL,
                                       capture_output=True, timeout=WAIT)
                 self.assertEqual((done.returncode, done.stdout), (2, b""))
+        # Its own standard input is no channel, even when that is a socket. Had it been taken, the end of the
+        # supervisor's frames would end the host with success.
+        ours.shutdown(socket.SHUT_WR)
+        done = subprocess.run([BINARY, "0"], stdin=theirs, capture_output=True, timeout=WAIT)
+        self.assertEqual((done.returncode, done.stdout), (2, b""))
 
     def test_a_finding_needs_its_own_live_release(self):
         publish = {"owner": OWNER, "worker": "worker-a", "handle": self.handle, "claim": True}
@@ -358,7 +419,8 @@ class ServiceTests(unittest.TestCase):
         for change in ({"claim": False}, {"request": "0" * 24}, {"worker": "worker-b"}):
             with self.subTest(change):
                 self.assertEqual(self.lab.command("publish", **{**publish, "request": request, **change}), "unsupported")
-                if change != {"worker": "worker-b"}:  # Each wrong claim spent the evidence
+                if change != {"worker": "worker-b"}:  # Each wrong claim spent the evidence, so the true one is late
+                    self.assertEqual(self.lab.command("publish", **publish, request=request), "unsupported")
                     request = self.one_lookup(self.a, self.handle)["request"]
         self.assertEqual(self.lab.command("publish", **publish, request=request),
                          {"published": True, "state": "completed"})
@@ -387,10 +449,14 @@ class ServiceTests(unittest.TestCase):
         request = self.one_lookup(self.a, self.handle)["request"]
         self.assertEqual(self.lab.command("publish", **{**publish, "claim": False}, request=request),
                          {"published": True, "state": "completed"})
-        # Another owner's attempt is refused and costs the owner nothing.
+        # Another owner's attempt is refused and costs the owner nothing, whatever it claims. It gets one answer,
+        # so it does not learn whether its claim matched.
         late = {**publish, "worker": "worker-b", "handle": self.peer}
         request = self.one_lookup(self.b, self.peer)["request"]
-        self.assertEqual(self.lab.command("publish", **{**late, "owner": "stranger"}, request=request), "not_permitted")
+        for change in ({}, {"claim": False}, {"request": "0" * 24}):
+            with self.subTest(change):
+                attempt = {**late, "owner": "stranger", "request": request, **change}
+                self.assertEqual(self.lab.command("publish", **attempt), "not_permitted")
         self.assertEqual(self.lab.command("publish", **late, request=request),
                          {"published": True, "state": "completed"})
         # A retired worker's finding has nobody behind it.
@@ -420,8 +486,8 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.a.read(once)["error"], DENIED)
         held = self.lab.approve("worker-a", key="held")["handle"]
         request = self.one_lookup(self.a, held)["request"]
-        self.assertEqual(
-            self.lab.command("restrict", actor="steward", level="platform", resource="alpha"), {"restricted": True})
+        restricted = self.lab.command("restrict", actor="steward", level="organization", resource="alpha")
+        self.assertEqual(restricted, {"restricted": True})
         # The restriction ended the assignment, so the finding from before it stays unpublished.
         self.assertEqual(
             self.lab.command("publish", owner=OWNER, worker="worker-a", handle=held, request=request, claim=True),

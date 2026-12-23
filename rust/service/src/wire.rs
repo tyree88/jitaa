@@ -2,6 +2,8 @@
 
 use crate::json::{self, Fields, Json};
 use std::io::{self, BufRead, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
 
 pub const VERSION: u64 = 1;
 /// Bytes in one frame with its newline. A worker's request is a handle, two names and a serial.
@@ -31,6 +33,13 @@ pub fn fields(line: &[u8]) -> Option<Fields> {
 pub fn send(mut channel: impl Write, message: &Json) -> io::Result<()> {
     channel.write_all(format!("{message}\n").as_bytes())?;
     channel.flush()
+}
+
+/// One direction at a time. Darwin refuses to shut both at once after the peer shut its own, and then leaves
+/// ours open: a reply under way would still arrive, and a request would still leave.
+pub fn end(channel: &UnixStream) {
+    let _ = channel.shutdown(Shutdown::Write);
+    let _ = channel.shutdown(Shutdown::Read);
 }
 
 /// The version to speak, if the peer offered it.

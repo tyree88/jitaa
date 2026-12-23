@@ -527,6 +527,11 @@ impl Host {
         Some(self.held(handle)?.state)
     }
 
+    /// Whether this owner approved the assignment. It changes nothing and records nothing.
+    pub fn owns(&self, owner: &str, handle: &str) -> bool {
+        self.held(handle).is_some_and(|held| held.owner == owner)
+    }
+
     /// Decide one use from the host's own state and record the decision. `now` is one reading in seconds, or
     /// `None` when it cannot be read. An allowed invoke is charged here, before the provider call, even if its
     /// record is refused. A due expiry becomes final with the denial. An allowed release of a write lets it commit,
