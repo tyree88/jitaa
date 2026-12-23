@@ -15,6 +15,7 @@ from contextlib import ExitStack, closing, suppress
 from dataclasses import replace
 
 from authorization import TERMINAL, Authority, MetadataTool
+from examples.delegation.review import publishable
 from examples.postgres.agent import unique_fields
 from examples.postgres.fixture import fixture
 from storage import MeasuredStorage
@@ -349,24 +350,21 @@ class Host:
         return {"published": reason == "approved" and state == "completed", "state": state}
 
     def publishable(self, alias, handle, request):
-        """Publishing releases the result again, to the owner, so every rule of a release applies again (PFL-199).
-        The log shows it as a second release of the same request. Returns the restricted reason."""
+        """Every rule of a release applies again before a finding is published (PFL-199). Returns the reason."""
         authority, resource = self.authority, self.tasks[alias][0] if self.tasks else "alpha"
-        if not hasattr(authority, "path"):
+        if ENGINE == "rust":
+            # The compiled host publishes commissioned runs only, so it decides a second release of the same request.
             try:
                 authority.authorize(alias, handle, "metadata.read", resource, request, "release")
                 return "approved"
             except PermissionError:
                 return next((e["reason"] for e in reversed(authority.events)
                              if e["request_id"] == request and e["decision"] == "deny"), "authority_unavailable")
-        # The SQLite journal takes one release for each read, so there this decision is only in the memory log.
-        # shortcut: reads the engine's private state, replace it when the store has a publication check (#132, #139)
+        # The delegation example's decision, on a copy: `close` makes the change, in the journal where there is one.
+        # shortcut: any suspension at all stops the finding, count them before the read once a steward exists here
         with authority._lock:
-            assignment, now = replace(authority._assignments[handle]), authority._sample()
-            reason = ("clock_unavailable" if now is None else
-                      authority._evaluate(assignment, alias, "metadata.read", resource, "release", now))
-            authority._audit(authority._event(assignment, alias, "release", reason, request, resource, now))
-        return reason
+            held, now = replace(authority._assignments[handle]), authority._sample()
+            return publishable(authority, held, alias, resource, 0, now)
 
     def command(self, op, **params):
         # Only the private test driver can change the clock or inject an outage.
@@ -384,7 +382,8 @@ class Host:
             self.tool = MetadataTool(self.authority, self.verify, self.lookup, field=self.field)
             return {}
         if op == "engine":
-            allowed = sum(e["phase"] in ("invoke", "release") and e["decision"] == "allow" for e in self.authority.events)
+            allowed = sum(e["phase"] in ("invoke", "release", "publish") and e["decision"] == "allow"
+                          for e in self.authority.events)
             return {"engine": ENGINE, "allowed": allowed, "by_rust": self.authority.by_rust}
         if op == "receipt" and hasattr(self.authority, "path"):
             return self.receipt()

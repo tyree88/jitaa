@@ -187,6 +187,25 @@ class OrderCases:
         request, finding = host.evidence["a", "a1"]
         self.assertEqual(host.publish("a", "a1", finding, request), {"published": True, "state": "completed"})
 
+    def test_a_suspension_since_the_read_withholds_the_finding_after_a_resumption(self):
+        # The delegation example's decision (PFL-191). The Playground has no steward, so the test sets one.
+        host, steward = self.open(), ("steward", "owner", "stock")
+        host.authority.stewards = {steward}
+        host.approve("a", "stock", "a1")
+        self.assertTrue(self.read("a", "a1")[0]["released"])
+        host.authority.suspend(*steward)
+        host.authority.lift(*steward)
+        host.authority.resume("owner", host.handles["a1"])
+        request, finding = host.evidence["a", "a1"]
+        published = host.publish("a", "a1", finding, request)
+        if ENGINE == "rust":
+            # Not covered there: the compiled host publishes commissioned runs only. For this plain one it decides a
+            # release again, and a release after a resumption is allowed (PFL-199).
+            self.assertEqual(published, {"published": True, "state": "completed"})
+            return
+        self.assertEqual(published, {"published": False, "state": "suspended"})
+        self.assertEqual([(e["phase"], e["reason"]) for e in host.authority.events[-1:]], [("publish", "suspended")])
+
     def test_a_verified_pickup_blocker_settles_the_stock_check(self):
         host = self.open(preset="closed")
         host.approve("a", "stock", "a1")
