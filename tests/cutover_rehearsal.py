@@ -11,19 +11,19 @@ See docs/rust-m10-cutover.md for the procedure and the recorded runs."""
 import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from inspect import isbuiltin
 from threading import Event
 from unittest.mock import patch
 
 import _ephemeral_authorization
-from authorization import TERMINAL, Authority, MetadataTool, Unconfirmed
-from examples.delegation import review
+from authorization import TERMINAL, Authority, Conversations, Declassifier, MetadataTool, Unconfirmed
+from examples.delegation import review, rust_review
 from scenario import LocalWorker, Scenario
 from workers import Host
 
 # BUILD_PLAN M7: provider reads, releases and findings when it is cancelled before, during, after or never.
 M7 = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 1, 1)]
+CANCELLED = [(where, lambda decided: decided.cancel("owner")) for where in ("before", "provider", "_assess", None)]
 
 
 class Side:
@@ -41,41 +41,41 @@ class Side:
         self.tool = MetadataTool(self.authority, self.host.verify, lab.metadata, store=lab)
 
 
-def m7(engine):
-    """The four M7 cases on one engine: what the provider, the specialist and the reviewer each saw."""
+def m7(engine, ends):
+    """One commissioned run for each entry of `ends`: the step at which the run is ended, and how. Returns what the
+    provider, the specialist and the reviewer each saw."""
     rows = []
-    # The example chooses no engine until #131, so the rehearsal chooses it here. Nothing else is replaced.
-    with patch.object(review, "Authority", partial(Authority, engine=engine)):
-        commissioner = review.Commissioner(lambda: 0)
-        for case, cancel in enumerate(("before", "provider", "_assess", None)):
-            calls = []
+    # The delegation example has a trusted host for each engine since #131. With Rust, one compiled host has every run.
+    commissioner = (rust_review.RustCommissioner if engine == "rust" else review.Commissioner)(lambda: 0)
+    for case, (where, end) in enumerate(ends):
+        calls = []
 
-            def lookup(resource, request_id):
-                calls.append(request_id)
-                return {"region": "east"}
+        def lookup(resource, request_id):
+            calls.append(request_id)
+            return {"region": "east"}
 
-            decided = commissioner.decide("owner", f"case-{case}", review.Proposal("alpha"), allow=True)
-            if (engine == "rust") != hasattr(decided.authority, "_host"):
-                raise RuntimeError("wrong engine")
-            with decided.start("owner", lookup) as run:
-                if cancel == "before":
-                    decided.cancel("owner")
-                elif cancel:
-                    target = run.tool if cancel == "provider" else run
-                    step = getattr(target, cancel)
+        decided = commissioner.decide("owner", f"case-{case}", review.Proposal("alpha"), allow=True)
+        if (engine == "rust") != hasattr(decided.authority, "_host"):
+            raise RuntimeError("wrong engine")
+        with decided.start("owner", lookup) as run:
+            if where == "before":
+                end(decided)
+            elif where:
+                target = run.tool if where == "provider" else run
+                step = getattr(target, where)
 
-                    def then_cancel(*args, step=step, decided=decided):
-                        value = step(*args)
-                        decided.cancel("owner")
-                        return value
+                def then_end(*args, step=step, decided=decided):
+                    value = step(*args)
+                    end(decided)
+                    return value
 
-                    setattr(target, cancel, then_cancel)
-                try:
-                    run.deliver("reviewer")
-                    findings = 1
-                except PermissionError:
-                    findings = 0
-            rows.append((len(calls), len(decided.releases()), findings))
+                setattr(target, where, then_end)
+            try:
+                run.deliver("reviewer")
+                findings = 1
+            except PermissionError:
+                findings = 0
+        rows.append((len(calls), len(decided.releases()), findings))
     return rows
 
 
@@ -313,11 +313,232 @@ class CutoverCases:
                                    ("failed", "retry_permitted"), ("invoke", "revoked")])
         self.record({"interrupt": True, self.old: was, self.new: now})
 
+    def test_a_restriction_that_an_interrupt_stopped_is_repeated_before_the_switch(self):
+        self.repeated_after_an_interrupt("restrict", ("organization", "organization", "alpha"))
+
+    def test_a_suspension_that_an_interrupt_stopped_is_repeated_before_the_switch(self):
+        self.repeated_after_an_interrupt("suspend", ("alpha-owner", "owner", "alpha"))
+
+    def repeated_after_an_interrupt(self, ending, steward):
+        # Third review of PR 242: Ctrl-C reaches the host while a restriction or suspension gives a slow commit up.
+        # The Rust host has applied it by then. The Python engine has not, and lists none for step 5. So the page
+        # repeats the call before it retires.
+        listed = [f"{steward[1]}/alpha"]
+        old, self.lab.now = self.live, 1
+        old.authority.stewards = {steward}
+        writer = self.approve(old, self.b, "write", "metadata.write")
+        in_commit, release_commit = self.held(self.lab, "commit", before=True)
+        interrupts = [KeyboardInterrupt]
+
+        def clock():
+            if interrupts:
+                raise interrupts.pop()
+            return self.lab.now
+
+        with patch("authorization.COMMIT_WAIT", 0.3), ThreadPoolExecutor(1) as pool:
+            write = pool.submit(self.call, old, self.b, writer, "old")
+            try:
+                self.assertTrue(in_commit.wait(10))
+                self.lab.now = 2
+                old.authority.clock = clock
+                try:
+                    with self.assertRaises(KeyboardInterrupt):
+                        getattr(old.authority, ending)(*steward)
+                finally:
+                    interrupts.clear()
+                applied = old.authority.unsettled()["restrictions"]
+                self.assertEqual(applied, [] if self.old == "python" else listed)
+                getattr(old.authority, ending)(*steward)  # The step: repeat the call that the interrupt reached.
+                with self.assertRaisesRegex(Unconfirmed, "a write may still land"):
+                    self.cutover()
+            finally:
+                release_commit.set()
+            self.assertIsNone(write.result(timeout=10))
+        self.lab.now = 3
+        new = self.cutover()
+        in_force = old.authority.unsettled()["restrictions"]
+        new.authority.stewards = {steward}
+        for level, resource in (restriction.split("/", 1) for restriction in in_force):
+            new.authority.restrict(steward[0], level, resource)
+        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+            self.approve(new, self.a, "read")
+        new.authority.lift(*steward)
+        fresh = self.reads(lambda: self.call(new, self.a, self.approve(new, self.a, "read-2")))
+        self.assertEqual((fresh, in_force), (({"region": "east"}, 1), listed))
+        was, now = self.correlated(old, new)
+        self.record({"interrupted": ending, "listed after the interrupt": applied,
+                     "listed after the repeat": in_force, self.old: was, self.new: now})
+
+    def test_a_preapproval_that_issued_its_assignment_issues_no_other_on_the_next_engine(self):
+        # One preapproval issues one assignment. The next authority is new and would issue one more, so step 5 leaves
+        # out each preapproval that the retired log has a `request` approval for.
+        policy = {(alias, "alpha"): (self.owner, 60, 1) for alias in self.lab.workers}
+        old, self.lab.now = self.live, 1
+        old.authority.preapproved = policy
+
+        def ask(side, worker, key):
+            handle = side.clients[worker].invoke(side.tool, {"resource": "alpha", "request_key": key}, "request")
+            self.handles.append(handle["handle"])
+            return handle["handle"]
+
+        handle = ask(old, self.a, "first")
+        first = self.reads(lambda: self.call(old, self.a, handle))
+        self.assertEqual(old.authority.close(self.owner, handle, "cancelled"), "cancelled")
+        with self.assertRaises(PermissionError):
+            ask(old, self.a, "second")  # Its owner ended the one assignment. The worker gets no other by itself.
+        refused = old.authority.events[-1]["reason"]
+        self.lab.now = 2
+        new = self.cutover()
+        spent = {(e["principal"], e["requested_resource"]) for e in old.authority.events
+                 if (e["phase"], e["reason"]) == ("request", "approved")}
+        new.authority.preapproved = {pair: terms for pair, terms in policy.items() if pair not in spent}
+        with self.assertRaises(PermissionError):
+            ask(new, self.a, "third")
+        peer = self.reads(lambda: self.call(new, self.b, ask(new, self.b, "peer")))
+        self.assertEqual((first, peer, spent, refused), (({"region": "east"}, 1),) * 2 + ({(self.a, "alpha")},
+                                                                                        "already_issued"))
+        was, now = self.correlated(old, new)
+        self.assertEqual(now[0], ("request", "not_preapproved"))
+        self.record({"preapprovals left out": len(spent), self.old: was, self.new: now})
+
+    def test_a_read_that_was_spent_from_a_pool_stays_spent_on_the_next_engine(self):
+        # A read pool counts what the authority's own assignments spent. The next authority is new and has spent
+        # nothing, so step 5 gives it what is left: the pool less the allowed invocations on the retired log.
+        pool, old, self.lab.now = 2, self.live, 1
+        old.authority.organization_reads = pool
+
+        def approve(side, key):
+            handle = side.authority.approve(self.owner, worker=self.a, recipient=self.a, resource="alpha",
+                                            action="metadata.read", duration=60, request_key=key, reads=1)
+            self.handles.append(handle)
+            return handle
+
+        first = self.reads(lambda: self.call(old, self.a, approve(old, "first")))
+        self.lab.now = 2
+        new = self.cutover()
+        spent = sum((e["phase"], e["reason"]) == ("invoke", "approved") for e in old.authority.events)
+        new.authority.organization_reads = pool - spent
+        second = self.reads(lambda: self.call(new, self.a, approve(new, "second")))
+        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+            approve(new, "third")  # The pool had two reads, and the two engines have spent them.
+        self.assertEqual((first, second, spent), (({"region": "east"}, 1),) * 2 + (1,))
+        was, now = self.correlated(old, new)
+        self.record({"reads left for the next engine": pool - spent, self.old: was, self.new: now})
+
+    def test_an_open_conversation_ends_with_the_engine_that_permitted_it(self):
+        # The mediator of messages is its own object with its own engine. A switch of the authority ends none of its
+        # conversations, so their owner revokes each one first, and the record then says what went undelivered.
+        policy = {(self.owner, self.a, self.b)}
+
+        def mediator(side):
+            talk = Conversations(policy, self.lab.clock, side.host.verify, engine=side.engine)
+            if (side.engine == "rust") != hasattr(talk, "_native"):
+                raise RuntimeError("wrong engine")
+            return talk
+
+        def send(side, talk, worker, method, **message):
+            try:
+                return side.clients[worker].invoke(talk, message, method)
+            except PermissionError:
+                return None
+
+        old, self.lab.now = self.live, 1
+        before = mediator(old)
+        open_one = before.permit(self.owner, self.a, self.b, "handover", 60, 2, 2)
+        question = dict(conversation=open_one, text="Is alpha in the east region?")
+        self.assertEqual(send(old, before, self.a, "ask", **question), {"sent": True})
+        # Retiring the authority ends no conversation: the mediator still takes a message. Its owner ends it.
+        self.assertIsNone(old.authority.retire())
+        self.assertEqual(send(old, before, self.a, "ask", **question), {"sent": True})
+        before.revoke(self.owner, open_one)
+        withheld, channel = before.events[-1]["withheld"], old.clients[self.a].channel
+        self.lab.now = 2
+        new = self.cutover()
+        # A message that still arrives on a channel of the closed registry proves no worker to the old mediator.
+        with self.assertRaises(PermissionError):
+            before.ask(channel, question)
+        late = before.events[-1]["reason"]
+        after = mediator(new)
+        self.assertIsNone(send(new, after, self.a, "ask", **question))
+        unknown = after.events[-1]["reason"]
+        self.assertEqual(send(new, after, self.b, "receive"), {"messages": []})
+        again = after.permit(self.owner, self.a, self.b, "handover", 60, 1, 1)
+        self.assertEqual(send(new, after, self.a, "ask", conversation=again, text="Is alpha in the east region?"),
+                         {"sent": True})
+        delivered = send(new, after, self.b, "receive")["messages"]
+        self.assertEqual((withheld, late, unknown, [message["kind"] for message in delivered]),
+                         (2, "unverified", "unknown_conversation", ["question"]))
+        told = lambda talk: [(e["phase"], e["reason"]) for e in talk.events]
+        self.assertNotIn(question["text"], json.dumps([before.events, after.events]))
+        self.record({"withheld by the revocation": withheld, self.old: told(before), self.new: told(after)})
+
+    def test_a_protected_source_that_was_answered_about_is_left_out_of_the_next_gate(self):
+        # The disclosure gate is its own object too. It counts what each audience already knows about a protected
+        # source, and the next gate is new and counts nothing. So step 5 gives the next gate no policy for a protected
+        # source that the retired log has a delivered answer about.
+        asks, answers = self.a, self.b
+        policy = {(asks, answers, "order-1001", "stock-alpha", "at-least", 3),
+                  (asks, answers, "order-2002", "stock-alpha", "at-least", 4),
+                  (asks, answers, "order-3003", "stock-beta", "at-least", 1)}
+        protected = {"stock-alpha": (0, 9)}
+
+        def gate(side, entries):
+            built = Declassifier(entries, self.lab.clock, side.host.verify, protected=protected, engine=side.engine)
+            if (side.engine == "rust") != (built._native is not None):
+                raise RuntimeError("wrong engine")
+            return built
+
+        def propose(side, built, evidence, purpose):
+            message = dict(evidence=evidence, transform="at-least", recipient=answers, purpose=purpose, output="true")
+            try:
+                return side.clients[asks].invoke(built, message, "propose")["decision"]
+            except PermissionError:
+                return built.events[-1]["reason"]
+
+        def collect(side, built, decision):
+            try:
+                return side.clients[answers].invoke(built, {"decision": decision}, "collect")["output"]
+            except PermissionError:
+                return built.events[-1]["reason"]
+
+        old, self.lab.now = self.live, 1
+        before = gate(old, policy)
+        count, other = (before.record(source, 5, asks) for source in ("stock-alpha", "stock-beta"))
+        first = propose(old, before, count, "order-1001")
+        self.assertIsNone(old.authority.retire())  # It ends nothing of the gate: the recipient still collects.
+        self.assertIs(collect(old, before, first), True)
+        # With that answer, either answer to the second question could give the count away. The gate refuses it.
+        self.assertEqual(propose(old, before, count, "order-2002"), "inference_limit")
+        waiting, channel = propose(old, before, other, "order-3003"), old.clients[answers].channel
+        self.lab.now = 2
+        new = self.cutover()
+        with self.assertRaises(PermissionError):
+            before.collect(channel, {"decision": waiting})
+        late = before.events[-1]["reason"]
+        # The step: the sources that the retired log has a delivered answer about, from a decision or a kept finding.
+        approved = lambda phase: [e for e in before.events if (e["phase"], e["reason"]) == (phase, "approved")]
+        decided = {e["decision"]: e["source"] for e in approved("propose")}
+        answered = {decided[e["decision"]] for e in approved("collect")} | {e["source"] for e in approved("recall")}
+        after = gate(new, {entry for entry in policy if not (entry[3] in protected and entry[3] in answered)})
+        self.assertEqual(collect(new, after, waiting), "unknown_decision")  # A decision that waited is not delivered.
+        self.assertEqual(propose(new, after, count, "order-3003"), "unknown_evidence")
+        count, other = (after.record(source, 5, asks) for source in ("stock-alpha", "stock-beta"))
+        self.assertEqual(propose(new, after, count, "order-2002"), "not_permitted")
+        self.assertIs(collect(new, after, propose(new, after, other, "order-3003")), True)
+        self.assertEqual((late, answered), ("unverified", {"stock-alpha"}))
+        told = lambda built: [(e["phase"], e["reason"]) for e in built.events]
+        self.record({"sources left out": sorted(answered), self.old: told(before), self.new: told(after)})
+
     def test_the_m7_outcomes_hold_on_the_engine_that_takes_over(self):
+        # A commissioned run of the retiring engine, retired before its read and with its finding waiting for
+        # publication. Each retirement confirms, because no call is in flight. Nothing is read or published after it.
+        waiting = [row for where in ("before", "_assess")
+                   for row in m7(self.old, [(where, lambda decided: decided.authority.retire())])]
+        self.assertEqual(waiting, [(0, 0, 0), (1, 1, 0)])
         self.assertEqual(self.cutover().engine, self.new)
-        rows = m7(self.new)
+        rows = m7(self.new, CANCELLED)
         self.assertEqual(rows, M7)
-        self.record({"m7 reads, releases, findings": rows})
+        self.record({"retired before the read and before publication": waiting, "m7 reads, releases, findings": rows})
 
 
 class PythonToRust(CutoverCases, unittest.TestCase):
