@@ -4,10 +4,23 @@ use std::sync::{Arc, Mutex};
 type Book = Arc<Mutex<(Vec<Exchange>, bool)>>;
 const A: Option<&str> = Some("worker-a");
 const B: Option<&str> = Some("worker-b");
+const C: Option<&str> = Some("worker-c");
 const NOW: Option<f64> = Some(0.0);
 
-/// A mediator with one permitted conversation and one waiting question. The flag makes the log refuse.
-fn asked() -> (Conversations, String, Book) {
+fn terms(sender: &str, recipient: &str) -> Terms {
+    Terms {
+        owner: "owner".into(),
+        sender: sender.into(),
+        recipient: recipient.into(),
+        purpose: "check".into(),
+        duration: 30,
+        questions: 2,
+        replies: 1,
+    }
+}
+
+/// A mediator whose policy lets three workers of one owner talk in every direction. The flag makes the log refuse.
+fn mediator() -> (Conversations, Book) {
     let book = Book::default();
     let kept = Arc::clone(&book);
     let mut talk = Conversations::new(Box::new(move |event| {
@@ -17,19 +30,26 @@ fn asked() -> (Conversations, String, Book) {
         }
         !book.1
     }));
-    let terms = Terms {
-        owner: "owner".into(),
-        sender: "worker-a".into(),
-        recipient: "worker-b".into(),
-        purpose: "check".into(),
-        duration: 30,
-        questions: 2,
-        replies: 1,
-    };
-    talk.allow([terms.scope()]);
-    let one = talk.permit(terms, NOW).unwrap();
+    let workers = ["worker-a", "worker-b", "worker-c"];
+    let pairs = workers
+        .iter()
+        .flat_map(|from| workers.iter().map(move |to| (from, to)));
+    talk.allow(pairs.map(|(from, to)| ("owner".into(), (*from).into(), (*to).into())));
+    (talk, book)
+}
+
+/// That mediator with one permitted conversation and one waiting question.
+fn asked() -> (Conversations, String, Book) {
+    let (mut talk, book) = mediator();
+    let one = talk.permit(terms("worker-a", "worker-b"), NOW).unwrap();
     talk.ask(A, Some((&one, "canary")), NOW).unwrap();
     (talk, one, book)
+}
+
+/// The phase and reason of the last record.
+fn last(book: &Book) -> (&'static str, &'static str) {
+    let book = book.lock().unwrap();
+    book.0.last().map(|e| (e.phase, e.reason)).unwrap()
 }
 
 fn next(talk: &mut Conversations, worker: Option<&str>, now: Option<f64>) -> Option<String> {
@@ -103,4 +123,50 @@ fn a_broken_clock_or_a_refused_record_delivers_nothing_and_loses_nothing() {
         told[told.len() - 2..],
         [(APPROVED, Some(1)), ("already_ended", Some(0))]
     );
+}
+
+#[test]
+fn an_invitation_is_one_at_a_time_and_only_its_recipient_accepts_it_under_the_same_terms() {
+    let (mut talk, book) = mediator();
+    talk.preapprove(vec![terms("worker-a", "worker-b")])
+        .unwrap();
+    let invitation = Some(("worker-b", "check"));
+    let one = talk.invite(A, invitation, NOW).unwrap();
+    let denied = Err(Refusal::NotPermitted);
+    // One open conversation for each preapproval.
+    assert_eq!(talk.invite(A, invitation, NOW), denied);
+    assert_eq!(last(&book), ("invite", "already_open"));
+    assert_eq!(talk.accept(C, Some(&one), NOW), Err(Refusal::NotPermitted));
+    assert_eq!(last(&book), ("accept", "not_invited"));
+    // The preapproval must still be the entry that opened it. The same key with other terms is another entry.
+    let longer = Terms {
+        duration: 31,
+        ..terms("worker-a", "worker-b")
+    };
+    talk.preapprove(vec![longer]).unwrap();
+    assert_eq!(talk.accept(B, Some(&one), NOW), Err(Refusal::NotPermitted));
+    assert_eq!(last(&book), ("accept", "not_preapproved"));
+    talk.preapprove(vec![terms("worker-a", "worker-b")])
+        .unwrap();
+    assert_eq!(talk.accept(B, Some(&one), NOW), Ok(()));
+}
+
+#[test]
+fn a_handoff_holds_what_waits_and_the_replacement_answers_only_what_it_is_shown() {
+    let (mut talk, one, book) = asked();
+    // The recipient is shown one question, and a second waits for it.
+    assert_eq!(next(&mut talk, B, NOW).as_deref(), Some("canary"));
+    talk.ask(A, Some((&one, "second")), NOW).unwrap();
+    talk.handoff("owner", &one, "worker-b", C, NOW).unwrap();
+    assert_eq!((next(&mut talk, C, NOW), talk.sizes()), (None, (1, 1)));
+    let answer = talk.reply(C, Some((&one, "answer")), NOW);
+    assert_eq!(answer, Err(Refusal::NotPermitted));
+    assert_eq!(last(&book), ("reply", "nothing_to_answer"));
+    talk.disclose("owner", &one, NOW).unwrap();
+    assert_eq!(next(&mut talk, C, NOW).as_deref(), Some("second"));
+    // An execution cleared to retire takes no place again.
+    assert!(talk.retire("worker-b", NOW));
+    let back = talk.handoff("owner", &one, "worker-c", B, NOW);
+    assert_eq!(back, Err(Refusal::NotPermitted));
+    assert_eq!(last(&book), ("handoff", "retired"));
 }
