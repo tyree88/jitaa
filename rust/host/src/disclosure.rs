@@ -827,6 +827,18 @@ mod tests {
     }
 
     #[test]
+    fn evidence_that_grows_too_old_before_the_collection_withholds_the_answer() {
+        let (mut gate, book) = gate();
+        let read = evidence(&mut gate, "finance");
+        let decision = gate.propose("finance", ask(&read, "sales", "true"), Some(MAX_AGE));
+        let late = gate.collect("sales", &decision.unwrap(), Some(MAX_AGE + 1.0), |_| {
+            panic!("asked")
+        });
+        assert_eq!(late.err(), Some("stale_evidence"));
+        assert_eq!(told(&book), ["approved", "stale_evidence"]);
+    }
+
+    #[test]
     fn an_expired_answer_stays_expired_when_the_clock_steps_back() {
         for judged in [false, true] {
             let (mut gate, _) = gate();

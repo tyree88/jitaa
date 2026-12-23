@@ -470,7 +470,11 @@ class DeclassificationTests(unittest.TestCase):
         # Expiry is final: the decision stays expired even if the clock steps back.
         self.lab.now = 1
         self.refused(self.sales, "collect", "expired", decision=decision)
+        # The age is checked again at collection: an answer approved in time rests on evidence that has grown too old.
+        self.lab.now = Declassifier.MAX_AGE
+        late = self.propose()
         self.lab.now = Declassifier.MAX_AGE + 1
+        self.refused(self.sales, "collect", "stale_evidence", decision=late)
         self.refused(self.specialist, "propose", "stale_evidence", evidence=self.evidence, transform="at-least",
                      recipient=self.sales, purpose="order-1001", output="true")
 
