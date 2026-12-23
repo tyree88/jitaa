@@ -364,6 +364,7 @@ fn refusal(refusal: Refusal) -> &'static str {
         Refusal::Unrecorded => "unrecorded",
         Refusal::Unconfirmed => "unconfirmed",
         Refusal::MayLand => "may_land",
+        Refusal::InFlight => "in_flight",
         Refusal::Unavailable => "unavailable",
     }
 }
@@ -411,4 +412,18 @@ pub fn adopt(names: impl Iterator<Item = String>) -> io::Result<HashMap<u32, Uni
         channels.insert(fd, channel);
     }
     Ok(channels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Host::retire` gives `InFlight` while a call that the host admitted has not returned. Every owner command
+    /// passes a refusal of the host through `refusal`, and `main` writes its name under `error`, never `result`.
+    #[test]
+    fn a_refusal_for_a_call_in_flight_reaches_the_owner_as_an_error() {
+        let failed: Result<Json, &'static str> = Err(Refusal::InFlight).map_err(refusal);
+        assert_eq!(failed.err(), Some("in_flight"));
+        assert_ne!(refusal(Refusal::InFlight), refusal(Refusal::MayLand));
+    }
 }
