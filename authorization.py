@@ -1924,6 +1924,11 @@ class _RustConversations(Conversations):
             if not name.startswith("__") and (name in vars(Conversations) or name in vars(_RustConversations)):
                 raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
 
+    def __setattr__(self, name, value):
+        if name == "LIMIT":  # Rust has its own. One set on this object would decide nothing (PFL-226).
+            raise AttributeError("Rust decides LIMIT, so it cannot be set")
+        super().__setattr__(name, value)
+
     def __init__(self, policy, clock, verify, preapproved=(), *, engine="rust"):
         if engine != "rust":
             raise ValueError("This mediator has only the Rust engine")
@@ -2070,6 +2075,12 @@ class Declassifier:
         self._latest = {}      # (proposer, recipient, purpose, evidence) -> its one decision
         self._known = {}       # (audience, source) -> (low, high) delivered so far, None where unbounded
         self._retained = {}    # P09: source -> (newest observation, {(evidence, transform, parameter, output)})
+
+    def __setattr__(self, name, value):
+        # Rust has its own lifetime and age limit. One set on a Rust gate would decide nothing (PFL-226).
+        if name in ("LIFETIME", "MAX_AGE") and getattr(self, "_native", None) is not None:
+            raise AttributeError(f"Rust decides {name}, so it cannot be set")
+        super().__setattr__(name, value)
 
     def _log(self):
         """What writes the compiled gate's records to the current `events`. It must not keep this gate alive."""

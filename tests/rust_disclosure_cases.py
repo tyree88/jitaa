@@ -15,12 +15,12 @@ from authorization import Declassifier
 FAULTS = float("nan"), float("inf"), None
 
 
-# What the gate runs with Rust selected: construction, the helper of the policy setters, the checks of a message's
-# shape, the release check and the calls that pass a message on. `_event` and `_now` are for the one record that
+# What the gate runs with Rust selected: construction, the refusal of a limit set on the object, the helper of the
+# policy setters, the checks of a message's shape, the release check and the calls that pass a message on. `_event` and `_now` are for the one record that
 # Python writes itself: when the compiled call fails with anything but a denial, `_rust` refuses and records
 # `authority_unavailable` at Python's own reading of the clock. Every other function of the class is a Python rule
 # or record, so one added later is off without a change here.
-KEPT = {"__init__", "_log", "_adopt", "_rust", "_refuse", "_admit", "_releasable", "_delivery", "_finding",
+KEPT = {"__init__", "__setattr__", "_log", "_adopt", "_rust", "_refuse", "_admit", "_releasable", "_delivery", "_finding",
         "_event", "_now", "record", "forget", "propose", "collect", "recall"}
 
 
@@ -421,6 +421,17 @@ class RustDisclosureTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^This declassifier has no Rust engine$"):
                 build()
         self.assertEqual(Short(*quiet).LIFETIME, 10)  # The Python engine reads it.
+
+    def test_a_limit_of_a_rust_gate_cannot_be_set(self):
+        # PFL-226: the Python engine reads a limit set on the object. Rust has its own, so one set here decides nothing.
+        quiet = set(), lambda: 0, lambda channel: channel
+        gate = Declassifier(*quiet, engine="rust")
+        for name in ("LIFETIME", "MAX_AGE"):
+            with self.subTest(name=name), self.assertRaisesRegex(AttributeError, f"^Rust decides {name}, so it cannot be set$"):
+                setattr(gate, name, 10)
+        python = Declassifier(*quiet)
+        python.LIFETIME = 10
+        self.assertEqual(python.LIFETIME, 10)  # The Python engine reads it.
 
     def test_a_refused_record_never_shows_the_log_error(self):
         gate = Declassifier({self.RULE}, lambda: 0, lambda channel: channel or None, engine="rust")
