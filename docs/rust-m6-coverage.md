@@ -8,6 +8,35 @@ This is the coverage evidence for [#130](https://github.com/tyree88/ephemeral-ag
 
 A green suite does not answer them ([PFL-177](../PITFALLS.md#local-authorization)). The table below counts the compiled calls in each case. A case without a compiled decision is **uncovered**. It is never reported as passing under Rust.
 
+## With #142: the retirement cases
+
+[#142](https://github.com/tyree88/ephemeral-agents/issues/142) adds `retire` on both engines and thirteen shared cases about it ([cutover page](rust-m10-cutover.md)). This section records them. Where it differs from a section below, this section is the current one.
+
+| Item | Value |
+| --- | --- |
+| Revision | `claude/rust-cutover-142`, with the stack of [PR 237](https://github.com/tyree88/ephemeral-agents/pull/237) (`f633499`) and the head of [PR 248](https://github.com/tyree88/ephemeral-agents/pull/248) (`9f272f8`) merged in. The extension was built from `rust/` at that head. |
+| Command | `PYTHONPATH=<extension directory>:.:tests python -B tests/rust_coverage.py > table.md` |
+| Result | Exit 0. 200 cases, one row each. No case failed. |
+| Environment | Python 3.12.3, rustc 1.97.0, macOS on arm64. The machine ran other work: the one-minute load average was between 32 and 50. No time here is a measurement. |
+
+| Class | Status | Cases |
+| --- | --- | ---: |
+| `RustAuthorizationTests` | decided by Rust | 167 |
+| `RustAuthorizationTests` | not shared | 19 |
+| `RustAuthorizationTests` | uncovered | 7 |
+| `RustBrokenSDKTests` | decided by Rust | 5 |
+| `RustBrokenSDKTests` | not shared | 2 |
+| all | all | 200 |
+
+Compiled decisions in the cases that Rust decides: approve 333, authorize 14, close 113, decline 30, lift 44, offer 28, read 321, restrict 44, resume 32, retire 61, review 26, settle 12, status 3, surrender 9, suspend 31, worker_discover 17, worker_escalate 32, worker_request 29, worker_status 26, worker_surrender 29, worker_take 20, write 127. Total 1381.
+
+What changed since the record below:
+
+- **Thirteen cases are new, and each is about retirement.** Rust decides eleven of them. Each of the eleven has at least one compiled `retire`, 61 in all, so none passes on a call that Rust did not decide.
+- **Two of the thirteen are not shared.** Each raises an interrupt at one step inside the Python engine, and Rust does that work in one compiled call that no interrupt can split. `test_an_interrupt_between_the_endings_of_a_retirement_loses_no_record` has `test_an_interrupted_log_cannot_split_a_retirement` and the host test `a_commit_that_was_allowed_or_a_record_that_is_owed_blocks_retirement`. `test_an_interrupt_as_a_failed_commit_is_kept_cannot_let_a_retirement_outrun_it` has `test_an_interrupted_commit_still_keeps_the_failure`.
+- **The count of `retire` moves by one between runs.** `test_a_retirement_asks_the_store_to_refuse_a_write_that_has_not_reported` repeats `retire` until the thread that asks the store has answered: 4 calls in this run, and 5 in a run before PR 248 was merged in, which counted 62 and 1382.
+- **The seven uncovered cases are the same.**
+
 ## After #131: no case is refused
 
 The sections below this one record `7cf3af9` on `claude/rust-reads-129`, before [#131](https://github.com/tyree88/ephemeral-agents/issues/131). At that revision Rust refused a worker's `request`, `escalate` and `take` and the `preapproved` policy, and 23 shared cases stopped at such a call. [PR 236](https://github.com/tyree88/ephemeral-agents/pull/236) lets Rust decide them. This section records that state. Where it differs from a section below, this section is the current one.

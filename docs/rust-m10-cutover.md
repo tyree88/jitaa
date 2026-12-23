@@ -179,7 +179,7 @@ Do not start the other engine while `retire` raises. Access has already ended on
 
 ## Recorded runs
 
-Revision: this change on base `a150338`, with the stack of [PR 237](https://github.com/tyree88/ephemeral-agents/pull/237) (`f633499`) and the head of [PR 248](https://github.com/tyree88/ephemeral-agents/pull/248) (`9f272f8`) merged in. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. Each extension was built in release mode from the revision it ran on. The machine ran other work throughout: the one-minute load average was 92 at the full rehearsal run on this revision. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
+Revision: this change on base `a150338`, with the stack of [PR 237](https://github.com/tyree88/ephemeral-agents/pull/237) (`f633499`) and the head of [PR 248](https://github.com/tyree88/ephemeral-agents/pull/248) (`9f272f8`) merged in. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. Each extension was built in release mode from the revision it ran on. The machine ran other work throughout: the one-minute load average was between 93 and 95 at the full rehearsal run on this revision. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
 
 ### Both directions
 
