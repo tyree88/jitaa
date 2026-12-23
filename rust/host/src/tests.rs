@@ -1,14 +1,80 @@
 use super::*;
-use std::sync::{Arc, Mutex};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Mutex, PoisonError};
 
 fn host() -> Host {
+    host_with(Box::new(|_| true))
+}
+
+fn host_with(log: Log) -> Host {
     let scope = |owner: &str, resource: &str| (owner.into(), "worker-a".into(), resource.into());
-    Host::new([
+    let permissions = [
         scope("owner", "alpha"),
         scope("owner", "beta"),
         scope("backup", "alpha"),
-    ])
+    ];
+    Host::new(permissions, log)
 }
+
+/// What the log holds, and how it answers the next record.
+#[derive(Default)]
+struct Book {
+    events: Vec<Event>,
+    fault: Option<Fault>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    Refuses,
+    /// Interrupted before the record is written, or just after.
+    Before,
+    After,
+}
+
+fn recorded() -> (Host, Arc<Mutex<Book>>) {
+    let book = Arc::new(Mutex::new(Book::default()));
+    let kept = Arc::clone(&book);
+    let host = host_with(Box::new(move |event| {
+        let mut book = kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let fault = book.fault;
+        if matches!(fault, None | Some(Fault::After)) {
+            book.events.push(event.clone());
+        }
+        if matches!(fault, Some(Fault::Before | Fault::After)) {
+            panic!("the log was interrupted");
+        }
+        fault.is_none()
+    }));
+    (host, book)
+}
+
+fn fault(book: &Mutex<Book>, fault: Option<Fault>) {
+    let mut book = book.lock().unwrap_or_else(PoisonError::into_inner);
+    book.fault = fault;
+}
+
+/// The phase and reason of every record so far.
+fn told(book: &Mutex<Book>) -> Vec<(&'static str, &'static str)> {
+    let book = book.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = |event: &Event| (event.phase, event.reason);
+    book.events.iter().map(entry).collect()
+}
+
+/// Who may move an assignment, and how.
+type Move = fn(&mut Host, &str, &str, Option<f64>) -> Option<State>;
+type Act = (&'static str, Move);
+const CANCEL: Act = ("owner", |host, by, handle, now| {
+    host.close(by, handle, Ending::Cancel, now).ok()
+});
+const COMPLETE: Act = ("owner", |host, by, handle, now| {
+    host.close(by, handle, Ending::Complete, now).ok()
+});
+const SURRENDER: Act = ("worker-a", |host, by, handle, now| {
+    host.surrender(by, handle, "s1", now).ok()
+});
+const STATUS: Act = ("worker-a", |host, by, handle, now| {
+    host.status(by, handle, "s1", now).ok()
+});
 
 fn request() -> Request {
     Request {
@@ -198,51 +264,36 @@ fn a_withdrawn_request_is_decided_again() {
 
 #[test]
 fn only_open_assignments_move_and_time_wins() {
-    let acts = [Act::Cancel, Act::Complete, Act::Surrender, Act::Status];
     let ends = [
-        State::Cancelled,
-        State::Completed,
-        State::Surrendered,
-        State::Active,
+        (CANCEL, State::Cancelled),
+        (COMPLETE, State::Completed),
+        (SURRENDER, State::Surrendered),
+        (STATUS, State::Active),
     ];
-    let by = |act| match act {
-        Act::Surrender | Act::Status => "worker-a",
-        _ => "owner",
-    };
-    for (first, end) in acts.into_iter().zip(ends) {
+    for ((by, act), end) in ends {
         let mut host = host();
-        let handle = host
-            .approve("owner", None, false, request(), || Some(0.0))
-            .ok()
-            .unwrap()
-            .handle;
+        let handle = approved(&mut host, |_| ()).unwrap();
         for now in [None, Some(f64::NAN), Some(f64::INFINITY)] {
-            assert_eq!(
-                host.act(by(first), &handle, first, now),
-                Err(Refusal::InvalidTime)
-            );
+            assert_eq!(act(&mut host, by, &handle, now), None);
         }
-        assert_eq!(
-            host.act("backup", &handle, first, Some(0.0)),
-            Err(Refusal::NotPermitted)
-        );
+        assert_eq!(act(&mut host, "backup", &handle, Some(0.0)), None);
         assert_eq!(host.state(&handle), Some(State::Active));
-        assert_eq!(host.act(by(first), &handle, first, Some(9.0)), Ok(end));
+        assert_eq!(act(&mut host, by, &handle, Some(9.0)), Some(end));
         // At the deadline an open one expires. An ended one keeps its first ending, whatever the clock says.
         let last = if end == State::Active {
             State::Expired
         } else {
             end
         };
-        assert_eq!(
-            host.act("owner", &handle, Act::Resume, Some(0.0)),
-            Err(Refusal::NotPermitted)
-        );
-        for second in acts {
-            assert_eq!(host.act(by(second), &handle, second, Some(10.0)), Ok(last));
-            assert_eq!(host.act(by(second), &handle, second, Some(0.0)), Ok(last));
-            assert_eq!(host.act(by(second), &handle, second, None), Ok(last));
+        let resumed = host.resume("owner", &handle, Some(0.0));
+        assert_eq!(resumed, Err(Refusal::NotPermitted));
+        for ((by, second), _) in ends {
+            for now in [10.0, 0.0, f64::NAN] {
+                assert_eq!(second(&mut host, by, &handle, Some(now)), Some(last));
+            }
         }
+        let read = host.close("owner", &handle, Ending::Cancel, None);
+        assert_eq!(read, Ok(last), "an ended one needs no clock");
     }
 }
 
@@ -272,7 +323,7 @@ fn a_restriction_stops_its_resource_until_every_level_is_lifted() {
     narrow(&mut host, Narrowing::Suspend, "organization", Some(1.0)).unwrap();
     for level in ["owner", "organization"] {
         assert_eq!(
-            host.act("owner", &handle, Act::Resume, Some(2.0)),
+            host.resume("owner", &handle, Some(2.0)),
             Ok(State::Suspended)
         );
         assert_eq!(
@@ -281,16 +332,13 @@ fn a_restriction_stops_its_resource_until_every_level_is_lifted() {
             Some(Refusal::NotPermitted)
         );
         assert_eq!(
-            host.lift("owner", level, "alpha"),
+            host.lift("owner", level, "alpha", Some(2.0)),
             Err(Refusal::NotPermitted)
         );
-        host.lift("security", level, "alpha").unwrap();
+        host.lift("security", level, "alpha", Some(2.0)).unwrap();
     }
     assert_eq!(host.state(&handle), Some(State::Suspended));
-    assert_eq!(
-        host.act("owner", &handle, Act::Resume, Some(2.0)),
-        Ok(State::Active)
-    );
+    assert_eq!(host.resume("owner", &handle, Some(2.0)), Ok(State::Active));
     host.undo_resume("backup", &handle);
     assert_eq!(host.state(&handle), Some(State::Active));
     host.undo_resume("owner", &handle);
@@ -304,7 +352,7 @@ fn a_restriction_stops_its_resource_until_every_level_is_lifted() {
 
 #[test]
 fn narrowing_moves_only_what_it_may() {
-    let state_after = |how, before: Option<Act>, resource: &str, now| {
+    let state_after = |how, cancelled, resource: &str, now| {
         let mut host = host();
         host.govern([("security".into(), "owner".into(), resource.into())]);
         let handle = host
@@ -312,8 +360,8 @@ fn narrowing_moves_only_what_it_may() {
             .ok()
             .unwrap()
             .handle;
-        if let Some(act) = before {
-            host.act("owner", &handle, act, Some(0.0)).unwrap();
+        if cancelled {
+            cancel(&mut host, &handle);
         }
         host.narrow(how, "security", "owner", resource, Some(now))
             .unwrap();
@@ -323,13 +371,10 @@ fn narrowing_moves_only_what_it_may() {
         (Narrowing::Restrict, State::Revoked),
         (Narrowing::Suspend, State::Suspended),
     ] {
-        assert_eq!(state_after(how, None, "alpha", 9.0), end);
-        assert_eq!(state_after(how, None, "alpha", 10.0), State::Expired);
-        assert_eq!(state_after(how, None, "beta", 9.0), State::Active);
-        assert_eq!(
-            state_after(how, Some(Act::Cancel), "alpha", 9.0),
-            State::Cancelled
-        );
+        assert_eq!(state_after(how, false, "alpha", 9.0), end);
+        assert_eq!(state_after(how, false, "alpha", 10.0), State::Expired);
+        assert_eq!(state_after(how, false, "beta", 9.0), State::Active);
+        assert_eq!(state_after(how, true, "alpha", 9.0), State::Cancelled);
     }
     // Suspending a suspended assignment changes nothing, even past its deadline, as in Python.
     let mut host = host();
@@ -378,6 +423,11 @@ fn approved(host: &mut Host, change: impl FnOnce(&mut Request)) -> Result<String
     receipt.map(|receipt| receipt.handle)
 }
 
+fn cancel(host: &mut Host, handle: &str) {
+    host.close("owner", handle, Ending::Cancel, Some(0.0))
+        .unwrap();
+}
+
 fn steward(host: &mut Host) {
     host.govern([("security".into(), "owner".into(), "alpha".into())]);
 }
@@ -386,11 +436,11 @@ fn steward(host: &mut Host) {
 fn a_read_is_spent_before_the_provider_call_whatever_comes_of_it() {
     let mut host = host();
     let handle = approved(&mut host, |r| r.reads = Some(2)).unwrap();
-    let ask = |host: &mut Host, ask| host.authorize(&handle, ask, 1.0);
+    let ask = |host: &mut Host, ask| host.authorize(&handle, ask, Some(1.0));
     assert_eq!(ask(&mut host, READ), Ok(()));
     assert_eq!(ask(&mut host, RELEASE), Ok(()));
     assert_eq!(ask(&mut host, READ), Ok(()));
-    host.fail(&handle, "r1");
+    host.fail(&handle, "r1", Some(0.0));
     // A denied read spends nothing, and a release is never charged.
     assert_eq!(ask(&mut host, READ), Err(Denied::BudgetExhausted));
     assert_eq!(ask(&mut host, RELEASE), Ok(()));
@@ -405,9 +455,15 @@ fn a_write_approval_never_reads_and_no_write_is_allowed() {
     let read = approved(&mut host, |r| r.request_key = "read".into()).unwrap();
     for ask in [READ, RELEASE] {
         let action = "metadata.write";
-        assert_eq!(host.authorize(&write, ask, 0.0), outside);
-        assert_eq!(host.authorize(&write, Use { action, ..ask }, 0.0), outside);
-        assert_eq!(host.authorize(&read, Use { action, ..ask }, 0.0), outside);
+        assert_eq!(host.authorize(&write, ask, Some(0.0)), outside);
+        assert_eq!(
+            host.authorize(&write, Use { action, ..ask }, Some(0.0)),
+            outside
+        );
+        assert_eq!(
+            host.authorize(&read, Use { action, ..ask }, Some(0.0)),
+            outside
+        );
     }
 }
 
@@ -420,17 +476,17 @@ fn only_the_assigned_worker_makes_an_expiry_final() {
         (RELEASE, Denial::WrongRecipient),
     ] {
         for worker in ["worker-b", ""] {
-            let peer = host.authorize(&handle, Use { worker, ..ask }, 10.0);
+            let peer = host.authorize(&handle, Use { worker, ..ask }, Some(10.0));
             assert_eq!(peer, Err(Denied::Decision(reason)));
         }
     }
-    assert_eq!(host.authorize(&handle, READ, 9.0), Ok(()));
+    assert_eq!(host.authorize(&handle, READ, Some(9.0)), Ok(()));
     // The clock steps back after the deadline was seen. The refused release already ended it.
     for now in [10.0, 0.0, f64::NAN] {
-        let late = host.authorize(&handle, RELEASE, now);
+        let late = host.authorize(&handle, RELEASE, Some(now));
         assert_eq!(late, Err(Denied::Decision(Denial::Expired)));
     }
-    let unknown = host.authorize("unknown", READ, 0.0);
+    let unknown = host.authorize("unknown", READ, Some(0.0));
     assert_eq!(unknown, Err(Denied::Decision(Denial::UnknownAssignment)));
 }
 
@@ -439,17 +495,17 @@ fn resuming_does_not_release_a_read_that_was_suspended() {
     let mut host = host();
     steward(&mut host);
     let handle = approved(&mut host, |_| ()).unwrap();
-    assert_eq!(host.authorize(&handle, READ, 0.0), Ok(()));
+    assert_eq!(host.authorize(&handle, READ, Some(0.0)), Ok(()));
     host.narrow(Narrowing::Suspend, "security", "owner", "alpha", Some(1.0))
         .unwrap();
-    host.lift("security", "owner", "alpha").unwrap();
-    let resumed = host.act("owner", &handle, Act::Resume, Some(1.0));
+    host.lift("security", "owner", "alpha", Some(1.0)).unwrap();
+    let resumed = host.resume("owner", &handle, Some(1.0));
     assert_eq!(resumed, Ok(State::Active));
-    let late = host.authorize(&handle, RELEASE, 1.0);
+    let late = host.authorize(&handle, RELEASE, Some(1.0));
     assert_eq!(late, Err(Denied::Decision(Denial::Suspended)));
     // A read that starts after the resumption is a new decision.
-    assert_eq!(host.authorize(&handle, READ, 1.0), Ok(()));
-    assert_eq!(host.authorize(&handle, RELEASE, 1.0), Ok(()));
+    assert_eq!(host.authorize(&handle, READ, Some(1.0)), Ok(()));
+    assert_eq!(host.authorize(&handle, RELEASE, Some(1.0)), Ok(()));
 }
 
 #[test]
@@ -469,21 +525,21 @@ fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
         ..READ
     };
     for adapter in [None, Some("other"), Some("unknown")] {
-        let refused = host.authorize(&handle, ask(Phase::Invoke, adapter), 0.0);
+        let refused = host.authorize(&handle, ask(Phase::Invoke, adapter), Some(0.0));
         assert_eq!(refused, Err(Denied::AdapterUnapproved));
     }
     // None of those refusals spent the only read.
     let good = Some("adapter");
     assert_eq!(
-        host.authorize(&handle, ask(Phase::Invoke, good), 0.0),
+        host.authorize(&handle, ask(Phase::Invoke, good), Some(0.0)),
         Ok(())
     );
     host.define(vec![]).unwrap();
-    let removed = host.authorize(&handle, ask(Phase::Release, good), 0.0);
+    let removed = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(removed, Err(Denied::CapabilityUnverified));
     host.define(entry()).unwrap();
     host.adapt([]);
-    let withdrawn = host.authorize(&handle, ask(Phase::Release, good), 0.0);
+    let withdrawn = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(withdrawn, Err(Denied::AdapterUnapproved));
 }
 
@@ -491,12 +547,12 @@ fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
 fn a_settled_commission_uses_the_narrower_operation() {
     let mut host = host();
     let handle = approved(&mut host, |_| ()).unwrap();
-    assert_eq!(host.authorize(&handle, READ, 0.0), Ok(()));
+    assert_eq!(host.authorize(&handle, READ, Some(0.0)), Ok(()));
     host.require_narrower(["alpha".to_string()]);
-    assert_eq!(host.authorize(&handle, RELEASE, 0.0), Ok(()));
-    host.settle("owner", "alpha");
+    assert_eq!(host.authorize(&handle, RELEASE, Some(0.0)), Ok(()));
+    host.settle("owner", "alpha", Some(0.0)).unwrap();
     for ask in [READ, RELEASE] {
-        let refused = host.authorize(&handle, ask, 0.0);
+        let refused = host.authorize(&handle, ask, Some(0.0));
         assert_eq!(refused, Err(Denied::NarrowerRequired));
     }
     // A retry of the live approval is refused like a new one. Another resource and another owner are not.
@@ -519,20 +575,20 @@ fn a_kept_failure_blocks_the_next_read_until_its_owner_reviews_it() {
     let mut host = host();
     let handle = approved(&mut host, |r| r.reads = Some(2)).unwrap();
     let failed = |host: &Host| host.approvals.values().any(|held| held.unreviewed);
-    host.fail(&handle, "r1");
+    host.fail(&handle, "r1", Some(0.0));
     assert!(!failed(&host), "no invoke was allowed under this ID");
-    assert_eq!(host.authorize(&handle, READ, 0.0), Ok(()));
-    host.fail("unknown", "r1");
-    host.fail(&handle, "r1");
+    assert_eq!(host.authorize(&handle, READ, Some(0.0)), Ok(()));
+    host.fail("unknown", "r1", Some(0.0));
+    host.fail(&handle, "r1", Some(0.0));
     assert!(!failed(&host), "the first report ended that invoke");
-    assert_eq!(host.authorize(&handle, READ, 0.0), Ok(()));
-    host.fail(&handle, "r1");
+    assert_eq!(host.authorize(&handle, READ, Some(0.0)), Ok(()));
+    host.fail(&handle, "r1", Some(0.0));
     assert!(failed(&host));
 
     let (owner, late) = (Some(9.0), Some(10.0));
     host.require_review(["alpha".to_string()]);
     assert_eq!(
-        host.authorize(&handle, READ, 0.0),
+        host.authorize(&handle, READ, Some(0.0)),
         Err(Denied::ReviewRequired)
     );
     let around = |host: &mut Host, preapproved| {
@@ -554,7 +610,7 @@ fn a_kept_failure_blocks_the_next_read_until_its_owner_reviews_it() {
     assert_eq!(host.review("owner", &handle, owner), refused);
     // Review returns no read.
     assert_eq!(
-        host.authorize(&handle, READ, 0.0),
+        host.authorize(&handle, READ, Some(0.0)),
         Err(Denied::BudgetExhausted)
     );
 }
@@ -569,8 +625,7 @@ fn a_pool_holds_the_whole_limit_and_gets_back_only_unspent_reads() {
     let unbudgeted = approved(&mut host, |_| ()).unwrap();
     let none = HashMap::new;
     assert_eq!(host.pool(Some(3), none()), Err(Refusal::Malformed));
-    host.act("owner", &unbudgeted, Act::Cancel, Some(0.0))
-        .unwrap();
+    cancel(&mut host, &unbudgeted);
     for (organization, owner) in [(Some(-1), 1), (None, -1)] {
         let refused = host.pool(organization, HashMap::from([("owner".into(), owner)]));
         assert_eq!(refused, Err(Refusal::Malformed));
@@ -592,8 +647,8 @@ fn a_pool_holds_the_whole_limit_and_gets_back_only_unspent_reads() {
         let backup = host.approve("backup", None, false, other, || Some(0.0));
         assert_eq!(backup.is_ok(), by_owner);
         // One of the two reads is spent, so ending the assignment returns one.
-        assert_eq!(host.authorize(&first, READ, 0.0), Ok(()));
-        host.act("owner", &first, Act::Cancel, Some(0.0)).unwrap();
+        assert_eq!(host.authorize(&first, READ, Some(0.0)), Ok(()));
+        cancel(&mut host, &first);
         assert_eq!(approved(&mut host, budgeted("third", 3)), full);
         assert!(approved(&mut host, budgeted("third", 2)).is_ok());
     }
@@ -614,7 +669,7 @@ fn a_clock_that_steps_back_cannot_free_pool_reads_twice() {
     };
     assert!(next(&mut host, "next", 10.0).is_ok());
     assert_eq!(host.state(&first), Some(State::Expired));
-    let revived = host.authorize(&first, READ, 0.0);
+    let revived = host.authorize(&first, READ, Some(0.0));
     assert_eq!(revived, Err(Denied::Decision(Denial::Expired)));
     assert_eq!(
         next(&mut host, "again", 0.0).err(),
@@ -638,4 +693,235 @@ fn two_reservations_for_the_last_reads_admit_one() {
         .collect();
     let admitted = threads.into_iter().filter_map(|t| t.join().ok());
     assert_eq!(admitted.filter(|admitted| *admitted).count(), 1);
+}
+
+#[test]
+fn nothing_is_granted_without_its_record() {
+    let (mut host, book) = recorded();
+    steward(&mut host);
+    host.require_review(["alpha".to_string()]);
+    fault(&book, Some(Fault::Refuses));
+    assert_eq!(approved(&mut host, |_| ()), Err(Refusal::Unrecorded));
+    assert!(host.approvals.is_empty() && host.requests.is_empty() && host.handles.is_empty());
+    fault(&book, None);
+    let handle = approved(&mut host, |r| r.reads = Some(3)).unwrap();
+    assert_eq!(told(&book), [("approve", "approved")]);
+
+    // The refused allow still spent its read, and no release or failure can follow it.
+    fault(&book, Some(Fault::Refuses));
+    assert_eq!(
+        host.authorize(&handle, READ, Some(0.0)),
+        Err(Denied::Unrecorded)
+    );
+    assert!(host.invoked.is_empty());
+    let status = host.status("worker-a", &handle, "s1", Some(0.0));
+    assert_eq!(status, Err(Denied::Unrecorded));
+    fault(&book, None);
+    assert_eq!(host.authorize(&handle, READ, Some(0.0)), Ok(()));
+    fault(&book, Some(Fault::Refuses));
+    let withheld = host.authorize(&handle, RELEASE, Some(0.0));
+    assert_eq!(withheld, Err(Denied::Unrecorded));
+    fault(&book, None);
+    assert_eq!(host.authorize(&handle, READ, Some(0.0)), Ok(()));
+    assert_eq!(host.held(&handle).unwrap().charges, 3);
+    host.fail(&handle, "r1", Some(0.0));
+
+    fault(&book, Some(Fault::Refuses));
+    let refused = Err(Refusal::Unrecorded);
+    assert_eq!(host.review("owner", &handle, Some(0.0)), refused);
+    assert!(host.held(&handle).unwrap().unreviewed);
+    fault(&book, None);
+    host.narrow(Narrowing::Suspend, "security", "owner", "alpha", Some(0.0))
+        .unwrap();
+    let lift = |host: &mut Host| host.lift("security", "owner", "alpha", Some(0.0));
+    fault(&book, Some(Fault::Refuses));
+    assert_eq!(lift(&mut host), refused);
+    assert!(host.restricted("alpha"));
+    fault(&book, None);
+    lift(&mut host).unwrap();
+    fault(&book, Some(Fault::Refuses));
+    let resumed = host.resume("owner", &handle, Some(0.0));
+    assert_eq!(resumed, Err(Refusal::Unrecorded));
+    assert_eq!(host.state(&handle), Some(State::Suspended));
+}
+
+#[test]
+fn an_ending_holds_while_the_log_fails_and_is_recorded_once_before_anything_later() {
+    let read: Act = ("worker-a", |host, _, handle, now| {
+        host.authorize(handle, READ, now).err().map(|_| ())?;
+        host.state(handle)
+    });
+    let ends = [
+        (CANCEL, 0.0, "cancelled", "approved"),
+        (COMPLETE, 0.0, "completed", "approved"),
+        (CANCEL, 10.0, "expired", "approved"),
+        (SURRENDER, 0.0, "surrender", "approved"),
+        (SURRENDER, 10.0, "surrender", "expired"),
+        (STATUS, 10.0, "status", "expired"),
+        (read, 10.0, "invoke", "expired"),
+    ];
+    for ((by, act), now, phase, reason) in ends {
+        let (mut host, book) = recorded();
+        let handle = approved(&mut host, |_| ()).unwrap();
+        fault(&book, Some(Fault::Refuses));
+        act(&mut host, by, &handle, Some(now));
+        let ended = host.state(&handle);
+        assert_ne!(ended, Some(State::Active), "{phase}");
+        // Nothing is granted, and nothing says that it is recorded, while a record is owed.
+        for _ in 0..2 {
+            let again = host.close("owner", &handle, Ending::Cancel, Some(0.0));
+            assert_eq!(again, Err(Refusal::Unconfirmed), "{phase}");
+        }
+        let next = approved(&mut host, |r| r.request_key = "next".into());
+        assert_eq!(next, Err(Refusal::Unrecorded));
+        assert_eq!(told(&book), [("approve", "approved")]);
+        fault(&book, None);
+        assert!(approved(&mut host, |r| r.request_key = "next".into()).is_ok());
+        assert_eq!(host.state(&handle), ended);
+        let end = (phase, reason);
+        let written = [("approve", "approved"), end, ("approve", "approved")];
+        assert_eq!(told(&book), written);
+    }
+}
+
+#[test]
+fn a_restriction_ends_every_assignment_while_the_log_fails() {
+    for (how, phase, state) in [
+        (Narrowing::Restrict, "restrict", State::Revoked),
+        (Narrowing::Suspend, "suspend", State::Suspended),
+    ] {
+        let (mut host, book) = recorded();
+        steward(&mut host);
+        let keys = ["one", "two", "three"];
+        let handles = keys.map(|key| approved(&mut host, |r| r.request_key = key.into()).unwrap());
+        fault(&book, Some(Fault::Refuses));
+        let narrow = |host: &mut Host| host.narrow(how, "security", "owner", "alpha", Some(0.0));
+        assert_eq!(narrow(&mut host), Err(Refusal::Unconfirmed));
+        for handle in &handles {
+            assert_eq!(host.state(handle), Some(state));
+        }
+        fault(&book, None);
+        narrow(&mut host).unwrap();
+        let ended = (name(state), APPROVED);
+        let mut written = vec![("approve", APPROVED); 3];
+        written.extend([(phase, APPROVED), ended, ended, ended, (phase, APPROVED)]);
+        assert_eq!(told(&book), written);
+        // In the order of issue, so the records can be compared with the assignments they name.
+        let book = book.lock().unwrap();
+        let named = |range: std::ops::Range<usize>| {
+            let events = book.events[range].iter();
+            events.map(|e| e.assignment.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(named(0..3), named(4..7));
+    }
+}
+
+#[test]
+fn an_interrupted_log_leaves_no_usable_approval_and_no_lost_ending() {
+    for (at, written) in [(Fault::Before, 0), (Fault::After, 1)] {
+        let (mut host, book) = recorded();
+        fault(&book, Some(at));
+        let asked = catch_unwind(AssertUnwindSafe(|| approved(&mut host, |_| ())));
+        assert!(asked.is_err());
+        assert!(host.approvals.is_empty() && host.requests.is_empty() && host.handles.is_empty());
+        assert_eq!(told(&book).len(), written);
+        fault(&book, None);
+        let handle = approved(&mut host, |_| ()).unwrap();
+
+        fault(&book, Some(at));
+        let close = |host: &mut Host| host.close("owner", &handle, Ending::Cancel, Some(0.0));
+        assert!(catch_unwind(AssertUnwindSafe(|| close(&mut host))).is_err());
+        assert_eq!(host.state(&handle), Some(State::Cancelled));
+        fault(&book, None);
+        assert_eq!(close(&mut host), Ok(State::Cancelled));
+        // One interrupted after it was written is written again: a record can repeat, never go missing.
+        let cancelled = |entry: &&(&str, &str)| entry.0 == "cancelled";
+        assert_eq!(told(&book).iter().filter(cancelled).count(), 1 + written);
+    }
+    // The first record of a restriction is interrupted. Every assignment has already ended.
+    let (mut host, book) = recorded();
+    steward(&mut host);
+    let keys = ["one", "two"];
+    let handles = keys.map(|key| approved(&mut host, |r| r.request_key = key.into()).unwrap());
+    fault(&book, Some(Fault::Before));
+    let restrict =
+        |host: &mut Host| host.narrow(Narrowing::Restrict, "security", "owner", "alpha", Some(0.0));
+    assert!(catch_unwind(AssertUnwindSafe(|| restrict(&mut host))).is_err());
+    assert_eq!(handles.map(|h| host.state(&h)), [Some(State::Revoked); 2]);
+    fault(&book, None);
+    restrict(&mut host).unwrap();
+    let revoked = |entry: &&(&str, &str)| entry.0 == "revoked";
+    assert_eq!(told(&book).iter().filter(revoked).count(), 2);
+}
+
+#[test]
+fn a_record_carries_aliases_and_no_secret() {
+    let (mut host, book) = recorded();
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    host.define(vec![pair("region@1", "digest")]).unwrap();
+    host.adapt([pair("adapter", "digest")]);
+    let secret = "request-key";
+    let request = Request {
+        request_key: secret.into(),
+        capability: Some("region@1".into()),
+        ..request()
+    };
+    let receipt = host
+        .approve("owner", Some("lead"), false, request, || Some(1.0))
+        .ok()
+        .unwrap();
+    let (handle, adapter) = (receipt.handle.as_str(), Some("adapter"));
+    let ask = Use { adapter, ..READ };
+    assert_eq!(host.authorize(handle, ask, Some(2.0)), Ok(()));
+    let resource = "raw message";
+    let outside = Use { resource, ..ask };
+    assert!(host.authorize(handle, outside, Some(3.0)).is_err());
+    assert!(host.authorize(handle, ask, None).is_err());
+    assert!(host.authorize("guessed-handle", ask, Some(4.0)).is_err());
+    assert!(host.surrender("worker-b", handle, "s1", Some(5.0)).is_err());
+    let nobody = host.narrow(Narrowing::Restrict, "stranger", "owner", resource, None);
+    assert_eq!(nobody, Err(Refusal::NotPermitted));
+
+    let book = book.lock().unwrap();
+    let text = format!("{:?}", book.events);
+    for hidden in [handle, secret, resource, "guessed-handle"] {
+        assert!(!text.contains(hidden), "a record holds {hidden}");
+    }
+    let some = |text: &str| Some(text.to_string());
+    let invoke = Event {
+        time: Some(2.0),
+        request_id: "r1".into(),
+        assignment: Some(receipt.reference.clone()),
+        principal: some("worker-a"),
+        worker: some("worker-a"),
+        operation: some("metadata.read"),
+        approved_resource: some("alpha"),
+        requested_resource: some("alpha"),
+        phase: "invoke",
+        reason: "approved",
+        capability: some("digest"),
+        adapter: some("adapter"),
+        requester: some("lead"),
+    };
+    assert_eq!(book.events[1], invoke);
+    let denied = |reason| Event {
+        reason,
+        ..invoke.clone()
+    };
+    let outside = Event {
+        time: Some(3.0),
+        requested_resource: None,
+        ..denied("outside_assignment")
+    };
+    assert_eq!(book.events[2], outside);
+    let untimed = Event {
+        time: None,
+        ..denied("clock_unavailable")
+    };
+    assert_eq!(book.events[3], untimed);
+    let unknown = &book.events[4];
+    let names = (&unknown.assignment, &unknown.worker, &unknown.requester);
+    assert_eq!(names, (&None, &None, &None));
+    assert_eq!(book.events[5].principal, some("worker-b"));
+    assert_eq!(book.events[6].reason, "not_steward");
 }

@@ -32,7 +32,7 @@ def approve(host, k, i):
     grant, worker, action, resource, phase, now = prepare(k)
     handle = host.approve("owner", None, astuple(replace(grant.request, request_key=f"r-{i}")), 0.0)[0]
     if grant.state == "cancelled":
-        host.act("owner", handle, "cancelled", 0.0)
+        host.close("owner", handle, "cancelled", 0.0)
     return phase, worker, handle, action, resource, f"r-{i}", None, now
 
 
