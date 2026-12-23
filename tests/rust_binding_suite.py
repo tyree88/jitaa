@@ -1137,6 +1137,25 @@ class ReferenceCoverageTests(unittest.TestCase):
                 named = {*native.NOT_SHARED, *native.REFUSED}
                 self.assertEqual(set(names(reference)) - set(names(native)), named)
 
+    def test_a_python_function_that_ran_fails_its_case_although_a_handler_took_its_error(self):
+        # PFL-209: `suppress(Exception)` and a compiled call take the error. The list of what ran is still there.
+        class Swallows(unittest.TestCase):
+            def run(self, result=None):
+                with stopped(self, Authority, KEPT):
+                    return super().run(result)
+
+            def runTest(self):
+                try:
+                    getattr(Authority, PYTHON[0])()
+                except Exception:
+                    pass
+
+        result = unittest.TestResult()
+        Swallows().run(result)
+        self.assertEqual(len(result.failures), 1)
+        self.assertIn(f"Authority.{PYTHON[0]}", result.failures[0][1])
+        self.assertEqual(TRIPPED, [])
+
     def test_every_check_named_for_a_case_is_a_test(self):
         # PFL-177: a name is no evidence. A check that a list names must be a test that this suite or cargo collects.
         names = unittest.TestLoader().getTestCaseNames
