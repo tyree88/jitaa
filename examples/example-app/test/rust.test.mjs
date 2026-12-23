@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { judged, openHost } from '../runtime/bridge.mjs'
 import { Investigation } from '../runtime/run.mjs'
-import { binary } from '../runtime/rust-bridge.mjs'
+import { binary as built } from '../runtime/rust-bridge.mjs'
+
+const binary = built()
 
 // These tests need the compiled service, and a missing one fails them. Only EA_SKIP_RUST=1 skips them, for a
 // machine without Rust. CI ignores it.

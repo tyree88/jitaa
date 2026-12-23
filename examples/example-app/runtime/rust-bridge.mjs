@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url'
 import { judged } from './bridge.mjs'
 import { startWorker } from './supervisor.mjs'
 
-export const binary = process.env.EA_RUST_SERVICE ||
-  fileURLToPath(new URL('../../../rust/service/target/debug/ephemeral-service', import.meta.url))
+const built = fileURLToPath(new URL('../../../rust/service/target/debug/ephemeral-service', import.meta.url))
+export const binary = () => process.env.EA_RUST_SERVICE || built
+// An error that says what a person must change. The run passes `setup` on to the page.
+const setup = (message, reason) => Object.assign(new Error(message), { setup: reason })
 
 // The same synthetic inventory as host.py. The rules are the host's own check of a worker's finding.
 const inventories = {
@@ -28,7 +30,8 @@ const rules = {
 }
 
 export async function openRustHost({ recoveryFile, conflict, example = 'storage', preset = 'standard', quantity = 3, postgres, live, north } = {}) {
-  if (recoveryFile || conflict || postgres || live || north) throw new Error('Not served by the Rust host')
+  const unserved = Object.entries({ live, postgres, north, recoveryFile, conflict }).find(([, chosen]) => chosen)
+  if (unserved) throw setup('Not served by the Rust host', 'rust_unserved_' + unserved[0])
   const records = inventories[example]?.[preset]
   if (!records) throw new Error('Invalid scenario')
   const field = example === 'storage' ? 'region' : 'status'
@@ -48,7 +51,7 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
 
   // Descriptor 3 leads to the provider below. Each of the others becomes one worker's only channel.
   const fds = [3, ...aliases.map((_, i) => 4 + i)]
-  const host = spawn(binary, fds.map(String), { env: {}, stdio: ['pipe', 'pipe', 'inherit', ...fds.map(() => 'pipe')] })
+  const host = spawn(binary(), fds.map(String), { env: {}, stdio: ['pipe', 'pipe', 'inherit', ...fds.map(() => 'pipe')] })
   const exited = once(host, 'exit')
   const channels = fds.slice(1).map(fd => [fd, host.stdio[fd]])
   const workers = new Map()
@@ -63,8 +66,16 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
   }
   exited.then(() => fail(new Error('Tool host disconnected')), fail)
   for (const stream of host.stdio) stream?.on('error', fail)
-  createInterface({ input: host.stdout }).on('line', line => {
-    const { serial, ...reply } = JSON.parse(line)
+  // A line that is not JSON ends this host. Thrown from a listener, it would end the process that serves every run.
+  const listen = (stream, take) => createInterface({ input: stream }).on('line', async line => {
+    try {
+      await take(JSON.parse(line))
+    } catch (error) {
+      fail(error)
+      host.kill('SIGKILL')
+    }
+  })
+  listen(host.stdout, ({ serial, ...reply }) => {
     waiting.get(serial)?.resolve(reply)
     waiting.delete(serial)
   })
@@ -79,8 +90,7 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
 
   // The provider. The host asks it only after an approved invoke, and decides again before it releases.
   let turn
-  createInterface({ input: host.stdio[3] }).on('line', async line => {
-    const { serial, resource, request } = JSON.parse(line)
+  listen(host.stdio[3], async ({ serial, resource, request }) => {
     turn.reads++
     turn.progress('allowed', request)
     const row = find.get(resource)
@@ -151,9 +161,9 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
   }
   const opened = await send('open', { versions: [1], permissions, stewards: [], reviewed: [], field, provider: 3 })
     .catch(() => ({}))
-  if (opened.version !== 1) {
-    await close()
-    throw new Error('Host startup failed')
+  if (opened?.version !== 1) {
+    await close().catch(() => {})
+    throw setup('Host startup failed', 'rust_service_required')
   }
   return {
     engine: 'rust', pid: host.pid, command, close,

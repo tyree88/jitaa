@@ -65,7 +65,7 @@ export class Investigation {
         this.host = await this.openLive({ example, postgres, live: true, north, preset, quantity: this.quantity })
       } catch (error) {
         this.phase = error.inference ? 'inconclusive' : 'failed'
-        this.emit(error.inference ? 'inconclusive' : 'failure', undefined, { reason: error.inference })
+        this.emit(error.inference ? 'inconclusive' : 'failure', undefined, { reason: error.inference ?? error.setup })
         this.emit('checkpoint')
         return
       }
@@ -312,8 +312,8 @@ export class Investigation {
           await this.publish(alias)
         }
       }
-    } catch {
-      if (this.phase === 'automatic') this.emit('failure')
+    } catch (error) {
+      if (this.phase === 'automatic') this.emit('failure', undefined, { reason: error.setup })
     } finally {
       this.closing = true
       await Promise.all(this.revocations.values())
@@ -398,10 +398,11 @@ export class Investigation {
           await this.finish()
           break
       }
-    } catch {
+    } catch (error) {
       if (!['expired', 'unavailable', 'inconclusive'].includes(this.phase)) {
         this.phase = 'failed'
-        this.emit('failure')
+        // `setup` is a fixed name for what the host needs. No other detail of an error leaves this process.
+        this.emit('failure', undefined, { reason: error.setup })
       }
     } finally {
       this.busy = false

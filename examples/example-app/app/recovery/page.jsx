@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { modelErrors } from '../run-view'
 import './recovery.css'
 
 const steps = [
@@ -59,7 +60,7 @@ export default function Recovery() {
         </tr>)}</tbody>
       </table>
       <div className="next" role="status">
-        {failed || error ? <p role="alert">The last step could not be confirmed. Check the session before continuing.</p>
+        {failed || error ? <p role="alert">{modelErrors[failed] || 'The last step could not be confirmed. Check the session before continuing.'}</p>
           : step ? <><p>{step[2]}</p><div className="actions">
             <button className="primary" disabled={busy} onClick={advance}>{step[1]} <span aria-hidden="true">→</span></button>
           </div></> : <><h2>Verified finding</h2><p>The new worker confirmed that the region matches East. The original assignment remains revoked.</p></>}

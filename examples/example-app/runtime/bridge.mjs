@@ -23,7 +23,7 @@ export function judged(effects, claim, example) {
 // The Python host stays the default. EA_HOST=rust selects the Rust one for the whole process.
 export async function openHost({ engine = process.env.EA_HOST || 'python', ...options } = {}) {
   if (engine === 'rust') return (await import('./rust-bridge.mjs')).openRustHost(options)
-  if (engine !== 'python') throw new Error('Unknown host engine')
+  if (engine !== 'python') throw Object.assign(new Error('Unknown host engine'), { setup: 'host_unknown' })
   return openPythonHost(options)
 }
 
