@@ -103,27 +103,43 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
   }
 
   // The provider. The host asks it only after an approved invoke, and decides again before it releases.
+  // A worker keeps its handle and its channel between turns, and the host would release under a live approval at
+  // any time. So the provider has a row only for the worker whose turn is open. With no row, the host has nothing
+  // to release.
   let turn
   listen(host.stdio[3], async ({ serial, resource, request }) => {
-    turn.reads++
-    turn.progress('allowed', request)
-    const row = find.get(resource)
-    await turn.progress('lookup', request)
-    // This local scenario commits cancellation after I/O and before release.
-    if (turn.checkpoint === 'afterSQL') await command('cancel', { key: turn.key }).catch(() => {})
+    const open = turn
+    // The host logged who asks before it asked here.
+    if (open) await decisions()
+    const asked = open?.events.find(event => event.request_id === request && event.phase === 'invoke')
+    let row
+    if (open && open === turn && asked?.principal === open.alias) {
+      open.reads++
+      open.progress('allowed', request)
+      row = find.get(resource)
+      await open.progress('lookup', request)
+      // This local scenario commits cancellation after I/O and before release.
+      if (open.checkpoint === 'afterSQL') await command('cancel', { key: open.key }).catch(() => {})
+    }
     host.stdio[3].write(JSON.stringify({ serial, result: row ? { [field]: row.value } : null,
       finding: row ? rules[resource](row.value, ordered) : null }) + '\n')
   })
 
+  // What the host decided since the last look goes to the open turn. `seen` is one cursor, and both `read` and the
+  // provider look, so one look ends before the next begins.
   let seen = 0
-  async function decisions() {
-    const events = []
-    for (;;) {
-      const page = (await send('log', { after: seen })).events
-      if (!page.length) return events
-      events.push(...page)
-      seen += page.length
-    }
+  let looking = Promise.resolve()
+  function decisions() {
+    const look = looking.then(async () => {
+      for (;;) {
+        const page = (await send('log', { after: seen })).events
+        if (!page.length) return
+        seen += page.length
+        turn?.events.push(...page)
+      }
+    })
+    looking = look.catch(() => {})
+    return look
   }
 
   async function command(op, { alias, key, resource, claim, request, owner = 'owner' } = {}) {
@@ -142,31 +158,38 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
   }
 
   async function read(alias, key, resource, checkpoint, progress = () => {}) {
-    turn = { key, checkpoint, progress, reads: 0 }
+    // What the host decided before this turn is no part of it. No turn was open, so the provider had no row.
     await decisions()
-    // Unlike the Python host, this one leaves the handle with the worker. It is worth nothing on another channel.
-    const answer = await workers.get(alias).turn({ resource, quantity, handle: handles.get(key) ?? '' }).catch(() => {})
-    // The host's log says what this turn did. A worker that left early did not wait for the last decision.
-    const events = await decisions()
-    const asked = () => events.filter(event => event.phase === 'invoke' && event.principal === alias)
-    const outcome = invoke => invoke.decision === 'deny' ? invoke
-      : events.find(event => event.request_id === invoke.request_id && event.phase !== 'invoke')
-    // This wait ends: each look at the log has the deadline of `send`, and the host gives its provider 10 s.
-    while (!asked().every(outcome)) {
-      await delay(10)
-      events.push(...await decisions())
+    const { events } = turn = { alias, key, checkpoint, progress, reads: 0, events: [] }
+    try {
+      // Unlike the Python host, this one leaves the handle with the worker. It is worth nothing on another channel.
+      const answer = await workers.get(alias).turn({ resource, quantity, handle: handles.get(key) ?? '' })
+        .catch(() => {})
+      // The host's log says what this turn did. A worker that left early did not wait for the last decision.
+      await decisions()
+      const asked = () => events.filter(event => event.phase === 'invoke' && event.principal === alias)
+      const outcome = invoke => invoke.decision === 'deny' ? invoke
+        : events.find(event => event.request_id === invoke.request_id && event.phase !== 'invoke')
+      // This wait ends: each look at the log has the deadline of `send`, and the host gives its provider 10 s.
+      while (!asked().every(outcome)) {
+        await delay(10)
+        await decisions()
+      }
+      // Every request of the turn counts, not only the last. A later denial does not undo a release.
+      const outcomes = asked().map(outcome)
+      const release = outcomes.find(event => event.phase === 'release' && event.decision === 'allow')
+      const last = release ?? outcomes.at(-1)
+      if (release) progress('released', release.request_id)
+      if (!last || outcomes.some(event => event.phase === 'failed')) throw new Error('Host refused turn')
+      // One turn is one request. A worker that asks again has left the turn that its answer could be judged by.
+      if (outcomes.length > 1) throw new Error('Worker asked more than once')
+      const effects = { reads: turn.reads, released: Boolean(release), reason: last.reason, request: last.request_id }
+      if (!answer) return { ...effects, disconnected: true }
+      return judged(effects, answer, example)
+    } finally {
+      // Over on every path. From here the provider has no row for this worker.
+      turn = undefined
     }
-    // Every request of the turn counts, not only the last. A later denial does not undo a release.
-    const outcomes = asked().map(outcome)
-    const release = outcomes.find(event => event.phase === 'release' && event.decision === 'allow')
-    const last = release ?? outcomes.at(-1)
-    if (release && (answer || outcomes.length > 1)) progress('released', release.request_id)
-    if (!last || outcomes.some(event => event.phase === 'failed')) throw new Error('Host refused turn')
-    // One turn is one request. A worker that asks again has left the turn that its answer could be judged by.
-    if (outcomes.length > 1) throw new Error('Worker asked more than once')
-    const effects = { reads: turn.reads, released: Boolean(release), reason: last.reason, request: last.request_id }
-    if (!answer) return { ...effects, disconnected: true }
-    return judged(effects, answer, example)
   }
 
   let queue = Promise.resolve()
@@ -185,6 +208,15 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
   }
   return {
     engine: 'rust', pid: host.pid, command, close,
+    // Every decision of this host from its first one, for a check of what the host did and not what a worker said.
+    async log() {
+      const events = []
+      for (;;) {
+        const page = (await send('log', { after: events.length })).events
+        if (!page.length) return events
+        events.push(...page)
+      }
+    },
     interrupt(alias, key) { return command('cancel', { key }) },
     async start(alias, onStart) {
       if (workers.has(alias)) throw new Error('Alias already used')
@@ -197,9 +229,13 @@ export async function openRustHost({ recoveryFile, conflict, example = 'storage'
       onStart?.()
       return started.pid
     },
-    read(...args) {
+    read(alias, key, ...rest) {
       // One provider serves one turn at a time. Owner commands do not wait for it.
-      const result = queue.then(() => read(...args))
+      const result = queue.then(() => read(alias, key, ...rest).catch(async error => {
+        // A turn that failed leaves no live approval behind. Its worker stays, and has no open turn to ask in.
+        await command('cancel', { key }).catch(() => {})
+        throw error
+      }))
       queue = result.catch(() => {})
       return result
     },
