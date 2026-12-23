@@ -249,6 +249,36 @@ class CutoverCases:
         self.record({"store": [step for step, _, _ in self.lab.writes], "value": self.lab.statuses["alpha"],
                      self.old: was, self.new: now})
 
+    def test_a_restriction_in_force_is_applied_again_before_the_next_engine_approves(self):
+        # Second review of PR 242: the next authority is new and knows no restriction or suspension of the retired
+        # one. The switch does not carry them over, so step 5 of the page applies each again before any approval.
+        stewards = {"owner": "alpha-owner", "organization": "organization"}
+        policy = {(actor, level, "alpha") for level, actor in stewards.items()}
+        old, self.lab.now = self.live, 1
+        old.authority.stewards = policy
+        first = self.reads(lambda: self.call(old, self.a, self.approve(old, self.a, "read")))
+        old.authority.suspend("alpha-owner", "owner", "alpha")
+        old.authority.restrict("organization", "organization", "alpha")
+        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+            self.approve(old, self.a, "read-2")
+        self.lab.now = 2
+        new = self.cutover()
+        in_force = sorted(old.authority.unsettled()["restrictions"])
+        self.assertEqual((in_force, new.authority.unsettled()["restrictions"]),
+                         (["organization/alpha", "owner/alpha"], []))
+        new.authority.stewards = policy
+        for level, resource in (restriction.split("/", 1) for restriction in in_force):
+            new.authority.restrict(stewards[level], level, resource)
+        for lifted in ("organization", "owner"):  # Denied as before the switch, until every one is lifted here.
+            with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+                self.approve(new, self.a, f"read-{lifted}")
+            new.authority.lift(stewards[lifted], lifted, "alpha")
+        fresh = self.reads(lambda: self.call(new, self.a, self.approve(new, self.a, "read-3")))
+        self.assertEqual([first, fresh], [({"region": "east"}, 1)] * 2)
+        was, now = self.correlated(old, new)
+        self.assertEqual(now[:2], [("restrict", "approved")] * 2)
+        self.record({"restrictions": in_force, self.old: was, self.new: now})
+
     def test_an_interrupted_request_in_flight_during_the_switch_stays_with_the_engine_that_admitted_it(self):
         class Interrupted(BaseException):
             pass
