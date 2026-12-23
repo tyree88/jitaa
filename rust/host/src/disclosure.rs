@@ -863,6 +863,9 @@ mod tests {
         let recall = |gate: &mut Declassifier, now| {
             gate.recall("sales", "credit", "at-least", 3, "terms", Some(now))
         };
+        refuses(&book, true);
+        assert_eq!(recall(&mut gate, 300.0), Err("unrecorded")); // No answer before its record.
+        refuses(&book, false);
         assert_eq!(recall(&mut gate, 300.0), Ok((true, 0.0)));
         assert_eq!(recall(&mut gate, 301.0), Err("stale_evidence"));
         gate.forget(&read);

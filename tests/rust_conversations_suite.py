@@ -3,11 +3,14 @@
 import gc
 import json
 import random
+import re
 import unittest
 import weakref
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from itertools import product
-from threading import Barrier
+from threading import Barrier, Event, Thread, get_ident
 from time import sleep
 
 import _ephemeral_authorization
@@ -36,6 +39,27 @@ class RustTalk:
 
     def kept(self):
         return self.talk._native.sizes()
+
+
+class Watched:
+    """The compiled object, which still decides everything. This only says when a call of another thread arrives."""
+
+    def __init__(self, native, arrived):
+        self._native, self._arrived, self._first = native, arrived, get_ident()
+
+    def __getattr__(self, name):
+        if get_ident() != self._first:
+            self._arrived.set()
+        return getattr(self._native, name)
+
+
+def both_end(decide, other):
+    """`decide` runs in a thread of its own and starts `other` from inside. False when the two wait for each other."""
+    first = Thread(target=decide, daemon=True)  # Daemon threads: two that wait for each other must not hold the suite.
+    first.start()
+    first.join(15)
+    other.join(15)
+    return not (first.is_alive() or other.is_alive())
 
 
 class RustConversationTests(RustTalk, test_conversations.ConversationTests):
@@ -88,12 +112,82 @@ class RustMediatorTests(unittest.TestCase):
             "_decided", "_heard", "_proved", "policy", "preapproved", "permit", "revoke", "retire", "handoff",
             "disclose", "invite", "accept", "leave", "ask", "reply", "receive"})
 
-    def test_the_byte_limit_of_a_rust_mediator_cannot_be_set(self):
+    def test_a_limit_of_a_rust_mediator_cannot_be_set(self):
         # PFL-226: the Python engine reads a limit set on the object. Rust has its own, so one set here decides nothing.
         talk = Conversations(set(), lambda: 0, lambda channel: None, engine="rust")
-        with self.assertRaisesRegex(AttributeError, "^Rust decides LIMIT, so it cannot be set$"):
-            talk.LIMIT = 10
-        self.assertEqual(talk.LIMIT, Conversations.LIMIT)
+        for name, value in (("LIMIT", 10), ("REFERENCE", re.compile("[a-f0-9]{8}"))):
+            with self.subTest(name=name), self.assertRaisesRegex(AttributeError, f"^Rust decides {name}, so it cannot be set$"):
+                setattr(talk, name, value)
+            self.assertIs(getattr(talk, name), getattr(Conversations, name))
+
+    def test_the_policy_reads_back_as_a_copy_of_what_rust_took(self):
+        # PFL-226: an edit of the set that the host passed in reaches neither Rust nor the copy read back here.
+        given = set(self.POLICY)
+        talk = Conversations(given, lambda: 0, lambda channel: channel, engine="rust")
+        for _ in range(2):
+            given.clear()
+            self.assertEqual((type(talk.policy), talk.policy), (frozenset, frozenset(self.POLICY)))
+            talk.policy = given = set(self.POLICY)
+
+    def test_a_subclass_of_str_or_tuple_is_not_the_exact_type_on_either_engine(self):
+        class Text(str):
+            pass
+
+        entry = self.PREAPPROVED[0]
+        named = namedtuple("Entry", "owner sender recipient purpose duration questions replies")(*entry)
+        for engine in ("python", "rust"):
+            talk = Conversations(self.POLICY, lambda: 0, lambda channel: channel, engine=engine)
+            one = talk.permit("operator", self.A, self.B, "check", 30)
+            for message in ({"conversation": one, "text": Text("x")}, {"conversation": Text(one), "text": "x"}):
+                with self.subTest(engine=engine, message=message), self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                    talk.ask(self.A, message)
+                self.assertEqual(talk.events[-1]["reason"], "malformed_request")
+            for entries in ([named], [(Text("operator"), *entry[1:])]):
+                with self.subTest(engine=engine, entries=entries), self.assertRaises(ValueError):
+                    talk.preapproved = entries
+            with self.assertRaisesRegex(ValueError, "^Invalid conversation$"):
+                talk.permit(Text("operator"), self.A, self.B, "again", 30)
+            self.assertEqual((len(talk.preapproved), talk.events[-1]["reason"]), (0, "malformed_request"))
+
+    def test_the_shared_cases_run_with_the_python_mediator_off(self):
+        # PFL-209: without `stopped` in `RustTalk.run`, a Python rule could decide a shared case and nothing would say so.
+        class Decides(RustTalk, unittest.TestCase):
+            def runTest(self):
+                with suppress(Exception):
+                    Conversations._allowed(None, None)
+
+        result = unittest.TestResult()
+        Decides().run(result)
+        self.assertEqual(len(result.failures), 1)
+        self.assertIn("Conversations._allowed", result.failures[0][1])
+
+    def test_a_policy_set_by_a_record_and_one_by_another_thread_do_not_wait_for_each_other(self):
+        # One thread decides, and its log sets the policy. Another thread sets it at that moment. Each setter asks the
+        # gate before it takes the lock of the copy kept here. Without that, each thread held what the other needed.
+        for name, value in (("policy", set()), ("preapproved", self.PREAPPROVED)):
+            with self.subTest(name=name):
+                talk = Conversations(self.POLICY, lambda: 0, lambda channel: channel, engine="rust")
+                arrived, refused = Event(), []
+                other = Thread(target=setattr, args=(talk, name, value), daemon=True)
+
+                class Log(list):
+                    def append(log, event):
+                        other.start()
+                        arrived.wait(15)  # The other thread is at the compiled object now.
+                        try:
+                            setattr(talk, name, value)
+                        except ConnectionError as error:
+                            refused.append(str(error))
+                            raise
+
+                def decide():
+                    talk._native = Watched(talk._native, arrived)
+                    talk.events = Log()
+                    with suppress(Exception):
+                        talk.permit("operator", self.A, self.B, "check", 30)
+
+                self.assertTrue(both_end(decide, other), "the two threads wait for each other")
+                self.assertEqual((refused, len(getattr(talk, name))), (["The host cannot decide"], len(value)))
 
     def test_an_ending_with_an_owed_record_raises_what_the_authority_raises(self):
         class Refuses(list):
