@@ -8,6 +8,7 @@ mod audit;
 mod gate;
 #[cfg(test)]
 mod gate_tests;
+mod sha256;
 #[cfg(test)]
 mod tests;
 mod workers;
@@ -458,6 +459,10 @@ impl Host {
             let known = fields.iter().all(|field| FIELDS.contains(&field.as_str()));
             let canonical = known && fields.windows(2).all(|pair| pair[0] < pair[1]);
             if !valid_capability(reference) || fields.is_empty() || !canonical {
+                return Err(Refusal::Malformed);
+            }
+            // An owner approves a definition by its digest, so the host takes no digest on trust.
+            if digest_of(reference, fields).as_ref() != Some(digest) {
                 return Err(Refusal::Malformed);
             }
             if defined.entry(reference.clone()).or_insert(digest.clone()) != digest {
@@ -1142,6 +1147,16 @@ fn whole<T: Eq + Hash>(
     let entries: HashSet<T> = entries.into_iter().collect();
     let formed = entries.iter().all(rule);
     formed.then_some(entries).ok_or(Refusal::Malformed)
+}
+
+/// The digest that `authorization.py` gives a definition: SHA-256 of its JSON, keys in order, no spaces.
+/// Nothing is escaped here: `Host::define` first takes only a reference and fields that hold nothing to escape.
+fn digest_of(reference: &str, fields: &[String]) -> Option<String> {
+    let (name, version) = reference.split_once('@')?;
+    let fields: Vec<String> = fields.iter().map(|field| format!("\"{field}\"")).collect();
+    let fields = fields.join(",");
+    let canonical = format!(r#"{{"fields":[{fields}],"name":"{name}","version":{version}}}"#);
+    Some(format!("sha256:{}", sha256::hex(canonical.as_bytes())))
 }
 
 /// `sha256:` and 64 lowercase hexadecimal digits.

@@ -127,7 +127,7 @@ The host crate refuses a policy outside the rules of the Python setters ([#130](
 | --- | --- | --- |
 | `Host::govern` | `stewards` | A steward with an empty actor, with a level other than `owner` and `organization`, or with a resource outside the identifier form |
 | `Host::project` | `projection` | A field other than `region` and `status` |
-| `Host::define` | `capabilities` | Fields other than `region` and `status`, out of order or repeated, or none. A reference outside `name@version` |
+| `Host::define` | `capabilities` | Fields other than `region` and `status`, out of order or repeated, or none. A reference outside `name@version`. A digest that is not the digest of the definition |
 | `Host::require_review` | `recovery` | A resource that no permission names |
 | `Host::require_narrower` | `narrower` | A resource that no permission names |
 | `Host::disclose` | `discoverable` | A worker or a resource outside the identifier form, or a reference outside `name@version` |
@@ -135,18 +135,26 @@ The host crate refuses a policy outside the rules of the Python setters ([#130](
 
 Through the binding, `Malformed` is `ValueError("Invalid request")`. Behind the Python API the setter still runs first and raises its own `ValueError`, such as `Invalid steward policy`.
 
+**The digest of a definition.** An owner approves a pinned assignment by the digest of its definition, and an adapter is approved for a digest. So `Host::define` takes no digest on trust. It computes the digest from the reference and the fields, by the rule of `Capability.digest` in [`authorization.py`](../authorization.py): SHA-256 of the JSON `{"fields":["region"],"name":"region","version":1}`, with the keys in that order and no spaces, written as `sha256:` and 64 hexadecimal digits. A definition that comes with any other text is refused with `Malformed`, so the digest that an owner approved cannot stand for other fields, another name or another version. With its own digest, a changed definition of a registered version is refused with `Redefined`, as before.
+
+The locked offline dependencies have no SHA-256, so the host crate has [its own](host/src/sha256.rs), 64 lines, and no new dependency. It is for this public digest only and is not constant-time. The [host tests](host/src/tests.rs) hold digests from `hashlib` and from `Capability.digest`. The [binding suite](../tests/rust_binding_suite.py) gives the compiled host 4,000 generated definitions, with every length of a name: the host takes the text of `Capability.digest` for each, and refuses that text with one digit changed.
+
 What the host still accepts, as the Python setters do:
 
 - **A steward's actor is any text that is not empty.** It need not have the identifier form.
 - **A steward's resource and a discovery entry's resource need the form only.** No permission has to name them. A reviewed or narrower resource must be one that a permission names.
 - **A discovery entry may name a version that is not registered.** Discovery then lists nothing for it.
 - **Permission triples of any text,** also empty text.
+- **An adapter approved for a digest that no definition has.** `Host::adapt` checks the form of the digest only. A pinned read needs an approval for the digest of its own definition, so such an approval allows nothing.
 
 What only Python checks:
 
 - **The type of a value.** The binding converts its arguments before the host sees them. A value of the wrong type raises `TypeError` there, where the setter raises `ValueError`. The binding also converts a subclass of `str` or of `tuple`, which the setter refuses. Rust stores the text itself, so such an object decides nothing.
 - **The mode of a recovery or narrowing rule, and an adapter without a digest.** The facade gives Rust only the resources under `review` and `require`, and one pair for each digest.
-- **The digest of a definition.** Python computes it. `Host::define` takes the text that it is given, and `Host::adapt` approves an adapter only for a digest in the right form.
+
+What only Rust checks:
+
+- **That a definition's digest is its own.** `Capability.digest` computes it, so the `capabilities` setter compares digests and does not compute one. The setter also takes a subclass of `Capability`, and a subclass can give the digest of another definition. The Python engine takes such a definition under a registered version and then releases by its fields. Behind the Rust engine `Host::define` refuses it with `ValueError("Invalid request")`, and the facade keeps the definitions it had.
 
 ## Assignment state in the Rust host
 

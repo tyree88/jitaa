@@ -2,13 +2,19 @@ use super::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Version 1 of the definition that releases the region.
-fn region(digest: &str) -> Vec<Definition> {
+/// A definition with the digest that the host computes for it.
+fn defined(reference: &str, fields: &[&str]) -> Vec<Definition> {
+    let fields: Vec<String> = fields.iter().map(|field| text(field)).collect();
     vec![Definition {
-        reference: "region@1".into(),
-        digest: digest.into(),
-        fields: vec!["region".into()],
+        reference: reference.into(),
+        digest: digest_of(reference, &fields).unwrap_or_default(),
+        fields,
     }]
+}
+
+/// Version 1 of the definition that releases the region.
+fn region() -> Vec<Definition> {
+    defined("region@1", &["region"])
 }
 
 /// A digest in the form that `adapt` takes.
@@ -230,18 +236,19 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
         request_key: key.into(),
         ..request()
     };
-    host.define(region("first")).unwrap();
+    host.define(region()).unwrap();
     let receipt = host
         .approve("owner", None, false, pinned("one"), || Some(0.0))
         .ok();
-    assert_eq!(receipt.unwrap().definition.as_deref(), Some("first"));
+    assert_eq!(receipt.unwrap().definition, Some(region().remove(0).digest));
     host.define(vec![]).unwrap();
     let removed = host
         .approve("owner", None, false, pinned("two"), no_clock)
         .err();
     assert_eq!(removed, Some(Refusal::UnknownCapability));
-    assert_eq!(host.define(region("second")), Err(Refusal::Redefined));
-    host.define(region("first")).unwrap();
+    let changed = defined("region@1", &["region", "status"]);
+    assert_eq!(host.define(changed), Err(Refusal::Redefined));
+    host.define(region()).unwrap();
     assert!(host
         .approve("owner", None, false, pinned("two"), || Some(0.0))
         .is_ok());
@@ -253,9 +260,7 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
         "Region@1",
         "region@1@1",
     ] {
-        let mut entry = region("first");
-        entry[0].reference = bad.into();
-        let malformed = host.define(entry);
+        let malformed = host.define(defined(bad, &["region"]));
         assert_eq!(malformed, Err(Refusal::Malformed), "{bad}");
     }
 }
@@ -513,9 +518,9 @@ fn resuming_does_not_release_a_read_that_was_suspended() {
 fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
     let mut host = host();
     let pair = |adapter: &str, digest: &str| (adapter.to_string(), digest.to_string());
-    let (digest, another) = (digest("0"), digest("1"));
+    let (digest, another) = (region().remove(0).digest, digest("1"));
     let (adapter, other) = (format!("adapter@{digest}"), format!("other@{digest}"));
-    host.define(region(&digest)).unwrap();
+    host.define(region()).unwrap();
     host.adapt([pair(&adapter, &digest), pair(&other, &another)])
         .unwrap();
     let handle = approved(&mut host, |r| {
@@ -540,7 +545,7 @@ fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
     host.define(vec![]).unwrap();
     let removed = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(removed, Err(Denied::CapabilityUnverified));
-    host.define(region(&digest)).unwrap();
+    host.define(region()).unwrap();
     host.adapt([]).unwrap();
     let withdrawn = host.authorize(&handle, ask(Phase::Release, good), Some(0.0));
     assert_eq!(withdrawn, Err(Denied::AdapterUnapproved));
@@ -861,9 +866,9 @@ fn an_interrupted_log_leaves_no_usable_approval_and_no_lost_ending() {
 fn a_record_carries_aliases_and_no_secret() {
     let (mut host, book) = recorded();
     let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
-    let digest = digest("0");
+    let digest = region().remove(0).digest;
     let named = format!("adapter@{digest}");
-    host.define(region(&digest)).unwrap();
+    host.define(region()).unwrap();
     host.adapt([pair(&named, &digest)]).unwrap();
     let secret = "request-key";
     let request = Request {
@@ -987,14 +992,9 @@ fn only_a_known_field_is_released() {
     assert_eq!(host.projection.as_deref(), Some("status"));
     assert_eq!(host.fields(&handle), [text("status")]);
 
-    let define = |host: &mut Host, fields: &[&str]| {
-        host.define(vec![Definition {
-            reference: "leak@1".into(),
-            digest: digest("0"),
-            fields: fields.iter().map(|field| text(field)).collect(),
-        }])
-    };
-    host.define(region(&digest("1"))).unwrap();
+    // Each has the digest of its own fields, so only the fields can refuse it.
+    let define = |host: &mut Host, fields: &[&str]| host.define(defined("leak@1", fields));
+    host.define(region()).unwrap();
     let kept = (host.capabilities.clone(), host.defined.clone());
     for fields in [
         &["private"][..],
@@ -1003,6 +1003,7 @@ fn only_a_known_field_is_released() {
         // One canonical form, as in Python: sorted, each field once.
         &["status", "region"],
         &["region", "region"],
+        &[],
     ] {
         assert_eq!(define(&mut host, fields), MALFORMED, "{fields:?}");
         assert!(
@@ -1112,4 +1113,138 @@ fn an_adapter_approval_names_a_configured_adapter_and_a_digest() {
         assert_eq!(host.adapt(policy), MALFORMED, "{adapter:?} {approved:?}");
         assert!(host.adapters == kept, "{adapter:?} {approved:?}");
     }
+}
+
+#[test]
+fn the_host_computes_the_digest_that_python_computes() {
+    // SHA-256 of this many `a`, from `hashlib`. The lengths lie on each side of where a block ends.
+    for (length, digest) in [
+        (
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            1,
+            "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+        ),
+        (
+            55,
+            "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+        ),
+        (
+            56,
+            "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+        ),
+        (
+            63,
+            "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+        ),
+        (
+            64,
+            "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+        ),
+        (
+            65,
+            "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0",
+        ),
+        (
+            119,
+            "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb",
+        ),
+        (
+            120,
+            "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c",
+        ),
+        (
+            1000,
+            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3",
+        ),
+    ] {
+        assert_eq!(
+            sha256::hex("a".repeat(length).as_bytes()),
+            digest,
+            "{length}"
+        );
+    }
+    // `Capability(name, version, fields).digest` of `authorization.py`, for the shortest and the longest
+    // definition and for those between them.
+    let (short, long) = ("a".repeat(12), format!("0-_{}", "z".repeat(61)));
+    for (reference, fields, digest) in [
+        (
+            "region@1",
+            &["region"][..],
+            "c1f203bd8acbf1d31428c72df9a79cf34b51342c7f0cb62dc891b64aa1876005",
+        ),
+        (
+            "status@999",
+            &["status"],
+            "0cbb075a99b1f9b708592010273b0b47c7ddcc0f79d566519a11d376ef8ba4b8",
+        ),
+        (
+            "both@10",
+            &["region", "status"],
+            "94015e0189b46df2ff784240c8b83c2fc348606eb0e6e2494b7f7e4f455a8f91",
+        ),
+        (
+            "a@1",
+            &["region"],
+            "e48faf6906bb1ac0ad28e1078af0163b80aa59238b6d48ce71125ca6fb7ec6aa",
+        ),
+        (
+            &format!("{short}@1"),
+            &["region"],
+            "cd74c83ccf3e4e3567ac113a4484ced1e5e3469dd39c3859f38c906b4344244d",
+        ),
+        (
+            &format!("{short}a@1"),
+            &["region"],
+            "78bfd92f3b636cdf1f6a39ad5f45aad15102bd12494f52dada9a32969806d63b",
+        ),
+        (
+            &format!("{long}@999"),
+            &["region", "status"],
+            "b1bff5aa3d65d8e7edc6f566b6f9b9f75f5ccb2f4a7e023346e7a3a22f97fbf4",
+        ),
+    ] {
+        let given = defined(reference, fields).remove(0).digest;
+        assert_eq!(given, format!("sha256:{digest}"), "{reference}");
+    }
+}
+
+#[test]
+fn a_definition_is_taken_only_with_its_own_digest() {
+    let mut host = host();
+    host.define(region()).unwrap();
+    let kept = (host.capabilities.clone(), host.defined.clone());
+    // What an owner approved: the digest of the version that releases the region alone.
+    let approved = region().remove(0).digest;
+    let (upper, bare) = (approved.to_uppercase(), &approved["sha256:".len()..]);
+    for (reference, fields, digest) in [
+        // The same version with other fields under the approved digest.
+        ("region@1", &["region", "status"][..], approved.as_str()),
+        ("region@1", &["status"], &approved),
+        // The digest of another name, and of another version.
+        ("other@1", &["region"], &approved),
+        ("region@2", &["region"], &approved),
+        // A text in the right form that is the digest of nothing, and texts in no form.
+        ("other@1", &["region"], &digest("0")),
+        ("region@1", &["region"], &upper),
+        ("region@1", &["region"], bare),
+        ("region@1", &["region"], "digest"),
+        ("region@1", &["region"], ""),
+    ] {
+        let mut entry = defined(reference, fields);
+        entry[0].digest = digest.into();
+        // A definition that the host would take stands before it, and goes with it.
+        let policy = [defined("next@1", &["status"]), entry].concat();
+        assert_eq!(host.define(policy), MALFORMED, "{reference} {digest:?}");
+        assert!(
+            (host.capabilities.clone(), host.defined.clone()) == kept,
+            "{reference} {digest:?}"
+        );
+    }
+    // With its own digest, the changed version is refused for what it is.
+    let changed = defined("region@1", &["region", "status"]);
+    assert_eq!(host.define(changed), Err(Refusal::Redefined));
+    host.define(defined("other@1", &["region"])).unwrap();
 }
