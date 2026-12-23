@@ -5,12 +5,12 @@ import json
 import logging
 import re
 import secrets
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import astuple, dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
 from types import MappingProxyType
-from weakref import proxy
+from weakref import proxy, ref
 
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]{0,2}")
@@ -1509,11 +1509,18 @@ class Conversation:
     preapproval: tuple = None  # The preapproval a worker opened it under; None when an owner permitted it
 
 
+def _as_shipped(gate):
+    """Rust has its own copy of each limit in `_RUST` and reads none from Python. It would ignore one that was changed
+    on the class, on a parent or on the object, so nothing with a changed one selects Rust (PFL-226)."""
+    return all(getattr(gate, name) == shipped for name, shipped in gate._RUST.items())
+
+
 class Conversations:
     """The trusted host mediates every message between workers. Talking confers no other authority."""
 
     LIMIT = 2000  # Bytes of one message's JSON encoding, so a reply always fits one transport frame
     REFERENCE = re.compile(r"[a-f0-9]{24}")
+    _RUST = MappingProxyType({"LIMIT": LIMIT, "REFERENCE": REFERENCE})  # See `_as_shipped`.
 
     def __new__(cls, *args, engine="python", **kwargs):
         if engine == "rust":
@@ -1911,20 +1918,22 @@ class _RustConversations(Conversations):
 
     def __init_subclass__(cls, **options):
         super().__init_subclass__(**options)
-        # Rust decides with its own rules and limit. It would never ask one that a subclass replaces, and a replaced
-        # call would never reach Rust.
-        for name in sorted(vars(cls)):
-            if not name.startswith("__") and (name in vars(Conversations) or name in vars(_RustConversations)):
+        # Rust decides with its own rules and limits. It would never ask one that a subclass replaces, and a replaced
+        # call would never reach Rust. Each name is looked up as a call would find it, so a parent's counts too.
+        for name in sorted({*vars(Conversations), *vars(_RustConversations)}):
+            if not name.startswith("__") and getattr(cls, name) is not getattr(_RustConversations, name):
                 raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
 
     def __setattr__(self, name, value):
-        if name == "LIMIT":  # Rust has its own. One set on this object would decide nothing (PFL-226).
-            raise AttributeError("Rust decides LIMIT, so it cannot be set")
+        if name in self._RUST:  # Rust has its own. One set on this object would decide nothing (PFL-226).
+            raise AttributeError(f"Rust decides {name}, so it cannot be set")
         super().__setattr__(name, value)
 
     def __init__(self, policy, clock, verify, preapproved=(), *, engine="rust"):
         if engine != "rust":
             raise ValueError("This mediator has only the Rust engine")
+        if not _as_shipped(self):
+            raise ValueError("This mediator has no Rust engine")
         from _ephemeral_authorization import Conversations as Compiled
         self.clock = clock
         self.verify = verify
@@ -2039,8 +2048,21 @@ class Declassifier:
     LIFETIME = 60    # Seconds an approved decision waits for its recipient
     MAX_AGE = 300    # Seconds after which recorded evidence is too old to declassify
     OUTPUT_LIMIT = 64
+    _RUST = MappingProxyType({"LIFETIME": LIFETIME, "MAX_AGE": MAX_AGE, "TRANSFORMS": TRANSFORMS})  # See `_as_shipped`.
 
-    def __init__(self, policy, clock, verify, release=None, protected=None, audiences=None):
+    def __init__(self, policy, clock, verify, release=None, protected=None, audiences=None, *, engine="python"):
+        if engine == "rust":
+            # Rust has its own rules and limits, not those of a subclass or of a class that was changed.
+            if type(self) is not Declassifier or not _as_shipped(self):
+                raise ValueError("This declassifier has no Rust engine")
+            from _ephemeral_authorization import Declassifier as Native
+        elif engine != "python":
+            raise ValueError("Unknown authorization engine")
+        self._lock = RLock()  # With Rust, it guards only the policy kept here for reading back. Rust has its own.
+        gate = ref(self)
+        # With Rust, the compiled gate alone holds the evidence, decisions and findings, reads the clock and writes
+        # every record.
+        self._native = Native(self._log(), lambda: gate().clock()) if engine == "rust" else None
         self.policy = policy  # (proposer, recipient, purpose, source, transform, parameter)
         self.protected = protected or {}  # P33: source -> range of values it can take; no exact value is released
         self.audiences = audiences or {}  # P34: relay -> the verified recipient it serves
@@ -2049,13 +2071,56 @@ class Declassifier:
         self.verify = verify
         # Host check at release, such as the source's restrictions and whether the two may communicate.
         self.release = release
-        self._lock = RLock()
+        self.events = []
+        if self._native is not None:
+            return
         self._evidence = {}    # reference -> (source, value, observed_at, reader), recorded by the host only
         self._decisions = {}
         self._latest = {}      # (proposer, recipient, purpose, evidence) -> its one decision
         self._known = {}       # (audience, source) -> (low, high) delivered so far, None where unbounded
         self._retained = {}    # P09: source -> (newest observation, {(evidence, transform, parameter, output)})
-        self.events = []
+
+    def __setattr__(self, name, value):
+        # Rust has its own limits and transformations. One set on a Rust gate would decide nothing (PFL-226).
+        if name in self._RUST and getattr(self, "_native", None) is not None:
+            raise AttributeError(f"Rust decides {name}, so it cannot be set")
+        super().__setattr__(name, value)
+
+    def _log(self):
+        """What writes the compiled gate's records to the current `events`. It must not keep this gate alive."""
+        gate = ref(self)
+
+        def write(event):
+            try:
+                gate().events.append(event)
+            except Exception:
+                logging.getLogger(__name__).error("Audit record not written: phase=%s reason=%s",
+                                                  event["phase"], event["reason"])
+                raise
+        return write
+
+    def _adopt(self, name, checked, entries):
+        """Take a checked policy. The compiled gate takes it first, so if it refuses, neither changes."""
+        if self._native is None:
+            setattr(self, "_" + name, checked)
+            return
+        # Refused here while the log, the clock or the release check runs, or it would wait for its own caller.
+        self._native.forget("")
+        with self._lock:
+            getattr(self._native, name)(entries)
+            setattr(self, "_" + name, checked)
+
+    def _rust(self, phase, worker, *asked, call=None):
+        """The compiled gate's answer to one call, at its own one reading of the clock. It has already recorded a
+        denial."""
+        try:
+            return getattr(self._native, call or phase)(worker, *asked)
+        except PermissionError:
+            raise
+        except Exception:  # Never decide in Python instead, or show a native error.
+            with suppress(Exception):
+                self._log()(self._event(None, worker, phase, "authority_unavailable", self._now()))
+            raise PermissionError("Access denied") from None
 
     @property
     def reuse(self):
@@ -2068,7 +2133,7 @@ class Declassifier:
                    and all(type(value) is str and IDENTIFIER.fullmatch(value) for value in entry[:3])
                    and entry[3] in self.TRANSFORMS and type(entry[4]) is int for entry in checked):
             raise ValueError("Invalid reuse policy")
-        self._reuse = checked
+        self._adopt("reuse", checked, checked)
 
     @property
     def protected(self):
@@ -2084,7 +2149,8 @@ class Declassifier:
                 and all(bound(end) for end in span) and (None in span or span[0] < span[1])
                 for source, span in ranges.items()):
             raise ValueError("Invalid protected sources")
-        self._protected = MappingProxyType(dict(ranges))
+        checked = dict(ranges)
+        self._adopt("protected", MappingProxyType(checked), checked)
 
     @property
     def audiences(self):
@@ -2098,7 +2164,8 @@ class Declassifier:
         ) or not all(type(served) is str and IDENTIFIER.fullmatch(served) and served not in mapping
                      for served in mapping.values()):
             raise ValueError("Invalid audiences")
-        self._audiences = MappingProxyType(dict(mapping))
+        checked = dict(mapping)
+        self._adopt("audiences", MappingProxyType(checked), checked)
 
     def _audience(self, recipient):
         return self._audiences.get(recipient, recipient)
@@ -2149,7 +2216,7 @@ class Declassifier:
                     or entry[4] not in self.TRANSFORMS or type(entry[5]) is not int or entry[0] == entry[1]
                     or checked.setdefault(entry[:5], entry[5]) != entry[5]):
                 raise ValueError("Invalid declassification policy")
-        self._policy = checked
+        self._adopt("policy", checked, [key + (parameter,) for key, parameter in checked.items()])
 
     def _now(self):
         try:
@@ -2160,16 +2227,21 @@ class Declassifier:
 
     def record(self, source, value, reader):
         """The host records a confidential value that this worker read. Agents never supply evidence."""
-        now = self._now()
+        native = self._native is not None
+        now = None if native else self._now()  # Rust reads the clock itself, and refuses without a reading.
         if (not all(type(name) is str and IDENTIFIER.fullmatch(name) for name in (source, reader))
-                or type(value) is not int or now is None):
+                or type(value) is not int or not native and now is None):
             raise ValueError("Invalid evidence")
+        if native:
+            return self._native.record(source, value, reader)
         reference = secrets.token_hex(12)
         with self._lock:
             self._evidence[reference] = (source, value, now, reader)
         return reference
 
     def forget(self, reference):
+        if self._native is not None:
+            return self._native.forget(reference)
         with self._lock:
             self._evidence.pop(reference, None)
             # Findings resting on withdrawn evidence go too, so recall cannot answer from them.
@@ -2180,10 +2252,22 @@ class Declassifier:
                 else:
                     del self._retained[source]
 
+    @staticmethod
+    def _event(decision, actor, phase, reason, now, **terms):
+        # The decision and its terms, never the output or the confidential value.
+        return {"time": now, "decision": decision, "principal": actor, "phase": phase,
+                "verdict": "allow" if reason == "approved" else "deny", "reason": reason, **terms}
+
     def _record(self, decision, actor, phase, reason, now, **terms):
-        # Record the decision and its terms, never the output or the confidential value.
-        self.events.append({"time": now, "decision": decision, "principal": actor, "phase": phase,
-                            "verdict": "allow" if reason == "approved" else "deny", "reason": reason, **terms})
+        self.events.append(self._event(decision, actor, phase, reason, now, **terms))
+
+    def _refuse(self, worker, phase):
+        """Turn a call away before any rule: its channel proved no worker, or its message has the wrong shape."""
+        if self._native is not None:
+            self._rust(phase, worker, phase, call="refuse")
+        else:
+            self._record(None, worker, phase, "unverified" if worker is None else "malformed_request", self._now())
+        raise PermissionError("Access denied")
 
     def _admit(self, channel, message, keys, phase):
         try:
@@ -2191,21 +2275,22 @@ class Declassifier:
         except OSError:
             worker = None
         if worker is None:
-            self._record(None, None, phase, "unverified", self._now())
-            raise PermissionError("Access denied")
+            self._refuse(None, phase)
         references = keys & {"evidence", "decision"}
         if (not isinstance(message, dict) or set(message) != keys
                 or not all(type(value) is str for value in message.values())
                 or any(re.search(r"[\ud800-\udfff]", value) for value in message.values())
                 or not all(self.REFERENCE.fullmatch(message[key]) for key in references)
                 or len(message.get("output", "")) > self.OUTPUT_LIMIT):
-            self._record(None, worker, phase, "malformed_request", self._now())
-            raise PermissionError("Access denied")
+            self._refuse(worker, phase)
         return worker
 
     def propose(self, channel, message):
         """Approve the proposal only if policy allows it and the output is exactly what the host computes."""
         worker = self._admit(channel, message, {"evidence", "transform", "recipient", "purpose", "output"}, "propose")
+        if self._native is not None:
+            return {"decision": self._rust("propose", worker, *(message[key] for key in (
+                "evidence", "transform", "recipient", "purpose", "output")))}
         with self._lock:
             now = self._now()
             question = (worker, message["recipient"], message["purpose"])
@@ -2253,6 +2338,9 @@ class Declassifier:
         """The bound recipient receives the approved output once, after every check passes again."""
         worker = self._admit(channel, message, {"decision"}, "collect")
         reference = message["decision"]
+        if self._native is not None:
+            return self._delivery(*self._rust("collect", worker, reference,
+                                              lambda *terms: self._releasable(Disclosure(*terms))))
         with self._lock:
             now = self._now()
             decision = self._decisions.get(reference)
@@ -2297,21 +2385,27 @@ class Declassifier:
             if evidence[2] == observed:
                 findings.add((decision.evidence, decision.transform, decision.parameter, decision.output))
                 self._retained[decision.source] = (observed, findings)
-            # A digest ties the answer to its evidence without handing out a usable reference.
-            return {"output": decision.output, "provenance": {
-                "evidence": hashlib.sha256(decision.evidence.encode()).hexdigest(), "source": decision.source,
-                "observed_at": evidence[2], "transform": decision.transform, "proposer": decision.proposer,
-                "purpose": decision.purpose}}
+            return self._delivery(decision.output, decision.evidence, decision.source, evidence[2],
+                                  decision.transform, decision.proposer, decision.purpose)
+
+    @staticmethod
+    def _delivery(output, evidence, source, observed, transform, proposer, purpose):
+        # A digest ties the answer to its evidence without handing out a usable reference.
+        return {"output": output, "provenance": {
+            "evidence": hashlib.sha256(evidence.encode()).hexdigest(), "source": source, "observed_at": observed,
+            "transform": transform, "proposer": proposer, "purpose": purpose}}
 
     def recall(self, channel, message):
         """P09: answer from a retained finding, after checking current permission, purpose, fit and freshness."""
         worker = self._admit(channel, message, {"source", "transform", "threshold", "purpose"}, "recall")
         if (not all(IDENTIFIER.fullmatch(message[key]) for key in ("source", "purpose"))
                 or not re.fullmatch(r"[0-9]{1,9}", message["threshold"])):
-            self._record(None, worker, "recall", "malformed_request", self._now())
-            raise PermissionError("Access denied")
+            self._refuse(worker, "recall")
         source, transform, purpose = message["source"], message["transform"], message["purpose"]
         threshold = int(message["threshold"])
+        if self._native is not None:
+            output, observed = self._rust("recall", worker, source, transform, threshold, purpose)
+            return self._finding(output, source, observed, transform)
         with self._lock:
             now = self._now()
             observed = output = None
@@ -2337,4 +2431,8 @@ class Declassifier:
             if reason != "approved":
                 raise PermissionError("Access denied")
             self._learn(self._audience(worker), source, transform, threshold, output)
+        return self._finding(output, source, observed, transform)
+
+    @staticmethod
+    def _finding(output, source, observed, transform):
         return {"output": output, "provenance": {"source": source, "observed_at": observed, "transform": transform}}

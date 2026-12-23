@@ -23,8 +23,9 @@ import test_broken_sdk
 import workers
 from _rust_authority import RustAuthority
 from _sqlite_approval import _SQLiteApprovals
-from authorization import Authority, Capability, Declassifier, MetadataTool, Request, Unconfirmed, binding
+from authorization import Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from rust_conversations_suite import *  # Its cases run with this suite. The names below come after, so they win.
+from rust_disclosure_cases import RustCollaborationTests, RustDeclassificationTests, RustDisclosureTests  # Collected here.
 from scenario import LocalWorker, Scenario
 from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases, RefusingLog
 from test_broken_sdk import BrokenSDKCases
@@ -891,9 +892,6 @@ class RustHostTests(unittest.TestCase):
         for name in OWNER_LATER:
             with self.subTest(name=name), self.assertRaisesRegex(PermissionError, f"^{LACKS}$"):
                 getattr(self.auth, name)(self.owner, "0" * 24, duration=10, reads=1)
-        # Disclosure has no engine to choose (#132). Python decides it, and nothing says otherwise.
-        with self.assertRaises(TypeError):
-            Declassifier(set(), self.lab.clock, lambda channel: None, engine="rust")
 
     # Two defects that the coverage run of #130 found (docs/rust-m6-coverage.md), fixed with PFL-203.
     def test_a_worker_call_that_rust_lacks_is_a_plain_denial_with_its_record(self):

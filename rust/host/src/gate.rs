@@ -1,5 +1,6 @@
 //! One host shared by threads. It reads the clock while it decides, waits for writes and runs a whole protected
-//! read or write. Nothing outside the host runs while it is locked, except its own clock and log.
+//! read or write. Nothing outside the host runs while it is locked, except its own clock and log and, for the
+//! disclosure gate, the host's release check.
 
 use crate::*;
 use std::ops::{Deref, DerefMut};

@@ -2,6 +2,7 @@
 //! clock, the log, the worker checks, the provider and the store, and is called only from here.
 
 mod conversations;
+mod disclosure;
 
 use ephemeral_host::{
     name, Ask, Clock, Definition, Denied, Ending, Event, Failed, Gate, Landed, Narrowing, Phase,
@@ -825,6 +826,7 @@ fn unverified(_: Unavailable) -> PyErr {
 #[pymodule]
 fn _ephemeral_authorization(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<conversations::Conversations>()?;
+    module.add_class::<disclosure::Declassifier>()?;
     module.add_class::<Host>()?;
     module.add_class::<Workers>()
 }

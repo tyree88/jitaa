@@ -6,6 +6,7 @@
 
 mod audit;
 mod conversations;
+pub mod disclosure;
 mod gate;
 #[cfg(test)]
 mod gate_tests;
