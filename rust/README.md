@@ -96,7 +96,7 @@ What Python still runs on the Rust path. None of it can allow a call: each step 
 
 For `tool.invoke`, `tool.write`, `tool.status`, `tool.surrender`, `tool.discover`, `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, asks the verifier and decides. The tool's Python checks do not run for them.
 
-The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Nothing outside the Rust test files under [`tests`](../tests) and the benchmark builds a Rust authority: the examples, Docker, SPIRE, PostgreSQL and the Playground run the Python engine.
+The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Outside the Rust test files under [`tests`](../tests) and the benchmark, only [`RustCommissioner`](../examples/delegation/rust_review.py) builds a Rust authority, and only the binding suite runs it. The examples as they ship, Docker, SPIRE, PostgreSQL and the Playground run the Python engine.
 
 ## Approvals in the Rust host
 
@@ -232,7 +232,7 @@ Trace provider reads, releases and findings apart. A cancellation before the rea
 Limits of a commissioned run in this host ([PFL-211](../PITFALLS.md#rust-authorization-core)):
 
 - **No read pool.** A run has no read limit and pins no capability. A host with a read pool therefore approves no run, and a host with an open run accepts no pool.
-- **No Python caller yet.** Nothing commissions through this host on this branch. The delegation example and `test_independent_reviews` run on the Python engine, and Rust is not the default.
+- **Only the binding suite commissions through it.** `RustCommissioner` runs the shared delegation cases on this host. `test_independent_reviews` is not one of them, the delegation example as it ships runs on the Python engine, and Rust is not the default.
 
 ## Errors a developer sees
 

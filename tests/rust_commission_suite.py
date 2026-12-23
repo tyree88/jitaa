@@ -3,7 +3,6 @@
 import contextlib
 import random
 import unittest
-from inspect import isfunction
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -306,26 +305,14 @@ class RustCommissionTests(unittest.TestCase):
         }.items() for reason in reasons} - seen, set())
 
 
-def off(owner, *kept):
-    """Every function the Python class defines but the kept ones, each replaced by a failure."""
-    def decided(name):
-        def fail(*_, **__):
-            raise AssertionError(f"Python decided: {owner.__name__}.{name}")
-        return fail
-
-    names = sorted(name for name, value in vars(owner).items() if name not in kept
-                   and (isfunction(value) or isinstance(value, (staticmethod, classmethod))))
-    return owner, {name: decided(name) for name in names}
-
-
 # Kept: construction, and what only starts a process, relays a message and checks its shape, or asks the host. Every
 # other function of these classes decides something or is a step of a decision, so one added later is off without a
 # change here.
 PYTHON = (
-    off(Authority, "__new__", "__init__"),
-    off(Commissioner, "__init__"),
-    off(Review, "start", "cancel"),
-    off(Execution, "__init__", "_read", "_assess"),
+    (Authority, {"__new__", "__init__"}),
+    (Commissioner, {"__init__"}),
+    (Review, {"start", "cancel"}),
+    (Execution, {"__init__", "_read", "_assess"}),
 )
 
 
@@ -335,9 +322,12 @@ class RustDelegationTests:
     commissioner = RustCommissioner
 
     def run(self, result=None):  # Here, not in setUp: the shared setUp approves a run.
+        from rust_binding_suite import stopped  # That suite collects this one.
+
+        # A function that ran while it was off fails its case, also when a handler took its error (PFL-209).
         with contextlib.ExitStack() as python:
-            for owner, decisions in PYTHON:
-                python.enter_context(patch.multiple(owner, **decisions))
+            for owner, kept in PYTHON:
+                python.enter_context(stopped(self, owner, kept))
             return super().run(result)
 
 
