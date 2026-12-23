@@ -1,4 +1,5 @@
 // A worker process built on the JavaScript client. tests/rust_client_suite.py steers it over stdin.
+import { spawnSync } from 'node:child_process'
 import { Socket } from 'node:net'
 import { createInterface } from 'node:readline'
 import { AccessDenied, HostUnavailable, Worker } from '../runtime/client.mjs'
@@ -34,6 +35,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       // Reads that overlap on the one Worker.
       const reads = Array.from({ length: order.together }, () => held.get(order.name)[1].read())
       say({ results: await Promise.all(reads) })
+    } else if ('child' in order) {
+      // A program that this worker starts tries the worker's channel.
+      const probe = spawnSync(order.child, ['-c', `import os; os.fstat(${process.argv[2]})`], { stdio: 'ignore' })
+      say({ child: probe.status === 0 ? 'holds the channel' : 'refused' })
     } else if ('invoke' in order) {
       say({ result: await held.get(order.name)[0].invoke(...order.invoke) })
     } else {

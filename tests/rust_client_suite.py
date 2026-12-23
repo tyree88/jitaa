@@ -282,6 +282,11 @@ class ClientCases:
         self.assertEqual(self.a.ask({"name": "a"}), LOST)
         self.assertEqual(self.b.ask({"name": "b"}), LOST)
 
+    def test_a_program_the_worker_starts_does_not_hold_its_channel(self):
+        # The program is this interpreter in both clients. It opens no descriptor of its own before it looks.
+        self.assertEqual(self.a.ask({"child": sys.executable}), {"child": "refused"})
+        self.released(self.a.ask({"name": "a"}))
+
     def relayed(self, alias):
         """A client whose bytes pass through this test on their way to the host."""
         host, (ours, theirs) = self.lab.channel(alias), socket.socketpair()
@@ -432,10 +437,6 @@ class PythonClientTests(ClientCases, unittest.TestCase):
     command = [sys.executable, "-B", str(ROOT / "tests/rust_client.py")]
     environment = {"PYTHONPATH": str(ROOT / "sdk/python")}
     client_number = 0
-
-    def test_a_program_the_worker_starts_does_not_hold_its_channel(self):
-        self.assertEqual(self.a.ask({"child": True}), {"child": "refused"})
-        self.released(self.a.ask({"name": "a"}))
 
     def test_an_interrupted_read_releases_nothing(self):
         self.lab.order(hold=True)
