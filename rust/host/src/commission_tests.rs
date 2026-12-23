@@ -98,7 +98,8 @@ fn only_an_independent_owner_approves_and_answers_once() {
     let asked = host.commission("owner", "own", own, true, 60, NOW);
     assert_eq!(refused(asked), Some(Refusal::NotPermitted));
     // Policy lists what an owner approves. Anything else is no proposal of this host.
-    let changes: [fn(&mut Proposal); 5] = [
+    type Change = fn(&mut Proposal);
+    let changes: [Change; 5] = [
         |p| p.resource = "gamma".into(),
         |p| p.specialist = "shell".into(),
         |p| p.requester = "worker".into(),
@@ -108,6 +109,19 @@ fn only_an_independent_owner_approves_and_answers_once() {
     for change in changes {
         let mut changed = proposal("alpha");
         change(&mut changed);
+        let asked = host.commission("owner", "other", changed, true, 60, NOW);
+        assert_eq!(refused(asked), Some(Refusal::Malformed));
+    }
+    // Who asked and who is told go into records, so each is a name, also when policy lists one that is none.
+    let names: [Change; 2] = [
+        |p| p.requester = "two words".into(),
+        |p| p.recipient = "two words".into(),
+    ];
+    for change in names {
+        let mut changed = proposal("alpha");
+        change(&mut changed);
+        let between = (changed.requester.clone(), changed.recipient.clone());
+        host.route([(role(), between)]);
         let asked = host.commission("owner", "other", changed, true, 60, NOW);
         assert_eq!(refused(asked), Some(Refusal::Malformed));
     }
@@ -194,6 +208,22 @@ fn nothing_starts_without_an_open_approval_and_its_record() {
     let late = approved(&mut host, "three", "alpha").receipt.handle;
     let started = host.launch("owner", &late, Some(60.0));
     assert_eq!(started, Err(Denied::Decision(Denial::Expired)));
+
+    // An assignment that no owner commissioned has no launch to reserve.
+    let plain = Request {
+        worker: "region-check".into(),
+        action: "metadata.read".into(),
+        resource: "alpha".into(),
+        recipient: "region-check".into(),
+        duration: 60,
+        request_key: "plain".into(),
+        reads: None,
+        capability: None,
+    };
+    let plain = host.approve("owner", None, false, plain, || NOW);
+    let started = host.launch("owner", &plain.ok().unwrap().handle, NOW);
+    assert_eq!(started, Err(Denied::Refused("not_commissioned")));
+    assert!(told(&book).contains(&("launch", "not_commissioned")));
 }
 
 #[test]
@@ -366,6 +396,15 @@ fn a_finding_needs_its_own_current_evidence_once() {
     let refused = |reason| Err(Denied::Refused(reason));
     let unverified = refused("unverified_evidence");
     assert_eq!(host.publish(handle, finding(&run, "r1"), NOW), unverified);
+    // A release that the host refused is no evidence: that result never reached the worker.
+    assert_eq!(ask(&mut host, &run, Phase::Invoke, "r0"), Ok(()));
+    let nobody = Commission {
+        worker: String::new(),
+        ..run.clone()
+    };
+    let withheld = ask(&mut host, &nobody, Phase::Release, "r0");
+    assert_eq!(withheld, Err(Denied::Decision(Denial::WrongRecipient)));
+    assert_eq!(host.publish(handle, finding(&run, "r0"), NOW), unverified);
     assert_eq!(ask(&mut host, &run, Phase::Invoke, "r1"), Ok(()));
     assert_eq!(host.publish(handle, finding(&run, "r1"), NOW), unverified);
     // A release that a peer asks for this run's read is no evidence for this run, and it spends the read.

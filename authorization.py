@@ -854,6 +854,7 @@ class Authority:
 
     QUESTION_LIMIT = 200
     ESCALATION_LIMIT = 32  # References a worker may hold at once, so it cannot flood owners or the host.
+    _RUST = MappingProxyType({"QUESTION_LIMIT": QUESTION_LIMIT, "ESCALATION_LIMIT": ESCALATION_LIMIT})  # See `_as_shipped`.
 
     def escalate(self, worker, resource, question, request_id):
         """P39: the verified worker makes its case for broader authority. It grants nothing, and every call
@@ -1516,11 +1517,18 @@ class Conversation:
     preapproval: tuple = None  # The preapproval a worker opened it under; None when an owner permitted it
 
 
+def _as_shipped(gate):
+    """Rust has its own copy of each limit in `_RUST` and reads none from Python. It would ignore one that was changed
+    on the class, on a parent or on the object, so nothing with a changed one selects Rust (PFL-226)."""
+    return all(getattr(gate, name) == shipped for name, shipped in gate._RUST.items())
+
+
 class Conversations:
     """The trusted host mediates every message between workers. Talking confers no other authority."""
 
     LIMIT = 2000  # Bytes of one message's JSON encoding, so a reply always fits one transport frame
     REFERENCE = re.compile(r"[a-f0-9]{24}")
+    _RUST = MappingProxyType({"LIMIT": LIMIT, "REFERENCE": REFERENCE})  # See `_as_shipped`.
 
     def __new__(cls, *args, engine="python", **kwargs):
         if engine == "rust":
@@ -1918,20 +1926,22 @@ class _RustConversations(Conversations):
 
     def __init_subclass__(cls, **options):
         super().__init_subclass__(**options)
-        # Rust decides with its own rules and limit. It would never ask one that a subclass replaces, and a replaced
-        # call would never reach Rust.
-        for name in sorted(vars(cls)):
-            if not name.startswith("__") and (name in vars(Conversations) or name in vars(_RustConversations)):
+        # Rust decides with its own rules and limits. It would never ask one that a subclass replaces, and a replaced
+        # call would never reach Rust. Each name is looked up as a call would find it, so a parent's counts too.
+        for name in sorted({*vars(Conversations), *vars(_RustConversations)}):
+            if not name.startswith("__") and getattr(cls, name) is not getattr(_RustConversations, name):
                 raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
 
     def __setattr__(self, name, value):
-        if name == "LIMIT":  # Rust has its own. One set on this object would decide nothing (PFL-226).
-            raise AttributeError("Rust decides LIMIT, so it cannot be set")
+        if name in self._RUST:  # Rust has its own. One set on this object would decide nothing (PFL-226).
+            raise AttributeError(f"Rust decides {name}, so it cannot be set")
         super().__setattr__(name, value)
 
     def __init__(self, policy, clock, verify, preapproved=(), *, engine="rust"):
         if engine != "rust":
             raise ValueError("This mediator has only the Rust engine")
+        if not _as_shipped(self):
+            raise ValueError("This mediator has no Rust engine")
         from _ephemeral_authorization import Conversations as Compiled
         self.clock = clock
         self.verify = verify
@@ -2046,10 +2056,12 @@ class Declassifier:
     LIFETIME = 60    # Seconds an approved decision waits for its recipient
     MAX_AGE = 300    # Seconds after which recorded evidence is too old to declassify
     OUTPUT_LIMIT = 64
+    _RUST = MappingProxyType({"LIFETIME": LIFETIME, "MAX_AGE": MAX_AGE, "TRANSFORMS": TRANSFORMS})  # See `_as_shipped`.
 
     def __init__(self, policy, clock, verify, release=None, protected=None, audiences=None, *, engine="python"):
         if engine == "rust":
-            if type(self) is not Declassifier:  # Rust has its own rules and limits, not those of a subclass.
+            # Rust has its own rules and limits, not those of a subclass or of a class that was changed.
+            if type(self) is not Declassifier or not _as_shipped(self):
                 raise ValueError("This declassifier has no Rust engine")
             from _ephemeral_authorization import Declassifier as Native
         elif engine != "python":
@@ -2077,8 +2089,8 @@ class Declassifier:
         self._retained = {}    # P09: source -> (newest observation, {(evidence, transform, parameter, output)})
 
     def __setattr__(self, name, value):
-        # Rust has its own lifetime and age limit. One set on a Rust gate would decide nothing (PFL-226).
-        if name in ("LIFETIME", "MAX_AGE") and getattr(self, "_native", None) is not None:
+        # Rust has its own limits and transformations. One set on a Rust gate would decide nothing (PFL-226).
+        if name in self._RUST and getattr(self, "_native", None) is not None:
             raise AttributeError(f"Rust decides {name}, so it cannot be set")
         super().__setattr__(name, value)
 
