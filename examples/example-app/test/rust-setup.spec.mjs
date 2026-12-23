@@ -4,7 +4,7 @@
 // only with `recoveryFile`, and a failure names the first option that the Rust host does not serve.
 import { test, expect } from '@playwright/test'
 
-const rust = 'http://127.0.0.1:3119'
+const rust = 'http://127.0.0.1:3121'
 const other = 'http://127.0.0.1:3120'
 const click = (page, name) => page.getByRole('button', { name, exact: true }).click()
 
