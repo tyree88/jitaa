@@ -10,7 +10,7 @@ Each entry ends with numbered test clauses, each one observable requirement. Sta
 
 [ADR 0001](adr/0001-trusted-runtime.md) adopts an application-managed local runtime as the design direction. The organization governs authority. The trusted application supervisor manages the runtime and workers. It may exercise only delegated rights. The runtime owns live enforcement, trusted adapters mediate provider access, and worker SDKs cannot authorize their own requests. An organization-managed host shared across applications remains a future option.
 
-**Verified today.** The Python host checks protected reads and controls provider effects. The optional Rust library evaluates facts supplied by Python. It cannot establish their freshness. The local SQLite fixture uses the Python host. The independent Rust process, cross-language clients and default cutover still need separate evidence.
+**Verified today.** The Python host checks protected reads and controls provider effects. The optional [Rust host](../rust/README.md#reads-in-the-rust-host) decides approvals and protected reads from its own state in the same process, and Python repeats each check. The local SQLite fixture uses the Python host. The independent Rust process, cross-language clients and default cutover still need separate evidence.
 
 ## How to read this register
 
@@ -319,7 +319,7 @@ Require the provider to enforce the approved scope and end access on cancellatio
 
 Authorization decisions must preserve consistent security guarantees regardless of whether the engine is embedded, deployed as a sidecar or operated as a distributed service. Enforcement must occur at a trusted boundary that the requesting worker cannot bypass.
 
-**Local evidence.** The [local tests](../tests/test_authorization.py) and [Docker worker suite](../tests/docker_suite.py) exercise the same Python authority with different worker launchers and identity checks. Both use a trusted host. The [shared contract](../SPEC.md#persistent-authorization-and-recovery) also runs against memory and SQLite separately. The [Rust comparison](../rust/README.md) checks 1,344 scenarios mapping to 1,128 distinct Rust inputs. The Python host still owns enforcement with either evaluator.
+**Local evidence.** The [local tests](../tests/test_authorization.py) and [Docker worker suite](../tests/docker_suite.py) exercise the same Python authority with different worker launchers and identity checks. Both use a trusted host. The [shared contract](../SPEC.md#persistent-authorization-and-recovery) also runs against memory and SQLite separately. The [Rust comparison](../rust/README.md) checks 2,304 scenarios mapping to 2,088 distinct Rust inputs. The Rust host also decides random sequences of approvals, reads, endings and policy changes without any Python check, with the same answers. Python still owns writes, audit events and provider access with either engine.
 
 **Local evidence.** Under the [frozen comparison plan](rust-m4-comparison.md), [ten performance comparisons passed and two were inconclusive](rust-m4-results.md). Both evaluators used the Python host for protected reads. The overall performance budget remains unproven.
 

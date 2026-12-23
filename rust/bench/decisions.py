@@ -1,4 +1,5 @@
 """Isolated decisions with the same synthetic inputs in all three paths."""
+from dataclasses import astuple, replace
 import subprocess
 import resource
 from authorization import Assignment, Authority, Request
@@ -26,23 +27,36 @@ def definition(k):
             f"{request.recipient} {request.resource} {grant.state.capitalize()} {grant.deadline}\n")
 
 
+def approve(host, k, i):
+    """The same case, held by the compiled host, which decides from its own state."""
+    grant, worker, action, resource, phase, now = prepare(k)
+    handle = host.approve("owner", None, astuple(replace(grant.request, request_key=f"r-{i}")), 0.0)[0]
+    if grant.state == "cancelled":
+        host.act("owner", handle, "cancelled", 0.0)
+    return phase, worker, handle, action, resource, f"r-{i}", None, now
+
+
 def python_host(engine, rows):
-    auth = Authority(set(), lambda: 1.0, engine=engine)
+    auth = Authority({("owner", "worker", "alpha")}, lambda: 1.0, engine=engine)
     check = track_engine(auth, engine)
+    host = auth._native_host if engine == "rust" else None
+    decide = host.authorize if host else auth._evaluate
 
     def run(lane):
         samples = []
         for facts in lane:
             before = clock()
-            reason = auth._evaluate(*facts)
+            reason = decide(*facts)
             samples.append((clock() - before, reason))
         return samples
 
-    inputs = [[prepare(k) for k in lane] for lane in rows]
+    inputs = [[approve(host, k, f"{j}-{i}") if host else prepare(k) for i, k in enumerate(lane)]
+              for j, lane in enumerate(rows)]
     elapsed, samples = parallel(inputs, run)
     for k, facts, (_, reason) in zip(flatten(rows), flatten(inputs), samples, strict=True):
         state = "expired" if k == EXPIRE else "cancelled" if k >= CANCELLED else "active"
-        require(reason == REASONS[k] and facts[0].state == state, "decision mismatch")
+        held = host.state(facts[2]) if host else facts[0].state
+        require(reason == REASONS[k] and held == state, "decision mismatch")
     releases = sum(row.count(PENDING) for row in rows)
     return elapsed, [ns for ns, _ in samples], check(sum(map(len, rows)) - releases, releases)
 

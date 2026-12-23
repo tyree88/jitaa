@@ -20,18 +20,27 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+class Counted:
+    """The compiled host with its read decision wrapped. A native object takes no attribute."""
+
+    def __init__(self, native):
+        self.native, self.authorize = native, native.authorize
+
+    def __getattr__(self, call):
+        return getattr(self.native, call)
+
+
 def track_engine(auth, engine):
     """One counting wrapper on each host path, outside the decision library."""
     require(auth._engine == engine, "wrong engine")
     if engine == "python":
-        require(not hasattr(auth, "_native_evaluate"), "unexpected extension")
-        method, phase = "_evaluate", 4
+        require(not hasattr(auth, "_native_host"), "unexpected extension")
+        host, method, phase = auth, "_evaluate", 4
     else:
-        method, phase = "_native_evaluate", 0
-    evaluate = getattr(auth, method)
-    if engine == "rust":
-        require(isbuiltin(evaluate) and evaluate.__module__.split(".")[0] == "_ephemeral_authorization",
-                "expected compiled evaluator")
+        require(isbuiltin(auth._native_host.authorize), "expected the compiled host")
+        host = auth._native_host = Counted(auth._native_host)
+        method, phase = "authorize", 0
+    evaluate = getattr(host, method)
     calls = {"invoke": count(), "release": count()}
 
     def measured(*args):
@@ -45,7 +54,7 @@ def track_engine(auth, engine):
         require(actual == (invokes, releases), "engine call count mismatch")
         return sum(actual) if engine == "rust" else 0
 
-    setattr(auth, method, measured)
+    setattr(host, method, measured)
     return check
 
 
