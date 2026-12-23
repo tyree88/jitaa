@@ -69,7 +69,7 @@ PYTHONPATH=.:tests .venv/bin/python -B tests/rust_coverage.py
 
 The engine is fixed at construction and never falls back ([PFL-205](../PITFALLS.md#rust-authorization-core)):
 
-- Without the extension, `engine="rust"` raises `ImportError`.
+- Without the extension, `engine="rust"` raises `ImportError`. So does an installed pair whose files are [from more than one build](#build-and-rehearse-both-packages).
 - Any other engine name raises `ValueError("Unknown authorization engine")`.
 - A subclass of `Authority` that is not a `RustAuthority` raises `ValueError("This authority has no Rust engine")`, so its own checks are never skipped. The SQLite store is one such class. A subclass that passes `engine="rust"` to `Authority.__init__` from its own constructor gets the same error. `Authority.__new__` never sees that choice.
 - A `RustAuthority` built with any other engine raises `ValueError("This authority has only the Rust engine")`.
@@ -106,31 +106,107 @@ The SQLite store has no Rust engine. `Conversations` has [its own](#messages-bet
 rust/package.sh /tmp/ephemeral-packages
 ```
 
-It needs Python 3.12, rustup and Git. [rust-toolchain.toml](../rust-toolchain.toml) names the Rust version, and rustup installs it if it is missing. The first build downloads setuptools and maturin, at pinned versions, and the locked crates. The wheels stay on your machine. No registry has them, and no source distribution is built.
+It needs Python 3.12, rustup and Git. [rust-toolchain.toml](../rust-toolchain.toml) names the Rust version, and rustup installs it if it is missing. The wheels stay on your machine. No registry has them, and no source distribution is built.
+
+The script uses the network for three things, and the repository vendors none of them. Its first step downloads setuptools and maturin from PyPI, at the versions that the two `pyproject.toml` files pin, into `tools` in your directory. Every build then takes them from there, with no package index. Cargo downloads the locked crates that its cache lacks, and rustup the Rust version. With no network and no tools the script stops at that first step:
+
+```text
+The build tools are missing: setuptools==84.2.1 maturin==1.16.0
+pip takes them from PyPI. With no network: PIP_NO_INDEX=1 PIP_FIND_LINKS=FOLDER_WITH_THEIR_WHEELS
+```
+
+To build with no network, prepare while you have one: install the Rust version, fill Cargo's cache, and keep a folder with the two tool wheels. The `tools` folder of an earlier run is such a folder.
+
+```sh
+cargo fetch --locked --manifest-path rust/python/Cargo.toml
+PIP_NO_INDEX=1 PIP_FIND_LINKS=/tmp/earlier-packages/tools CARGO_NET_OFFLINE=true rust/package.sh /tmp/ephemeral-packages
+```
 
 The script stops unless all of this holds:
 
 - Two builds give the same pair of wheels, and no built file holds a path of your machine.
 - In a new environment, without a package index, [the installed pair](rehearse.py) reads, withholds a read that is cancelled while it runs, and denies the next one with no provider call.
 - After a restart in a new process, an old handle is denied with no provider call, even once the same request is approved again.
-- A Rust host does not start without the extension, or with an extension from another build.
+- The installed pair runs every class that `engine="rust"` returns. The [mediator](#messages-between-agents-in-the-rust-host) delivers a question, and nothing after the owner revokes. The [disclosure gate](#disclosure-in-the-rust-host) releases one answer once. The authority [commissions a specialist](#specialists-in-the-rust-host), which publishes one finding, to its recipient only.
+- The installed files hold the table of Rust's own limits and the rule that asks it at each call ([PFL-238](../PITFALLS.md#rust-authorization-core)). For each of the three classes, a limit changed on the class builds no Rust object and stops the calls of one that exists, a limit that is only equal as a float does the same, and a copy raises `TypeError`.
+- The extension holds no compiled class that the rehearsal does not name. It names `Workers`, the compiled worker table, and does not run it: no installed module uses it.
+- Without the extension, `Authority`, `Conversations` and `Declassifier` each start on the Python engine, and none starts on Rust.
+- None of the three starts on Rust when one installed file is from another build. The script builds `authorization.py`, `_rust_authority.py` and the extension as another commit, one at a time, installs each with the rest of this build, and checks that only that file differs.
 - Going back to a pair, and then to Python alone, works as [below](#go-back-to-an-earlier-build).
 
 It ends with the versions it used and a SHA-256 hash of each wheel and each file in them. `SHA256SUMS` in your directory keeps the hashes. Compare them only for the same commit, directory, Rust version and platform: Rust still derives part of the extension's bytes from the build path.
 
-The script builds from `git archive`, which writes the commit into both packages. The Python package compares the two when a host selects Rust, and raises `ImportError` when they differ. An install from a checkout has no commit to compare, so reinstall the extension after each change there ([PFL-198](../PITFALLS.md)).
+The script builds from `git archive`, which writes the commit into `authorization.py`, `_rust_authority.py` and the extension. Those three files hold every rule, limit and compiled class of the Rust engine. Every Rust class loads through `_rust_authority.py`, which compares the three and raises `ImportError` when one differs. An install from a checkout has no commit to compare, so reinstall the extension after each change there. [PFL-198](../PITFALLS.md#reproducibility-and-release) lists what the comparison does not cover.
 
-Run on 2026-12-22 from a clean clone of commit `69476b0`, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1 and maturin 1.16.0: every check passed. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records the run and the hashes at its last commit. The `rust-python-binding` job in CI runs the script on Linux for each pull request.
+Run on 2026-12-23 from a clean clone of commit `cb66c46`, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1 and maturin 1.16.0: every check passed, with a network and again without one. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records the run and the hashes at its last commit. The `rust-python-binding` job in CI runs the script on Linux for each pull request.
 
-The wheels hold the two packages only. [Worker processes](../workers.py), the SQLite store and the SDK are not in them. The extension fits one Python version and platform, and pip refuses another.
+The wheels hold the two packages only: `authorization.py` and `_rust_authority.py` in one, the extension in the other. A host with the wheels alone has the authority with its protected tool, the mediator and the disclosure gate, each on either engine. [Worker processes](../workers.py), the SQLite store, the SDK and the examples are not in them. The extension fits one Python version and platform, and pip refuses another.
+
+### Install and verify a build
+
+Install both wheels into a new environment. It needs no package index.
+
+```sh
+python3.12 -m venv NEW_ENV
+NEW_ENV/bin/python -m pip install --no-index /tmp/ephemeral-packages/wheels/*.whl
+```
+
+```text
+Processing /tmp/ephemeral-packages/wheels/ephemeral_agents-0.1.0.dev0-py3-none-any.whl
+Processing /tmp/ephemeral-packages/wheels/ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl
+Installing collected packages: ephemeral-authorization-python, ephemeral-agents
+Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0
+```
+
+Check the wheels against the hashes of their build, for example after you copy the directory to another machine. The command prints one line for each wheel and for each file in them, and exits 0 when all match.
+
+```sh
+(cd /tmp/ephemeral-packages && shasum -a 256 -c SHA256SUMS)
+```
+
+```text
+files/_ephemeral_authorization/__init__.py: OK
+files/_ephemeral_authorization/_ephemeral_authorization.cpython-312-darwin.so: OK
+files/_rust_authority.py: OK
+files/authorization.py: OK
+...
+wheels/ephemeral_agents-0.1.0.dev0-py3-none-any.whl: OK
+wheels/ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl: OK
+```
+
+Ask the environment which build it holds. The import works only when its three files are from one build, and then the command prints that commit.
+
+```sh
+NEW_ENV/bin/python -I -c "import _rust_authority; print(_rust_authority.BUILD)"
+```
+
+```text
+cb66c46c3ef5f9cf264d5eed3d3c0729c00bcb23
+```
+
+Then rehearse what is installed. Every build has the same two version numbers, so the commit and the rehearsal are what tell one build from another.
+
+```sh
+NEW_ENV/bin/python -I /tmp/ephemeral-packages/source/rust/rehearse.py
+```
+
+```text
+......
+----------------------------------------------------------------------
+Ran 6 tests in 0.298s
+
+OK
+```
 
 ### Go back to an earlier build
 
-Both packages keep one version number until a release. A plain `pip install` of another pair therefore exits 0 and changes nothing. Use a new environment, or name both old wheels with `--force-reinstall`:
+Both packages keep one version number until a release. A plain `pip install` of another pair therefore exits 0 and changes nothing. For each wheel it prints that the package `is already installed with the same version as the provided wheel`. Use a new environment, or name both old wheels with `--force-reinstall`:
 
 ```sh
 python -m pip install --no-index --force-reinstall OLD/wheels/*.whl
 ```
+
+It uninstalls both packages and ends with `Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0`. Ask [which build is installed](#install-and-verify-a-build) again: it prints the commit of the old pair.
 
 To go back to the Python engine, leave out `engine` or pass `engine="python"`. To remove the Rust engine, uninstall it. `engine="rust"` then raises `ModuleNotFoundError`:
 
@@ -138,7 +214,7 @@ To go back to the Python engine, leave out `engine` or pass `engine="python"`. T
 python -m pip uninstall -y ephemeral-authorization-python
 ```
 
-Restart the host after either step. A running host keeps the build it loaded. A restart forgets every approval, so approve again.
+Restart the host after either step. A host that already runs Rust keeps the build it loaded. A host that has not selected Rust yet keeps the `authorization.py` it loaded and finds the other files of the new pair, so `engine="rust"` raises the `ImportError` for another build until the restart. A restart forgets every approval, so approve again.
 
 ## Approvals in the Rust host
 
@@ -291,7 +367,7 @@ All of these are raised to trusted host code. Only `Access denied` is meant for 
 
 | Error | When |
 | --- | --- |
-| `ImportError` | `engine="rust"` without the extension. |
+| `ImportError` | `engine="rust"` without the extension, or with `authorization.py`, `_rust_authority.py` and the extension from more than one build. `Conversations` and `Declassifier` raise it as `Authority` does. |
 | `ValueError("Unknown authorization engine")`, `ValueError("This authority has no Rust engine")`, `ValueError("This authority has only the Rust engine")` | The engine choice, above. |
 | `TypeError("Rust decides <name>, so a subclass cannot replace it")` | A subclass of `RustAuthority` replaces `authorize`, `status`, `surrender`, `discover`, `request`, `escalate` or `take`, changes `QUESTION_LIMIT` or `ESCALATION_LIMIT`, or replaces `_host`, through which each call reaches Rust. Raised when the class is defined. Setting one of the two limits, `permissions` or `resources` on a Rust authority raises `AttributeError` ([PFL-226](../PITFALLS.md#rust-authorization-core)). |
 | `ValueError("This authority has no Rust engine")` from a Rust authority | The limits and calls are no longer Rust's own. A limit changed on `Authority` itself builds no Rust authority: the Python engine would read the new value, and Rust keeps 200 characters and 32 references ([PFL-208](../PITFALLS.md#rust-authorization-core)). An authority that was built before the change raises the same error at each call that reaches Rust, decides and records nothing, and works again once the shipped value is back. So does a subclass that got past the refusal above: through a parent whose `__init_subclass__` does not pass the call on, or through a call assigned to the class after its statement. The limit must be the shipped whole number, so `32.0` builds no Rust authority either. The two limits read back as Rust's own numbers at all times ([PFL-238](../PITFALLS.md#rust-authorization-core)). The mediator and the disclosure gate raise it with their own name. |
