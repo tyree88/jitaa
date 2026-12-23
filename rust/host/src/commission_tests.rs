@@ -396,6 +396,15 @@ fn a_finding_needs_its_own_current_evidence_once() {
     let refused = |reason| Err(Denied::Refused(reason));
     let unverified = refused("unverified_evidence");
     assert_eq!(host.publish(handle, finding(&run, "r1"), NOW), unverified);
+    // A release that the host refused is no evidence: that result never reached the worker.
+    assert_eq!(ask(&mut host, &run, Phase::Invoke, "r0"), Ok(()));
+    let nobody = Commission {
+        worker: String::new(),
+        ..run.clone()
+    };
+    let withheld = ask(&mut host, &nobody, Phase::Release, "r0");
+    assert_eq!(withheld, Err(Denied::Decision(Denial::WrongRecipient)));
+    assert_eq!(host.publish(handle, finding(&run, "r0"), NOW), unverified);
     assert_eq!(ask(&mut host, &run, Phase::Invoke, "r1"), Ok(()));
     assert_eq!(host.publish(handle, finding(&run, "r1"), NOW), unverified);
     // A release that a peer asks for this run's read is no evidence for this run, and it spends the read.

@@ -3,6 +3,7 @@
 import contextlib
 import random
 import unittest
+from inspect import isfunction
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -10,7 +11,7 @@ import _ephemeral_authorization
 import test_delegation
 from authorization import Authority
 from examples.delegation.review import Commissioner, Execution, Finding, Proposal, Review
-from examples.delegation.rust_review import RustCommissioner
+from examples.delegation.rust_review import RustCommissioner, RustExecution, RustReview
 from scenario import Scenario
 
 ROLE = "region-check"
@@ -164,6 +165,17 @@ class RustCommissionTests(unittest.TestCase):
         rust.route({ROLE: ("discovery", "reviewer")})
         self.assertEqual(len(rust.commission("owner", "k", LISTED, True, 10)), 4)
         self.assertEqual([(event["phase"], event["reason"]) for event in records], [("approve", "approved")])
+
+    def test_the_rust_example_has_only_these_functions_of_its_own(self):
+        # PFL-209: the delegation cases turn the functions of the Python example off, not these: they are the Rust
+        # path. Each starts a process, relays a message or asks the host. A new one needs a reviewer.
+        own = lambda owner: {name for name, value in vars(owner).items() if not name.startswith("__") or isfunction(value)}
+        self.assertEqual({owner.__name__: own(owner) for owner in (RustCommissioner, RustReview, RustExecution)}, {
+            "RustCommissioner": {"__init__", "decide", "name"},
+            "RustReview": {"__init__", "releases", "_launch", "_host", "_claim", "_bind", "_execution"},
+            "RustExecution": {"_invoke", "_supported", "deliver"}})
+        for owner, kept in PYTHON:  # A kept name that is gone could hide a renamed rule.
+            self.assertLessEqual(kept, set(vars(owner)), owner.__name__)
 
     def told(self, events, alias):
         """Records with this run's random names replaced."""
@@ -414,6 +426,29 @@ class RustLaunchTests(RustDelegationTests, test_delegation.LaunchTests):
                                  ["publish", "wrong_recipient", "deny"])
             self.assertEqual((self.lab.calls, self.review.releases()), ([], []))
             self.assertEqual(run.deliver("reviewer"), Finding(True))  # A refusal spends nothing.
+
+    def test_a_value_changed_after_rust_took_its_copy_decides_nothing(self):
+        # PFL-226: Rust has its own copy of a run's resource, recipient and alias. Python keeps one to relay messages,
+        # and a change to it reads nothing and publishes nothing.
+        for name, value, refusal in (("resource", "beta", ("invoke", "outside_assignment")),
+                                     ("recipient", "peer", ("publish", "wrong_recipient")),
+                                     ("alias", "0" * 24, ("bind", "wrong_worker"))):
+            review, reads = self.approve(name), []
+
+            def provider(resource, request_id):
+                reads.append(resource)
+                return self.lab.metadata(resource, request_id)
+
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                    if name == "alias":  # The start binds the worker under it.
+                        review.alias = value
+                    with review.start("owner", provider) as run:
+                        setattr(review, name, value)
+                        run.deliver(review.recipient)
+                denied = [(event["phase"], event["reason"]) for event in review.authority.events
+                          if event["decision"] == "deny"]
+                self.assertEqual((reads, review.releases(), denied[-1]), ([], [], refusal))
 
     def test_a_host_that_cannot_answer_leaves_no_started_process(self):
         started = []
