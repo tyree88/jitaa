@@ -1,5 +1,6 @@
 """The Rust host as a real process, with real worker processes around it. Its provider here is a fixture process."""
 
+import errno
 import json
 import os
 import secrets
@@ -37,7 +38,10 @@ def relay(channel):
                 if order.get("end"):
                     host.shutdown(socket.SHUT_WR)
                 reply = replies.readline().decode() if order.get("wait", True) else "sent"
-            except (BrokenPipeError, ConnectionResetError):
+            except OSError as error:
+                # Darwin says ENOTCONN, not EPIPE, to a send that meets the host's close itself (PFL-233).
+                if error.errno not in (errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN):
+                    raise
                 reply = ""
             print(json.dumps(reply), flush=True)
 
