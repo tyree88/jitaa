@@ -68,16 +68,24 @@ class Commissioner:
         with self._lock:
             if worker.channel in self._channels:
                 raise PermissionError("Channel already bound")
-            self._channels.add(worker.channel)
+            try:
+                self._channels.add(worker.channel)
+            except BaseException:
+                worker.close()  # No run owns a channel that cannot be kept, so its worker must not stay.
+                raise
         return worker
 
-    def decide(self, actor, key, proposal, *, allow, seconds=60):
-        if actor != "owner":
-            raise PermissionError("Owner required")
+    @staticmethod
+    def _check(proposal, allow, seconds):
         if (type(proposal) is not Proposal or proposal.resource not in ("alpha", "beta")
                 or proposal != Proposal(proposal.resource) or type(allow) is not bool
                 or type(seconds) is not int or not 1 <= seconds <= 300):
             raise ValueError("Invalid review scope")
+
+    def decide(self, actor, key, proposal, *, allow, seconds=60):
+        if actor != "owner":
+            raise PermissionError("Owner required")
+        self._check(proposal, allow, seconds)
         scope = (proposal, allow, seconds)
         with self._lock:
             if key not in self._decisions:
@@ -90,7 +98,7 @@ class Commissioner:
 
 
 class PublicationDenied(PermissionError):
-    """The assignment closed before the publication decision."""
+    """Current authority no longer supports publishing the released result."""
 
 
 class UnsupportedFinding(PermissionError):
@@ -121,13 +129,34 @@ class Review:
     def cancel(self, actor):
         return self.authority.close(actor, self._handle, "cancelled")
 
-    def complete(self):
-        # The authority lock orders publication against cancellation and expiry.
-        if self.authority.close("owner", self._handle, "completed") != "completed":
-            raise PublicationDenied("Publication denied")
+    def suspensions(self):
+        return self.authority._assignments[self._handle].suspensions
 
-    @contextmanager
-    def start(self, actor, provider, launch=Specialist):
+    def complete(self, suspensions):
+        """Check every rule of a release again and complete the assignment, as one decision (PFL-191)."""
+        authority = self.authority
+        # The authority lock orders publication against cancellation, expiry and every other change.
+        with authority._lock:
+            assignment, now = authority._assignments[self._handle], authority._sample()
+            before, reason = assignment.state, "clock_unavailable"
+            if now is not None:
+                reason = authority._evaluate(assignment, self.alias, "metadata.read", self.resource, "release", now)
+            # Resuming does not bring back what was released before it. As at a release (`Authority._since_invoke`),
+            # the suspension outranks a later policy denial, so both engines record the same reason.
+            if assignment.suspensions != suspensions and reason in (
+                    "approved", "capability_unverified", "adapter_unapproved", "narrower_required", "outcome_unknown"):
+                reason = "suspended"
+            elif reason == "approved" and authority._mandatory_review(assignment):
+                reason = "review_required"
+            authority._audit(authority._event(assignment, self.alias, "publish", reason, secrets.token_hex(12),
+                                              self.resource, now), stands=assignment.state != before)
+            if reason != "approved":
+                raise PublicationDenied("Publication denied")
+            # Dated by the reading that decided, so a deadline cannot pass in between.
+            assignment.state = "completed"
+            authority._record(assignment, "owner", "completed", "approved", secrets.token_hex(12), now=now)
+
+    def _launch(self, actor):
         if actor != "owner":
             raise PermissionError("Owner required")
         with self._lock:
@@ -137,15 +166,26 @@ class Review:
                                      self.resource, self.alias, "launch")
             self._claimed = True
 
+    def _host(self, launch):
+        return Host(lambda alias: self._commissioner._claim_channel(launch(alias)))
+
+    def _bind(self, worker):
+        self.authority.authorize(worker, self._handle, "metadata.read", self.resource, self.alias, "bind")
+
+    def _execution(self, worker, tool):
+        return Execution(self, worker, tool)
+
+    @contextmanager
+    def start(self, actor, provider, launch=Specialist):
+        self._launch(actor)
         # Cancellation must remain possible while the worker starts or waits for I/O.
-        host = Host(lambda alias: self._commissioner._claim_channel(launch(alias)))
+        host = self._host(launch)
         try:
             worker = host.start(self.alias)
             if worker.exchange("ready", limit=MAX_REPLY) != "ready":
                 raise PermissionError("Unexpected worker")
-            self.authority.authorize(host.verify(worker.channel), self._handle, "metadata.read",
-                                     self.resource, self.alias, "bind")
-            yield Execution(self, worker, MetadataTool(self.authority, host.verify, provider))
+            self._bind(host.verify(worker.channel))
+            yield self._execution(worker, MetadataTool(self.authority, host.verify, provider))
         finally:
             try:
                 self.cancel("owner")
@@ -172,9 +212,10 @@ class Execution:
         args = self.worker.exchange({"resource": self.review.resource}, limit=MAX_REPLY)
         if type(args) is not dict or set(args) != {"resource"}:
             raise PermissionError("Invalid specialist request")
-        return self.tool.invoke(self.worker.channel, {
-            "handle": self.review._handle, "action": "metadata.read", **args,
-        })
+        return self._invoke({"handle": self.review._handle, "action": "metadata.read", **args})
+
+    def _invoke(self, message):
+        return self.tool.invoke(self.worker.channel, message)
 
     def _assess(self):
         result = self._read()
@@ -182,20 +223,24 @@ class Execution:
         if (type(reply) is not dict or set(reply) != {"matches_east"}
                 or type(reply["matches_east"]) is not bool):
             raise PermissionError("Invalid finding")
+        return self._supported(Finding(**reply), Finding(result["region"] == "east"))
+
+    def _supported(self, finding, computed):
         # Schema validation alone cannot catch a stale but well-formed answer.
-        if reply["matches_east"] != (result["region"] == "east"):
+        if finding != computed:
             raise UnsupportedFinding("Unsupported finding")
-        return Finding(**reply)
+        return finding
 
     def deliver(self, recipient):
         if recipient != self.review.recipient:
             raise PermissionError("Wrong recipient")
         # Only one exchange at a time on this private stream.
         with self._delivery:
+            suspensions = self.review.suspensions()  # Before the read, so no later suspension is missed.
             finding = self._assess()
             if self.tool.verify(self.worker.channel) != self.review.alias:
                 raise PermissionError("Worker exited")
-            self.review.complete()
+            self.review.complete(suspensions)
             return finding
 
 
