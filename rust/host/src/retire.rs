@@ -101,6 +101,7 @@ mod tests {
             resource: "alpha",
             request_id: "r1",
             adapter: None,
+            task: None,
         }
     }
 

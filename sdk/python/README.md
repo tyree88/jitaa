@@ -39,20 +39,22 @@ with Worker(channel) as worker:  # The inherited socket or its descriptor
     bound = storage.read()
 ```
 
+If the handle was approved in a [task](../../rust/README.md#the-rust-host-as-a-process), pass the task's reference that came with it: `worker.assignment(handle, task=task)`. The host denies the handle without its task, with another one, and after the task ends. One worker can hold assignments of several tasks, and ending one leaves the others usable.
+
 `read` is `invoke` with the operation and resource filled in. Both send the same request, and the host decides on each of them twice, before the provider is asked and before anything is released. The client has no call to release a result.
 
 | What you see | What it means |
 | --- | --- |
 | `PermissionError("Access denied")` | The host refused, or its provider failed. The host never says which. Do not retry by yourself. |
 | `ConnectionError("Host unavailable")` | No clear answer: the host has gone, stayed silent for `timeout` seconds or sent something unexpected. The channel is closed for good. The provider may have been asked already. |
-| `TypeError` or `ValueError` from `json` | The handle, action or resource cannot be written as JSON, for example `bytes`. Nothing was sent, the host recorded nothing and the channel stays open. |
+| `TypeError` or `ValueError` from `json` | The handle, action, resource or task cannot be written as JSON, for example `bytes`. Nothing was sent, the host recorded nothing and the channel stays open. |
 | `OSError` from `Worker(...)` | The channel is not an open socket. |
 
 An object stays bound to the handle it was made with. After a cancellation it keeps failing, even when the owner approves the same work again. Make a new one from the new handle. A worker sends one request at a time, and threads that share a `Worker` wait for each other.
 
 Limits of this client:
 
-- **A request has at most 256 bytes**, with its serial and handle. That leaves a resource about 120 ASCII characters. Any other character is sent escaped and takes 6 bytes or 12. A longer request gets `PermissionError`, and the host then ends the channel, so the next call is `ConnectionError`.
+- **A request has at most 256 bytes**, with its serial and handle. That leaves a resource about 120 ASCII characters, or 84 with a task. Any other character is sent escaped and takes 6 bytes or 12. A longer request gets `PermissionError`, and the host then ends the channel, so the next call is `ConnectionError`.
 - **A provider failure looks like a refusal.** The host records `failed` with `retry_permitted`, and the worker still sees only `Access denied`. The worker cannot tell the two apart. Its supervisor can, in the host's log ([PFL-223](../../PITFALLS.md)).
 - **It is not the other surfaces.** `Agent` above speaks to the MCP gateway and raises `PermissionError("Gateway session refused")` and `RuntimeError`. The in-process `MetadataTool` raises a provider's own exception again and records a value that is not text as `malformed_request`. This client has the errors of the table and no others.
 - **A forked child shares the channel**, and the serial count as it was at the fork. Only a program that the worker starts with `exec` is kept off the channel. Use a `Worker` in one process.

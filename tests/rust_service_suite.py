@@ -29,9 +29,9 @@ class ServiceTests(unittest.TestCase):
         self.handle = self.lab.approve("worker-a")["handle"]
         self.peer = self.lab.approve("worker-b")["handle"]
 
-    def one_lookup(self, worker, handle):
+    def one_lookup(self, worker, handle, **task):
         """Read once. The provider's channel is ordered, so this also proves that nothing earlier reached it."""
-        reply = worker.read(handle)
+        reply = worker.read(handle, **task)
         [call] = self.lab.calls()
         self.assertEqual(reply, {"serial": worker.serial, "result": {"region": call["record"]["region"]}})
         return call
@@ -76,6 +76,12 @@ class ServiceTests(unittest.TestCase):
             json.dumps({**good, "serial": True}),
             json.dumps({**good, "serial": -1}),
             json.dumps({**good, "resource": "\ud800"}),
+            line[:-1] + ', "task": "x", "task": "x"}',
+            json.dumps({**good, "task": None}),  # Not the same as naming no task
+            json.dumps({**good, "task": 7}),
+            json.dumps({**good, "task": ["x"]}),
+            json.dumps({"serial": 1, "task": "x", "action": "metadata.read", "resource": "alpha"}),
+            json.dumps({"serial": 1, "op": "end_task", "owner": OWNER, "task": "x"}),
             json.dumps([good]),
             "null",
             "",
@@ -182,6 +188,99 @@ class ServiceTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(worker.read(*request), {"serial": worker.serial, "error": DENIED})
         self.one_lookup(self.a, self.handle)
+
+    def test_a_task_grant_answers_only_under_its_own_task(self):
+        a, b, unknown = self.lab.task(), self.lab.task(), "0" * 24
+        self.assertNotEqual(a, b)
+        # Every grant is for the same worker and resource, so only the task tells them apart.
+        first = self.lab.approve("worker-a", key="a", task=a)["handle"]
+        second = self.lab.approve("worker-a", key="b", task=b)["handle"]
+        start = len(self.lab.events())
+        cases = (
+            (self.a, first, {}, "wrong_task"),
+            (self.a, first, {"task": b}, "wrong_task"),
+            (self.a, second, {"task": a}, "wrong_task"),
+            (self.a, first, {"task": unknown}, "wrong_task"),
+            (self.a, self.handle, {"task": a}, "wrong_task"),  # A grant outside every task
+            (self.b, first, {"task": a}, "wrong_worker"),
+            (self.a, first, {"task": a, "resource": "beta"}, "outside_assignment"),
+            (self.a, "A" + "0" * 64, {"task": a}, "unknown_assignment"),
+        )
+        for worker, handle, named, reason in cases:
+            with self.subTest(reason, named=list(named)):
+                self.assertEqual(worker.read(handle, **named), {"serial": worker.serial, "error": DENIED})
+        self.assertEqual(self.lab.calls(), [])
+        self.assertEqual(self.reasons("phase", "reason")[start:], [("invoke", reason) for *_, reason in cases])
+        self.one_lookup(self.a, first, task=a)
+        self.one_lookup(self.a, second, task=b)
+        self.one_lookup(self.a, self.handle)
+        trace = json.dumps(self.lab.events())
+        for private in (first, second, a, b, unknown):
+            self.assertNotIn(private, trace)
+
+    def test_ending_a_task_withholds_its_pending_read_and_its_findings(self):
+        task = self.lab.task()
+        mine = self.lab.approve("worker-a", key="t", task=task)["handle"]
+        peers = self.lab.approve("worker-b", key="t", task=task)["handle"]
+        earlier = self.one_lookup(self.b, peers, task=task)
+        self.lab.order(hold=True)
+        self.a.child.tell({"send": self.a.request(mine, task=task).encode().hex()})
+        pending = self.lab.lookup()
+        self.assertEqual(self.lab.command("end_task", owner=OWNER, task=task), {"ended": True})
+        self.lab.order(hold=False)
+        self.assertEqual(json.loads(self.a.child.hear()), {"serial": self.a.serial, "error": DENIED})
+        self.assertEqual(
+            [(e["phase"], e["reason"]) for e in self.lab.events() if e["request_id"] == pending["request"]],
+            [("invoke", "approved"), ("release", "cancelled")])
+        ended = len(self.lab.events())
+        self.assertEqual(self.lab.command("end_task", owner=OWNER, task=task), {"ended": True})
+        self.assertEqual(len(self.lab.events()), ended)
+
+        def publish(worker, handle, call):
+            return self.lab.command("publish", owner=OWNER, worker=worker, handle=handle, request=call["request"],
+                                    claim=True)
+
+        self.assertEqual(publish("worker-a", mine, pending), "unsupported")
+        self.assertEqual(publish("worker-b", peers, earlier), {"published": False, "state": "cancelled"})
+        for worker, handle in ((self.a, mine), (self.b, peers)):
+            self.assertEqual(worker.read(handle, task=task)["error"], DENIED)
+        self.assertEqual(self.reasons("reason")[-2:], [("cancelled",)] * 2)
+        for key in ("t", "new"):  # Neither a retry nor a new grant brings the task back.
+            self.assertEqual(self.lab.approve("worker-a", key=key, task=task), "not_permitted")
+        # A grant that the owner approved outside the task is not part of it.
+        self.one_lookup(self.a, self.handle)
+
+    def test_task_commands_are_strict(self):
+        a, b = self.lab.task(), self.lab.task()
+        handle = self.lab.approve("worker-a", key="t", task=a)["handle"]
+        self.assertEqual(self.lab.approve("worker-a", key="t", task=a)["handle"], handle)
+        for other in ({"task": b}, {}):
+            self.assertEqual(self.lab.approve("worker-a", key="t", **other), "key_reused")
+        for wrong in (None, 7, [a]):
+            with self.subTest(wrong=type(wrong).__name__):
+                self.assertEqual(self.lab.approve("worker-a", key="new", task=wrong), "malformed")
+                self.assertEqual(self.lab.command("end_task", owner=OWNER, task=wrong), "malformed")
+        for op, fields in (("start_task", {}), ("start_task", {"owner": OWNER, "task": a}),
+                           ("end_task", {"owner": OWNER}),
+                           ("end_task", {"owner": OWNER, "task": a, "worker": "worker-a"})):
+            self.assertEqual(self.lab.command(op, **fields), "malformed")
+        self.assertEqual(self.lab.approve("worker-a", key="new", task="0" * 24), "not_permitted")
+        for owner, task in (("stranger", a), (OWNER, "0" * 24)):
+            self.assertEqual(self.lab.command("end_task", owner=owner, task=task), "not_permitted")
+        self.one_lookup(self.a, handle, task=a)
+
+    def test_the_longest_request_with_a_task_fits_the_frame(self):
+        resource = "r" * 64
+        lab = Lab({"permissions": [[OWNER, "worker-a", resource]], "stewards": []})
+        self.addCleanup(lab.close)
+        worker, task = lab.worker("worker-a"), lab.task()
+        worker.agree()
+        handle = lab.approve("worker-a", resource=resource, task=task)["handle"]
+        worker.serial = 2**64 - 2
+        frame = worker.request(handle, resource=resource, task=task)
+        self.assertEqual(len(frame), 255)
+        reply = json.loads(worker.send(frame))
+        self.assertEqual((reply["serial"], list(reply)[1], len(lab.calls())), (2**64 - 1, "result", 1))
 
     def test_a_cancellation_during_the_lookup_withholds_the_result(self):
         self.lab.order(hold=True)

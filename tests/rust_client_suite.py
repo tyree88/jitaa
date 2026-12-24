@@ -453,6 +453,76 @@ class PythonClientTests(ClientCases, unittest.TestCase):
     environment = {"PYTHONPATH": str(ROOT / "sdk/python")}
     client_number = 0
 
+    def grant(self, key, task, **changes):
+        """Approve a read for the first client, and give it the handle and its task under the name `key`."""
+        receipt = self.lab.approve("worker-a", key=key, task=task, **changes)
+        self.a.ask({"name": key, "handle": receipt["handle"], "task": task,
+                    "resource": changes.get("resource", "alpha")})
+        return receipt
+
+    def test_one_task_ends_and_the_other_continues(self):
+        a, b = self.lab.task(), self.lab.task()
+        first, second = self.grant("first", a), self.grant("second", b, resource="beta")
+        start = len(self.lab.events())
+        lookups, replies, counts = [], [], []
+
+        def count(reply):
+            lookups.extend(self.lab.calls())
+            replies.append(reply)
+            counts.append((len(lookups), sum("result" in reply for reply in replies)))
+
+        def end():
+            self.assertEqual(self.lab.command("end_task", owner=OWNER, task=a), {"ended": True})
+
+        count(self.a.ask({"name": "first"}))
+        count(self.a.ask({"name": "second"}))
+        pending, reply = self.paused({"name": "first"}, end)
+        lookups.append(pending)
+        count(reply)
+        count(self.a.ask({"name": "first"}))
+        count(self.a.ask({"name": "second"}))
+        self.assertEqual(counts, [(1, 1), (2, 2), (3, 2), (3, 2), (4, 3)])
+        self.assertEqual(replies[2:4], [DENIED] * 2)
+        self.assertEqual([call["resource"] for call in lookups], ["alpha", "beta", "alpha", "beta"])
+        # PFL-069: a failure must not print the released field.
+        self.assertTrue([replies[n] for n in (0, 1, 4)] ==
+                        [{"result": {"region": lookups[n]["record"]["region"]}} for n in (0, 1, 3)],
+                        "not the approved field of each lookup")
+        one, two = first["reference"], second["reference"]
+        self.assertEqual([(e["assignment"], e["phase"], e["reason"]) for e in self.lab.events()[start:]], [
+            (one, "invoke", "approved"), (one, "release", "approved"),
+            (two, "invoke", "approved"), (two, "release", "approved"),
+            (one, "invoke", "approved"), (one, "cancelled", "approved"), (one, "release", "cancelled"),
+            (one, "invoke", "cancelled"),
+            (two, "invoke", "approved"), (two, "release", "approved")])
+
+    def test_the_host_refuses_what_the_task_of_a_grant_does_not_cover(self):
+        a, b = self.lab.task(), self.lab.task()
+        handle = self.grant("own", a)["handle"]
+        start = len(self.lab.events())
+        cases = ((self.a, handle, None, "wrong_task"), (self.a, handle, b, "wrong_task"),
+                 (self.a, handle, "0" * 24, "wrong_task"), (self.a, self.handle, a, "wrong_task"),
+                 (self.b, handle, a, "wrong_worker"))
+        for client, held, task, _ in cases:
+            client.ask({"name": "wrong", "handle": held, "task": task})
+            for order in ({"name": "wrong"}, {"name": "wrong", "invoke": ["metadata.read", "alpha"]}):
+                self.assertEqual(client.ask(order), DENIED)
+        self.assertEqual([reason for *_, reason in self.trace(start)],
+                         [reason for *_, reason in cases for _ in range(2)])
+        self.assertEqual(self.lab.calls(), [])
+        self.released(self.a.ask({"name": "own"}))
+
+    def test_a_grant_expires_inside_a_live_task(self):
+        task = self.lab.task()
+        self.grant("long", task)
+        short = self.grant("short", task, duration=1)
+        self.released(self.a.ask({"name": "short"}))
+        sleep(short["remaining"])  # The host counted this before it replied, so its deadline has passed.
+        self.assertEqual(self.a.ask({"name": "short"}), DENIED)
+        self.assertEqual(self.trace()[-1][-1], "expired")
+        self.assertEqual(self.lab.calls(), [])
+        self.released(self.a.ask({"name": "long"}))
+
     def test_an_interrupted_read_releases_nothing(self):
         self.lab.order(hold=True)
         self.a.tell({"name": "a"})

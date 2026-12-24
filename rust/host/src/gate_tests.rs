@@ -64,8 +64,15 @@ impl Lab {
         provider: impl FnOnce() -> Result<HashMap<String, &'static str>, ()>,
     ) -> Result<Vec<(String, &'static str)>, Failed<()>> {
         let provider = |_: &str, _: &str| provider();
-        self.gate
-            .read(proven, || None, handle, "metadata.read", "alpha", provider)
+        self.gate.read(
+            proven,
+            || None,
+            handle,
+            "metadata.read",
+            "alpha",
+            None,
+            provider,
+        )
     }
 
     fn write(&self, handle: &str, store: &Shelf) -> Result<(), Failed<()>> {
@@ -176,7 +183,15 @@ fn every_provider_failure_is_kept_for_review() {
     let handle = bare.approve("owner", None, false, request());
     let handle = handle.ok().unwrap().handle;
     let provider = |_: &str, _: &str| metadata();
-    let read = bare.read(proven, || None, &handle, "metadata.read", "alpha", provider);
+    let read = bare.read(
+        proven,
+        || None,
+        &handle,
+        "metadata.read",
+        "alpha",
+        None,
+        provider,
+    );
     assert_eq!(read, Err(Failed::Malformed));
 }
 
@@ -267,9 +282,15 @@ fn unbinding_the_worker_during_the_read_gives_one_read_and_no_result() {
         metadata()
     };
     let prove = || workers.verify(&1);
-    let read = lab
-        .gate
-        .read(prove, || None, &handle, "metadata.read", "alpha", provider);
+    let read = lab.gate.read(
+        prove,
+        || None,
+        &handle,
+        "metadata.read",
+        "alpha",
+        None,
+        provider,
+    );
     assert_eq!((read, reads), (Err(Failed::Denied), 1));
     assert_eq!(
         lab.told(),
@@ -277,9 +298,15 @@ fn unbinding_the_worker_during_the_read_gives_one_read_and_no_result() {
     );
     let lost = || Err(Unavailable);
     let provider = |_: &str, _: &str| -> Result<HashMap<String, ()>, ()> { unreachable!() };
-    let read = lab
-        .gate
-        .read(lost, || None, &handle, "metadata.read", "alpha", provider);
+    let read = lab.gate.read(
+        lost,
+        || None,
+        &handle,
+        "metadata.read",
+        "alpha",
+        None,
+        provider,
+    );
     assert_eq!(read, Err(Failed::Denied));
     assert_eq!(lab.told().last(), Some(&("invoke", "verifier_unavailable")));
 }
@@ -448,6 +475,7 @@ fn an_ending_asks_again_when_an_older_question_fails() {
         resource: "alpha",
         request_id: "w",
         adapter: None,
+        task: None,
     };
     let started = lab.gate.with(|host| {
         host.authorize(&handle, written(Phase::Invoke), Some(0.0))?;

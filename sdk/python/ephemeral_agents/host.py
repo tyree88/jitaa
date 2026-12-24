@@ -46,8 +46,9 @@ class Worker:
             if type(reply.get("version")) is not int or reply != {"version": VERSION}:
                 raise ValueError("No common version")
 
-    def assignment(self, handle):
-        return Assignment(self, handle)
+    def assignment(self, handle, *, task=None):
+        """`task` is the reference of the task that the handle was approved in, if there is one."""
+        return Assignment(self, handle, task)
 
     def close(self):
         self._replies.close()
@@ -59,13 +60,16 @@ class Worker:
     def __exit__(self, *_):
         self.close()
 
-    def _invoke(self, handle, action, resource):
+    def _invoke(self, handle, action, resource, task):
+        request = {"handle": handle, "action": action, "resource": resource}
+        if task is not None:
+            request["task"] = task
         # A value that JSON cannot carry is the caller's error. It is raised here, before the channel is touched.
-        json.dumps([handle, action, resource])
+        json.dumps(request)
         # One request at a time. The host ends a channel that sends a second one before its answer.
         with self._lock, self._or_end():
             self._serial += 1
-            reply = self._exchange({"serial": self._serial, "handle": handle, "action": action, "resource": resource})
+            reply = self._exchange({"serial": self._serial, **request})
             serial = reply.pop("serial", None)
             ours = type(serial) is int and serial == self._serial  # Not True or 1.0, which equal 1
             # The host may refuse a request without having read its serial. A result always names it.
@@ -103,13 +107,14 @@ class Worker:
 class Assignment:
     """One approved handle. The host decides at every call whether it still allows anything."""
 
-    def __init__(self, worker, handle):
+    def __init__(self, worker, handle, task):
         self._worker = worker
         self._handle = handle
+        self._task = task
 
     def invoke(self, action, resource):
         """Ask the host for one protected call. PermissionError: denied. ConnectionError: no answer."""
-        return self._worker._invoke(self._handle, action, resource)
+        return self._worker._invoke(self._handle, action, resource, self._task)
 
     def storage(self, resource):
         return Storage(self, resource)

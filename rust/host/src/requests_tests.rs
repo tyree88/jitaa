@@ -174,6 +174,7 @@ fn a_new_key_cannot_step_around_a_mandatory_review() {
         resource: "alpha",
         request_id: "r1",
         adapter: None,
+        task: None,
     };
     assert_eq!(host.authorize(&handle, invoke, NOW), Ok(()));
     host.fail(&handle, "r1", NOW);

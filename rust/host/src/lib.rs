@@ -150,6 +150,8 @@ pub struct Use<'a> {
     pub request_id: &'a str,
     /// The adapter as configured, named by its digest.
     pub adapter: Option<&'a str>,
+    /// The reference of the task that the caller names. It grants nothing and must match the assignment's.
+    pub task: Option<&'a str>,
 }
 
 /// Restricted reasons for the host. The worker gets a generic denial.
@@ -164,7 +166,7 @@ pub enum Denied {
     ReviewRequired,
     BudgetExhausted,
     ClockUnavailable,
-    /// A step of a commissioned run that came out of turn.
+    /// A step of a commissioned run that came out of turn, or a task that is not the assignment's.
     Refused(&'static str),
     /// The host could not decide. See `Refusal::Unavailable`.
     Unavailable,
@@ -718,6 +720,10 @@ impl Host {
                 held.state = State::Expired;
             }
             return Err(Denied::Decision(reason));
+        }
+        // Both ways: a grant of a task needs its task named, and a grant outside every task takes none.
+        if held.task.as_ref().and_then(Task::reference) != ask.task {
+            return Err(Denied::Refused("wrong_task"));
         }
         if matches!(ask.phase, Phase::Launch | Phase::Bind) {
             return Ok(());

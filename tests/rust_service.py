@@ -193,6 +193,9 @@ class Lab:
             "owner": OWNER, "worker": worker, "action": "metadata.read", "resource": resource,
             "recipient": worker, "duration": 60, "request_key": f"{worker}-{key}", **changes})
 
+    def task(self):
+        return self.command("start_task", owner=OWNER)["task"]
+
     def events(self):
         events = []
         while page := self.command("log", after=len(events))["events"]:
@@ -235,9 +238,10 @@ class Relay:
     def agree(self, *versions):
         return self.send(json.dumps({"versions": list(versions or [1])}) + "\n")
 
-    def request(self, handle, action="metadata.read", resource="alpha"):
+    def request(self, handle, action="metadata.read", resource="alpha", **task):
         self.serial += 1
-        return json.dumps({"serial": self.serial, "handle": handle, "action": action, "resource": resource}) + "\n"
+        return json.dumps({
+            "serial": self.serial, "handle": handle, "action": action, "resource": resource, **task}) + "\n"
 
-    def read(self, handle, *target):
-        return json.loads(self.send(self.request(handle, *target)))
+    def read(self, handle, *target, **task):
+        return json.loads(self.send(self.request(handle, *target, **task)))

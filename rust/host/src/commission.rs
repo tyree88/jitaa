@@ -286,6 +286,7 @@ impl Host {
             resource: &request.resource,
             request_id: finding.request_id,
             adapter: finding.adapter,
+            task: None,
         };
         let since = evidence.as_ref().map(|(_, suspended)| (serial, *suspended));
         self.decide(handle, ask, now, since)?;
@@ -336,6 +337,7 @@ impl Host {
             resource: &request.resource,
             request_id: &request.worker,
             adapter: None,
+            task: None,
         };
         self.used(handle, ask, now)
     }
