@@ -29,7 +29,7 @@ The first release makes no claim of universal compatibility. Claim portability o
 
 ## Core product primitives
 
-These are the intended developer-facing contracts for the task-oriented engine. They describe product behavior, not claims that every capability is implemented today.
+These are the intended developer-facing contracts for the task-oriented engine. They describe product behavior, not claims that every capability is implemented today. The [core primitives index (#261)](https://github.com/tyree88/ephemeral-agents/issues/261) organizes the related acceptance work.
 
 ### Task
 
@@ -87,6 +87,19 @@ Retain completed outcomes and link the evidence; do not infer a verified product
 | End one task across grants, messages and disclosure; unrelated work continues | Single-task lifecycle | [#250](https://github.com/tyree88/ephemeral-agents/issues/250), [#251](https://github.com/tyree88/ephemeral-agents/issues/251), [#252](https://github.com/tyree88/ephemeral-agents/issues/252), [#253](https://github.com/tyree88/ephemeral-agents/issues/253) | Defined; not verified | `python3 -B -m examples.task.demo` must show task A ends and task B continues across the three paths. |
 | End a child independently; end the parent and all descendants | Future nested-task lifecycle; blocked by #250 | [#255](https://github.com/tyree88/ephemeral-agents/issues/255) | Future; not verified | Observe sibling and unrelated tasks continuing while ended tasks and descendants cannot initiate work or release pending results. |
 | One verified running execution participates in independently revocable tasks | Agent primitive; after single-task lifecycle | [#256](https://github.com/tyree88/ephemeral-agents/issues/256), blocked by [#250](https://github.com/tyree88/ephemeral-agents/issues/250); [#10](https://github.com/tyree88/ephemeral-agents/issues/10) and [#11](https://github.com/tyree88/ephemeral-agents/issues/11) (identity/assignment foundation) | Future proof; not yet verified for tasks | Same running execution must fail on ended task A and continue task B with its original identity and connection. |
+
+## Supporting objects
+
+Supporting objects represent resources, rules, attempts and evidence that connect the five core primitives. They are not additional sources of authority. The [supporting objects index (#260)](https://github.com/tyree88/ephemeral-agents/issues/260) tracks existing and future acceptance work; detailed fields and implementation scope are agreed separately for each object.
+
+| Object | Product responsibility | Boundary |
+| --- | --- | --- |
+| Resource | Canonical governed target of an action, resolved through a trusted integration. | Display names and agent-supplied selectors do not prove resource identity; no implicit access. |
+| Policy | Independently governed constraints on issuance and use of grants, including applicable restrictions. | Rust enforces applicable current policy; configuration and agent recommendations cannot confer authority outside it. No new policy language proposed here. |
+| Action Attempt | One invocation correlated to a verified execution, task, action, grant, resource and actual execution route. | Distinguish admission, provider call, effect and release; a timeout is not proof of failure, and a later retry needs applicable authority. |
+| Evidence | Attributable record of an observed decision, delivery or independently established outcome, including uncertainty. | Evidence can outlive authority without restoring it; disclosure remains separately governed. Do not collect secrets or sensitive payloads by default. |
+
+These are intended object contracts, not claims of a general registry, event store, policy service, or fleet-wide enforcement. Existing local controls provide foundations; proof remains scoped to the associated delivery issues. Preserve the first release criteria and the current #250–253 implementation scope.
 
 ## Long-term product direction
 
