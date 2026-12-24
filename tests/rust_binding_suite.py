@@ -313,7 +313,6 @@ class RustAuthorizationTests(RustCases, LocalWorkerCases, MemoryClockCases, Auth
         attempt(second, resource="beta")
         return first, second, counts
 
-    # principle P04.4 P07.1
     def test_one_running_worker_loses_an_ended_task_and_keeps_the_other(self):
         client = self.host.worker(self.a)
         channel, process, pid = client.channel, client.process, client.process.pid
