@@ -27,6 +27,56 @@ The core owns assignment decisions. The integrating application owns authenticat
 
 The first release makes no claim of universal compatibility. Claim portability only for runtime pairs that pass the same checks. The A2A specialist example, cloud deployment and independent OAuth issuer experiment each have their own opt-in milestone. None changes the local release criteria.
 
+## Core product primitives
+
+These are the intended developer-facing contracts for the task-oriented engine. They describe product behavior, not claims that every capability is implemented today.
+
+### Task
+
+A task is the owner-controlled lifecycle of a bounded piece of work. Starting it grants no access. The owner starts and permanently ends it; grants, conversations and evidence may be attached while it is active. The local Rust task work proposes an owner and a shared live flag, not a persistent or distributed task service.
+
+- Ending a task refuses new attached grants and protected actions, withholds pending reads and undelivered messages or disclosures, and leaves unrelated tasks running.
+- A grant retains its own operation, resource, expiry and other constraints. Ending a task never extends a grant or grants authority to an agent.
+- Already delivered information and committed effects cannot be taken back. A write already admitted to commit must be reconciled under the existing ending rules; an uncertain outcome is not a confirmed rollback.
+- Ending is permanent. Resuming the work requires a new task and fresh grants.
+- Future nested tasks give each child its own lifecycle and narrower delegation allowance. Ending a child preserves its siblings; ending a parent ends every descendant. This is outside the current single-task issues.
+
+### Agent
+
+An agent may have a stable organizational principal, while each running execution has its own verified identity and can participate in more than one task (see [P47](docs/architecture-principles.md#p47)). Identity and authority are independent: registration establishes the execution, not standing permission. The agent can invoke only explicitly authorized actions, and retirement concerns the execution itself. Roles such as orchestrator, specialist or reviewer are descriptive metadata, not authority.
+
+- Verified identity: execution reference, accountable owner, runtime identity and connection/lifecycle state.
+- Descriptive metadata: display name, role, framework, version and environment. Metadata cannot grant access.
+- Live relationships: tasks, grants, delegation lineage, decisions and revocations observed by the engine, not assertions supplied by the agent.
+- The required product outcome is that the same verified running agent loses authority for task A while continuing task B without restarting or reconnecting. The planned #250–253 demo will check separation between two tasks using separate agents; both that demo and the same-execution case remain to be verified.
+
+An **action** is a defined operation the engine can mediate. A **grant** is explicit, bounded, expiring permission for an agent to perform an action on a resource. **Delegation** is explicit, task-scoped authority to request or provision narrower downstream grants; a role label alone must not confer it.
+
+### Product outcome tracking
+
+Retain completed outcomes and link the evidence; do not infer a verified product outcome from a closed issue alone. GitHub owns implementation work and its live state. This table tracks the task-oriented product contract without changing the first release criteria.
+
+| Product outcome | Milestone / delivery boundary | Linked issues | Status | Verification evidence |
+| --- | --- | --- | --- | --- |
+| End one task across grants, messages and disclosure; unrelated work continues | Single-task lifecycle | [#250](https://github.com/tyree88/ephemeral-agents/issues/250), [#251](https://github.com/tyree88/ephemeral-agents/issues/251), [#252](https://github.com/tyree88/ephemeral-agents/issues/252), [#253](https://github.com/tyree88/ephemeral-agents/issues/253) | Defined; not verified | `python3 -B -m examples.task.demo` must show task A ends and task B continues across the three paths. |
+| End a child independently; end the parent and all descendants | Future nested-task lifecycle; blocked by #250 | [#255](https://github.com/tyree88/ephemeral-agents/issues/255) | Future; not verified | Observe sibling and unrelated tasks continuing while ended tasks and descendants cannot initiate work or release pending results. |
+| One verified running execution participates in independently revocable tasks | Agent primitive; after single-task lifecycle | [#256](https://github.com/tyree88/ephemeral-agents/issues/256), blocked by [#250](https://github.com/tyree88/ephemeral-agents/issues/250); [#10](https://github.com/tyree88/ephemeral-agents/issues/10) and [#11](https://github.com/tyree88/ephemeral-agents/issues/11) (identity/assignment foundation) | Future proof; not yet verified for tasks | Same running execution must fail on ended task A and continue task B with its original identity and connection. |
+
+## Long-term product direction
+
+**Scalable supervision: one agent to supervise all your agents, with a deterministic engine that controls authority.**
+
+The supervisory agent may observe, investigate and recommend or request actions; it never bypasses the engine or acquires authority merely by supervising. The engine remains the authority for permission decisions and enforcement. This is future product direction, not a change to the current local release criteria or implementation scope.
+
+The product builds upward in this order:
+
+1. **Engine:** deterministic task-scoped authority and authoritative lifecycle/decision events.
+2. **SDK:** developer-friendly access to the primitives in existing agents and orchestrators; roles are metadata and all permissions remain explicit.
+3. **Governance dashboard:** views of tasks, agents, grants, delegation and policies connected by the engine's evidence. An operator can trace a permission to its originating task and revoke the smallest necessary scope. Observational metadata alone does not prove enforcement.
+4. **Scalable supervision:** an operator agent investigates across the fleet, recommends interventions and may execute only within explicit bounded authority. It uses the same engine, not a second source of truth.
+
+The intended commercial direction is an open-source engine and SDK with a lightweight reference UI, and a supported fleet-management platform. The dashboard and supervisor are product direction, not commitments to build them before the preceding contracts are proved.
+
 ## How to judge a proposed change
 
 Ask which requirement it satisfies and what a caller could observe if it were missing. Keep framework, protocol and cloud decisions outside the core. Record the evidence for a completed task in its change review. If an experiment needs live credentials, external services or spend, keep it out of the offline suite.

@@ -35,6 +35,10 @@ Use the five default triage labels. See [triage labels](docs/agents/triage-label
 
 Use one domain context for the repository. See [domain docs](docs/agents/domain.md).
 
+### Product requirements
+
+Use [PRD.md](PRD.md) as the product contract and long-term direction. Before implementing or reviewing an issue, read the relevant PRD outcome and linked GitHub issue, not unrelated requirements. Reference the product outcome and issue in the change review. When the stated outcome is demonstrably verified, update its PRD status and link the exact evidence; distinguish dev-only, released, skipped and unsupported behavior. Retain completed requirements. GitHub Issues and the build plan own the implementation scope and dependencies; do not start future PRD direction without a scoped, authorized issue.
+
 ### Foundational architectural principles
 
 Read the [foundational architectural principles](docs/architecture-principles.md) before design, implementation or review. Identify the relevant P numbers and check the linked behavior against the current code. Preserve implemented guarantees, describe partial coverage precisely and keep proposals outside the current scope unless explicitly adopted. Surface conflicts with the [architecture requirements](ARD.md) before changing behavior. Update the shared principles and regression links when a guarantee or limitation changes.
