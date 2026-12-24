@@ -35,6 +35,19 @@ These are the intended developer-facing contracts for the task-oriented engine. 
 
 A task is the owner-controlled lifecycle of a bounded piece of work. Starting it grants no access. The owner starts and permanently ends it; grants, conversations and evidence may be attached while it is active. The local Rust task work proposes an owner and a shared live flag, not a persistent or distributed task service.
 
+**Object contract (developer-facing; not a storage schema).** The fields below describe the desired model. Only `owner` and a shared live flag are part of the current #250–253 Rust task implementation scope; the task reference is the host-local object/handle, not a new persistent identifier.
+
+| Field | Type / accepted meaning | Authority and delivery boundary |
+| --- | --- | --- |
+| Task reference | Opaque, host-issued reference to one task | Current host-local object identity; a stable, distributed identifier is future. Caller text does not prove identity. |
+| Owner | Verified owner reference | Required; only the owner may end the task in the current scope. A mismatched owner is refused. |
+| Lifecycle | Active / ended | Current shared live flag, engine-owned; creation starts active; end is permanent. Never infer workflow completion from ending. |
+| Relationships | References to attached grants, conversations and evidence; participating executions derived from those records | Engine-owned membership/evidence, not a second mutable permission list. No authority from attachment alone. |
+| Lifecycle evidence | Start/end event, accountable actor, decision and trusted time when available | Engine-observed evidence, not additional required storage fields for #250–253. Unavailable time must not restore access. |
+| Descriptive metadata | Optional human-readable name, purpose or external work reference | Future display/context only; not an authorization rule or required for the current demo. |
+| Parent task reference | Optional reference to an explicitly authorized parent | Future #255 only; no cycles, no child outlives or exceeds the parent's delegated allowance. |
+| Task deadline | Optional validated deadline | Future; #250–253 retain individual grant deadlines and do not add task deadlines. |
+
 - Ending a task refuses new attached grants and protected actions, withholds pending reads and undelivered messages or disclosures, and leaves unrelated tasks running.
 - A grant retains its own operation, resource, expiry and other constraints. Ending a task never extends a grant or grants authority to an agent.
 - Already delivered information and committed effects cannot be taken back. A write already admitted to commit must be reconciled under the existing ending rules; an uncertain outcome is not a confirmed rollback.
@@ -44,6 +57,19 @@ A task is the owner-controlled lifecycle of a bounded piece of work. Starting it
 ### Agent
 
 An agent may have a stable organizational principal, while each running execution has its own verified identity and can participate in more than one task (see [P47](docs/architecture-principles.md#p47)). Identity and authority are independent: registration establishes the execution, not standing permission. The agent can invoke only explicitly authorized actions, and retirement concerns the execution itself. Roles such as orchestrator, specialist or reviewer are descriptive metadata, not authority.
+
+**Object contract (developer-facing; not a new identity registry).** Keep the organizational principal and verified running execution distinct. Existing host identity bindings are the foundation; the task participation proof is future #256, after #250.
+
+| Field | Type / accepted meaning | Authority and delivery boundary |
+| --- | --- | --- |
+| Organizational principal | Optional stable reference with trusted issuer and subject, scoped to the organization | Established by the trusted integration under P47, not agent-supplied text. Current host configuration mapping is partial; federated proof and a registry outside the host are future. |
+| Execution reference | Opaque host-bound instance reference; local worker alias is never reused | Required for enforcement; independently verified instance/channel. Concurrent or replacement executions cannot inherit another execution's grants. |
+| Accountable owner | Trusted owner/principal mapping | Attribution and governance context; not a grant. Each approval still identifies its actual approving owner. |
+| Runtime identity | Trusted instance and proof/binding reference | Engine checks the bound channel; missing, ambiguous or unavailable proof is refused. Do not export credentials or proof secrets. |
+| Lifecycle / connection | Bound and verified running execution, unbound/retired or unavailable proof; connection state is observational | Engine controls binding and refusal; an unavailable proof is not evidence of retirement. No new state enum is required for #256. |
+| Descriptive metadata | Optional display name, role (e.g. orchestrator, specialist, reviewer), framework, version, environment | Descriptive only; values are extensible, no label implies authority. |
+| Task/grant relationships | References derived from live engine records, delegation lineage when supported | An execution may participate in independent tasks under distinct grants. No mutable agent permission list or ambient authority. |
+| Activity evidence | Registration/binding, lifecycle decisions, attempted actions and scoped outcomes observed by the engine | Traceable references and actual decisions, not prompts, handles, credentials or raw payloads. Rich fleet telemetry is future. |
 
 - Verified identity: execution reference, accountable owner, runtime identity and connection/lifecycle state.
 - Descriptive metadata: display name, role, framework, version and environment. Metadata cannot grant access.
