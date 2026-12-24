@@ -47,7 +47,15 @@ class InstalledTests(unittest.TestCase):
             self.assertTrue(package.__file__.startswith(sys.prefix), package.__file__)
         # Every compiled class. A new one needs a rehearsal here first. No installed module uses Workers.
         self.assertEqual({name for name, value in vars(_ephemeral_authorization).items() if isinstance(value, type)},
-                         {"Conversations", "Declassifier", "Host", "Workers"})
+                         {"Conversations", "Declassifier", "Host", "Task", "Workers"})
+
+    def test_task_ending(self):
+        host = Host()
+        task = host.authority.task("owner")
+        handle = host.authority.approve_read("owner", worker="agent", resource="item", duration=60,
+                                             request_key="scoped", task=task)
+        host.authority.end_task("owner", task)
+        self.assertEqual((host.read(handle), host.calls), ("denied", 0))
 
     def test_read_cancel_restart_and_approve_again(self):
         host = Host()

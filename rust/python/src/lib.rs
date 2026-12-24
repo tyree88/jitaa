@@ -263,6 +263,18 @@ fn asking(question: Py<PyAny>) -> Ask {
     Arc::new(move |id| ask(|py| question.call1(py, (id,))).is_some())
 }
 
+/// The same Rust flag is shared by every grant attached to this task.
+#[pyclass(frozen)]
+struct Task(ephemeral_host::Task);
+
+#[pymethods]
+impl Task {
+    #[new]
+    fn new(owner: String) -> Self {
+        Self(ephemeral_host::Task::new(owner))
+    }
+}
+
 /// The approval, use and lifecycle decisions, one at a time from any thread.
 #[pyclass(frozen)]
 struct Host {
@@ -903,8 +915,14 @@ impl Host {
             .map(reason)
     }
 
+    fn end_task(&self, py: Python<'_>, owner: &str, task: &Task, wait: f64) -> PyResult<()> {
+        let wait = patience(wait)?;
+        run(py, || self.gate.end_task(owner, &task.0, wait))?
+            .map_err(|refusal| refused(refusal, "Task ending denied"))
+    }
+
     /// Returns (handle, reference, deadline, definition). An identical retry reads no clock.
-    #[pyo3(signature = (owner, requester, request, preapproved=false))]
+    #[pyo3(signature = (owner, requester, request, preapproved=false, task=None))]
     fn approve(
         &self,
         py: Python<'_>,
@@ -912,6 +930,7 @@ impl Host {
         requester: Option<&str>,
         request: Fields<'_>,
         preapproved: bool,
+        task: Option<&Task>,
     ) -> PyResult<(String, String, f64, Option<String>)> {
         let (worker, action, resource, recipient, duration, request_key, reads, capability) =
             request;
@@ -926,7 +945,13 @@ impl Host {
             capability,
         };
         let receipt = run(py, || {
-            self.gate.approve(owner, requester, preapproved, request)
+            self.gate.approve_in(
+                owner,
+                requester,
+                preapproved,
+                request,
+                task.map(|t| t.0.clone()),
+            )
         })?
         .map_err(|refusal| refused(refusal, "Approval denied"))?;
         Ok((
@@ -1093,5 +1118,6 @@ fn _ephemeral_authorization(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<conversations::Conversations>()?;
     module.add_class::<disclosure::Declassifier>()?;
     module.add_class::<Host>()?;
+    module.add_class::<Task>()?;
     module.add_class::<Workers>()
 }

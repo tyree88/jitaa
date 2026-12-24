@@ -21,7 +21,7 @@ if not EXTENSION == BUILD == getattr(authorization, "BUILD", None):
     raise ImportError("The Rust extension is from another build than this package. Install both from one build.")
 # Only after the check, so that an older extension is refused as another build. authorization.py takes the compiled
 # mediator and gate from here, so every Rust class passes the check.
-from _ephemeral_authorization import Conversations, Declassifier, Host  # noqa: E402, F401
+from _ephemeral_authorization import Conversations, Declassifier, Host, Task  # noqa: E402, F401
 
 
 def _pushed(name, push):
@@ -148,10 +148,22 @@ class RustAuthority(Authority):
     def record_denial(self, phase, reason, request_id, actor=None, target=None):
         self._host.refuse(phase, reason, request_id, actor, target)
 
-    def approve(self, owner, *, requester=None, preapproved=False, **fields):
+    def task(self, owner):
+        """Start an empty local task. Only Rust holds its live flag."""
+        return Task(owner)
+
+    def end_task(self, owner, task):
+        with _ending():
+            self._host.end_task(owner, task, authorization.COMMIT_WAIT)
+
+    def approve_read(self, owner, *, worker, resource, duration, request_key, task=None):
+        return self.approve(owner, worker=worker, recipient=worker, action="metadata.read",
+                            resource=resource, duration=duration, request_key=request_key, task=task)
+
+    def approve(self, owner, *, requester=None, preapproved=False, task=None, **fields):
         request = Request(**fields)
         self._requester(owner, requester)
-        return self._host.approve(owner, requester, astuple(request), preapproved)[0]
+        return self._host.approve(owner, requester, astuple(request), preapproved, task)[0]
 
     def close(self, owner, handle, outcome):
         with _ending():
