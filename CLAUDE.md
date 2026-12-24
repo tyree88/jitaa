@@ -25,11 +25,11 @@ GitHub refuses direct pushes, force pushes and deletion on both branches, and me
 
 ### Issue tracker
 
-Track specs and implementation tasks in GitHub Issues. See [issue tracker](docs/agents/issue-tracker.md).
+Track specs and implementation tasks in GitHub Issues. Start from the [issue tracker](docs/agents/issue-tracker.md) and its next-work query; check native blockers and readiness before selecting a scoped, authorized issue. A tracker, optional experiment, or evidence-review item is not an implementation task.
 
 ### Triage labels
 
-Use the five default triage labels. See [triage labels](docs/agents/triage-labels.md).
+Use the five default triage roles and separate readiness labels. See [triage labels](docs/agents/triage-labels.md).
 
 ### Domain docs
 
