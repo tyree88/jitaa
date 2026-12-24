@@ -29,11 +29,24 @@ The first release makes no claim of universal compatibility. Claim portability o
 
 ## Core product primitives
 
-These are the intended developer-facing contracts for the task-oriented engine. They describe product behavior, not claims that every capability is implemented today.
+These are the intended developer-facing contracts for the task-oriented engine. They describe product behavior, not claims that every capability is implemented today. The [core primitives index (#261)](https://github.com/tyree88/ephemeral-agents/issues/261) organizes the related acceptance work.
 
 ### Task
 
 A task is the owner-controlled lifecycle of a bounded piece of work. Starting it grants no access. The owner starts and permanently ends it; grants, conversations and evidence may be attached while it is active. The local Rust task work proposes an owner and a shared live flag, not a persistent or distributed task service.
+
+**Object contract (developer-facing; not a storage schema).** The fields below describe the desired model. Only `owner` and a shared live flag are part of the current #250–253 Rust task implementation scope; the task reference is the host-local object/handle, not a new persistent identifier.
+
+| Field | Type / accepted meaning | Authority and delivery boundary |
+| --- | --- | --- |
+| Task reference | Opaque, host-issued reference to one task | Current host-local object identity; a stable, distributed identifier is future. Caller text does not prove identity. |
+| Owner | Verified owner reference | Required; only the owner may end the task in the current scope. A mismatched owner is refused. |
+| Lifecycle | Active / ended | Current shared live flag, engine-owned; creation starts active; end is permanent. Never infer workflow completion from ending. |
+| Relationships | References to attached grants, conversations and evidence; participating executions derived from those records | Engine-owned membership/evidence, not a second mutable permission list. No authority from attachment alone. |
+| Lifecycle evidence | Start/end event, accountable actor, decision and trusted time when available | Engine-observed evidence, not additional required storage fields for #250–253. Unavailable time must not restore access. |
+| Descriptive metadata | Optional human-readable name, purpose or external work reference | Future display/context only; not an authorization rule or required for the current demo. |
+| Parent task reference | Optional reference to an explicitly authorized parent | Future #255 only; no cycles, no child outlives or exceeds the parent's delegated allowance. |
+| Task deadline | Optional validated deadline | Future; #250–253 retain individual grant deadlines and do not add task deadlines. |
 
 - Ending a task refuses new attached grants and protected actions, withholds pending reads and undelivered messages or disclosures, and leaves unrelated tasks running.
 - A grant retains its own operation, resource, expiry and other constraints. Ending a task never extends a grant or grants authority to an agent.
@@ -43,12 +56,22 @@ A task is the owner-controlled lifecycle of a bounded piece of work. Starting it
 
 ### Agent
 
-An agent may have a stable organizational principal, while each running execution has its own verified identity and can participate in more than one task (see [P47](docs/architecture-principles.md#p47)). Identity and authority are independent: registration establishes the execution, not standing permission. The agent can invoke only explicitly authorized actions, and retirement concerns the execution itself. Roles such as orchestrator, specialist or reviewer are descriptive metadata, not authority.
+An organizational agent has a stable principal, while each running execution has its own verified identity. The same execution may participate in more than one task only under explicit policy and demonstrated retained-state isolation, including memory, files, connections and model context ([P15](docs/architecture-principles.md#p15), [P47](docs/architecture-principles.md#p47)). Identity and authority are independent: registration establishes the execution, not standing permission. The agent can invoke only explicitly authorized actions, and retirement concerns the execution itself. Roles such as orchestrator, specialist or reviewer are descriptive metadata, not authority.
 
-- Verified identity: execution reference, accountable owner, runtime identity and connection/lifecycle state.
-- Descriptive metadata: display name, role, framework, version and environment. Metadata cannot grant access.
-- Live relationships: tasks, grants, delegation lineage, decisions and revocations observed by the engine, not assertions supplied by the agent.
-- The required product outcome is that the same verified running agent loses authority for task A while continuing task B without restarting or reconnecting. The planned #250–253 demo will check separation between two tasks using separate agents; both that demo and the same-execution case remain to be verified.
+**Object contract (developer-facing; not a new identity registry).** Keep the organizational principal and verified running execution distinct. Existing host identity bindings are the foundation; the task participation proof is future #256, after #250.
+
+| Field | Type / accepted meaning | Authority and delivery boundary |
+| --- | --- | --- |
+| Organizational principal | Stable reference with trusted issuer and subject, scoped to the organization; optional only in legacy/local unmapped mode | Established by the trusted integration under P47, not agent-supplied text. Current host configuration mapping is partial; federated proof and a registry outside the host are future. |
+| Execution reference | Opaque host-bound instance reference; local worker alias is never reused within that host generation | Required for enforcement; independently verified instance/channel. Concurrent or replacement executions cannot inherit another execution's grants. |
+| Accountable owner | Trusted owner/principal mapping | Attribution and governance context; not a grant. Each approval still identifies its actual approving owner. |
+| Runtime identity | Trusted instance and proof/binding reference | Engine checks the bound channel; missing, ambiguous or unavailable proof is refused. Do not export credentials or proof secrets. |
+| Lifecycle / connection | Bound and verified running execution, unbound/retired or unavailable proof; connection state is observational | Engine controls binding and refusal; an unavailable proof is not evidence of retirement. No new state enum is required for #256. |
+| Descriptive metadata | Optional display name, role (e.g. orchestrator, specialist, reviewer), framework, version, environment | Descriptive only; values are extensible, no label implies authority. |
+| Task/grant relationships | References derived from live engine records, delegation lineage when supported | An execution may participate in independent tasks under distinct grants only when policy and demonstrated retained-state isolation permit reuse (P15). No mutable agent permission list or ambient authority. |
+| Activity evidence | Registration/binding, lifecycle decisions, attempted actions and scoped outcomes observed by the engine | Traceable references and actual decisions, not prompts, handles, credentials or raw payloads. Rich fleet telemetry is future. |
+
+- The future #256 product outcome, subject to policy and demonstrated isolation, is that the same verified running agent loses authority for task A while continuing task B without restarting or reconnecting. The planned #250–253 demo will check separation between two tasks using separate agents; both that demo and the same-execution case remain to be verified.
 
 ### Action
 
@@ -61,7 +84,37 @@ An action is a named, bounded business operation on a governed resource that the
 
 The future integration proof in #257 exercises chained authorization, adapter expansion and uncertain effects independently. Relevant principles are [P05–P08](docs/architecture-principles.md#p05), [P10](docs/architecture-principles.md#p10), [P18](docs/architecture-principles.md#p18), [P21](docs/architecture-principles.md#p21), [P23](docs/architecture-principles.md#p23) and [P46](docs/architecture-principles.md#p46). No new architectural principle or change to existing task issue scope.
 
-A **grant** is explicit, bounded, expiring permission for an agent to perform an action on a resource. **Delegation** is explicit, task-scoped authority to request or provision narrower downstream grants; a role label alone must not confer it.
+### Grant
+
+A grant confers explicit, bounded, expiring authority for one verified execution to perform one Action on a governed Resource. It is issued by the trusted engine after independent owner approval or an applicable owner-approved policy. A grant is distinct from the request that proposes it, and from the action's attempt or outcome. The issued scope is immutable; a broader or different permission requires a fresh approval. Never pass provider credentials or another agent's handle to confer authority.
+
+| Field | Type / accepted meaning | Enforcement / delivery boundary |
+| --- | --- | --- |
+| Grant reference, handle | Opaque audit reference and separate unguessable secret handle | Currently Rust `Receipt`; do not expose handles in telemetry, logs or dashboard. |
+| Owner, requester, recipient execution | Trusted owner and requester references; verified execution and permitted result recipient | Currently `Approval` and `Request`; local recipient must equal worker. Owner approval is independent of requesting agent. Labels and metadata do not establish identity. |
+| Task reference | Host-local task reference or none for legacy unscoped calls | Planned #251; optional for current compatibility only. A task supplies lifetime, not permission. |
+| Action, resource, capability | Registered operation and canonical resource; optional pinned versioned definition | Current local values: `metadata.read` or `metadata.write`, valid resource alias, optional `name@version`; existing capability digest/projection bounds output. Other domains and richer constraints are future. |
+| Permitted execution route | Explicit trusted adapter/configuration identity or other independently enforced approved path | P46 and proposed #257: current checks pin capability and test approved adapter/configuration; broader route binding on a grant is future proof, never silently widen scope. |
+| Duration, deadline | Current duration integer 1–300 seconds; trusted derived deadline | Current Rust issues a finite deadline from the trusted clock. Do not accept agent-supplied expiration; no widening or revival on replay. |
+| Budget, constraints | Current optional read budget integer 1–1000; future typed operation-specific and hierarchical limits | Reserve/check applicable budgets under Rust authority; count admitted effects separately from release. No arbitrary free-form text as enforceable policy. |
+| State | Active, suspended, cancelled, completed, expired, revoked, surrendered | Existing Rust assignment states; end/expiry are final, suspension is conditional and cannot extend deadline. End of an attached task terminates that grant's authority. |
+| Idempotency and provenance | Owner-scoped request key, separate audit ID, requester/approver, version/digest and future delegation lineage | Existing key reuse refuses changed request; identical retry does not issue new authority. Parent dependency and policy revision fields are future where not already implemented. |
+| Usage / evidence | Charges, remaining budget, decisions, attempt references, effect and release evidence | Engine-maintained facts; an allow does not prove provider execution or a committed effect. Purpose/labels are optional descriptive context only. |
+
+### Delegation
+
+Delegation is the explicit authority for a verified execution to request or provision narrower downstream grants under independent resource-owner approval or owner-approved policy ([P23](docs/architecture-principles.md#p23), [P24](docs/architecture-principles.md#p24), [P37](docs/architecture-principles.md#p37)). Direct resource permission is separate from permission to delegate. A delegator must hold the specific delegation allowance, not merely an orchestrator role; it can delegate only within that allowance even if it has no direct execution grant for the operation. An agent can ask for broader work, but cannot approve its own request. The trusted engine issues the downstream grant under current policy.
+
+| Field | Type / accepted meaning | Enforcement / delivery boundary |
+| --- | --- | --- |
+| Delegation reference and upstream dependency | Opaque engine reference; one authoritative parent allowance for the initial chain proof | Explicit lineage to owner approval; no cycles or implicit authority from an agent relationship. |
+| Delegator and recipient | Verified execution references; recipient eligibility explicitly bounded | Identity is proved independently; role labels do not confer permission. Record requester and approving owner separately. |
+| Task and scope | Task reference, allowed Actions, canonical Resources, routes, recipients and constraints | Every downstream grant must be within the approved allowance and live task/current policy. No raw provider credentials or reused handles. |
+| Expiry and capacity | Trusted deadline, finite allocatable budget, depth/fan-out limits | Child cannot outlive parent or task; atomic reservation prevents sibling over-allocation. Further delegation denied by default, explicit and bounded if allowed. |
+| State / termination | Engine-owned active/ended authority, conditioned by current upstream authority | An ended branch refuses new grants and protected calls, withholds pending protected releases before cleanup; independent grants survive. Revocation/surrender permissions are themselves bounded. |
+| Evidence | Correlation references for delegation, grants, decisions, provider effects and release | Trace original authority and each hop without exposing credentials, raw payloads or making metadata an authority source. |
+
+Task lineage describes bounded work; delegation lineage describes authority dependencies. They may relate but neither substitutes for the other. The supporting Resource and Policy objects constrain delegated scope; Action Attempt and Evidence records explain its actual use. An orchestrator can organize the work without its own direct resource access; the trusted engine or adapter mediates each protected operation. The #262 proof is future work after #250, not a new requirement for the current single-task milestone.
 
 ### Product outcome tracking
 
@@ -73,6 +126,20 @@ Retain completed outcomes and link the evidence; do not infer a verified product
 | End a child independently; end the parent and all descendants | Future nested-task lifecycle; blocked by #250 | [#255](https://github.com/tyree88/ephemeral-agents/issues/255) | Future; not verified | Observe sibling and unrelated tasks continuing while ended tasks and descendants cannot initiate work or release pending results. |
 | One verified running execution participates in independently revocable tasks | Agent primitive; after single-task lifecycle | [#256](https://github.com/tyree88/ephemeral-agents/issues/256), blocked by [#250](https://github.com/tyree88/ephemeral-agents/issues/250); [#10](https://github.com/tyree88/ephemeral-agents/issues/10) and [#11](https://github.com/tyree88/ephemeral-agents/issues/11) (identity/assignment foundation) | Future proof; not yet verified for tasks | Same running execution must fail on ended task A and continue task B with its original identity and connection. |
 | Each chained protected action is independently authorized; route expansion and uncertain effects do not silently widen authority | Action primitive; after single-task lifecycle | [#257](https://github.com/tyree88/ephemeral-agents/issues/257), blocked by [#250](https://github.com/tyree88/ephemeral-agents/issues/250) | Future; not verified | Deny downstream calls without a grant and later-added routes outside scope before provider invocation; distinguish attempts, commits and releases across task ending while other work continues. |
+| Delegated task-scoped grants cannot widen upstream authority; ending a delegated branch stops only dependent work | Future delegated authority chains; blocked by #250 | [#262](https://github.com/tyree88/ephemeral-agents/issues/262), related #255–257 | Future; not verified | Deny out-of-scope and unapproved re-delegation requests, enforce shared limits/replay protection, trace issuance and prove cascading branch revocation while independent grants continue. |
+
+## Supporting objects
+
+Supporting objects represent resources, rules, attempts and evidence that connect the five core primitives. They are not additional sources of authority. The [supporting objects index (#260)](https://github.com/tyree88/ephemeral-agents/issues/260) tracks existing and future acceptance work; detailed fields and implementation scope are agreed separately for each object.
+
+| Object | Product responsibility | Boundary |
+| --- | --- | --- |
+| Resource | Canonical governed target of an action, resolved through a trusted integration. | Display names and agent-supplied selectors do not prove resource identity; no implicit access. |
+| Policy | Independently governed constraints on issuance and use of grants, including applicable restrictions. | Rust enforces applicable current policy; configuration and agent recommendations cannot confer authority outside it. No new policy language proposed here. |
+| Action Attempt | One invocation correlated to a verified execution, task, action, grant, resource and actual execution route. | Distinguish admission, provider call, effect and release; a timeout is not proof of failure, and a later retry needs applicable authority. |
+| Evidence | Attributable record of an observed decision, delivery or independently established outcome, including uncertainty. | Evidence can outlive authority without restoring it; disclosure remains separately governed. Preserve required security records independently of telemetry export (P21); never grant access on missing evidence. Do not collect secrets or sensitive payloads by default. |
+
+These are intended object contracts, not claims of a general registry, event store, policy service, or fleet-wide enforcement. Existing local controls provide foundations; proof remains scoped to the associated delivery issues. Preserve the first release criteria and the current #250–253 implementation scope.
 
 ## Long-term product direction
 
@@ -88,6 +155,70 @@ The product builds upward in this order:
 4. **Scalable supervision:** an operator agent investigates across the fleet, recommends interventions and may execute only within explicit bounded authority. It uses the same engine, not a second source of truth.
 
 The intended commercial direction is an open-source engine and SDK with a lightweight reference UI, and a supported fleet-management platform. The dashboard and supervisor are product direction, not commitments to build them before the preceding contracts are proved.
+
+### Reference architecture and agent flow
+
+This is the intended end-to-end product shape, not a claim of implemented interfaces or a commitment to a specific REST, SDK, dashboard, cloud or orchestration technology. The engine remains the single authority. A customer keeps their existing agent/orchestrator and chooses a compatible integration.
+
+```text
+Owner / organizational policy
+    | explicit task + bounded authority / authorized revocation
+    v
+Agent / orchestrator -> SDK or protocol client -> Rust authority engine
+    |                                           | Task, Agent, Grant,
+    | verified execution + scoped Action        | Delegation, Resource/Policy
+    |                                           |
+    |                                 authorize before provider call
+    |                                           v
+    |                                    trusted integration adapter -> provider
+    |                                           |
+    |                                 verify result / effect evidence
+    |                                 recheck before release or commit admission
+    |                                           v
+    +---------------- permitted result <-------+
+                                                |
+                        redacted authoritative decision / outcome events
+                                                v
+                   governance dashboard -> supervisory agent
+                         ^                       |
+                         |     bounded recommendations or approved action
+                         +------- via same engine/authorized control path
+```
+
+**Reference scenario:** an existing orchestrator updates one record in a SaaS workspace via a trusted read/write integration (synthetic fixture first). This shows the intended lifecycle, not verified Notion support.
+
+1. **Connect the integration.** The authorized owner configures the approved provider route and its credential in the trusted adapter. Specify canonical resources and supported Action definitions; the worker never receives the provider secret on the mediated path.
+2. **Verify the execution.** The existing runtime initializes an agent and the trusted integration binds its execution proof. The SDK exposes a reference, not a self-declared identity or permission.
+3. **Start a task.** An owner starts bounded work. The task grants nothing itself. The orchestrator can request a read grant and, only under an independent owner-approved allowance, provision a narrower write grant to a different verified execution. Task and delegation lineage remain separately enforceable.
+4. **Attempt an action.** The agent uses the issued protected grant handle, task reference and operation/resource arguments through its SDK or protocol client; the engine resolves its separate audit reference. Do not expose the handle in telemetry. The trusted boundary checks the live grant, verified requester, task, applicable policy, actual route and constraints before admitting the provider call. An invocation denied before admission never reaches the provider; an adapter/engine failure never bypasses enforcement.
+5. **Handle the outcome.** The trusted adapter translates the approved operation to the provider API, correlates the attempt to observed provider/effect evidence, and applies the required release or commit-admission check. A later denial may withhold the result after a call already ran; a timeout may leave an effect unknown. Never report an allow, task end or cancellation acknowledgment as proof of success or rollback.
+6. **Make supervision scalable.** The authority engine's redacted, correlated events feed the platform. Overview shows observed fleet state and coverage; Task is the bounded-work investigation view; Agent shows its verified execution and live authority; Actions/attempts distinguish decisions and effects; Grants plus Delegations show permission scope, lineage and revocation; Resource/Policy describe enforced boundaries. The supervisor investigates and recommends the smallest affected authority scope, operating only with explicit permission through the same engine. External metadata and unobserved routes are labeled as such.
+7. **End or revoke.** An authorized owner or bounded control action ends one task or revokes one grant/delegated branch. New protected requests are denied, undelivered protected results are withheld, dependent authority ends as specified, and independently authorized tasks continue on their original execution where policy and demonstrated retained-state isolation allow reuse. Already delivered information and confirmed effects are not recalled. Separately authorized reconciliation may establish uncertain outcomes without reopening ended authority.
+
+**Trust and adoption boundary:** the provider's native permissions are an outer limit, not a substitute for task-scoped enforcement. Observational-only integrations cannot claim revocation. A public adapter contract and agent-readable examples must let customers reproduce the compatibility proof without rewriting their orchestration or using undisclosed setup. The current #250–253 work remains the single-task local proof; #255–257 and #262 are future proofs. The full UI/supervisor and reference scenario are product direction after these measured guarantees, not new implementation scope.
+
+### Integration adapter strategy
+
+The core remains provider-neutral: adapters translate external systems' public interfaces into the same Task, Agent, Action, Grant and Delegation contracts. Use public documentation and standard developer-access routes first; no commercial partnership is required for initial candidates, though provider-specific onboarding and restrictions may apply. Treat listed families as candidates, not supported claims.
+
+| Adapter family | Candidate technologies / purpose |
+| --- | --- |
+| Provider-native | AWS, Azure, Google Cloud, Kubernetes scoped API permissions and temporary credentials where enforceable. |
+| SaaS / REST | Public APIs, OpenAPI descriptions, OAuth connections; e.g. Notion, GitHub, Slack, Salesforce. |
+| Database | PostgreSQL and other data sources reached through a trusted scoped provider. |
+| Tool and agent protocols | MCP and A2A gateways or application adapters; map protected actions and communication to the core. |
+| Gateway / service interfaces | HTTP proxies, Envoy and gRPC authorization hooks; require non-bypassable checks instead of trusting connection identity alone. |
+| Event / streaming | Webhooks, queues and WebSockets carry requests, progress and outcome evidence. Cancellation acknowledgments are not proof of revoked authority or rolled-back effects. |
+
+SPIFFE/SPIRE verifies workloads; OAuth and temporary credentials authenticate/authorize at provider boundaries, and token exchange may support a provider-specific delegation flow. Transport alone does not confer authority. Default to mediated access: trusted adapters hold provider credentials, call only approved operations on governed resources, check live authority before invocation and before applicable release/commit, and prevent direct bypass. Provider-native credentials are optional only where their scope and lifecycle meet [P16](docs/architecture-principles.md#p16); if required enforcement is unavailable, mediate or deny rather than advertise unsupported revocation.
+
+**Compatibility gate:** for each claimed route, verify caller identity, exact action/resource/route bounds, independent pre-call authorization, permitted output/effect boundary, expiry/revocation and unrelated work continuation, provider/outcome evidence and bypass/failure behavior. Record version and configuration, tested runtime, provider/call/commit/release counts, and observable-only versus enforceable, partial, skipped or unsupported capability. A connection, protocol, tool catalog or event stream is not proof of enforcement; missing telemetry is unknown. Required security evidence is recorded in the authoritative engine journal independently of dashboard/export sampling, lag or failure (P21). If mandatory recording is unavailable, deny or fence affected work according to policy; only explicitly permitted bounded buffering may defer export. An exporter outage never grants access. Reuse the existing provider/client compatibility and integration coverage work (#140, #213) without expanding those issues. Future product direction: prove the task contract across contrasting provider-native and mediated SaaS routes before scaling a community adapter catalog.
+
+### Agent-readable developer experience
+
+The open engine and SDK should be usable by both engineers and coding agents through public documentation: compact versioned object and request schemas, explicit allowed values and trust boundaries, runnable minimal examples, predictable error/denial behavior, configuration and supported integrations, and reproducible acceptance checks. Prefer existing protocols and reusable adapter examples; do not create a second authorization model, undocumented setup dependency or framework-specific credential bypass. The dashboard and supervisor consume structured, redacted authoritative engine evidence; descriptive or external telemetry is marked as such.
+
+**Future adoption proof:** give a coding agent a clean environment, only the public docs/SDK and one isolated synthetic provider, and ask it to integrate one protected tool. Require successful authorized action, a denied action before provider invocation, scoped revocation with another task continuing, and separately observed provider/release evidence. No undisclosed manual setup, credentials, implementation changes to the engine or paid service. Record completion time, undocumented questions and failures as friction; compare with the existing quickstart before setting a performance target. This is a product acceptance criterion to scope after the task lifecycle and adapter contract are verified, not an implementation task today.
 
 ## How to judge a proposed change
 
