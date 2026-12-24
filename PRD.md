@@ -149,6 +149,47 @@ The product builds upward in this order:
 
 The intended commercial direction is an open-source engine and SDK with a lightweight reference UI, and a supported fleet-management platform. The dashboard and supervisor are product direction, not commitments to build them before the preceding contracts are proved.
 
+### Reference architecture and agent flow
+
+This is the intended end-to-end product shape, not a claim of implemented interfaces or a commitment to a specific REST, SDK, dashboard, cloud or orchestration technology. The engine remains the single authority. A customer keeps their existing agent/orchestrator and chooses a compatible integration.
+
+```text
+Owner / organizational policy
+    | explicit task + bounded authority / authorized revocation
+    v
+Agent / orchestrator -> SDK or protocol client -> Rust authority engine
+    |                                           | Task, Agent, Grant,
+    | verified execution + scoped Action        | Delegation, Resource/Policy
+    |                                           |
+    |                                 authorize before provider call
+    |                                           v
+    |                                    trusted integration adapter -> provider
+    |                                           |
+    |                                 verify result / effect evidence
+    |                                 recheck before release or commit admission
+    |                                           v
+    +---------------- permitted result <-------+
+                                                |
+                        redacted authoritative decision / outcome events
+                                                v
+                   governance dashboard -> supervisory agent
+                         ^                       |
+                         |     bounded recommendations or approved action
+                         +------- via same engine/authorized control path
+```
+
+**Reference scenario:** an existing orchestrator updates one record in a SaaS workspace via a trusted read/write integration (synthetic fixture first). This shows the intended lifecycle, not verified Notion support.
+
+1. **Connect the integration.** The authorized owner configures the approved provider route and its credential in the trusted adapter. Specify canonical resources and supported Action definitions; the worker never receives the provider secret on the mediated path.
+2. **Verify the execution.** The existing runtime initializes an agent and the trusted integration binds its execution proof. The SDK exposes a reference, not a self-declared identity or permission.
+3. **Start a task.** An owner starts bounded work. The task grants nothing itself. The orchestrator can request a read grant and, only under an independent owner-approved allowance, provision a narrower write grant to a different verified execution. Task and delegation lineage remain separately enforceable.
+4. **Attempt an action.** The agent supplies the task, issued grant reference and operation/resource arguments through its SDK or protocol client. The trusted boundary checks the live grant, verified requester, task, applicable policy, actual route and constraints before admitting the provider call. An invocation denied before admission never reaches the provider; an adapter/engine failure never bypasses enforcement.
+5. **Handle the outcome.** The trusted adapter translates the approved operation to the provider API, correlates the attempt to observed provider/effect evidence, and applies the required release or commit-admission check. A later denial may withhold the result after a call already ran; a timeout may leave an effect unknown. Never report an allow, task end or cancellation acknowledgment as proof of success or rollback.
+6. **Make supervision scalable.** The authority engine's redacted, correlated events feed the platform. Overview shows observed fleet state and coverage; Task is the bounded-work investigation view; Agent shows its verified execution and live authority; Actions/attempts distinguish decisions and effects; Grants plus Delegations show permission scope, lineage and revocation; Resource/Policy describe enforced boundaries. The supervisor investigates and recommends the smallest affected authority scope, operating only with explicit permission through the same engine. External metadata and unobserved routes are labeled as such.
+7. **End or revoke.** An authorized owner or bounded control action ends one task or revokes one grant/delegated branch. New protected requests are denied, undelivered protected results are withheld, dependent authority ends as specified, and independently authorized tasks continue on their original execution where supported. Already delivered information and confirmed effects are not recalled. Separately authorized reconciliation may establish uncertain outcomes without reopening ended authority.
+
+**Trust and adoption boundary:** the provider's native permissions are an outer limit, not a substitute for task-scoped enforcement. Observational-only integrations cannot claim revocation. A public adapter contract and agent-readable examples must let customers reproduce the compatibility proof without rewriting their orchestration or using undisclosed setup. The current #250–253 work remains the single-task local proof; #255–257 and #262 are future proofs. The full UI/supervisor and reference scenario are product direction after these measured guarantees, not new implementation scope.
+
 ### Integration adapter strategy
 
 The core remains provider-neutral: adapters translate external systems' public interfaces into the same Task, Agent, Action, Grant and Delegation contracts. Use public documentation and standard developer-access routes first; no commercial partnership is required for initial candidates, though provider-specific onboarding and restrictions may apply. Treat listed families as candidates, not supported claims.
