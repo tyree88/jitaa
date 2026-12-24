@@ -33,7 +33,7 @@ These are the intended developer-facing contracts for the task-oriented engine. 
 
 ### Task
 
-A task is the owner-controlled lifecycle of a bounded piece of work. Starting it grants no access. The owner starts and permanently ends it; grants, conversations and evidence may be attached while it is active. The local Rust task work introduces an owner and a shared live flag, not a persistent or distributed task service.
+A task is the owner-controlled lifecycle of a bounded piece of work. Starting it grants no access. The owner starts and permanently ends it; grants, conversations and evidence may be attached while it is active. The local Rust task work proposes an owner and a shared live flag, not a persistent or distributed task service.
 
 - Ending a task refuses new attached grants and protected actions, withholds pending reads and undelivered messages or disclosures, and leaves unrelated tasks running.
 - A grant retains its own operation, resource, expiry and other constraints. Ending a task never extends a grant or grants authority to an agent.
@@ -48,7 +48,7 @@ An agent may have a stable organizational principal, while each running executio
 - Verified identity: execution reference, accountable owner, runtime identity and connection/lifecycle state.
 - Descriptive metadata: display name, role, framework, version and environment. Metadata cannot grant access.
 - Live relationships: tasks, grants, delegation lineage, decisions and revocations observed by the engine, not assertions supplied by the agent.
-- The required product outcome is that the same verified running agent loses authority for task A while continuing task B without restarting or reconnecting. The current #250–253 examples prove separation between two tasks using separate agents; the same-execution case remains to be proved.
+- The required product outcome is that the same verified running agent loses authority for task A while continuing task B without restarting or reconnecting. The planned #250–253 demo will check separation between two tasks using separate agents; both that demo and the same-execution case remain to be verified.
 
 An **action** is a defined operation the engine can mediate. A **grant** is explicit, bounded, expiring permission for an agent to perform an action on a resource. **Delegation** is explicit, task-scoped authority to request or provision narrower downstream grants; a role label alone must not confer it.
 
