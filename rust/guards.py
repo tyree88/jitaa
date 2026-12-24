@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FILES = {"E": "rust/src/lib.rs", "H": "rust/host/src/lib.rs", "A": "rust/host/src/audit.rs",
          "W": "rust/host/src/writes.rs", "K": "rust/host/src/workers.rs", "G": "rust/host/src/gate.rs",
+         "T": "rust/host/src/tasks.rs", "C": "rust/host/src/conversations.rs", "D": "rust/host/src/disclosure.rs",
          "B": "rust/python/src/lib.rs"}
 APPROVE = ('        self.recorded(&event(\n            Some(&approval),\n            owner,\n            "approve",\n'
            "            APPROVED,\n            Some(now),\n        ))?;\n")
@@ -38,6 +39,10 @@ HOLDS = "            let holds = if open(held.state) {\n                limit\n 
 DUE = ("            if open(held.state) && now >= held.receipt.deadline {\n                held.state = State::Expired;\n"
        '                let expired = event(Some(held), owner, "expired", APPROVED, Some(now));\n'
        "                self.audit.owe(expired);\n                self.audit.settled();\n            }\n")
+# The same lines in three calls, told apart by the end of each signature.
+ENDED = ("        let ended: Vec<_> = self\n            .evidence\n            .iter()\n"
+         "            .filter(|(_, evidence)| evidence.task.as_ref().is_some_and(|task| !task.live()))\n")
+PROPOSED, COLLECTED, RECALLED = (f"    ) -> Result<{answer}, Reason> {{\n{ENDED}" for answer in ("String", "Delivery", "(bool, f64)"))
 # (file, guard, the code that is there, what replaces it). Each is one refusal, wait or record. An "order" entry swaps
 # two checks. An "added fault" breaks a rule that holds because no code changes the value.
 GUARDS = [
@@ -305,6 +310,32 @@ GUARDS = [
     ("G", "gate wait: never gives up", "            if left.is_zero() {\n                return false;\n            }\n", ""),
     ("G", "gate drain: abandoned write not kept", "            self.abandon(&left, now);\n", ""),
 
+    # Tasks (#279). The first word says which step the task guards.
+    ("T", "task: any owner stops it", "if self.owner != owner {", "if false {"),
+    ("T", "task: stays live after its ending", "        self.live.store(false, Ordering::Release);\n", ""),
+    ("T", "task: takes another owner's work", "self.owner == owner && self.live()", "self.live()"),
+    ("T", "task: takes work after its ending", "self.owner == owner && self.live()", "self.owner == owner"),
+    ("T", "task: every task is the same", "Arc::ptr_eq(&self.live, &other.live)", "self.owner == other.owner"),
+    ("H", "task approve: ended or another owner's", "if task.as_ref().is_some_and(|task| !task.admits(owner)) {", "if false {"),
+    ("H", "task approve: key reused in another task", " || held.task != task", ""),
+    ("H", "task use: decides after the task stopped", "let stopped = held.task.as_ref().is_some_and(|task| !task.live());", "let stopped = false;"),
+    ("H", "task use: reference not compared", "if held.task.as_ref().and_then(Task::reference) != ask.task {", "if false {"),
+    ("H", "task status: active after the task stopped", "if open(held.state) && held.task.as_ref().is_some_and(|task| !task.live()) {", "if false {"),
+    ("H", "task end: ends grants outside the task", "if held.task.as_ref() != Some(task) {", "if false {"),
+    ("G", "gate end task: waits for the host before it stops", "        if self.decider() != Some(thread::current().id()) {\n            task.stop(owner)?;\n        }\n        let mut host = self.enter()?;\n", "        let mut host = self.enter()?;\n        task.stop(owner)?;\n"),
+    ("G", "gate end task: the host's own log or clock stops it", "if self.decider() != Some(thread::current().id()) {", "if true {"),
+    ("G", "gate end task: does not wait for a commit", "        host.drain(patience, |host| task.serials(host));\n", ""),
+    ("G", "gate end task: leaves its grants open", "        host.end_task(owner, task, (self.clock)())\n", "        Ok(())\n"),
+    ("C", "task conversation: open after the task ended", "if self.task.as_ref().is_some_and(|task| !task.live()) {", "if false {"),
+    ("C", "task conversation: ended or another owner's", "if let Some(scope) = task.as_ref().filter(|task| !task.admits(&terms.owner)) {", "if let Some(scope) = task.as_ref().filter(|_| false) {"),
+    ("C", "task conversation: opened outside its task", "        held.task = task;\n", "        let _ = (held, task);\n"),
+    ("D", "task evidence: recorded after the task ended", "if task.as_ref().is_some_and(|task| !task.live()) {", "if false {"),
+    ("D", "task evidence: kept outside its task", "            task,\n            source: source.into(),", "            task: task.filter(|_| false),\n            source: source.into(),"),
+    ("D", "task propose: from an ended task", PROPOSED, PROPOSED.replace("!task.live()", "false && !task.live()")),
+    ("D", "task collect: the host is asked after the task ended", COLLECTED, COLLECTED.replace("!task.live()", "false && !task.live()")),
+    ("D", "task collect: ended during the host's own check", "if self.evidence.get(&held.evidence).is_none_or(ended) {", "if false && self.evidence.get(&held.evidence).is_none_or(ended) {"),
+    ("D", "task recall: from an ended task", RECALLED, RECALLED.replace("!task.live()", "false && !task.live()")),
+
     ("B", "binding count: bool as a number", '    if !value.is_exact_instance_of::<PyInt>() {\n        return Err(refused(Refusal::Malformed, ""));\n    }\n', ""),
     ("B", "binding: interrupt swallowed", "if !error.is_instance_of::<PyException>(py) {", "if false {"),
     ("B", "binding clock: float subclass reads", "if now.is_exact_instance_of::<PyFloat>() {", "if now.is_instance_of::<PyFloat>() {"),
@@ -334,12 +365,12 @@ GUARDS = [
     ("B", "binding resume: a refusal is answered as active", '            host.resume(owner, handle, now).map_err(undated)\n        })\n        .map(name)', '            host.resume(owner, handle, now).map_err(undated)\n        })\n        .map(name)\n        .or(Ok("active"))'),
     ("B", "binding lift: a refusal is answered as done", "            host.lift(actor, level, resource, now).map_err(undated)\n        })", "            host.lift(actor, level, resource, now).map_err(undated)\n        })\n        .or(Ok(()))"),
     ("B", "binding restrict: a refusal is answered as done", '            .map_err(|refusal| refused(undated(refusal), "Restriction denied"))', '            .or(Ok(()))'),
-    ("B", "binding govern: a host that cannot decide answers done", "self.set(py, |host| host.govern(stewards))", "self.set(py, |host| host.govern(stewards)).or(Ok(()))"),
-    ("B", "binding adapt: a host that cannot decide answers done", "self.set(py, |host| host.adapt(approved))", "self.set(py, |host| host.adapt(approved)).or(Ok(()))"),
-    ("B", "binding require narrower: a host that cannot decide answers done", "self.set(py, |host| host.require_narrower(resources))", "self.set(py, |host| host.require_narrower(resources)).or(Ok(()))"),
-    ("B", "binding require review: a host that cannot decide answers done", "self.set(py, |host| host.require_review(resources))", "self.set(py, |host| host.require_review(resources)).or(Ok(()))"),
-    ("B", "binding disclose: a host that cannot decide answers done", "self.set(py, |host| host.disclose(entries))", "self.set(py, |host| host.disclose(entries)).or(Ok(()))"),
-    ("B", "binding project: a host that cannot decide answers done", "self.set(py, |host| host.project(field))", "self.set(py, |host| host.project(field)).or(Ok(()))"),
+    ("B", "binding govern: a host that cannot decide answers done", 'self.changed(py, "", |host| host.govern(stewards))', 'self.changed(py, "", |host| host.govern(stewards)).or(Ok(()))'),
+    ("B", "binding adapt: a host that cannot decide answers done", 'self.changed(py, "", |host| host.adapt(approved))', 'self.changed(py, "", |host| host.adapt(approved)).or(Ok(()))'),
+    ("B", "binding require narrower: a host that cannot decide answers done", 'self.changed(py, "", |host| host.require_narrower(resources))', 'self.changed(py, "", |host| host.require_narrower(resources)).or(Ok(()))'),
+    ("B", "binding require review: a host that cannot decide answers done", 'self.changed(py, "", |host| host.require_review(resources))', 'self.changed(py, "", |host| host.require_review(resources)).or(Ok(()))'),
+    ("B", "binding disclose: a host that cannot decide answers done", 'self.changed(py, "", |host| host.disclose(entries))', 'self.changed(py, "", |host| host.disclose(entries)).or(Ok(()))'),
+    ("B", "binding project: a host that cannot decide answers done", 'self.changed(py, "", |host| host.project(field))', 'self.changed(py, "", |host| host.project(field)).or(Ok(()))'),
     ("B", "binding reveal: a host that cannot decide answers done", "self.set(py, |host| host.reveal(endings))", "self.set(py, |host| host.reveal(endings)).or(Ok(()))"),
     ("B", "binding fence: a host that cannot decide answers done", "self.set(py, |host| host.fence(request_id, ask.map(asking)))", "self.set(py, |host| host.fence(request_id, ask.map(asking))).or(Ok(()))"),
     ("B", "binding fail: a host that cannot decide answers done", "            host.fail(handle, request_id, now);\n            Ok(())\n        })", "            host.fail(handle, request_id, now);\n            Ok(())\n        })\n        .or(Ok(()))"),
@@ -459,7 +490,7 @@ if __name__ == "__main__":
         chosen = [guard for guard in chosen if guard[0] != "B"]
     changed = False
     cases = {name: case.split(",") for name, case in wanted.items() if case}
-    broken = check(min((file for file, *_ in chosen), key="EHAWKGB".index), sorted({case for listed in cases.values() for case in listed}))
+    broken = check(min((file for file, *_ in chosen), key="EHAWKGTCDB".index), sorted({case for listed in cases.values() for case in listed}))
     assert broken is None, f"The unchanged copy fails: {broken}"
     changed = True
     short = lambda text: " ".join(text.split())[:90] or "(removed)"
