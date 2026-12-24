@@ -319,6 +319,67 @@ class RustHostTests(unittest.TestCase):
     def bare(self, log):
         return _ephemeral_authorization.Host(self.permissions, log, self.lab.clock)
 
+    def test_task_end_withholds_a_pending_answer_and_leaves_the_other_task_live(self):
+        rules = {(self.a, "peer-a", "order", "stock-a", "at-least", 3),
+                 (self.b, "peer-b", "order", "stock-b", "at-least", 3)}
+        released = []
+
+        def release(disclosure):
+            released.append(disclosure.source)
+            return True
+
+        gate = authorization.Declassifier(rules, self.lab.clock, lambda channel: channel, release, engine="rust")
+        a, b = self.auth.task(self.owner), self.auth.task(self.owner)
+        stock_a = gate.record("stock-a", 5, self.a, task=a)
+        stock_b = gate.record("stock-b", 5, self.b, task=b)
+        ask = dict(transform="at-least", purpose="order", output="true")
+        first = gate.propose(self.a, dict(ask, evidence=stock_a, recipient="peer-a"))
+        second = gate.propose(self.b, dict(ask, evidence=stock_b, recipient="peer-b"))
+        self.auth.end_task(self.owner, a)
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            gate.collect("peer-a", first)
+        self.assertEqual(gate.events[-1]["reason"], "unknown_evidence")
+        self.assertEqual(released, [])
+        self.assertIs(gate.collect("peer-b", second)["output"], True)
+        self.assertEqual(released, ["stock-b"])
+
+    def test_task_end_prevents_a_new_proposal_before_any_collection(self):
+        rules = {(self.a, self.b, "order", "stock-a", "at-least", 3)}
+        gate = authorization.Declassifier(rules, self.lab.clock, lambda channel: channel, engine="rust")
+        task = self.auth.task(self.owner)
+        stock = gate.record("stock-a", 5, self.a, task=task)
+        self.auth.end_task(self.owner, task)
+        ask = dict(evidence=stock, transform="at-least", recipient=self.b, purpose="order", output="true")
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            gate.propose(self.a, ask)
+        self.assertEqual(gate.events[-1]["reason"], "unknown_evidence")
+
+    def test_task_end_stops_recall_of_a_delivered_finding(self):
+        rules = {(self.a, self.b, "order", "stock-a", "at-least", 3)}
+        gate = authorization.Declassifier(rules, self.lab.clock, lambda channel: channel, engine="rust")
+        gate.reuse = {(self.b, "order", "stock-a", "at-least", 3)}
+        task = self.auth.task(self.owner)
+        stock = gate.record("stock-a", 5, self.a, task=task)
+        ask = dict(evidence=stock, transform="at-least", recipient=self.b, purpose="order", output="true")
+        self.assertIs(gate.collect(self.b, gate.propose(self.a, ask))["output"], True)
+        query = dict(source="stock-a", transform="at-least", threshold="3", purpose="order")
+        self.assertIs(gate.recall(self.b, query)["output"], True)
+        self.auth.end_task(self.owner, task)
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            gate.recall(self.b, query)
+        self.assertEqual(gate.events[-1]["reason"], "not_established")
+
+    def test_an_ended_task_cannot_receive_new_evidence(self):
+        task = self.auth.task(self.owner)
+        self.auth.end_task(self.owner, task)
+        gate = authorization.Declassifier((), self.lab.clock, lambda channel: channel, engine="rust")
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            gate.record("stock-a", 5, self.a, task=task)
+        self.assertEqual(gate.events[-1]["reason"], "unknown_evidence")
+        python = authorization.Declassifier((), self.lab.clock, lambda channel: channel, engine="python")
+        with self.assertRaisesRegex(ValueError, "^Tasks require the Rust engine$"):
+            python.record("stock-a", 5, self.a, task=task)
+
     def test_ending_one_task_drops_its_queue_and_refuses_new_messages(self):
         policy = {(self.owner, self.a, "peer-a"), (self.owner, self.b, "peer-b")}
         talk = authorization.Conversations(policy, self.lab.clock, lambda channel: channel, engine="rust")

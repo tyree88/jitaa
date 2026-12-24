@@ -159,18 +159,25 @@ impl Declassifier {
         self.set(py, |gate| gate.reuse(reuse))
     }
 
+    #[pyo3(signature = (source, value, reader, task=None))]
     fn record(
         &self,
         py: Python<'_>,
         source: &str,
         value: &Bound<'_, PyAny>,
         reader: &str,
+        task: Option<&crate::Task>,
     ) -> PyResult<String> {
         let value = count(value)?;
-        let record = |gate: &mut Decides, now| gate.record(source, value, reader, now);
+        let record = |gate: &mut Decides, now| {
+            gate.record_in(source, value, reader, task.map(|task| task.0.clone()), now)
+        };
         run(py, || self.gate.timed(record))?
             .and_then(|recorded| recorded)
-            .map_err(|refusal| refused(refusal, ""))
+            .map_err(|refusal| match refusal {
+                Refusal::NotPermitted => denied(),
+                other => refused(other, ""),
+            })
     }
 
     fn forget(&self, py: Python<'_>, reference: &str) -> PyResult<()> {
