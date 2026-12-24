@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import astuple
 from inspect import isbuiltin, isfunction
 from itertools import product
@@ -283,6 +284,71 @@ class RustAuthorizationTests(RustCases, LocalWorkerCases, MemoryClockCases, Auth
 
     def open_authority(self):
         return Inspected(self.permissions, self.lab.clock)
+
+    def reads_around_an_ending(self, *, bound):
+        """One worker reads A, B, A, A, B. Task A ends while its second read waits in the provider.
+        Returns both grants and the provider calls and deliveries so far after each read."""
+        a, b = self.auth.task(self.owner), self.auth.task(self.owner)
+        first = self.approval(request_key="a", task=a if bound else None)
+        second = self.approval(request_key="b", resource="beta", task=b)
+        delivered, counts = [], []
+
+        def attempt(handle, **target):
+            with suppress(PermissionError):
+                delivered.append(self.read(handle, **target))
+            counts.append((len(self.lab.calls), len(delivered)))
+
+        attempt(first)
+        attempt(second, resource="beta")
+        entered, resume = self.held_read()
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(attempt, first)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.auth.end_task(self.owner, a)
+            finally:
+                resume.set()
+            pending.result()
+        attempt(first)
+        attempt(second, resource="beta")
+        return first, second, counts
+
+    # principle P04.4 P07.1
+    def test_one_running_worker_loses_an_ended_task_and_keeps_the_other(self):
+        client = self.host.worker(self.a)
+        channel, process, pid = client.channel, client.process, client.process.pid
+        with patch.object(channel, "send_bytes", wraps=channel.send_bytes) as replies:
+            first, second, counts = self.reads_around_an_ending(bound=True)
+        self.assertEqual(counts, [(1, 1), (2, 2), (3, 2), (3, 2), (4, 3)])
+        self.assertEqual([resource for resource, _ in self.lab.calls], ["alpha", "beta", "alpha", "beta"])
+        # What the process itself was sent, so a withheld result never reached it.
+        east, west = {"region": "east"}, {"region": "west"}
+        self.assertEqual([json.loads(call.args[0]) for call in replies.call_args_list], [east, west, None, None, west])
+        # The channel was proved at both boundaries of four reads, and once for the refused retry.
+        self.assertEqual(Counted.calls.count("verify"), 9)
+        # A task has no public name, so its grant's reference stands for it.
+        one, two = (event["assignment"] for event in self.auth.events[:2])
+        self.assertNotEqual(one, two)
+        self.assertEqual([(event["assignment"], event["phase"], event["reason"]) for event in self.auth.events], [
+            (one, "approve", "approved"), (two, "approve", "approved"),
+            (one, "invoke", "approved"), (one, "release", "approved"),
+            (two, "invoke", "approved"), (two, "release", "approved"),
+            (one, "invoke", "approved"), (one, "cancelled", "approved"), (one, "release", "cancelled"),
+            (one, "invoke", "cancelled"),
+            (two, "invoke", "approved"), (two, "release", "approved")])
+        # Neither grant reaches the other's resource, and another worker cannot use the one that is left.
+        for handle, target, reason in ((second, {}, "outside_assignment"), (first, {"resource": "beta"}, "cancelled"),
+                                       (second, {"resource": "beta", "caller": self.b}, "wrong_worker")):
+            self.denied(handle, **target)
+            self.assertEqual(self.auth.events[-1]["reason"], reason)
+        self.assertIs(self.host.worker(self.a), client)
+        self.assertEqual((client.channel, client.process, client.instance_id), (channel, process, pid))
+        self.assertTrue(process.is_alive())
+        self.assertEqual(self.host.verify(channel), self.a)
+
+    def test_the_same_reads_all_succeed_when_the_first_grant_names_no_task(self):
+        # Only the task link stops the reads above: ending the same task leaves this grant alone.
+        self.assertEqual(self.reads_around_an_ending(bound=False)[2], [(read, read) for read in range(1, 6)])
 
 
 # Each Python reference class with the class that runs its cases on Rust.

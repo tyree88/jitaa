@@ -274,6 +274,8 @@ It waits for admitted commits as closing a grant does. An uncertain write may st
 A clock failure leaves access off. Retry ending to finish cancellation.
 Pass `task=task` to the Rust mediator’s `permit` to stop new messages and drop queued messages when the task ends.
 Pass `task=task` to the Rust disclosure gate’s `record` to withhold pending answers and prevent new disclosures or recall from that evidence after ending.
+One running worker can hold separately approved grants in several tasks. Ending one task leaves its grants in the others usable on the same channel.
+This separates authority only. A result that was already delivered stays with the worker, and nothing isolates what its process remembers.
 Run `python3 -B -m examples.task.demo` from the repository root after installing the extension.
 
 ## Policy in the Rust host
