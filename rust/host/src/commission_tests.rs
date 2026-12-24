@@ -68,6 +68,7 @@ fn ask(host: &mut Host, run: &Commission, phase: Phase, request_id: &str) -> Res
         resource: &resource,
         request_id,
         adapter: None,
+        task: None,
     };
     host.authorize(&run.receipt.handle, ask, NOW)
 }
@@ -530,6 +531,7 @@ fn a_change_between_release_and_publication_stops_the_finding_and_not_its_peer()
                 resource: "alpha",
                 request_id: "r2",
                 adapter: None,
+                task: None,
             };
             assert_eq!(host.authorize(handle, retry, NOW), Ok(()));
             host.fail(handle, "r2", NOW);
@@ -610,6 +612,7 @@ fn a_quarantined_write_supports_no_finding() {
             resource: "alpha",
             request_id: "w1",
             adapter: None,
+            task: None,
         };
         assert_eq!(host.authorize(&writer, ask, NOW), Ok(()));
     }

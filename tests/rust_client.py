@@ -20,7 +20,7 @@ with worker:
         try:
             if "handle" in order:
                 # One assignment and one method bound to it, kept for the rest of the process.
-                assignment = worker.assignment(order["handle"])
+                assignment = worker.assignment(order["handle"], task=order.get("task"))
                 held[order["name"]] = assignment, assignment.storage(order.get("resource", "alpha"))
                 reply = {"held": order["name"]}
             elif "raw" in order:

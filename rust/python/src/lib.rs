@@ -389,6 +389,7 @@ impl Host {
             resource,
             request_id,
             adapter,
+            task: None,
         };
         self.timed(py, "", |host, now| Ok(host.authorize(handle, ask, now)))
             .map(reason)
@@ -425,7 +426,7 @@ impl Host {
         let released = run(py, || {
             let (prove, named) = (|| proof(&verify), || self::adapter(&adapter));
             let gate = &self.gate;
-            gate.read(prove, named, &handle, &action, &resource, fetch)
+            gate.read(prove, named, &handle, &action, &resource, None, fetch)
         })?;
         worker_gets(released).map(|fields| fields.into_iter().collect())
     }

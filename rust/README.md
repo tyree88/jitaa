@@ -276,6 +276,8 @@ Pass `task=task` to the Rust mediator’s `permit` to stop new messages and drop
 Pass `task=task` to the Rust disclosure gate’s `record` to withhold pending answers and prevent new disclosures or recall from that evidence after ending.
 One running worker can hold separately approved grants in several tasks. Ending one task leaves its grants in the others usable on the same channel.
 This separates authority only. A result that was already delivered stays with the worker, and nothing isolates what its process remembers.
+A task made with `Task::named` has a reference that a worker in another process states with each read. The host denies a read as `wrong_task` when the stated reference is not that of the grant's task, and also when a grant outside every task is used with one. The reference grants nothing.
+Only the [service](#the-rust-host-as-a-process) uses such references. Tasks made in Python have none.
 Run `python3 -B -m examples.task.demo` from the repository root after installing the extension.
 
 ## Policy in the Rust host
@@ -664,22 +666,24 @@ python3 -B -m unittest discover -s tests -p rust_service_suite.py -v
 
 The [suite](../tests/rust_service_suite.py) runs the compiled service, the host inside it, real socket pairs and real worker processes. Its provider is a [fixture process](../tests/rust_service.py): it writes a random record to its own file, and a test can order it to hold, change or break its reply. So the suite proves the protocol and the gate. It is not an end-to-end run against a data source.
 
-All three channels carry one JSON object per line, with a fixed set of fields. A longer line is refused before it is decoded.
+All three channels carry one JSON object per line, with a fixed set of fields. A worker may leave out only `task`, and `approve` only `task` and `reads`. A longer line is refused before it is decoded.
 
 | Channel | Limit | Request | Reply |
 | --- | ---: | --- | --- |
 | Worker, first line | 256 bytes | `{"versions": [1]}` | `{"version": 1}` |
-| Worker, every other line | 256 bytes | `{"serial", "handle", "action", "resource"}` | `{"serial", "result"}` or `{"serial", "error": "Access denied"}` |
+| Worker, every other line | 256 bytes | `{"serial", "handle", "action", "resource"}`, and `"task"` for a grant of a task | `{"serial", "result"}` or `{"serial", "error": "Access denied"}` |
 | Supervisor | 64 KiB | `{"serial", "op", ...}` | `{"serial", "result"}` or `{"serial", "error": reason}` |
 | Provider, asked by the host | 64 KiB | `{"serial", "resource", "request"}` | `{"serial", "result", "finding"}`, with a null result for a failure |
 
 A worker can only ask for a read. It has no way to name itself, an owner or a release.
 
+`start_task` takes an `owner` and returns the reference of a new task. `approve` binds a grant to it with `task`, and `end_task` with the same `owner` and `task` ends every grant of the task, also for a read whose provider has not answered yet. Ending it again answers the same. An unknown task, another owner's and an ended one are all `not_permitted` in `approve`, and so are the first two in `end_task`. A grant that the owner approved outside the task goes on, even for the same worker and resource. A service without tasks refuses these commands and the field, so nothing falls back to a grant without a task.
+
 - **Undecodable lines.** A repeated or unknown field, a wrong type or text that is not strict JSON gets the generic error with a null serial. It is recorded as `malformed_request` without a principal and reaches no provider. The worker may go on, but the 32nd such line ends the channel: these records name nobody, so one worker cannot add them without end.
 - **Broken framing.** A line that is too long or cut off, a second request before the first is answered, or no version in common gets the same error and ends the channel. Its alias is never used again.
 - **Host loss.** The channel closes without a reply. Handles, bindings and the log live only in the process, so a new host knows none of them.
 
-The supervisor first sends `open` with the versions it speaks, the permissions, stewards, reviewed resources, the one releasable field and the provider's descriptor. `open` refuses the policy that the in-process authority refuses, by the [rules of the host crate](#policy-in-the-rust-host): a steward with an empty actor, with a level other than `owner` and `organization` or with a resource outside the identifier form, a reviewed resource that no permission names, and a field other than `region` and `status`. It answers `malformed`, keeps no host and leaves the provider's descriptor for a correct `open` ([PFL-235](../PITFALLS.md)). It then has `bind`, `retire`, `approve`, `cancel`, `restrict`, `review`, `publish` and `log`. `bind` takes an alias only in the form that an approval accepts. A `bind` that is refused for its alias, because of its form or because the alias is in use, uses its channel up: the next `bind` with that descriptor answers `unknown_channel`. `retire` answers `{"retired": true}` for every alias, also for one that was never bound. `approve` needs a live channel for the worker and approves only `metadata.read`. It returns the time that is left, because the host's clock means nothing in another process.
+The supervisor first sends `open` with the versions it speaks, the permissions, stewards, reviewed resources, the one releasable field and the provider's descriptor. `open` refuses the policy that the in-process authority refuses, by the [rules of the host crate](#policy-in-the-rust-host): a steward with an empty actor, with a level other than `owner` and `organization` or with a resource outside the identifier form, a reviewed resource that no permission names, and a field other than `region` and `status`. It answers `malformed`, keeps no host and leaves the provider's descriptor for a correct `open` ([PFL-235](../PITFALLS.md)). It then has `bind`, `retire`, `approve`, `cancel`, `restrict`, `review`, `publish`, `log`, `start_task` and `end_task`. `bind` takes an alias only in the form that an approval accepts. A `bind` that is refused for its alias, because of its form or because the alias is in use, uses its channel up: the next `bind` with that descriptor answers `unknown_channel`. `retire` answers `{"retired": true}` for every alias, also for one that was never bound. `approve` needs a live channel for the worker and approves only `metadata.read`. It returns the time that is left, because the host's clock means nothing in another process.
 
 The host's [gate](host/src/gate.rs) runs each read: it checks the channel and decides, asks the provider without holding the host, then checks the channel and decides again. The provider may say which finding its record supports. That stays in the host. `publish` first asks the host whether the caller owns the assignment. Another owner's `publish` is refused with `not_permitted` whatever it claims, and uses nothing up. The owner's `publish` compares the finding with the claim and the request ID, uses it up and completes the assignment, unless an ending came first. A wrong claim uses it up too, so the owner cannot try both values. Only the last released request of a live worker has such a finding: a later request replaces it, also a denied one, and a record that the host withheld leaves none.
 
@@ -693,7 +697,9 @@ The service does not serve writes, a worker's own `status`, `surrender` or disco
 
 Open in the service:
 
-- **Supervisor refusals leave no record.** `malformed`, `not_open`, `unknown_channel`, `alias_used`, `unbound` and `unsupported` are answered and not recorded, and neither are `bind` and `retire`. The Playground's Python host does the same for `publish`. So the log shows every refusal a worker got, and not when its channel began or ended ([PFL-221](../PITFALLS.md)).
+- **Supervisor refusals leave no record.** `malformed`, `not_open`, `unknown_channel`, `alias_used`, `unbound` and `unsupported` are answered and not recorded, and neither are `bind`, `retire`, `start_task`, the end of a task without grants and what `approve` or `end_task` refuse for their task. The Playground's Python host does the same for `publish`. So the log shows every refusal a worker got, and not when its channel began or ended ([PFL-221](../PITFALLS.md)).
+- **The log names no task.** It shows each grant by the `assignment` that `approve` returned as `reference`. The supervisor knows which task it approved each one in.
+- **Tasks stay in memory until the service ends**, also ended ones. Only the supervisor can add them.
 - **The log has no size limit.** It lives in memory. A worker's denied requests are each recorded under its alias.
 - **A version mismatch looks like noise.** A client with no version in common is recorded as `malformed_request`, like any other frame outside the protocol. The provider channel has no version.
 - **Linux.** The half-close cases of `retire` and of the provider were reproduced on Darwin only ([PFL-215](../PITFALLS.md)). Their tests also run on Linux in CI.

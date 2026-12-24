@@ -6,8 +6,8 @@ use crate::lock;
 use crate::provider::Provider;
 use crate::wire::{agree, end, fields, frame, send, Frame, WORKER_FRAME};
 use ephemeral_host::{
-    name, valid_alias, Ending, Event, Gate, Host, Narrowing, Refusal, Request, State, Unavailable,
-    Worker, Workers,
+    name, valid_alias, Ending, Event, Gate, Host, Narrowing, Refusal, Request, State, Task,
+    Unavailable, Worker, Workers,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -61,6 +61,9 @@ pub struct Service {
     log: Arc<Mutex<Vec<Event>>>,
     /// (worker, handle) and the last released request with the finding it supports. Used once.
     evidence: Mutex<HashMap<(String, String), (String, bool)>>,
+    /// Every task by its reference, also when it has ended, so that its owner can ask again.
+    // shortcut: a task stays until the process ends, prune them when one service runs for long.
+    tasks: Mutex<HashMap<String, Task>>,
     provider: Provider,
     start: Instant,
 }
@@ -89,6 +92,7 @@ impl Service {
             workers: Workers::default(),
             log,
             evidence: Mutex::default(),
+            tasks: Mutex::default(),
             provider: Provider::new(channels.remove(&provider)?).ok()?,
             start,
         });
@@ -159,6 +163,7 @@ impl Service {
         let handle = request.text("handle")?;
         let action = request.text("action")?;
         let resource = request.text("resource")?;
+        let task = optional(&mut request, "task").ok()?;
         request.finish()?;
         let serial = Json::number(serial);
         let key = (alias.to_string(), handle.clone());
@@ -173,6 +178,7 @@ impl Service {
             &handle,
             &action,
             &resource,
+            task.as_deref(),
             |resource, id| {
                 let (record, finding) = self.provider.lookup(resource, id).ok_or(())?;
                 supported.set(finding.map(|finding| (id.to_string(), finding)));
@@ -194,6 +200,20 @@ impl Service {
     pub fn command(&self, op: &str, mut fields: Fields) -> Result<Json, &'static str> {
         match op {
             "approve" => self.approve(fields),
+            "start_task" => {
+                let owner = only(fields.text("owner"), &fields)?;
+                let (reference, task) = Task::named(owner).map_err(refusal)?;
+                lock(&self.tasks).insert(reference.clone(), task);
+                Ok(Json::object([("task", Json::Text(reference))]))
+            }
+            "end_task" => {
+                let named = fields.text("owner").zip(fields.text("task"));
+                let (owner, reference) = only(named, &fields)?;
+                let task = self.task(&reference)?;
+                let ended = self.gate.end_task(&owner, &task, PATIENCE);
+                ended.map_err(refusal)?;
+                Ok(Json::object([("ended", Json::Bool(true))]))
+            }
             "retire" => {
                 let alias = fields.text("alias");
                 only(alias, &fields).map(|alias| {
@@ -242,12 +262,19 @@ impl Service {
         closed.map_err(refusal)
     }
 
+    /// The host decides whether the owner may use it. An unknown reference gets the answer of another owner's task.
+    fn task(&self, reference: &str) -> Result<Task, &'static str> {
+        let task = lock(&self.tasks).get(reference).cloned();
+        task.ok_or("not_permitted")
+    }
+
     fn approve(&self, mut fields: Fields) -> Result<Json, &'static str> {
         let reads = match fields.take("reads") {
             None => None,
             Some(Json::Number(reads)) => Some(reads.parse().map_err(|_| MALFORMED)?),
             Some(_) => return Err(MALFORMED),
         };
+        let task = optional(&mut fields, "task")?;
         let owner = fields.text("owner").ok_or(MALFORMED)?;
         let mut text = |name| fields.text(name).ok_or(MALFORMED);
         let request = Request {
@@ -269,7 +296,8 @@ impl Service {
         if !self.workers.live(&request.worker) {
             return Err("unbound");
         }
-        let approved = self.gate.approve(&owner, None, false, request);
+        let task = task.map(|reference| self.task(&reference)).transpose()?;
+        let approved = self.gate.approve_in(&owner, None, false, request, task);
         let receipt = approved.map_err(refusal)?;
         // The host's clock means nothing to another process, so say how long is left.
         let remaining = (receipt.deadline - self.start.elapsed().as_secs_f64()).max(0.0);
@@ -333,6 +361,15 @@ fn quiet(mut channel: &UnixStream) -> bool {
 /// These fields and no others.
 fn only<T>(value: Option<T>, fields: &Fields) -> Result<T, &'static str> {
     value.filter(|_| fields.finish().is_some()).ok_or(MALFORMED)
+}
+
+/// A text that may be left out. A null is refused, so that it is never taken for naming nothing.
+fn optional(fields: &mut Fields, name: &str) -> Result<Option<String>, &'static str> {
+    match fields.take(name) {
+        None => Ok(None),
+        Some(Json::Text(text)) => Ok(Some(text)),
+        Some(_) => Err(MALFORMED),
+    }
 }
 
 fn texts(items: Vec<Json>) -> Option<Vec<String>> {

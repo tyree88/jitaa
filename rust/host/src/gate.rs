@@ -247,6 +247,7 @@ impl Gate {
         handle: &str,
         action: &str,
         resource: &str,
+        task: Option<&str>,
         request_id: &str,
     ) -> Result<Vec<String>, ()> {
         let Ok(worker) = prove() else {
@@ -262,6 +263,7 @@ impl Gate {
             resource,
             request_id,
             adapter: adapter.as_deref(),
+            task,
         };
         let decided = self.timed(|host, now| {
             let allowed = host.authorize(handle, ask, now);
@@ -272,7 +274,8 @@ impl Gate {
 
     /// One protected read. `prove` names the worker that the caller's channel proves now and `adapter` the
     /// implementation as configured now. Both are asked before the provider call and again before the result
-    /// leaves, and only the approved fields leave.
+    /// leaves, and only the approved fields leave. `task` is the reference of the task that the caller names.
+    #[allow(clippy::too_many_arguments)] // Each fact comes from a different party.
     pub fn read<T, E>(
         &self,
         prove: impl Fn() -> Result<Option<String>, Unavailable>,
@@ -280,6 +283,7 @@ impl Gate {
         handle: &str,
         action: &str,
         resource: &str,
+        task: Option<&str>,
         provider: impl FnOnce(&str, &str) -> Result<HashMap<String, T>, E>,
     ) -> Result<Vec<(String, T)>, Failed<E>> {
         let id = random_hex::<12>().map_err(|_| Failed::Denied)?;
@@ -295,7 +299,7 @@ impl Gate {
             return Err(Failed::Denied);
         }
         let check = |phase| {
-            self.check(phase, &prove, &adapter, handle, action, resource, &id)
+            self.check(phase, &prove, &adapter, handle, action, resource, task, &id)
                 .map_err(|()| Failed::Denied)
         };
         let fields = check(Phase::Invoke)?;
@@ -332,7 +336,7 @@ impl Gate {
         }
         let write = "metadata.write";
         let check = |phase| {
-            self.check(phase, &prove, &adapter, handle, write, resource, &id)
+            self.check(phase, &prove, &adapter, handle, write, resource, None, &id)
                 .map_err(|()| Failed::Denied)
         };
         check(Phase::Invoke)?;

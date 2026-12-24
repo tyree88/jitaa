@@ -423,6 +423,7 @@ const READ: Use<'static> = Use {
     resource: "alpha",
     request_id: "r1",
     adapter: None,
+    task: None,
 };
 const RELEASE: Use<'static> = Use {
     phase: Phase::Release,
@@ -1273,4 +1274,54 @@ fn a_definition_is_taken_only_with_its_own_digest() {
     let changed = defined("region@1", &["region", "status"]);
     assert_eq!(host.define(changed), Err(Refusal::Redefined));
     host.define(defined("other@1", &["region"])).unwrap();
+}
+
+#[test]
+fn a_grant_answers_only_under_the_task_it_was_approved_in() {
+    let (own, task) = Task::named("owner".into()).unwrap();
+    let (other, _) = Task::named("owner".into()).unwrap();
+    let (own, other) = (Some(own.as_str()), Some(other.as_str()));
+    let wrong = Err(Denied::Refused("wrong_task"));
+    // The task, what its grant answers to, and what it does not.
+    let cases = [
+        (Some(task), own, [None, other]),
+        // A task in this process has no reference, so its grants need none named.
+        (Some(Task::new("owner".into())), None, [own, other]),
+        (None, None, [own, other]),
+    ];
+    for (task, right, others) in cases {
+        let mut host = host();
+        let mut request = request();
+        request.reads = Some(1);
+        let receipt = host.approve_in("owner", None, false, request, task, || Some(0.0));
+        let handle = receipt.unwrap().handle;
+        for named in others {
+            let ask = Use {
+                task: named,
+                ..READ
+            };
+            // Another worker learns nothing about the task, and a wrong task uses up no read.
+            let peer = Use {
+                worker: "worker-b",
+                ..ask
+            };
+            let refused = Err(Denied::Decision(Denial::WrongWorker));
+            assert_eq!(host.authorize(&handle, peer, Some(0.0)), refused);
+            assert_eq!(host.authorize(&handle, ask, Some(0.0)), wrong);
+        }
+        let ask = Use {
+            task: right,
+            ..READ
+        };
+        assert_eq!(host.authorize(&handle, ask, Some(0.0)), Ok(()));
+        let release = Use {
+            phase: Phase::Release,
+            ..ask
+        };
+        let strayed = Use {
+            task: others[0],
+            ..release
+        };
+        assert_eq!(host.authorize(&handle, strayed, Some(0.0)), wrong);
+    }
 }

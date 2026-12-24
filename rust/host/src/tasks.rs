@@ -1,6 +1,6 @@
 //! One local task shared by the grants that depend on it.
 
-use crate::{Host, Refusal};
+use crate::{random_hex, Host, Refusal};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -8,6 +8,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct Task {
     owner: String,
+    /// What a caller in another process calls it. It proves nothing.
+    reference: Option<String>,
     live: Arc<AtomicBool>,
 }
 
@@ -22,8 +24,23 @@ impl Task {
     pub fn new(owner: String) -> Self {
         Self {
             owner,
+            reference: None,
             live: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    /// A task with a reference of its own, for callers that cannot hold the task itself.
+    pub fn named(owner: String) -> Result<(String, Self), Refusal> {
+        let reference = random_hex::<12>()?;
+        let task = Self {
+            reference: Some(reference.clone()),
+            ..Self::new(owner)
+        };
+        Ok((reference, task))
+    }
+
+    pub(crate) fn reference(&self) -> Option<&str> {
+        self.reference.as_deref()
     }
 
     pub fn live(&self) -> bool {
