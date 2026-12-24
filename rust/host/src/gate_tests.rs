@@ -1,5 +1,7 @@
 //! Whole protected calls on threads. The provider, the store and the workers are small test parts.
 
+use super::conversations::Conversations;
+use super::disclosure::{Declassifier, Question, Transform};
 use super::tests::{host, request};
 use super::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -630,4 +632,146 @@ fn a_decision_cut_short_leaves_a_host_that_allows_nothing() {
     // A commit that returns now gets no receipt, and one that fails shows the worker only a denial.
     assert!(!lab.gate.committed("w1"));
     assert!(lab.gate.commit_failed(&handle, "w1", SHORT));
+}
+
+/// A message and an answer of each of two tasks, still undelivered. They sit outside the host, under other locks.
+struct Waiting {
+    talk: Conversations,
+    facts: Declassifier,
+    tasks: [Task; 2],
+    conversations: [String; 2],
+    answers: [String; 2],
+}
+
+fn waiting() -> Waiting {
+    let mut talk = Conversations::new(Box::new(|_| true));
+    let mut facts = Declassifier::new(Box::new(|_| true));
+    talk.allow([("owner".into(), "worker-a".into(), "worker-b".into())]);
+    let question = Question {
+        proposer: "worker-a".into(),
+        recipient: "worker-b".into(),
+        purpose: "order".into(),
+        source: "stock".into(),
+        transform: Transform::AtLeast,
+    };
+    facts.policy([(question, 3)]).unwrap();
+    let tasks = [(); 2].map(|()| Task::new("owner".into()));
+    let conversations = tasks.clone().map(|task| {
+        let terms = conversations::Terms {
+            owner: "owner".into(),
+            sender: "worker-a".into(),
+            recipient: "worker-b".into(),
+            purpose: "order".into(),
+            duration: 60,
+            questions: 9,
+            replies: 9,
+        };
+        let opened = talk.permit_in(terms, Some(task), Some(0.0)).unwrap();
+        let asked = talk.ask(Some("worker-a"), Some((&opened, "ready")), Some(0.0));
+        assert_eq!(asked, Ok(()));
+        opened
+    });
+    let answers = tasks.clone().map(|task| {
+        let read = facts.record_in("stock", 5, "worker-a", Some(task), Some(0.0));
+        let proposal = disclosure::Proposal {
+            evidence: &read.unwrap(),
+            transform: "at-least",
+            recipient: "worker-b",
+            purpose: "order",
+            output: "true",
+        };
+        facts.propose("worker-a", proposal, Some(0.0)).unwrap()
+    });
+    Waiting {
+        talk,
+        facts,
+        tasks,
+        conversations,
+        answers,
+    }
+}
+
+impl Waiting {
+    /// The first task ended and the second did not.
+    fn only_the_second_continues(&mut self) {
+        let [ended, kept] = &self.conversations;
+        let mut ask = |to| {
+            self.talk
+                .ask(Some("worker-a"), Some((to, "again")), Some(1.0))
+        };
+        assert_eq!(ask(ended), Err(Refusal::NotPermitted));
+        assert_eq!(ask(kept), Ok(()));
+        while let Some(message) = self
+            .talk
+            .receive(Some("worker-b"), true, Some(1.0))
+            .unwrap()
+        {
+            assert_eq!(&message.conversation, kept);
+        }
+        let [ended, kept] = &self.answers;
+        let withheld = self
+            .facts
+            .collect("worker-b", ended, Some(1.0), |_| panic!("asked"));
+        assert_eq!(withheld.err(), Some("unknown_evidence"));
+        assert!(self
+            .facts
+            .collect("worker-b", kept, Some(1.0), |_| true)
+            .is_ok());
+    }
+}
+
+#[test]
+fn a_task_ends_though_its_host_cannot_decide() {
+    let lab = lab();
+    let mut waiting = waiting();
+    let task = waiting.tasks[0].clone();
+    let cut = AssertUnwindSafe(|| lab.gate.with(|_| panic!("a fault in the host")));
+    assert!(catch_unwind(cut).is_err());
+    // The ending is not confirmed, and repeating it is safe.
+    for _ in 0..2 {
+        assert_eq!(
+            lab.gate.end_task("owner", &task, SHORT),
+            Err(Refusal::Unavailable)
+        );
+        assert!(!task.live());
+    }
+    let other = waiting.tasks[1].clone();
+    assert_eq!(
+        lab.gate.end_task("backup", &other, SHORT),
+        Err(Refusal::NotPermitted)
+    );
+    assert!(other.live());
+    waiting.only_the_second_continues();
+}
+
+#[test]
+fn a_task_stops_while_another_decision_holds_the_host() {
+    let lab = lab();
+    let mut waiting = waiting();
+    let task = waiting.tasks[0].clone();
+    thread::scope(|scope| {
+        let ending = lab.gate.with(|_| {
+            let ending = scope.spawn(|| lab.gate.end_task("owner", &task, LONG));
+            let started = Instant::now();
+            while task.live() {
+                assert!(started.elapsed() < LONG, "the ending waits for the host");
+                thread::yield_now();
+            }
+            waiting.only_the_second_continues();
+            assert!(!ending.is_finished());
+            ending
+        });
+        assert_eq!(ending.unwrap().join().unwrap(), Ok(()));
+    });
+}
+
+#[test]
+fn a_task_ending_called_from_the_hosts_own_decision_changes_nothing() {
+    let lab = lab();
+    let task = Task::new("owner".into());
+    let called = lab.gate.with(|_| lab.gate.end_task("owner", &task, SHORT));
+    assert_eq!(called, Ok(Err(Refusal::Unavailable)));
+    assert!(task.live());
+    assert_eq!(lab.gate.end_task("owner", &task, SHORT), Ok(()));
+    assert!(!task.live());
 }
