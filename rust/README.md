@@ -272,6 +272,7 @@ Pass `task=task` to `approve_read` or `approve` on that authority. Omitting it l
 `authority.end_task(owner, task)` permanently stops new uses and withholds pending reads.
 It waits for admitted commits as closing a grant does. An uncertain write may still land.
 A clock failure leaves access off. Retry ending to finish cancellation.
+Pass `task=task` to the Rust mediator’s `permit` to stop new messages and drop queued messages when the task ends.
 Run `python3 -B -m examples.task.demo` from the repository root after installing the extension.
 
 ## Policy in the Rust host

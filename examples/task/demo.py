@@ -2,7 +2,7 @@
 
 from time import monotonic
 
-from authorization import Authority, MetadataTool
+from authorization import Authority, Conversations, MetadataTool
 
 
 def main():
@@ -11,6 +11,18 @@ def main():
     a, b = authority.task("owner"), authority.task("owner")
     first = authority.approve_read("owner", worker="agent-a", resource="item-a", duration=60, request_key="a", task=a)
     second = authority.approve_read("owner", worker="agent-b", resource="item-b", duration=60, request_key="b", task=b)
+
+    policy = {("owner", "agent-a", "peer-a"), ("owner", "agent-b", "peer-b")}
+    talk = Conversations(policy, monotonic, lambda channel: channel, engine="rust")
+    one = talk.permit("owner", "agent-a", "peer-a", "region-check", 60, questions=3, task=a)
+    two = talk.permit("owner", "agent-b", "peer-b", "region-check", 60, task=b)
+
+    def receive(peer):
+        return "delivered" if talk.receive(peer, {})["messages"] else "dropped"
+
+    talk.ask("agent-a", dict(conversation=one, text="First question"))
+    before = receive("peer-a")
+    talk.ask("agent-a", dict(conversation=one, text="Queued question"))
 
     def read(agent, handle, resource, end=False):
         called = False
@@ -35,6 +47,17 @@ def main():
     print("task A ended during a read:", read("agent-a", first, "item-a", end=True))
     print("task A next read:", read("agent-a", first, "item-a"))
     print("task B read:", read("agent-b", second, "item-b"))
+
+    print("task A message before the end:", before)
+    print("task A message waiting at the end:", receive("peer-a"))
+    try:
+        talk.ask("agent-a", dict(conversation=one, text="Next question"))
+    except PermissionError:
+        print("task A next message: denied")
+    else:
+        print("task A next message: sent")
+    talk.ask("agent-b", dict(conversation=two, text="Other task"))
+    print("task B message:", receive("peer-b"))
 
 
 if __name__ == "__main__":

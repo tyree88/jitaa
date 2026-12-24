@@ -319,6 +319,41 @@ class RustHostTests(unittest.TestCase):
     def bare(self, log):
         return _ephemeral_authorization.Host(self.permissions, log, self.lab.clock)
 
+    def test_ending_one_task_drops_its_queue_and_refuses_new_messages(self):
+        policy = {(self.owner, self.a, "peer-a"), (self.owner, self.b, "peer-b")}
+        talk = authorization.Conversations(policy, self.lab.clock, lambda channel: channel, engine="rust")
+        a, b = self.auth.task(self.owner), self.auth.task(self.owner)
+        one = talk.permit(self.owner, self.a, "peer-a", "region-check", 60, questions=3, task=a)
+        two = talk.permit(self.owner, self.b, "peer-b", "region-check", 60, task=b)
+        talk.ask(self.a, dict(conversation=one, text="before"))
+        self.assertEqual(talk.receive("peer-a", {})["messages"][0]["text"], "before")
+        self.assertEqual(talk.ask(self.a, dict(conversation=one, text="waiting")), {"sent": True})
+        self.auth.end_task(self.owner, a)
+        self.assertEqual(talk.receive("peer-a", {}), {"messages": []})
+        self.assertEqual((talk.events[-1]["phase"], talk.events[-1]["reason"]), ("deliver", "closed"))
+        # A third question still fits the budget. Only the task ended.
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            talk.ask(self.a, dict(conversation=one, text="next"))
+        self.assertEqual((talk.events[-1]["phase"], talk.events[-1]["reason"]), ("ask", "closed"))
+        talk.ask(self.b, dict(conversation=two, text="other task"))
+        self.assertEqual(talk.receive("peer-b", {})["messages"][0]["text"], "other task")
+
+    def test_a_permitted_owner_cannot_attach_another_owners_task(self):
+        policy = {("backup", self.a, self.b)}
+        talk = authorization.Conversations(policy, self.lab.clock, lambda channel: channel, engine="rust")
+        with self.assertRaisesRegex(PermissionError, "^Conversation denied$"):
+            talk.permit("backup", self.a, self.b, "region-check", 60, task=self.auth.task(self.owner))
+        self.assertEqual(talk.events[-1]["reason"], "not_permitted")
+
+    def test_an_ended_task_refuses_a_new_conversation(self):
+        policy = {(self.owner, self.a, self.b)}
+        talk = authorization.Conversations(policy, self.lab.clock, lambda channel: channel, engine="rust")
+        task = self.auth.task(self.owner)
+        self.auth.end_task(self.owner, task)
+        with self.assertRaisesRegex(PermissionError, "^Conversation denied$"):
+            talk.permit(self.owner, self.a, self.b, "region-check", 60, task=task)
+        self.assertEqual(talk.events[-1]["reason"], "closed")
+
     def test_ending_one_task_withholds_only_its_read(self):
         a, b = self.auth.task(self.owner), self.auth.task(self.owner)
         first = self.auth.approve_read(self.owner, worker=self.a, resource="alpha", duration=60, request_key="a", task=a)
