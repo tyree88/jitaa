@@ -265,6 +265,15 @@ cargo test --manifest-path rust/host/Cargo.toml --locked
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -k RustHostTests -v
 ```
 
+## Tasks in the Rust host
+
+With `engine="rust"`, start a local task with `task = authority.task(owner)`. It grants nothing.
+Pass `task=task` to `approve_read` or `approve` on that authority. Omitting it leaves the grant independent.
+`authority.end_task(owner, task)` permanently stops new uses and withholds pending reads.
+It waits for admitted commits as closing a grant does. An uncertain write may still land.
+A clock failure leaves access off. Retry ending to finish cancellation.
+Run `python3 -B -m examples.task.demo` from the repository root after installing the extension.
+
 ## Policy in the Rust host
 
 The host crate refuses a policy outside the rules of the Python setters ([#130](https://github.com/tyree88/ephemeral-agents/issues/130)). The Python binding and the [service](#the-rust-host-as-a-process) call the same functions, so both refuse by one rule. Each function checks its whole value first: one entry outside the rule refuses the others with it, and the host keeps the policy it had.

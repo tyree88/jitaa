@@ -18,6 +18,7 @@ mod requests;
 mod requests_tests;
 mod retire;
 mod sha256;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod workers;
@@ -32,6 +33,7 @@ pub use gate::{Clock, Failed, Gate, Store};
 pub use requests::{Case, Terms};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
+pub use tasks::Task;
 pub use workers::{Unavailable, Worker, Workers};
 use writes::Writes;
 pub use writes::{Ask, Landed};
@@ -120,6 +122,7 @@ impl Phase {
 }
 
 struct Approval {
+    task: Option<Task>,
     owner: String,
     request: Request,
     requester: String,
@@ -510,6 +513,22 @@ impl Host {
         request: Request,
         clock: impl FnOnce() -> Option<f64>,
     ) -> Result<Receipt, Refusal> {
+        self.approve_in(owner, requester, preapproved, request, None, clock)
+    }
+
+    /// Like approve, with an optional task that must remain live.
+    pub fn approve_in(
+        &mut self,
+        owner: &str,
+        requester: Option<&str>,
+        preapproved: bool,
+        request: Request,
+        task: Option<Task>,
+        clock: impl FnOnce() -> Option<f64>,
+    ) -> Result<Receipt, Refusal> {
+        if task.as_ref().is_some_and(|task| !task.admits(owner)) {
+            return Err(Refusal::NotPermitted);
+        }
         if !well_formed(&request) || !requester.is_none_or(valid_alias) {
             return Err(Refusal::Malformed);
         }
@@ -540,7 +559,7 @@ impl Host {
         let key = (owner.to_string(), request.request_key.clone());
         let held = self.requests.get(&key);
         if let Some(held) = held.and_then(|serial| self.approvals.get(serial)) {
-            if held.request != request || held.requester != requester {
+            if held.request != request || held.requester != requester || held.task != task {
                 return Err(Refusal::KeyReused);
             }
             return Ok(held.receipt.clone());
@@ -566,6 +585,7 @@ impl Host {
             definition,
         };
         let approval = Approval {
+            task,
             owner: owner.into(),
             request,
             requester: requester.into(),
@@ -665,6 +685,8 @@ impl Host {
         let unknown = Denied::Decision(Denial::UnknownAssignment);
         let serial = *self.handles.get(handle).ok_or(unknown)?;
         let held = self.approvals.get(&serial).ok_or(unknown)?;
+        // The gate can release its lock to wait for a commit before cancellation is recorded.
+        let stopped = held.task.as_ref().is_some_and(|task| !task.live());
         let decision = evaluate(Input {
             phase: match ask.phase {
                 Phase::Release => ephemeral_authorization::Phase::Release,
@@ -683,7 +705,11 @@ impl Host {
                 worker: &held.request.worker,
                 recipient: &held.request.recipient,
                 resource: &held.request.resource,
-                state: held.state,
+                state: if stopped && open(held.state) {
+                    State::Cancelled
+                } else {
+                    held.state
+                },
                 deadline: held.receipt.deadline,
             }),
         });
@@ -823,6 +849,34 @@ impl Host {
         }
         let state = held.state;
         self.confirmed(&HashSet::from([serial])).map(|()| state)
+    }
+
+    /// Finish the whole task before flushing any records, even if one commit is uncertain.
+    pub fn end_task(&mut self, owner: &str, task: &Task, now: Option<f64>) -> Result<(), Refusal> {
+        task.stop(owner)?;
+        let mut ended = HashSet::new();
+        for (&serial, held) in &mut self.approvals {
+            if held.task.as_ref() != Some(task) {
+                continue;
+            }
+            ended.insert(serial);
+            if open(held.state) {
+                let time = finite(now).ok_or(Refusal::InvalidTime)?;
+                held.state = if time >= held.receipt.deadline {
+                    State::Expired
+                } else {
+                    State::Cancelled
+                };
+                self.audit.owe(event(
+                    Some(held),
+                    owner,
+                    name(held.state),
+                    APPROVED,
+                    Some(time),
+                ));
+            }
+        }
+        self.confirmed(&ended)
     }
 
     /// The assigned worker ends its own assignment early and gets the state it is left in, even while its

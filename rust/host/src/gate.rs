@@ -101,8 +101,27 @@ impl Gate {
         preapproved: bool,
         request: Request,
     ) -> Result<Receipt, Refusal> {
+        self.approve_in(owner, requester, preapproved, request, None)
+    }
+
+    pub fn approve_in(
+        &self,
+        owner: &str,
+        requester: Option<&str>,
+        preapproved: bool,
+        request: Request,
+        task: Option<Task>,
+    ) -> Result<Receipt, Refusal> {
         let clock = || (self.clock)();
-        self.with(|host| host.approve(owner, requester, preapproved, request, clock))?
+        self.with(|host| host.approve_in(owner, requester, preapproved, request, task, clock))?
+    }
+
+    /// Stop new calls before the wait unlocks the host. A failed clock cannot undo this.
+    pub fn end_task(&self, owner: &str, task: &Task, patience: Duration) -> Result<(), Refusal> {
+        let mut host = self.enter()?;
+        task.stop(owner)?;
+        host.drain(patience, |host| task.serials(host));
+        host.end_task(owner, task, (self.clock)())
     }
 
     /// The owner ends its assignment. It waits at most `patience` for a write that was already allowed to commit.

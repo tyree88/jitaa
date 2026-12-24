@@ -319,6 +319,103 @@ class RustHostTests(unittest.TestCase):
     def bare(self, log):
         return _ephemeral_authorization.Host(self.permissions, log, self.lab.clock)
 
+    def test_ending_one_task_withholds_only_its_read(self):
+        a, b = self.auth.task(self.owner), self.auth.task(self.owner)
+        first = self.auth.approve_read(self.owner, worker=self.a, resource="alpha", duration=60, request_key="a", task=a)
+        second = self.auth.approve_read(self.owner, worker=self.b, resource="beta", duration=60, request_key="b", task=b)
+
+        def provider(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            if len(self.lab.calls) == 3:
+                self.auth.end_task(self.owner, a)
+            return result
+
+        tool = MetadataTool(self.auth, lambda channel: channel, provider)
+        one, two = dict(READ, handle=first), dict(READ, resource="beta", handle=second)
+        self.assertEqual(tool.invoke(self.a, one), {"region": "east"})
+        self.assertEqual(tool.invoke(self.b, two), {"region": "west"})
+        for phase in ("release", "invoke"):
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                tool.invoke(self.a, one)
+            self.assertEqual(len(self.lab.calls), 3)
+            self.assertEqual(self.auth.events[-1]["phase"], phase)
+        self.assertEqual(tool.invoke(self.b, two), {"region": "west"})
+
+    def test_only_the_task_owner_can_approve_or_end(self):
+        task = self.auth.task(self.owner)
+        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+            self.auth.approve("backup", task=task, **EXAMPLE)
+        handle = self.auth.approve(self.owner, task=task, **EXAMPLE)
+        with self.assertRaisesRegex(PermissionError, "^Task ending denied$"):
+            self.auth.end_task("backup", task)
+        tool = MetadataTool(self.auth, lambda channel: channel, self.lab.metadata)
+        self.assertEqual(tool.invoke(self.a, dict(READ, handle=handle)), {"region": "east"})
+
+    def test_an_ended_task_refuses_approval(self):
+        task = self.auth.task(self.owner)
+        self.auth.end_task(self.owner, task)
+        with self.assertRaisesRegex(PermissionError, "^Approval denied$"):
+            self.auth.approve(self.owner, task=task, **EXAMPLE)
+
+    def test_a_request_key_cannot_change_tasks(self):
+        a, b = self.auth.task(self.owner), self.auth.task(self.owner)
+        handle = self.auth.approve(self.owner, task=a, **EXAMPLE)
+        with self.assertRaisesRegex(ValueError, "^Request key already used with different inputs$"):
+            self.auth.approve(self.owner, task=b, **EXAMPLE)
+        self.assertEqual(self.auth.approve(self.owner, task=a, **EXAMPLE), handle)
+        self.assertEqual([e["phase"] for e in self.auth.events], ["approve"])
+
+    def test_a_failed_clock_leaves_the_task_stopped_before_cleanup(self):
+        task = self.auth.task(self.owner)
+        handle = self.auth.approve(self.owner, task=task, **EXAMPLE)
+        self.lab.now = None
+        with self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
+            self.auth.end_task(self.owner, task)
+        self.lab.now = 1
+        self.assertEqual(self.auth._host.state(handle), "active")
+        tool = MetadataTool(self.auth, lambda channel: channel, self.lab.metadata)
+        with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+            tool.invoke(self.a, dict(READ, handle=handle))
+        self.assertEqual(self.lab.calls, [])
+        self.auth.end_task(self.owner, task)
+        self.assertEqual(self.auth._host.state(handle), "cancelled")
+
+    def test_task_stops_before_waiting_for_an_admitted_commit(self):
+        task = self.auth.task(self.owner)
+        read = self.auth.approve(self.owner, task=task, **EXAMPLE)
+        write = self.auth.approve(self.owner, task=task, **dict(EXAMPLE, action="metadata.write", request_key="write"))
+        entered, asked, resume = Event(), Event(), Event()
+        commit = self.lab.commit
+
+        def pause(staged):
+            entered.set()
+            self.assertTrue(resume.wait(15))
+            commit(staged)
+
+        # The drain asks the store only after the task has stopped. Leave the outcome pending.
+        def revoke(request_id):
+            asked.set()
+
+        tool = MetadataTool(self.auth, lambda channel: channel, self.lab.metadata, store=self.lab)
+        with patch.object(self.lab, "commit", pause), patch.object(self.lab, "revoke", revoke, create=True), \
+                patch("authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
+            try:
+                call = pool.submit(tool.write, self.a, dict(handle=write, resource="alpha", value="held"))
+                self.assertTrue(entered.wait(5))
+                ending = pool.submit(self.auth.end_task, self.owner, task)
+                self.assertTrue(asked.wait(5))
+                with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                    tool.invoke(self.a, dict(READ, handle=read))
+                self.assertEqual(self.lab.calls, [])
+                self.assertEqual(self.auth._host.state(read), "active")
+                self.assertFalse(ending.done())
+            finally:
+                resume.set()
+            self.assertEqual(call.result(5), {"committed": True})
+            ending.result(5)
+        self.assertEqual([step for step, _, _ in self.lab.writes], ["prepare", "commit"])
+        self.assertEqual([self.auth._host.state(h) for h in (read, write)], ["cancelled", "cancelled"])
+
     def test_the_engine_is_chosen_once_and_never_falls_back(self):
         self.assertIs(type(self.auth), RustAuthority)
         self.assertIs(type(Authority(self.permissions, self.lab.clock)), Authority)
