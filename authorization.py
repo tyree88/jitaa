@@ -2107,8 +2107,8 @@ class _RustConversations(Conversations):
                   and all(type(value) is str and not re.search(r"[\ud800-\udfff]", value) for value in message.values()))
         return self._decided(act, worker, tuple(message[key] for key in keys) if shaped else None)
 
-    def permit(self, owner, sender, recipient, purpose, duration, questions=1, replies=1):
-        return self._decided("permit", (owner, sender, recipient, purpose, duration, questions, replies))
+    def permit(self, owner, sender, recipient, purpose, duration, questions=1, replies=1, *, task=None):
+        return self._decided("permit", (owner, sender, recipient, purpose, duration, questions, replies), task)
 
     def revoke(self, owner, reference):
         try:

@@ -69,6 +69,7 @@ enum Stage {
 }
 
 struct Conversation {
+    task: Option<crate::Task>,
     /// Who takes part now, and how many questions and replies are left.
     terms: Terms,
     deadline: f64,
@@ -90,6 +91,9 @@ impl Conversation {
 
     /// "approved", or why no message may pass now. A lapse found here is final, even if the clock steps back.
     fn live(&mut self, now: Option<f64>) -> &'static str {
+        if self.task.as_ref().is_some_and(|task| !task.live()) {
+            return "closed";
+        }
         if matches!(self.stage, Stage::Invited | Stage::Open) {
             match usable(now) {
                 None => return "invalid_time",
@@ -219,6 +223,16 @@ impl Conversations {
 
     /// An owner opens one bounded, directed conversation that policy allows. Returns its reference.
     pub fn permit(&mut self, terms: Terms, now: Option<f64>) -> Result<String, Refusal> {
+        self.permit_in(terms, None, now)
+    }
+
+    /// A task can shorten a permission, never supply it.
+    pub fn permit_in(
+        &mut self,
+        terms: Terms,
+        task: Option<crate::Task>,
+        now: Option<f64>,
+    ) -> Result<String, Refusal> {
         if !terms.bounded() {
             return Err(Refusal::Malformed);
         }
@@ -229,8 +243,23 @@ impl Conversations {
         {
             return Err(self.denied(None, &terms.owner, "permit", "not_permitted", now));
         }
+        if let Some(scope) = task.as_ref().filter(|task| !task.admits(&terms.owner)) {
+            let reason = if scope.live() {
+                "not_permitted"
+            } else {
+                "closed"
+            };
+            return Err(self.denied(None, &terms.owner, "permit", reason, now));
+        }
         let event = self.event(None, &terms.owner, "permit", APPROVED, now);
-        self.begin(event, terms, Stage::Open, time)
+        let reference = self.begin(event, terms, Stage::Open, time)?;
+        // Still under the same exclusive borrow. Invitations remain independent.
+        let held = self
+            .conversations
+            .get_mut(&reference)
+            .ok_or(Refusal::Unavailable)?;
+        held.task = task;
+        Ok(reference)
     }
 
     /// Its owner ends a conversation at once and drops its undelivered messages. `Unconfirmed` means that it ended
@@ -617,6 +646,7 @@ impl Conversations {
         })?;
         self.issued += 1;
         let conversation = Conversation {
+            task: None,
             deadline,
             asked: 0,
             stage,

@@ -141,10 +141,16 @@ impl Conversations {
         self.with(py, |talk| talk.sizes())
     }
 
-    fn permit(&self, py: Python<'_>, terms: &Bound<'_, PyAny>) -> PyResult<String> {
+    #[pyo3(signature = (terms, task=None))]
+    fn permit(
+        &self,
+        py: Python<'_>,
+        terms: &Bound<'_, PyAny>,
+        task: Option<&crate::Task>,
+    ) -> PyResult<String> {
         let terms = self::terms(terms)?;
         self.timed(py, "Conversation denied", |talk, now| {
-            talk.permit(terms, now)
+            talk.permit_in(terms, task.map(|task| task.0.clone()), now)
         })
     }
 
