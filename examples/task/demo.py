@@ -2,7 +2,7 @@
 
 from time import monotonic
 
-from authorization import Authority, Conversations, MetadataTool
+from authorization import Authority, Conversations, Declassifier, MetadataTool
 
 
 def main():
@@ -23,6 +23,18 @@ def main():
     talk.ask("agent-a", dict(conversation=one, text="First question"))
     before = receive("peer-a")
     talk.ask("agent-a", dict(conversation=one, text="Queued question"))
+
+    rules = {("agent-a", "peer-a", "order", "stock-a", "at-least", 3),
+             ("agent-b", "peer-b", "order", "stock-b", "at-least", 3)}
+    gate = Declassifier(rules, monotonic, lambda channel: channel, engine="rust")
+    stock_a = gate.record("stock-a", 5, "agent-a", task=a)
+    stock_b = gate.record("stock-b", 5, "agent-b", task=b)
+
+    def propose(agent, peer, evidence):
+        return gate.propose(agent, dict(evidence=evidence, transform="at-least", recipient=peer,
+                                        purpose="order", output="true"))
+
+    waiting = propose("agent-a", "peer-a", stock_a)
 
     def read(agent, handle, resource, end=False):
         called = False
@@ -58,6 +70,21 @@ def main():
         print("task A next message: sent")
     talk.ask("agent-b", dict(conversation=two, text="Other task"))
     print("task B message:", receive("peer-b"))
+
+    try:
+        gate.collect("peer-a", waiting)
+    except PermissionError:
+        print("task A answer waiting at the end: withheld")
+    else:
+        print("task A answer waiting at the end: delivered")
+    try:
+        propose("agent-a", "peer-a", stock_a)
+    except PermissionError:
+        print("task A new answer: denied")
+    else:
+        print("task A new answer: approved")
+    answer = gate.collect("peer-b", propose("agent-b", "peer-b", stock_b))
+    print("task B answer:", "delivered" if answer["output"] is True else "unexpected")
 
 
 if __name__ == "__main__":

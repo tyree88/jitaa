@@ -2367,15 +2367,17 @@ class Declassifier:
         except Exception:
             return None  # Any clock fault refuses, however it fails.
 
-    def record(self, source, value, reader):
+    def record(self, source, value, reader, *, task=None):
         """The host records a confidential value that this worker read. Agents never supply evidence."""
         native = self._native is not None
+        if task is not None and not native:
+            raise ValueError("Tasks require the Rust engine")
         now = None if native else self._now()  # Rust reads the clock itself, and refuses without a reading.
         if (not all(type(name) is str and IDENTIFIER.fullmatch(name) for name in (source, reader))
                 or type(value) is not int or not native and now is None):
             raise ValueError("Invalid evidence")
         if native:
-            return self._native.record(source, value, reader)
+            return self._native.record(source, value, reader, task)
         reference = secrets.token_hex(12)
         with self._lock:
             self._evidence[reference] = (source, value, now, reader)

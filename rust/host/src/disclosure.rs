@@ -141,6 +141,7 @@ impl Event {
 pub type Reason = &'static str;
 
 struct Evidence {
+    task: Option<crate::Task>,
     source: String,
     value: i64,
     observed: f64,
@@ -252,10 +253,33 @@ impl Declassifier {
         reader: &str,
         now: Option<f64>,
     ) -> Result<String, Refusal> {
+        self.record_in(source, value, reader, None, now)
+    }
+
+    /// Evidence attached to a task is usable only while that task is live.
+    pub fn record_in(
+        &mut self,
+        source: &str,
+        value: i64,
+        reader: &str,
+        task: Option<crate::Task>,
+        now: Option<f64>,
+    ) -> Result<String, Refusal> {
         aliases([source, reader])?;
         let observed = usable(now).ok_or(Refusal::InvalidTime)?;
+        if task.as_ref().is_some_and(|task| !task.live()) {
+            self.denied(event(
+                "record",
+                None,
+                Some(reader),
+                "unknown_evidence",
+                Some(observed),
+            ));
+            return Err(Refusal::NotPermitted);
+        }
         let reference = random_hex::<12>()?;
         let evidence = Evidence {
+            task,
             source: source.into(),
             value,
             observed,
@@ -292,6 +316,15 @@ impl Declassifier {
         ask: Proposal<'_>,
         now: Option<f64>,
     ) -> Result<String, Reason> {
+        let ended: Vec<_> = self
+            .evidence
+            .iter()
+            .filter(|(_, evidence)| evidence.task.as_ref().is_some_and(|task| !task.live()))
+            .map(|(reference, _)| reference.clone())
+            .collect();
+        for reference in ended {
+            self.forget(&reference);
+        }
         let now = usable(now);
         let asked = [worker, ask.recipient, ask.purpose, ask.evidence].map(String::from);
         let judged = self.judge(worker, ask, &asked, now).and_then(|held| {
@@ -393,6 +426,15 @@ impl Declassifier {
         now: Option<f64>,
         release: impl FnOnce(&Disclosure) -> bool,
     ) -> Result<Delivery, Reason> {
+        let ended: Vec<_> = self
+            .evidence
+            .iter()
+            .filter(|(_, evidence)| evidence.task.as_ref().is_some_and(|task| !task.live()))
+            .map(|(reference, _)| reference.clone())
+            .collect();
+        for reference in ended {
+            self.forget(&reference);
+        }
         let now = usable(now);
         let held = self.decisions.get(reference).cloned();
         let named = held.as_ref().map(|_| reference);
@@ -490,6 +532,15 @@ impl Declassifier {
         purpose: &str,
         now: Option<f64>,
     ) -> Result<(bool, f64), Reason> {
+        let ended: Vec<_> = self
+            .evidence
+            .iter()
+            .filter(|(_, evidence)| evidence.task.as_ref().is_some_and(|task| !task.live()))
+            .map(|(reference, _)| reference.clone())
+            .collect();
+        for reference in ended {
+            self.forget(&reference);
+        }
         let now = usable(now);
         let asked = Transform::named(transform).map(|transform| Reuse {
             worker: worker.into(),
