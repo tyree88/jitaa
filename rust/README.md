@@ -271,7 +271,9 @@ With `engine="rust"`, start a local task with `task = authority.task(owner)`. It
 Pass `task=task` to `approve_read` or `approve` on that authority. Omitting it leaves the grant independent.
 `authority.end_task(owner, task)` permanently stops new uses and withholds pending reads.
 It waits for admitted commits as closing a grant does. An uncertain write may still land.
-A clock failure leaves access off. Retry ending to finish cancellation.
+The task stops before `end_task` waits for the host, so a host that is busy, has no clock or cannot decide keeps no grant, message or evidence of it usable. `end_task` still raises when the host fails. The ending is then not confirmed: retry it to record the cancellations. Until then the worker's `status` already says `{"active": false}`, and the stored state still says `active`. A host whose decision was cut short by a panic never confirms.
+A call to `end_task` from the host's own log or clock is refused and stops nothing.
+What was decided before the ending still arrives: a read, message or answer whose last record is being written.
 Pass `task=task` to the Rust mediator’s `permit` to stop new messages and drop queued messages when the task ends.
 Pass `task=task` to the Rust disclosure gate’s `record` to withhold pending answers and prevent new disclosures or recall from that evidence after ending.
 One running worker can hold separately approved grants in several tasks. Ending one task leaves its grants in the others usable on the same channel.

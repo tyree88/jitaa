@@ -35,6 +35,8 @@ An event orders every race. The provider or the store waits inside its call unti
 
 Each case checks the exact bytes the client process received, the audit records in order, the provider or store calls, and that the host has nothing left to settle. Expected and observed agree in every row.
 
+Since [#279](https://github.com/tyree88/ephemeral-agents/issues/279) the suite also ends a task, as a seventh way that access ends. Only the held assignment is in the task. The held read is `release cancelled deny`, the held commit runs against the same three stores, the old handle is replayed, and the sibling and the peer go on. The counts and the red runs below were taken before it.
+
 ### 1 · A read is ended while its provider is held (P06.2, P06.3, P08.1)
 
 A/alpha is held inside the provider. A/beta (the sibling) and worker B (the peer, on alpha, or on beta under a restriction) each finish a read while it is held: both get their region, the held call has not returned, and the held request has only its `invoke approved` record. Then the held assignment ends, and only then does the provider return.
