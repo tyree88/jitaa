@@ -27,6 +27,12 @@ The core owns assignment decisions. The integrating application owns authenticat
 
 The first release makes no claim of universal compatibility. Claim portability only for runtime pairs that pass the same checks. The A2A specialist example, cloud deployment and independent OAuth issuer experiment each have their own opt-in milestone. None changes the local release criteria.
 
+## Long-term product direction
+
+**Scalable supervision: one agent to supervise all your agents, with a deterministic engine that controls authority.**
+
+The supervisory agent may observe, investigate and recommend or request actions; it never bypasses the engine or acquires authority merely by supervising. The engine remains the authority for permission decisions and enforcement. This is future product direction, not a change to the current local release criteria or implementation scope.
+
 ## How to judge a proposed change
 
 Ask which requirement it satisfies and what a caller could observe if it were missing. Keep framework, protocol and cloud decisions outside the core. Record the evidence for a completed task in its change review. If an experiment needs live credentials, external services or spend, keep it out of the offline suite.
