@@ -113,7 +113,6 @@ class RustNestedTaskTests(ChainLab):
             self.tries(self.worker(branch).invoke, self.talk, text[branch], "ask") == {"sent": True},
         ) for branch in self.BRANCHES}
 
-    # principle P23.2 P23.4
     def test_a_child_ends_alone_and_a_parent_ends_with_every_descendant(self):
         self.tree()
         rest = {"parent": LIVE, "two": LIVE, "grandchild": LIVE, "unrelated": LIVE}
