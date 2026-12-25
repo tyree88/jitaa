@@ -1,4 +1,4 @@
-# Advisory one-shot pilot. Do not require this skipped-on-other-branches check.
+# Advisory local validation. The required hosted jobs and main release checks stay unchanged.
 name: Local dev CI pilot
 on:
   pull_request:
@@ -6,10 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
-  local-acceptance-pilot:
+  local-rust-decisions-pilot:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'factory/local-dev-ci-pilot'
-    runs-on: [self-hosted, linux, ARM64, ea-ci-pilot-1798213228]
-    timeout-minutes: 15
+    runs-on: [self-hosted, linux, ARM64, ea-ci-1798213887-rust-decisions]
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: rust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,9 +27,138 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           printf 'Checkout: %s\nRunner: %s %s\n' "$GITHUB_SHA" "$RUNNER_OS" "$RUNNER_ARCH"
           python3 --version
-      - run: python3 -m unittest discover -s tests -v
-      - name: Install the Python core and run the guide outside the checkout
+          rustc --version
+          cargo --version
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --offline --all-targets -- -D warnings
+      - run: cargo test --locked --offline
+      # The host has one dependency, the system random source.
+      - run: cargo fmt --manifest-path host/Cargo.toml --check
+      - run: cargo clippy --manifest-path host/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path host/Cargo.toml --locked
+      # The host as a process, with real workers and a fixture provider around it.
+      - run: cargo fmt --manifest-path service/Cargo.toml --check
+      - run: cargo clippy --manifest-path service/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path service/Cargo.toml --locked
+      - run: cargo build --manifest-path service/Cargo.toml --locked
+      - run: python3 -B -m unittest discover -s ../tests -p rust_service_suite.py -v
+      # The runner compares every guard in its list with the code before the first one, and stops on a stale entry (PFL-244).
+      - run: |
+          python3 -B guards.py "$RUNNER_TEMP/guards" --unit "task: any owner stops it"
+      # The client suite also runs the JavaScript client, on the Node that the Playground job uses.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26'
+      - run: python3 -B -m unittest discover -s ../tests -p rust_client_suite.py -v
+      # The local package built twice from this commit, then installed, rehearsed and rolled back in new environments, with
+      # both clients on its service.
+      - run: ./package.sh "$RUNNER_TEMP/packages"
+  local-rust-python-binding-pilot:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'factory/local-dev-ci-pilot'
+    runs-on: [self-hosted, linux, ARM64, ea-ci-1798213887-rust-python-binding]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Record local runner and checkout identity
         run: |
-          python3 -m pip install .
-          python3 -I -c 'from pathlib import Path; exec(Path("docs/python.md").read_text().split("```python")[1].split("```")[0])'
-      - run: python3 -B -m unittest discover -s rust/bench -v
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Checkout: %s\nRunner: %s %s\n' "$GITHUB_SHA" "$RUNNER_OS" "$RUNNER_ARCH"
+          python3 --version
+          rustc --version
+          cargo --version
+      - run: cargo fmt --manifest-path rust/python/Cargo.toml --check
+      - run: cargo clippy --manifest-path rust/python/Cargo.toml --locked --all-targets -- -D warnings
+      - run: python3 -m pip install --no-deps ./rust/python
+      - run: python3 -B -m unittest discover -s tests -p rust_binding_suite.py -v
+      # T1 to T9 and the broken client through two client processes, with every Python decision turned into a failure.
+      - run: python3 -B -m unittest discover -s tests -p rust_replay_suite.py -v
+      # Endings raced against a held read or commit, ordered by events.
+      - run: python3 -B -m unittest discover -s tests -p rust_race_suite.py -v
+      # Each shared case alone: fails when one fails or contradicts the list that names it.
+      - run: PYTHONPATH=. python3 -B tests/rust_coverage.py
+      # The engine switch in both directions, through real client processes (#142).
+      - run: python3 -B -m unittest discover -s tests -p cutover_rehearsal.py -v
+  local-postgres-pilot:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'factory/local-dev-ci-pilot'
+    runs-on: [self-hosted, linux, ARM64, ea-ci-1798213887-postgres]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Record local runner and checkout identity
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Checkout: %s\nRunner: %s %s\n' "$GITHUB_SHA" "$RUNNER_OS" "$RUNNER_ARCH"
+          python3 --version
+          rustc --version
+          cargo --version
+          docker info --format '{{json .SecurityOptions}}' | grep -q rootless
+          docker version --format '{{.Server.Version}}'
+      - run: examples/postgres/run.sh
+      # Again with the compiled host deciding. tests/engine.py fails a case if any record came from another engine.
+      - run: python3 -m pip install --no-deps ./rust/python
+      - run: examples/postgres/run.sh
+        env:
+          EPHEMERAL_ENGINE: rust
+  local-playground-pilot:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'factory/local-dev-ci-pilot'
+    runs-on: [self-hosted, linux, ARM64, ea-ci-1798213887-playground]
+    timeout-minutes: 25  # Both engines took 14 minutes on a slow runner.
+    defaults:
+      run:
+        working-directory: examples/example-app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Record local runner and checkout identity
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Checkout: %s\nRunner: %s %s\n' "$GITHUB_SHA" "$RUNNER_OS" "$RUNNER_ARCH"
+          python3 --version
+          rustc --version
+          cargo --version
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: examples/example-app/package-lock.json
+      # Parse temporary kubeconfigs in the discovery tests. No live cluster is needed.
+      - run: python3 -m pip install kubernetes==29.0.0
+      - run: npm ci
+      # test/rust.test.mjs runs on this binary. Without it the step below fails: nothing skips those tests here.
+      - run: cargo build --manifest-path ../../rust/service/Cargo.toml --locked
+      - run: npm test
+      - run: npm run build
+      # System packages are pre-provisioned as root before repository code runs.
+      - name: Verify preinstalled browser dependencies and install Chromium
+        run: |
+          npx playwright install-deps --dry-run chromium
+          npx playwright install chromium
+      - run: npm run browser
+      # Both again with the compiled host deciding. test/engine.test.mjs and the browser suite fail if it did not.
+      - run: python3 -m pip install --no-deps ../../rust/python
+      - run: npm test
+        env:
+          EPHEMERAL_ENGINE: rust
+      - run: npm run browser
+        env:
+          EPHEMERAL_ENGINE: rust
