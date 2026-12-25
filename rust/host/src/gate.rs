@@ -4,7 +4,7 @@
 
 use crate::*;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Condvar, LockResult, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -40,14 +40,23 @@ pub trait Store {
 
 /// `T` is what decides behind it: the host, or another mediator with the same lock, clock and log rules.
 pub struct Gate<T: Send = Host> {
+    /// Only the thread whose turn it is locks the host, so nobody ever waits for this lock.
     host: Mutex<T>,
-    /// The thread that is deciding, so its own log or clock cannot call back and wait for itself.
-    deciding: Mutex<Option<ThreadId>>,
-    /// How many decisions are over. `changed` tells of each one.
-    turns: Mutex<u64>,
+    turns: Mutex<Turns>,
+    /// Wakes one thread that waits for its turn.
+    free: Condvar,
+    /// Wakes every ending that waits, after each decision.
     changed: Condvar,
     clock: Clock,
     idle: Option<Idle>,
+}
+
+#[derive(Default)]
+struct Turns {
+    /// The thread that is deciding. Its own log or clock cannot call back and wait for itself.
+    deciding: Option<ThreadId>,
+    /// How many decisions are over.
+    over: u64,
 }
 
 /// The host, held for one decision.
@@ -60,8 +69,8 @@ impl<T: Send> Gate<T> {
     pub fn new(host: T, clock: Clock) -> Self {
         Gate {
             host: Mutex::new(host),
-            deciding: Mutex::default(),
             turns: Mutex::default(),
+            free: Condvar::new(),
             changed: Condvar::new(),
             clock,
             idle: None,
@@ -81,17 +90,29 @@ impl<T: Send> Gate<T> {
         }
     }
 
-    fn lock(&self) -> LockResult<MutexGuard<'_, T>> {
-        if self.idle.is_none() {
-            return self.host.lock();
+    fn turns(&self) -> MutexGuard<'_, Turns> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn decider(&self) -> Option<ThreadId> {
+        self.turns().deciding
+    }
+
+    /// Take the turn once no thread is deciding. A thread that had to wait has its turn before it leaves `idle`. It
+    /// then competes for the interpreter lock only with threads that do not wait for this host.
+    fn take(&self, mut turns: MutexGuard<'_, Turns>) {
+        while turns.deciding.is_some() {
+            let woken = self.free.wait(turns);
+            turns = woken.unwrap_or_else(PoisonError::into_inner);
         }
-        loop {
-            match self.host.try_lock() {
-                Ok(host) => return Ok(host),
-                Err(TryLockError::Poisoned(host)) => return Err(host),
-                Err(TryLockError::WouldBlock) => self.block(&|| drop(self.host.lock())),
-            }
-        }
+        turns.deciding = Some(thread::current().id());
+    }
+
+    /// Give the turn back, after the host is unlocked.
+    fn leave(&self, mut turns: MutexGuard<'_, Turns>) {
+        turns.deciding = None;
+        drop(turns);
+        self.free.notify_one();
     }
 
     /// After a panic cut a decision short the host answers nothing, so every use is denied.
@@ -99,24 +120,19 @@ impl<T: Send> Gate<T> {
         if self.decider() == Some(thread::current().id()) {
             return Err(Refusal::Unavailable);
         }
-        let host = self.lock().map_err(|_| Refusal::Unavailable)?;
-        self.decides(Some(thread::current().id()));
-        let host = Some(host);
-        Ok(Turn { gate: self, host })
-    }
-
-    fn decider(&self) -> Option<ThreadId> {
-        let deciding = self.deciding.lock();
-        *deciding.unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn turns(&self) -> MutexGuard<'_, u64> {
-        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn decides(&self, thread: Option<ThreadId>) {
-        let mut deciding = self.deciding.lock().unwrap_or_else(PoisonError::into_inner);
-        *deciding = thread;
+        let turns = self.turns();
+        if turns.deciding.is_none() {
+            self.take(turns);
+        } else {
+            drop(turns);
+            self.block(&|| self.take(self.turns()));
+        }
+        let mut turn = Turn {
+            gate: self,
+            host: None,
+        };
+        turn.host = Some(self.host.lock().map_err(|_| Refusal::Unavailable)?);
+        Ok(turn)
     }
 
     /// Run one step on the host, such as a change of policy.
@@ -432,17 +448,20 @@ impl Turn<'_> {
                 return false;
             }
             let gate = self.gate;
-            // Read before the host is unlocked, so no decision after that is missed.
-            let seen = *gate.turns();
-            gate.decides(None);
             self.host = None;
+            // Read before the turn is given back, so no decision after that is missed.
+            let turns = gate.turns();
+            let seen = turns.over;
+            gate.leave(turns);
             gate.block(&|| {
-                let waiting = |turns: &mut u64| *turns == seen;
-                drop(gate.changed.wait_timeout_while(gate.turns(), left, waiting));
+                let waiting = |turns: &mut Turns| turns.over == seen;
+                let woken = gate
+                    .changed
+                    .wait_timeout_while(gate.turns(), left, waiting);
+                gate.take(woken.unwrap_or_else(PoisonError::into_inner).0);
             });
             // An ending still applies after another decision was cut short.
-            self.host = Some(gate.lock().unwrap_or_else(PoisonError::into_inner));
-            self.gate.decides(Some(thread::current().id()));
+            self.host = Some(gate.host.lock().unwrap_or_else(PoisonError::into_inner));
         }
         true
     }
@@ -486,9 +505,10 @@ impl<T: Send> DerefMut for Turn<'_, T> {
 
 impl<T: Send> Drop for Turn<'_, T> {
     fn drop(&mut self) {
-        self.gate.decides(None);
         self.host = None;
-        *self.gate.turns() += 1;
+        let mut turns = self.gate.turns();
+        turns.over += 1;
+        self.gate.leave(turns);
         self.gate.changed.notify_all();
     }
 }

@@ -7,7 +7,7 @@ use super::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -260,6 +260,43 @@ impl Worker for Leaving<'_> {
         self.0.unbind("worker-a");
         Ok(true)
     }
+}
+
+/// A worker that is unbound while it proves its channel, and whose own cleanup calls the registry.
+struct Last;
+
+static LAST: LazyLock<Workers<Last>> = LazyLock::new(Workers::default);
+
+impl Worker for Last {
+    type Channel = u8;
+    type Instance = ();
+
+    fn instance(&self) -> Result<(), Unavailable> {
+        Ok(())
+    }
+
+    fn is(&self, _: &()) -> Result<bool, Unavailable> {
+        Ok(true)
+    }
+
+    fn proves(&self, _: &u8) -> Result<bool, Unavailable> {
+        LAST.unbind("worker-a");
+        Ok(true)
+    }
+}
+
+impl Drop for Last {
+    fn drop(&mut self) {
+        LAST.unbind("worker-a");
+    }
+}
+
+#[test]
+fn a_worker_unbound_while_it_is_asked_is_dropped_with_nothing_locked() {
+    assert_eq!(LAST.bind("worker-a", Last), Ok(true));
+    let (told, answer) = channel();
+    thread::spawn(move || told.send(LAST.verify(&1)));
+    assert_eq!(answer.recv_timeout(LONG), Ok(Ok(None)));
 }
 
 fn peer(channel: u8, instance: &str) -> Peer {
