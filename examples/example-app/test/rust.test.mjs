@@ -317,6 +317,10 @@ test('workers that flood during the turn of another cannot fail that turn', { ..
       turns.push(await host.read('a', 'first', 'alpha', undefined, kind => kind === 'lookup' ? delay(100) : undefined))
       assert.deepEqual([turns[round].reads, turns[round].released, turns[round].matchesEast], [1, true, true])
     }
+    // Nothing makes `b` or `c` ask between the last release and its stop, so wait until each has asked again.
+    const invokes = (events, alias) => events.filter(event => event.phase === 'invoke' && event.principal === alias)
+    const before = await host.log()
+    for (const alias of ['b', 'c']) await outcome(host, alias, invokes(before, alias).length)
     for (const alias of ['b', 'c', 'a']) await host.stop(alias)
     const events = await host.log()
     const at = (turn, phase) => events.findIndex(event => event.request_id === turn.request && event.phase === phase)
