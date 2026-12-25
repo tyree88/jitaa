@@ -9,7 +9,7 @@ The replay, the races and the decision counts have their own records: [replay](r
 
 ## Result
 
-A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 384 since #279 added [the task guards](#the-task-guards-added-by-279), #286 one more, and [35 more](#the-guards-added-since-by-281-and-the-review) followed. It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
+A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 399 since #279 added [the task guards](#the-task-guards-added-by-279), #286 one more, [35 more](#the-guards-added-since-by-281-and-the-review) followed and #132 added [the 15 of a publication](#the-publication-guards-added-by-132). It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
 
 | First check that failed, on the last tree | Guards |
 | --- | ---: |
@@ -423,7 +423,7 @@ The runner had stopped working on `dev`: six binding entries, *a host that canno
 
 ## The guards added since, by #281 and the review
 
-The list has 384 entries now: 23 in the evaluator, 293 in the host and 68 in the binding. The 35 added ones are the five of [the review](#guards-outside-the-list-from-the-review-of-638c2ad) and 30 for the bound route and the named effect of [#281](https://github.com/tyree88/ephemeral-agents/pull/281). Each of the 35 was removed once on the tree of this change. Two survived: *effect: any refusal frees every effect* and *effect landed: recorded again*. They have a host test each now, and were removed again. So none is left without a failing test. Of the 30, a Rust unit test of the host noticed 3 and only the binding suite noticed the other 27.
+With these the list had 384 entries: 23 in the evaluator, 293 in the host and 68 in the binding. The 35 added ones are the five of [the review](#guards-outside-the-list-from-the-review-of-638c2ad) and 30 for the bound route and the named effect of [#281](https://github.com/tyree88/ephemeral-agents/pull/281). Each of the 35 was removed once on the tree of this change. Two survived: *effect: any refusal frees every effect* and *effect landed: recorded again*. They have a host test each now, and were removed again. So none is left without a failing test. Of the 30, a Rust unit test of the host noticed 3 and only the binding suite noticed the other 27.
 
 Two older entries were removed in the same run, because a full run at `6359734` had found them alive:
 
@@ -434,7 +434,7 @@ Two older entries were removed in the same run, because a full run at `6359734` 
 
 These two and the five of the review were removed five more times with the Rust unit tests, because some of their tests race threads. A test failed each time.
 
-The other 347 entries were **not** removed again. The run at `6359734` noticed each of them that was listed then. *task resume: after the task stopped* came later, with #286. `requests.rs`, `commission.rs` and `retire.rs` have no entries, and `conversations.rs` and `disclosure.rs` only those of a task.
+The other 347 entries were **not** removed again. The run at `6359734` noticed each of them that was listed then. *task resume: after the task stopped* came later, with #286. `requests.rs` and `retire.rs` have no entries, `commission.rs` has only [those of a publication](#the-publication-guards-added-by-132), and `conversations.rs` and `disclosure.rs` only those of a task.
 
 | Guard | Line | First test that fails without it |
 | --- | --- | --- |
@@ -468,6 +468,28 @@ The other 347 entries were **not** removed again. The run at `6359734` noticed e
 | effect commit: landed not kept | `host/src/writes.rs:219` | binding suite: test_a_landed_effect_is_not_repeated |
 | binding record: leaves out the task | `python/src/lib.rs:124` | binding suite: test_the_records_of_a_chain_join |
 | binding record: leaves out the effect | `python/src/lib.rs:124` | binding suite: test_the_records_of_a_chain_join |
+
+## The publication guards added by #132
+
+The list has 399 entries now: 23 in the evaluator, 308 in the host and 68 in the binding. The 15 added ones hold a finding between the release of a read and its publication. The independent review of [#293](https://github.com/tyree88/ephemeral-agents/pull/293) removed each of them once at `c8d6bc0`, and a Rust unit test of the host noticed every one:
+
+| Guard | Line | First test that fails without it |
+| --- | --- | --- |
+| publish: evidence of a refused release | `host/src/lib.rs:700` | host tests: a_finding_needs_its_own_current_evidence_once |
+| publish: evidence for an assignment that did not invoke the read | `host/src/commission.rs:317` | host tests: a_finding_needs_its_own_current_evidence_once |
+| publish: any recipient | `host/src/commission.rs:275` | host tests: a_finding_needs_its_own_current_evidence_once (+2) |
+| publish: any worker | `host/src/commission.rs:285` | host tests: a_finding_needs_its_own_current_evidence_once |
+| publish: the task of the assignment not named | `host/src/commission.rs:297` | host tests: an_ordinary_read_supports_one_finding_for_its_approved_recipient_while_its_task_runs |
+| publish: a finding from a write | `host/src/commission.rs:273` | host tests: a_quarantined_write_supports_no_finding (+1) |
+| publish: the rules of a release not asked again | `host/src/commission.rs:300` | host tests: a_cancellation_stops_whatever_has_not_happened_yet (+6) |
+| publish: a suspension that was resumed | `host/src/commission.rs:299` | host tests: a_change_between_release_and_publication_stops_the_finding_and_not_its_peer |
+| publish: no pending review | `host/src/commission.rs:302` | host tests: a_change_between_release_and_publication_stops_the_finding_and_not_its_peer |
+| publish: evidence of another request | `host/src/commission.rs:305` | host tests: a_finding_needs_its_own_current_evidence_once (+2) |
+| publish: no evidence | `host/src/commission.rs:305` | host tests: a_finding_needs_its_own_current_evidence_once |
+| publish: any claim | `host/src/commission.rs:308` | host tests: a_finding_needs_its_own_current_evidence_once |
+| publish: evidence used twice | `host/src/commission.rs:244` | host tests: a_finding_needs_its_own_current_evidence_once |
+| publish: the assignment stays open | `host/src/commission.rs:250` | host tests: a_cancellation_stops_whatever_has_not_happened_yet (+3) |
+| publish: no record | `host/src/commission.rs:238` | host tests: a_finding_waits_for_its_record_and_wins_or_loses_against_a_cancellation |
 
 ## Not tried
 
