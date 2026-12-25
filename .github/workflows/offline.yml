@@ -120,3 +120,11 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run browser
+      # Both again with the compiled host deciding. test/engine.test.mjs and the browser suite fail if it did not.
+      - run: python3 -m pip install --no-deps ../../rust/python
+      - run: npm test
+        env:
+          EPHEMERAL_ENGINE: rust
+      - run: npm run browser
+        env:
+          EPHEMERAL_ENGINE: rust
