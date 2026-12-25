@@ -267,6 +267,31 @@ docker image save --platform linux/arm64 python:3.12-slim | docker exec -i ea-82
 
 From `examples/example-app` run `npm ci`, `npm run build` and `npm start`. Use `EA_MODEL` to point to the pinned GGUF file if it lives outside this checkout. The host needs kubectl on PATH. Only the trusted local host gets Kubernetes credentials. The pods use a read-only root filesystem, no repository mount and no service account token. This setup does not isolate network egress or attest a workload. Normal completion deletes each worker pod with its original UID as a precondition and verifies that instance is gone. A crash can leave stopped pods behind. To remove this dedicated lab after use, run `kind delete cluster --name ea-824c --kubeconfig "$LAB/kubeconfig"` from the setup shell.
 
+### Prove a task-scoped status read
+
+The [Deployment status adapter](runtime/task_status.py) reads one status for one task through the compiled engine. The worker gets two numbers, ready and desired. [One script](test/task_status_live.py) proves it against a real Kubernetes API server. It does not use the lab cluster above. It starts its own k3s server in one container, without a kubelet, privileges or a volume, and removes it. It needs Docker and about 300 MB of memory for the server. The k3s image is pinned by digest and stays in the local Docker cache.
+
+Build from a commit, because the result names it. From the repository root, with a new directory in `BUILD`:
+
+```sh
+mkdir "$BUILD" && git archive HEAD | tar -x -C "$BUILD" && cd "$BUILD"
+python3.12 -m venv .venv && .venv/bin/python -m pip install --no-deps ./rust/python
+PYTHONPATH=.:examples/example-app/runtime .venv/bin/python -B examples/example-app/test/task_status_live.py
+```
+
+The table keeps the reads that the engine admitted, the requests in the API server's own audit log and the replies that workers received apart. The run fails if a row is not as expected. CI does not make this run. The [adapter cases](../../tests/rust_kube_cases.py) in the binding suite only count connections to a port that never answers, so they are no evidence for Kubernetes.
+
+| Guarantee | Supplied by |
+| --- | --- |
+| Which worker asks, for which task, resource, action and route | The engine, before the adapter runs. Kubernetes sees only the adapter's service account and knows no task. |
+| Nothing is delivered after a task ended, also when Kubernetes already answered | The engine, at its release check. Kubernetes served that request. |
+| One GET for each approved read, the object's UID, the pinned certificate and the two numbers | The adapter. It can compare the UID only after Kubernetes answered. |
+| The adapter's account can get the status of two named Deployments and nothing else | Kubernetes RBAC, also if the adapter is wrong. |
+| A process with its own service account, or with none, reads nothing | Kubernetes: 403, or 401 without a token. |
+| A worker has no route to the API server | Docker, with `--network=none`. |
+
+This is mediated access. It revokes no credential: after task A ends, the adapter's token still reads its object, and the run measures that. No pod runs, so the ready count is always 0. The desired counts, 2 and 3, tell the two objects apart. After a forced kill of the script, remove the two stopped worker containers by hand.
+
 ### Watch a run in Operations
 
 Open the separate [Playground monitor](http://127.0.0.1:3100/playground/monitor) for synthetic inventory, order or release scenarios. Choose **Start investigation** then **Approve & run**. These workers share one host and take turns without pauses. To test the precise boundary between a lookup and delivery, approve from the [Playground](http://127.0.0.1:3100/playground) and select **Try revoking A during the lookup**.

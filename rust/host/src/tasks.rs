@@ -13,6 +13,8 @@ pub struct Task {
     /// What a caller in another process calls it. It proves nothing, and no record holds it.
     reference: Option<String>,
     live: Arc<AtomicBool>,
+    /// The label and the live flag of every task above it, outermost first. It is fixed here, so no cycle can be built.
+    above: Vec<(String, Arc<AtomicBool>)>,
 }
 
 // Two tasks of the same owner are independent, even when both are live.
@@ -29,6 +31,20 @@ impl Task {
             label: random_hex::<12>()?,
             reference: None,
             live: Arc::new(AtomicBool::new(true)),
+            above: Vec::new(),
+        })
+    }
+
+    /// A task that ends with `parent` and with every task above it. It grants nothing and gets nothing from them.
+    pub fn under(owner: String, parent: &Task) -> Result<Self, Refusal> {
+        if !parent.admits(&owner) {
+            return Err(Refusal::NotPermitted);
+        }
+        let mut above = parent.above.clone();
+        above.push((parent.label.clone(), parent.live.clone()));
+        Ok(Self {
+            above,
+            ..Self::new(owner)?
         })
     }
 
@@ -50,8 +66,20 @@ impl Task {
         &self.label
     }
 
+    pub(crate) fn parents(&self) -> Vec<String> {
+        self.above.iter().map(|(label, _)| label.clone()).collect()
+    }
+
+    /// One store on the flag of a task stops it and everything below it. No flag comes back.
     pub fn live(&self) -> bool {
-        self.live.load(Ordering::Acquire)
+        let mut above = self.above.iter();
+        self.live.load(Ordering::Acquire) && above.all(|(_, live)| live.load(Ordering::Acquire))
+    }
+
+    /// Whether ending `task` ends this one: the same task, or one below it.
+    pub(crate) fn within(&self, task: &Task) -> bool {
+        let mut above = self.above.iter();
+        self == task || above.any(|(_, live)| Arc::ptr_eq(live, &task.live))
     }
 
     pub(crate) fn admits(&self, owner: &str) -> bool {
@@ -69,7 +97,7 @@ impl Task {
     pub(crate) fn serials(&self, host: &Host) -> HashSet<u64> {
         host.approvals
             .iter()
-            .filter(|(_, held)| held.task.as_ref() == Some(self))
+            .filter(|(_, held)| held.task.as_ref().is_some_and(|task| task.within(self)))
             .map(|(serial, _)| *serial)
             .collect()
     }

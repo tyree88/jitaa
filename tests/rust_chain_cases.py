@@ -96,8 +96,10 @@ class UnaskedRefunds(Refunds):
     revoke = None  # A store that cannot say what became of a write.
 
 
-class RustChainTests(unittest.TestCase):
-    """An agent reads an order, then refunds it. Each action needs its own grant."""
+class ChainLab(unittest.TestCase):
+    """Verified worker processes, the provider process and one authority over both. It has no cases of its own."""
+
+    WORKERS = ("agent", "other")
 
     def setUp(self):
         folder = TemporaryDirectory()
@@ -109,8 +111,8 @@ class RustChainTests(unittest.TestCase):
         self.line, self.keys, self.delivered = Lock(), 0, 0
         self.host = workers.Host(lambda alias: LocalWorker(), bindings=_ephemeral_authorization.Workers())
         self.addCleanup(self.host.close)
-        self.agent, self.other = self.host.start("agent"), self.host.start("other")
-        self.auth = RustAuthority({(owner, worker, resource) for owner in ("ann", "bob") for worker in ("agent", "other")
+        self.agent, self.other, *_ = (self.host.start(name) for name in self.WORKERS)
+        self.auth = RustAuthority({(owner, worker, resource) for owner in ("ann", "bob") for worker in self.WORKERS
                                    for resource in ("order-1", "order-2")}, lambda: 0,
                                   capabilities=(ORDER, REFUND), adapters=ONE_ROUTE)
         self.held = None
@@ -184,16 +186,33 @@ class RustChainTests(unittest.TestCase):
             self.assertLess(monotonic(), until)
             sleep(0.005)
 
-    def lose_a_refund(self, handle):
+    def lose_a_refund(self, handle, worker=None):
         """The refund lands, its reply is lost, and the provider does not say what became of it."""
         self.ask("mode", loses=True, silent=True)
-        self.assertEqual(self.refund(handle), "lost")
+        self.assertEqual(self.refund(handle, worker=worker), "lost")
         self.settle()
         return self.auth.events[-1]["request_id"]
 
     def outcomes(self, request_id=None):
         return [event["reason"] for event in self.auth.events
                 if event["phase"] == "commit" and request_id in (None, event["request_id"])]
+
+    def held_commit(self):
+        """A store that commits and then waits, so its reply comes when the test says so."""
+        commit, returned, resume = self.a.store.commit, Event(), Event()
+        self.addCleanup(resume.set)
+
+        def waits(staged):
+            commit(staged)
+            returned.set()
+            resume.wait(5)
+
+        self.a.store.commit = waits
+        return returned, resume
+
+
+class RustChainTests(ChainLab):
+    """An agent reads an order, then refunds it. Each action needs its own grant."""
 
     def test_a_downstream_action_needs_its_own_grant(self):
         read = self.grant(ORDER)
@@ -376,19 +395,6 @@ class RustChainTests(unittest.TestCase):
                     self.agent.invoke(self.a, again, "request")
                 self.auth.review("ann", handle)
                 self.assertIn("handle", self.agent.invoke(self.a, again, "request"))
-
-    def held_commit(self):
-        """A store that commits and then waits, so its reply comes when the test says so."""
-        commit, returned, resume = self.a.store.commit, Event(), Event()
-        self.addCleanup(resume.set)
-
-        def waits(staged):
-            commit(staged)
-            returned.set()
-            resume.wait(5)
-
-        self.a.store.commit = waits
-        return returned, resume
 
     def test_a_running_commit_is_waited_for_and_not_asked_about(self):
         first, second = (self.grant(REFUND, worker=name, effect="refund-1") for name in ("agent", "other"))

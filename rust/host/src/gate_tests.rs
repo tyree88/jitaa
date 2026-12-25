@@ -754,6 +754,10 @@ struct Waiting {
 }
 
 fn waiting() -> Waiting {
+    waiting_in([(); 2].map(|()| Task::new("owner".into()).unwrap()))
+}
+
+fn waiting_in(tasks: [Task; 2]) -> Waiting {
     let mut talk = Conversations::new(Box::new(|_| true));
     let mut facts = Declassifier::new(Box::new(|_| true));
     talk.allow([("owner".into(), "worker-a".into(), "worker-b".into())]);
@@ -765,7 +769,6 @@ fn waiting() -> Waiting {
         transform: Transform::AtLeast,
     };
     facts.policy([(question, 3)]).unwrap();
-    let tasks = [(); 2].map(|()| Task::new("owner".into()).unwrap());
     let conversations = tasks.clone().map(|task| {
         let terms = conversations::Terms {
             owner: "owner".into(),
@@ -884,4 +887,24 @@ fn a_task_ending_called_from_the_hosts_own_decision_changes_nothing() {
     assert!(task.live());
     assert_eq!(lab.gate.end_task("owner", &task, SHORT), Ok(()));
     assert!(!task.live());
+}
+
+#[test]
+fn a_parent_stops_the_work_of_its_child_though_its_host_cannot_decide() {
+    let lab = lab();
+    let [parent, other] = [(); 2].map(|()| Task::new("owner".into()).unwrap());
+    let child = Task::under("owner".into(), &parent).unwrap();
+    let mut waiting = waiting_in([child.clone(), other]);
+    // A call from the host's own decision stops nothing.
+    let called = lab
+        .gate
+        .with(|_| lab.gate.end_task("owner", &parent, SHORT));
+    assert_eq!(called, Ok(Err(Refusal::Unavailable)));
+    assert!(child.live());
+    let cut = AssertUnwindSafe(|| lab.gate.with(|_| panic!("a fault in the host")));
+    assert!(catch_unwind(cut).is_err());
+    let ended = lab.gate.end_task("owner", &parent, SHORT);
+    assert_eq!(ended, Err(Refusal::Unavailable));
+    assert!(!child.live());
+    waiting.only_the_second_continues();
 }
