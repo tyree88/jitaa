@@ -3178,6 +3178,53 @@ class AuthorizationCases:
         self.tool.adapter = "region-adapter"
         self.assertEqual(self.read(handle), {"region": "east"})
 
+    # principle P46.3
+    def test_an_adapter_approved_later_serves_no_existing_grant(self):
+        # PFL-245: a grant followed the policy, so approving another adapter gave it another route.
+        self.wire(self.REGION)
+        fields = dict(capability=self.REGION.reference)
+        first, other, digests = self.bound(), self.bound("other-adapter"), {self.REGION.digest}
+        old = self.approval(**fields)
+        self.assertEqual(self.auth.events[-1]["adapter"], first)
+
+        def through(handle, adapter):
+            self.tool.adapter = adapter
+            try:
+                return self.read(handle)
+            except PermissionError:
+                return self.auth.events[-1]["reason"]
+
+        self.auth.adapters = {first: digests, other: digests}
+        self.assertEqual(self.approval(**fields), old)  # A retry keeps the first route.
+        self.assertEqual(through(old, "other-adapter"), "adapter_unapproved")
+        self.assertEqual(self.lab.calls, [])
+        self.assertEqual(through(old, "region-adapter"), {"region": "east"})
+        with self.assertRaises(ValueError):  # The same request for another route is another request.
+            self.approval(adapter=other, **fields)
+        with self.assertRaises(ValueError):  # Several serve the definition, so the owner says which.
+            self.approval(request_key="unnamed", **fields)
+        fresh = self.approval(request_key="fresh", adapter=other, **fields)
+        self.assertEqual(through(fresh, "region-adapter"), "adapter_unapproved")
+        self.assertEqual(through(fresh, "other-adapter"), {"region": "east"})
+        self.assertEqual(len(self.lab.calls), 2)
+        # A withdrawn adapter stops its grants and moves none of them. Approved again, it serves them again.
+        self.auth.adapters = {other: digests}
+        for adapter in ("region-adapter", "other-adapter"):
+            self.assertEqual(through(old, adapter), "adapter_unapproved")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="withdrawn", adapter=first, **fields)
+        self.auth.adapters = {first: digests}
+        self.assertEqual(through(old, "region-adapter"), {"region": "east"})
+        # Without an approved adapter there is nothing to grant.
+        self.auth.adapters = {}
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="none", **fields)
+        for adapter in ("region-adapter", 1, ""):
+            with self.subTest(adapter=adapter), self.assertRaises(ValueError):
+                self.approval(request_key="malformed", adapter=adapter, **fields)
+        with self.assertRaises(ValueError):  # An unpinned grant has no definition for an adapter to serve.
+            self.approval(request_key="unpinned", adapter=first)
+
     # principle P46.5
     def test_adapter_approval_covers_its_configuration(self):
         # PFL-151: approval named an adapter but not its configuration, so a host could repoint an approved adapter

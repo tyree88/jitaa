@@ -336,13 +336,25 @@ Each decision checks the following from what the host holds, in this order. Each
 
 1. The [decision contract](#decision-contract): identity, state, time and scope. The asked operation must be the approved one, so a write approval never reads and a read approval never writes.
 2. No suspension since this request's invoke, even if the owner has resumed since. The request ID pairs the two phases.
-3. A pinned definition is still registered, and the named adapter is approved for it.
+3. A pinned definition is still registered, and the named adapter is the one bound at approval and still approved for it.
 4. Policy does not require the narrower operation for this owner's settled commission.
-5. No earlier write of this assignment has an unknown outcome. The host asks its store again each time.
+5. No earlier write of this assignment has an unknown outcome. The host asks its store again each time. For a write with a [named effect](#named-effects), no grant has landed that effect on this resource or may still land it.
 6. At invoke, no provider failure waits for a mandatory review.
 7. At invoke, a read is left. It is charged before the provider call. A failed read, a withheld read and an allowed invoke whose record the log refuses all spend it.
 
 **Writes.** [`Gate::write`](host/src/gate.rs) decides a write in the same order, and a write spends from the same limit. The store stages the value, the host decides again, and only then the store commits. A denied second decision aborts the staged value. An ending waits for a write that was already allowed to commit, for two seconds at most behind the Python API, and asks a store that can refuse it. The worker gets its receipt only when the commit returns to an assignment that is still active before its deadline. Any other commit gets `Access denied` and is kept for review (PFL-152).
+
+<a id="named-effects"></a>
+**Named effects.** An owner can name the one external effect that a write may cause, for example `approve(..., action="metadata.write", effect="refund-1")` ([#257](https://github.com/tyree88/ephemeral-agents/issues/257)). The name is an identifier like a resource alias, it belongs to the resource, and it is part of the approved request. The host allows one attempt at a time for it, whichever grant, task, owner, worker or adapter asks:
+
+- The attempt starts with the allowed commit check. Two writes can both be staged; only one passes that check.
+- While its outcome is unknown, every write for it is denied as `outcome_unknown`. The host asks the store again when nothing waits for the commit any more.
+- Once it landed, every write for it is denied as `effect_committed`.
+- Only a store that answers `revoked`, or a commit check that could not be recorded, frees the name. A review, a new grant or the end of a task does not.
+
+A lost reply is recorded as `commit` / `outcome_unknown`, not as `failed`, and policy can still require a review. A landed effect is recorded once as `commit` / `committed`, also after its task ended. That record reopens nothing.
+
+Limits: the names live in memory, for the life of one host. A write without a name can be repeated by another grant, as before. A store that cannot be asked keeps the name blocked until the host ends. Any holder of a grant for the same effect can cause the question to the store. The Python engine has no named effects and refuses the argument with `TypeError`. The service approves reads only, so it has none either.
 
 **Launch and bind.** `authorize` with the phase `launch` or `bind` checks step 1 only and charges nothing. Any other phase name raises `ValueError("Invalid metadata phase")` before a decision.
 
@@ -370,7 +382,7 @@ With `bindings`, `workers.Host.verify` asks the compiled table first, so the tab
 
 ## Records in the Rust host
 
-The host writes a restricted [record](host/src/audit.rs) of each decision in the same call that makes it ([#128](https://github.com/tyree88/ephemeral-agents/issues/128)). An approval or a closure that it refuses writes none, as in Python. A record has the fields of a Python event: the time, the request ID, the public reference, the requested and approved aliases, the reason, the pinned definition, the adapter and the requester. The host itself never puts a handle, a request key, message text, a resource name that policy does not know, or an error from the log into a record. The name of the calling worker and the name of the adapter come from trusted host callbacks and are written as given ([F9](#review-findings-and-this-branch)). One clock reading decides and dates a change. A denial without a usable reading has no time.
+The host writes a restricted [record](host/src/audit.rs) of each decision in the same call that makes it ([#128](https://github.com/tyree88/ephemeral-agents/issues/128)). An approval or a closure that it refuses writes none, as in Python. A record has the fields of a Python event: the time, the request ID, the public reference, the requested and approved aliases, the reason, the pinned definition, the adapter and the requester. The record of a pinned approval names the bound adapter, and each decision names the adapter that asked. A grant in a task adds `task`, a random label that is not the task's reference and gives no access. The [service](#the-rust-host-as-a-process) always sends `task`, null without one. A write with a [named effect](#named-effects) adds `effect`. The host itself never puts a handle, a request key, message text, a resource name that policy does not know, or an error from the log into a record. The name of the calling worker and the name of the adapter come from trusted host callbacks and are written as given ([F9](#review-findings-and-this-branch)). One clock reading decides and dates a change. A denial without a usable reading has no time.
 
 - **What grants access waits for its record.** If the log refuses it, there is no approval, read, release, resumption, lift or review. A settled commission stays settled, because it only narrows, but the caller is told that the record failed.
 - **What ends access never waits.** The change is applied first, for every assignment it covers. A refused record is owed and written before any later one. Until then `close`, `restrict` and `suspend` raise `Unconfirmed`. Repeating the call writes it. A surrender, a kept failure and an expiry that another call finds do not raise: they answer as usual while their record is owed.
@@ -386,7 +398,7 @@ A host that hands over to another authority retires this one first ([#142](https
 
 It returns `Ok` only when no admitted call is in flight, every store call that the host allowed has reported, no store that was asked still owes an answer about a write, and no record is owed. `InFlight` means that an admitted call has not returned, `MayLand` that an allowed commit has not reported or its store has not answered, and `Unconfirmed` that a record is owed. A commit that an earlier ending stopped waiting for still counts until its store call returns or fails, also on a store that cannot be asked. Each call asks the store of an unknown write again. The caller names the calls that will never return, and each is kept as a failure. An allowed commit is never given up, because only its store knows whether it landed. `retire` does not wait, so the caller repeats it.
 
-One case is outside what the host can see: a commit whose call failed on a store that cannot be asked is kept as `failed`, nothing waits for it, and that store may still apply it. The [cutover page](../docs/rust-m10-cutover.md#when-retirement-is-uncertain) has the manual check.
+One case is outside what the host can see: a commit whose call failed on a store that cannot be asked is kept as `failed`, or as `commit` / `outcome_unknown` for a named effect, nothing waits for it, and that store may still apply it. The [cutover page](../docs/rust-m10-cutover.md#when-retirement-is-uncertain) has the manual check.
 
 `Authority(..., engine="rust").retire()` and `.unsettled()` pass through to the host, and the Python authority has the same two calls. The [shared cases](../tests/test_authorization.py) run them on both engines and compare answers, states and records: both refuse a `retire` from their own log or clock with `ConnectionError("The host cannot decide")`, and both check `abandon` before anything ends, and refuse one ID as bare text and an ID that is no text, such as a lone surrogate. A repeated `retire` reads the clock once on Rust and not on Python, which changes no answer. The [cutover page](../docs/rust-m10-cutover.md) has the procedure, the recovery steps and the recorded rehearsal in both directions.
 

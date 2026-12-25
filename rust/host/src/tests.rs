@@ -106,6 +106,8 @@ pub(crate) fn request() -> Request {
         request_key: "review-1".into(),
         reads: None,
         capability: None,
+        adapter: None,
+        effect: None,
     }
 }
 
@@ -237,6 +239,8 @@ fn a_version_never_changes_meaning_and_a_removed_one_is_refused() {
         ..request()
     };
     host.define(region()).unwrap();
+    let digest = region().remove(0).digest;
+    host.adapt([(format!("good@{digest}"), digest)]).unwrap();
     let receipt = host
         .approve("owner", None, false, pinned("one"), || Some(0.0))
         .ok();
@@ -928,6 +932,7 @@ fn a_record_carries_aliases_and_no_secret() {
     let invoke = Event {
         time: Some(2.0),
         request_id: "r1".into(),
+        task: None,
         assignment: Some(receipt.reference.clone()),
         principal: some("worker-a"),
         worker: some("worker-a"),
@@ -939,6 +944,7 @@ fn a_record_carries_aliases_and_no_secret() {
         capability: some(&digest),
         adapter: some(&named),
         requester: some("lead"),
+        effect: None,
     };
     assert_eq!(book.events[1], invoke);
     let denied = |reason| Event {
@@ -1286,7 +1292,7 @@ fn a_grant_answers_only_under_the_task_it_was_approved_in() {
     let cases = [
         (Some(task), own, [None, other]),
         // A task in this process has no reference, so its grants need none named.
-        (Some(Task::new("owner".into())), None, [own, other]),
+        (Some(Task::new("owner".into()).unwrap()), None, [own, other]),
         (None, None, [own, other]),
     ];
     for (task, right, others) in cases {
