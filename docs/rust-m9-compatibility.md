@@ -39,7 +39,7 @@ Run each command from the repository root unless the row names a directory. The 
 | Gateway and workloads on a real cluster | Extension | **skipped** | `PLAY_GATEWAY=1`, `PLAY_K8S=1` or `PLAY_WORKLOADS=1` with the [example's commands](../examples/example-app/README.md) | Not run | None |
 | PostgreSQL in the Playground | Extension | **skipped** | In `examples/example-app`: `EPHEMERAL_ENGINE=rust npm run postgres`, and `PLAY_DB=1` with the browser suite | Not run. CI does not run them on either engine. | None |
 | PostgreSQL in the Playground | Service | **unsupported** | None | The [bridge](../examples/example-app/runtime/rust-bridge.mjs) refuses it, and the page shows `rust_unserved_postgres` in words. [`rust-setup.test.mjs`](../examples/example-app/test/rust-setup.test.mjs) checks the refusal. | CI [playground][playground] |
-| SQLite store | Extension and service | **unsupported** | None | The store raises `This authority has no Rust engine`, a Rust host in the Playground refuses to open it, and the service answers `rust_unserved_recoveryFile`. | CI [rust-python-binding][binding], [playground][playground] |
+| SQLite store | Extension and service | **unsupported** | None | The store raises `This authority has no Rust engine`, a Rust host in the Playground refuses to open it, and the [bridge](../examples/example-app/runtime/rust-bridge.mjs) refuses it with `rust_unserved_recoveryFile` before the service starts. | CI [rust-python-binding][binding], [playground][playground] |
 
 The Python reference passed on the same commit: 912 tests in the [acceptance][acceptance] job, 18 of them skipped because SQLite has no retirement (#139). The PostgreSQL and Playground jobs ran on Python as well before they ran on Rust.
 
@@ -65,11 +65,11 @@ The engine must be shown by the run and not by the setting. This table gives the
 | Docker workers | [`EngineProof`](../tests/engine.py): the compiled host wrote every record in the log. `test_the_selected_engine_decides_identity_and_revocation` lists the exact decisions. | The same list | The attached stream and the container ID that Docker reports as running | Containers, networks and volumes were the same before and after |
 | SPIRE workers | The same `EngineProof` | The same list | Mutual TLS with SPIRE certificates, a private socket and a live process. An unregistered Unix user was refused. | One container, [removed when it ends](#the-docker-and-spire-runs) |
 | PostgreSQL, both routes | The same `EngineProof`, with exact decisions in the tests | PostgreSQL's own statistics for the reader role, `pg_stat_statements` | The attached stream and container ID. Workers have no network. | The fixture removes its containers and network, and a failed removal fails the run |
-| Playground and browser, extension | The host counts what the compiled host allowed. [`engine.test.mjs`](../examples/example-app/test/engine.test.mjs) expects 10 of 10 and `relay.py` 9 of 9. The browser suite expects all of them in every run it asks about. | The host's list of lookups | A Unix socket whose peer process the operating system names | Each run waits until both workers have exited |
+| Playground and browser, extension | The host counts what the compiled host allowed. [`engine.test.mjs`](../examples/example-app/test/engine.test.mjs) expects 10 of 10 and `relay.py` 9 of 9. The browser suite expects all of them in every run it asks about. | The host's list of lookups | A Unix socket whose peer process the operating system names. **Python decides which worker that is**, in [`host.py`](../examples/example-app/runtime/host.py). | Each run waits until both workers have exited |
 | Playground, service | The case with an empty `PATH`. The supervisor starts only the compiled program. | The provider in the supervisor counts each lookup | The socket that the worker inherited | Each run waits for the workers and the service |
 | Python and JavaScript clients, service | The process that answers is the compiled program (`test_a_read_passes_both_checks_in_the_rust_process`). | A separate provider process reports each lookup before it answers | The socket that the worker inherited. A message cannot name a worker. | Each test ends every process it started |
-| MCP gateway | `reference.test.mjs` names the engine that wrote each record: 13 of 13 by the compiled host. `gateway.test.mjs` does not show it. There the gateway passes the selected engine to [`gateway_authority.py`](../examples/example-app/runtime/gateway_authority.py), and [that choice never falls back](../rust/README.md#run-the-protected-tool-with-rust). | The local MCP server's list of requests | A random key for one MCP session | Closing the session ends its grants |
-| Kubernetes watch, diagnosis and repair | The same `EngineProof` | Calls to the replaced API | **None.** The tests give the worker a stand-in channel. | Nothing external was started |
+| MCP gateway | `reference.test.mjs` names the engine that wrote each record: 13 of 13 by the compiled host. `gateway.test.mjs` does not show it. There the gateway passes the selected engine to [`gateway_authority.py`](../examples/example-app/runtime/gateway_authority.py), and [that choice never falls back](../rust/README.md#run-the-protected-tool-with-rust). | The local MCP server's list of requests | A random key for one MCP session. **JavaScript checks it**, in [`gateway.mjs`](../examples/example-app/runtime/gateway.mjs). | Closing the session ends its grants |
+| Kubernetes watch, diagnosis and repair | The same `EngineProof` | Calls to the replaced API | **None.** The tests give the worker a stand-in channel. In the product Python decides which pod a channel belongs to, in [`pod.py`](../examples/example-app/runtime/pod.py). | Nothing external was started |
 
 ## The M3 and M7 outcomes
 
@@ -118,9 +118,15 @@ SPIRE also passed the cases that only it has: a worker with a renewed certificat
 - **SQLite**, also the Playground's recovery page. Before it can move, SQLite needs its own recovery proof on Rust. That is [#139](https://github.com/tyree88/ephemeral-agents/issues/139), which the maintainer deferred in [#125](https://github.com/tyree88/ephemeral-agents/issues/125). No result on this page replaces that proof.
 - **`examples.delegation.live`**, the live model walkthrough.
 - **Your own subclass of `Authority`.** It is refused on Rust, so it stays on Python.
-- **`workers.Host` without `bindings`.** Python then decides which worker a channel proves, also when Rust decides the access. The map from an agent to its executions is always Python's.
+- **Which worker is asking, on these routes.** Rust compares the worker that it is told with the grant, but it is not the one that proves who the worker is:
+  - `workers.Host` without `bindings`: Python. The map from an agent to its executions is always Python's.
+  - The Playground and its browser suite on the extension: `Host.verify` in Python.
+  - Kubernetes watch, diagnosis and repair: `PodAgent.verify` in Python.
+  - Both MCP gateway rows: the key and session check in JavaScript.
 
-On a Rust route Python still checks the shape of an approval and of a policy, and runs `reading` and `bind_read` around two Rust decisions. None of these can allow a call. The [coverage record](rust-m6-coverage.md#python-checks-that-remain-on-the-rust-path) lists them. The Python process also supplies the clock, the log and the provider. The service has none of this, but [serves less](../rust/README.md#the-rust-host-as-a-process): reads and their findings, no writes.
+  A mistake there can let one worker use another worker's grant, and Rust would allow it. In the local, Docker, SPIRE and PostgreSQL rows the compiled `Workers` decides which worker a channel proves. The service decides it for its own workers.
+
+On a Rust route Python also checks the shape of an approval and of a policy, and runs `reading` and `bind_read` around two Rust decisions. Unlike the identity checks above, none of these can allow a call. The [coverage record](rust-m6-coverage.md#python-checks-that-remain-on-the-rust-path) lists them. The Python process also supplies the clock, the log and the provider. The service has none of this, but [serves less](../rust/README.md#the-rust-host-as-a-process): reads and their findings, no writes.
 
 ## What no row proves
 
