@@ -339,7 +339,43 @@ Rust divided by Python:
   | Mixed | 119.8–124.7 | 88.4–93.3 | 65.7–68.2 | 1.80–1.86 | 1.32–1.38 |
   | Cancellation | 145.0–149.9 | 102.8–106.6 | 71.8–75.7 | 1.98–2.07 | 1.42–1.47 |
 
-  **This still misses the 1.20 ceiling, and it is no budget verdict**: that needs five pairs at 1, 10 and 100 workers. What is left is mostly in the compiled host. A host with 11,000 approvals like those of the trial keeps 20.3 MiB, of which 14.3 MiB are the nodes of the tree that holds them: 7.3 MiB of approvals and 7.0 MiB of empty room, because approvals are only added at the end. Their text takes another 3.9 MiB and the lookup tables 2.1 MiB. The Python heap at the end of a trial is 3.9 MiB larger than with the Python engine in the mixed trial and 8.9 MiB in the cancellation trial, because every record still has its own copy of names such as the worker and the resource. Those are not interned like the field names: Python 3.12.3 never frees an interned string.
+  **This still misses the 1.20 ceiling**, as [the five pairs](#the-five-pairs-of-the-m4-budget) confirmed later. What is left is mostly in the compiled host. A host with 11,000 approvals like those of the trial keeps 20.3 MiB, of which 14.3 MiB are the nodes of the tree that holds them: 7.3 MiB of approvals and 7.0 MiB of empty room, because approvals are only added at the end. Their text takes another 3.9 MiB and the lookup tables 2.1 MiB. The Python heap at the end of a trial is 3.9 MiB larger than with the Python engine in the mixed trial and 8.9 MiB in the cancellation trial, because every record still has its own copy of names such as the worker and the resource. Those are not interned like the field names: Python 3.12.3 never frees an interned string.
+
+### The five pairs of the M4 budget
+
+The complete [M4 recipe](rust-m4-results.md#reproduce) ran twice with no other build or test on the machine: on `dev` at `0d14475`, then on `c55f45c`, which repairs what the first run found. That is macOS 26.6.2 on arm64, 10 cores, Python 3.12.3 and Rust 1.97.0. The one-minute load was 4.3 and 3.9 at the start, and the trials themselves raised it to 11 and 15. Every trial passed the benchmark's own checks, with equal work on both engines. Median of five paired ratios, Rust divided by Python, with the pairs that missed in parentheses:
+
+| Threads | Metric | Limit | `0d14475` | `c55f45c`, repaired |
+| ---: | --- | ---: | --- | --- |
+| 1 | Read p95 | ≤ 1.10 | 0.95 · pass | 0.99 · pass (2) |
+| 1 | Cancel p99 | ≤ 1.10 | 0.99 · pass (5) | 1.06 · **inconclusive** (2, 5) |
+| 1 | Attempts/s | ≥ 0.90 | 1.04 · pass | 1.03 · pass |
+| 1 | Peak RSS | ≤ 1.20 | 1.35 · **miss** (all) | 1.38 · **miss** (all) |
+| 10 | Read p95 | ≤ 1.10 | 2.57 · **miss** (all) | 0.94 · pass (5) |
+| 10 | Cancel p99 | ≤ 1.10 | 1.70 · **miss** (all) | 0.39 · pass (1) |
+| 10 | Attempts/s | ≥ 0.90 | 0.37 · **miss** (all) | 1.13 · pass (5) |
+| 10 | Peak RSS | ≤ 1.20 | 1.35 · **miss** (all) | 1.35 · **miss** (all) |
+| 100 | Read p95 | ≤ 1.10 | 17.42 · **miss** (all) | 1.49 · **miss** (all) |
+| 100 | Cancel p99 | ≤ 1.10 | 13.94 · **miss** (all) | 0.27 · pass |
+| 100 | Attempts/s | ≥ 0.90 | 0.05 · **miss** (all) | 0.99 · pass (2) |
+| 100 | Peak RSS | ≤ 1.20 | 1.36 · **miss** (all) | 1.37 · **miss** (all) |
+
+**Verdict: the budget is missed, so nothing here supports the switch of the default ([#143](https://github.com/tyree88/ephemeral-agents/issues/143)).** Two misses remain after the repair:
+
+- **Memory**, at every load. The bullet above says where it is.
+- **Read p95 with 100 threads**: 16.3 ms against 12.5 ms. In the same trials an ending took 0.02 ms at the median against 61 ms, and p95 over all attempts was 16.2 ms against 17.7 ms. So the time is divided differently between reads and endings. Why was not examined.
+
+**What the repair changed.** The binding let go of Python's interpreter lock for every call into the host. A thread then took it again for its clock and its log while it held the host, and every other thread waited for both. Now a call lets go only while it waits for another thread ([PFL-207](../PITFALLS.md#rust-authorization-core)). The standalone service has no interpreter and was not measured here.
+
+**Closes under contention, through client processes.** [`revocation.py`](../rust/bench/revocation.py), the run of [#130](rust-m6-races.md#revocation-latency), was repeated on both commits, minutes later at a load of 9 to 18. Close p99, Rust divided by Python, median of five pairs:
+
+| Workers | `0d14475` | `c55f45c`, repaired |
+| ---: | --- | --- |
+| 1 | 0.85 · pass (3) | 1.01 · pass |
+| 10 | 1.84 · **miss** (all) | 0.41 · pass |
+| 100 | 12.81 · **miss** (all) | 0.37 · pass |
+
+`python3 -B rust/bench/report.py < rust/bench/m10-0d14475.jsonl` and the same with `m10-c55f45c.jsonl` print the complete tables.
 
 ### Between two installed builds
 
@@ -370,6 +406,6 @@ The two builds kept the same records, with the held read and the held write in e
 - **The Python commissioning example has one authority for each run.** Each is retired by itself, and the example's commissioner goes on building authorities until the host stops it. The owner pools of step 5, a run that was never started, a retained finding and a settled context were not in the rehearsal: the first and the last were not run at a switch at all, the others in a probe only.
 - **An interrupt on the Python engine.** An interrupt while a failure is kept can lose its `failed` record ([PFL-184](../PITFALLS.md)). An interrupt between a write's commit check and its store's report leaves the write listed for good, though its store call reported. An interrupt in a restriction or suspension that gives a commit up leaves it unapplied. All three are in the table above. The tests raise the interrupt from the log, the clock and the host's own steps, which is one point of each. The [third review](https://github.com/tyree88/ephemeral-agents/pull/242#issuecomment-8000110073) raised it at every point where CPython can deliver a signal, on the head before this one: the record was lost at 17 source lines and the write stayed listed at 30, and the end states were the ones in the table. That sweep was not repeated here.
 - **A log or a clock that calls the authority from another thread.** `retire` refuses a call from the thread that is deciding. A log that waits for another thread which calls the host hangs the Rust host (PFL-201). It was not tried with `retire`.
-- **The performance budget.** Only the trials above ran. The five-pair rule at 1, 10 and 100 workers did not.
+- **The performance budget of the standalone service**, which adds a process and a transport. [The five pairs](#the-five-pairs-of-the-m4-budget) time the extension inside a Python process, and they miss the budget.
 - **What the rehearsal uses.** Owner approvals, protected reads and writes, one preapproval, one read pool, one conversation, one disclosure gate and the commissioned runs of M7. Since #131 the Rust engine decides requests, cases and offers too. An offer that is taken, a handoff of a conversation and a recalled finding were not run at a switch. Nor was a Rust mediator or a Rust gate whose limit was changed: each refuses every call as the authority does, so its owner can revoke nothing before step 2 until the value is back. That was read in the code of PR 248.
 - **Other launchers.** The Docker and SPIRE suites inherit the shared cases. They were not run for this change.

@@ -146,7 +146,7 @@ A repeat at 10 workers, minutes later at load 18 to 20 ([summaries](../rust/benc
 
 - **They cannot pass or fail the budget.** The frozen plan needs a quiet timing machine. This one ran at four to five times its core count. Python alone varied 3 × between pairs at one worker.
 - **They do show a direction.** Both engines ran interleaved under the same load, and the load did not favor either: at one worker the ratio is 1.0. With concurrent workers Rust was over 1.10 at p99 in 14 of 15 pairs, and at p50 in 15 of 15. Completed attempts per second fell the same way: 3,163 against 4,508 at 10 workers and 1,116 against 3,082 at 100.
-- **Likely cause, not proven.** The gap grows with the number of host threads and is absent with one. The binding gives up the interpreter lock for every host call (`run` in `rust/python/src/lib.rs`) and takes it again for each identity check, adapter check, clock reading, audit record and provider call (`ask`). That is roughly ten takes for one read and three for one close, where the Python host keeps the lock. The clock and the log are called while the host decides, so a thread can wait for the interpreter lock while it holds the host's own. No experiment here isolates this.
+- **Cause, proven later in [#142](https://github.com/tyree88/ephemeral-agents/issues/142) and repaired.** [The five pairs of the M4 budget](rust-m10-cutover.md#the-five-pairs-of-the-m4-budget) and this run were repeated before and after. What was known here: the gap grows with the number of host threads and is absent with one. The binding gives up the interpreter lock for every host call (`run` in `rust/python/src/lib.rs`) and takes it again for each identity check, adapter check, clock reading, audit record and provider call (`ask`). That is roughly ten takes for one read and three for one close, where the Python host keeps the lock. The clock and the log are called while the host decides, so a thread can wait for the interpreter lock while it holds the host's own. No experiment here isolates this.
 - **Where it stands against the decision packet.** Its stop rule names an M6 workload with transport that misses the frozen budget. This run does not establish a miss. It is reason to expect one.
 
 **To rerun on a quiet machine**, from the repository root with nothing else running and room for 100 local worker processes:
@@ -161,7 +161,7 @@ The smallest reproduction is `python3 -B rust/bench/revocation.py 10`, about 50 
 ## Defects
 
 - **Authorization.** None found. Every case matches the expected result and the Python reference engine.
-- **Latency.** The finding above is open ([PFL-207](../PITFALLS.md#rust-authorization-core)). It needs a quiet run and a decision.
+- **Latency.** The finding above was real and is repaired ([PFL-207](../PITFALLS.md#rust-authorization-core)).
 
 ## Seen on both engines, not changed here
 
