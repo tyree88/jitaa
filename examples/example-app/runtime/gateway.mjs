@@ -25,7 +25,7 @@ const label=t=>t.namespace+'/'+t.name
 const route=rule=>JSON.stringify([rule.source,rule.tool,rule.kubernetes?rule.input.uid:undefined,rule.digest])
 const response=result=>({structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}]})
 
-function agentEnv(){
+export function agentEnv(){
   const {PATH,HOME,EA_PLANNER_MODEL,EA_MODEL,EA_GATEWAY_MODELS}=process.env
   return {PATH,HOME,EA_PLANNER_MODEL,EA_MODEL,EA_GATEWAY_MODELS,PYTHONPATH:root+':'+root+'sdk/python'}
 }
