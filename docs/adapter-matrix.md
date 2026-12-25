@@ -16,7 +16,7 @@ Two adapters are held to one contract of 13 lines. This page says what a real ru
 
 ## The matrix
 
-This is the printed result for `11bcb4a35b70456bb7e7f9beb01029b70749a202`. The commit that adds this page changes no code.
+This is the printed result for `25c391fcb0b8626943446535f1051b38b107bad1`. The commit that put it here changes only this page.
 
 | The contract | Kubernetes read | Notion write |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ This is the printed result for `11bcb4a35b70456bb7e7f9beb01029b70749a202`. The c
 
 Kubernetes read:
 
-- Engine `11bcb4a35b70456bb7e7f9beb01029b70749a202`. Kubernetes v1.37.4+k3s1, `rancher/k3s@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a`. Python 3.12.3. 2026-12-25T11:57:17+00:00.
+- Engine `25c391fcb0b8626943446535f1051b38b107bad1`. Kubernetes v1.37.4+k3s1, `rancher/k3s@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a`. Python 3.12.3. 2026-12-25T12:23:09+00:00.
 - `PYTHONPATH=.:examples/example-app/runtime python3 -B examples/example-app/test/task_status_live.py --record FILE`: 38 rows, 0 failed.
 - SHA-256: `task_status.py` `b548356f1d7324d77ec80d7dfcdfff979fe5cb49d3a24dd45b2f6ec8630ed346`, `cluster.py` `1070bb0873c6674467b2a0b9635b6769ca4eea35262f49958c90eeced3b8129e`, `task_status_live.py` `4700a57660fc38443664925bfa0225794a3575fb4b24f56a2436699a055bb677`
 - Line 9, partially enforced: The run ends the host. It does not kill the process, which holds the engine and the adapter together.
@@ -46,7 +46,7 @@ Kubernetes read:
 
 Notion write:
 
-- There is no result of a real run. The run: `PYTHONPATH=tests python3 -B -m examples.notion.prove --page TARGET_LINK --other OTHER_LINK --record FILE`
+- There is no result of a real run. The run: `PYTHONPATH=tests python3 -B -m examples.notion.prove --page "TARGET_LINK" --other "OTHER_LINK" --record FILE`
 
 ## What the words do not say
 
