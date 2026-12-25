@@ -555,9 +555,13 @@ test('raw frames get no more than the SDK does, on both channels',{timeout:60000
 const flood=[
   ['a frame without an end',async a=>a.worker.raw('send','x'.repeat(200000))],
   ['a whole frame that is too long',async a=>a.worker.raw('send',JSON.stringify(call(1,'alpha',{text:'x'.repeat(200000)}))+'\n')],
+  // In small parts, so that no part is near the limit of one frame.
   ['requests whose replies it never reads',async a=>{
-    const frames=(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n').repeat(50)
-    for(let n=0;n<40&&!a.view().closed;n++) a.worker.raw('send',frames)
+    const frames=(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n').repeat(20)
+    for(let n=0;n<400&&!a.view().closed;n++){
+      await a.worker.raw('send',frames)
+      await delay(10)
+    }
   }],
   ['the end of its own direction while replies wait for it',async a=>{
     await a.worker.ask('send',(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n').repeat(5))
