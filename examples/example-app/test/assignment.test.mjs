@@ -84,8 +84,8 @@ with Agent() as agent:
         call.join()
 `
 
-async function until(what,fn){
-  for(const end=Date.now()+20000;Date.now()<end;await delay(10)){
+async function until(what,fn,ms=20000){
+  for(const end=Date.now()+ms;Date.now()<end;await delay(10)){
     const value=await fn()
     if(value) return value
   }
@@ -93,8 +93,8 @@ async function until(what,fn){
 }
 
 // Wait for a state, then compare what is there, so that a failure shows the state and not only a timeout.
-async function settles(read,expected){
-  await until('a state',()=>isDeepStrictEqual(read(),expected)).catch(()=>{})
+async function settles(read,expected,ms){
+  await until('a state',()=>isDeepStrictEqual(read(),expected),ms).catch(()=>{})
   assert.deepEqual(read(),expected)
 }
 
@@ -247,7 +247,7 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
         return session
       }
       const session=await list()
-      await until(name+' to connect',()=>source(id).state==='Connected')
+      await until(name+' to connect',()=>source(id)?.state==='Connected')
       const {execution}=source(id).gateway
       const view=()=>source(id).gateway
       return {id,execution,view,names,session,close:client.close,
@@ -799,8 +799,8 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual([await a.call('beta'),await b.call('alpha')],[ready('beta'),ready('alpha')])
     assert.deepEqual(calls,{alpha:4,beta:2,change:0})
     assert.deepEqual(trace('provider','answered','alpha',3),[])
-    // The worker has its refusal before the provider answers.
-    await settles(()=>trace('worker A','refused','alpha').length,1)
+    // The worker has its refusal before the provider answers, and long before the request would time out after 20 seconds.
+    await settles(()=>trace('worker A','refused','alpha').length,1,5000)
     open()
     assert.equal(await late,null)
     await until('the late answer',()=>trace('provider','answered','alpha',3).length)
