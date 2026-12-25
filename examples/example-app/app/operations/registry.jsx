@@ -52,7 +52,22 @@ function Setup({token,close}){
   </>
 }
 
-function Dialog({intent,session,close}){
+// What a disconnect would end now: the approved and waiting reads on this source, or all reads of this execution.
+function Affected({source,feeds}){
+  const reads=feeds.sources.filter(s=>s.gateway&&!s.gateway.closed).flatMap(({id,name,gateway:g})=>
+    [...g.grants.map(r=>({...r,label:r.ending?'End not confirmed':'Allowed'})),
+      ...(g.request?[{request:g.request,source:g.requestedSource,connection:g.connection,tool:g.requestedTool,target:g.target,label:'Waiting for approval'}]:[])]
+      .filter(r=>id===source.id||r.source===source.id).map(r=>({...r,id,name})))
+  const agents=new Set(reads.map(r=>r.id)).size,count=reads.length+(reads.length===1?' read':' reads')
+  return <>
+    <p>{source.gateway?(source.gateway.closed?'This execution has already ended.':'Ends this execution with '+count+'. Other executions go on.'):
+      reads.length?'Ends '+count+' in '+agents+(agents===1?' execution':' executions')+'. Each execution keeps its session and its reads on other sources.':
+      'No execution has an approved or waiting read on this source.'}</p>
+    {reads.length>0&&<ul>{reads.map(r=><li key={r.id+r.request}>{r.name} · {r.connection} · {r.tool} · {r.target} · {r.label}</li>)}</ul>}
+  </>
+}
+
+function Dialog({intent,session,feeds,close}){
   const dialog=useRef()
   const [type,set]=useState('k8s')
   const [choices,load]=useState(intent.choices)
@@ -76,6 +91,7 @@ function Dialog({intent,session,close}){
       else close()
     }catch(err){
       fail(err.status===409?'Choose a unique name. Each workspace holds up to 16 connections.':
+        err.status===503?'The source is disconnected and its reads have stopped. The engine did not confirm the end. Check the live graph.':
         err.status===400?'Check the source fields. URLs must use public HTTPS or 127.0.0.1 and have no credentials, query or fragment.':
         'Connection update failed. Check the host and reload to reconnect.')
     }finally{wait(false)}
@@ -115,8 +131,9 @@ function Dialog({intent,session,close}){
         <p>Saved locally for this browser. Collection continues while the host runs, including when this tab is closed.</p>
       </>:<>
         <h2>{action==='remove'?'Disconnect ':action==='retry'?'Retry ':'Issue a trace key for '}{source.name}?</h2>
-        <p>{action==='remove'?'Stops collection and any linked gateway access, invalidates the key and removes this source’s local history. Remote services are unchanged.':
+        <p>{action==='remove'?'Stops collection, invalidates the key and removes this source’s local history. Remote services are unchanged.':
           action==='rotate'?'Any previous exporter key for this connection stops working immediately.':'Restarts discovery with the saved settings.'}</p>
+        {action==='remove'&&<Affected source={source} feeds={feeds}/>}
       </>}
       {error && <p role="alert">{error}</p>}
       <div className="opButtons">
@@ -161,6 +178,6 @@ export function Registry({session,feeds,focus,inventory}){
   </section>
     <Machine {...{session,feeds,open}}/>
     {intent?.action==='connect'?<ReviewServer {...{intent,session}} close={()=>open(null)}/>:
-      intent && <Dialog intent={intent} session={session} close={()=>open(null)}/>}
+      intent && <Dialog intent={intent} session={session} feeds={feeds} close={()=>open(null)}/>}
   </>
 }

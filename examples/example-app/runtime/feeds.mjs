@@ -128,9 +128,8 @@ export function feeds(file=':memory:',origin){
       'Could not list tools. Check the local command or endpoint and required sign-in. Review it under On this machine to reconnect.':
       s.cfg.type==='k8s'?'Watch interrupted. Check context, list/watch RBAC and the 500 object limit. Retrying with a fresh list.':
       'Discovery failed. Check the endpoint, profile and permissions. Retrying in 60s.'
-    for(const child of forOwner(s.owner)){
-      if(child.gateway?.uses(s.id)) child.gateway.finish('Unavailable')
-    }
+    // A later listing can offer the same tools again, so what was approved before must not come back with it.
+    for(const child of forOwner(s.owner)) child.gateway?.lose(s.id)
     publish(s.owner,s.id)
     if(s.cfg.machine) stop(s)
     else later(s,60000)
@@ -346,7 +345,7 @@ export function feeds(file=':memory:',origin){
       }
       const done=await s.gateway.decide(input.decision,input.request,scope)
       if(!done) return reply(409)
-      return reply(200,done===true?{}:done)
+      return reply(done.outcome==='unconfirmed'?503:200,done===true?{}:done)
     }
     if(input.action==='rotate' && !['k8s','gateway'].includes(s.cfg.type)){
       const token=key()
@@ -359,16 +358,22 @@ export function feeds(file=':memory:',origin){
       next.records=s.records
       next.updated=s.updated
     }else if(input.action==='remove'){
-      stop(s)
-      await Promise.all(forOwner(owner).filter(child=>child.cfg.server===s.id||child.gateway?.uses(s.id))
-        .map(child=>child.gateway?.finish('Revoked')))
+      // First, so that no other command finds the source or opens it again while the engine answers.
       sources.delete(s.id)
+      const ended=[]
+      if(s.gateway?.closed===false) ended.push(await s.gateway.finish('Revoked'))
+      stop(s)
+      ended.push(...await Promise.all(forOwner(owner).map(child=>child.gateway?.lose(s.id))))
       db.exec('BEGIN')
       try{
         db.prepare('DELETE FROM sources WHERE id=?').run(s.id)
         db.prepare('DELETE FROM events WHERE source=?').run(s.id)
         db.exec('COMMIT')
       }catch(e){db.exec('ROLLBACK');throw e}
+      if(ended.includes(false)){
+        publish(owner,s.id)
+        return reply(503,{outcome:'unconfirmed'})
+      }
     }else return reply(400)
     publish(owner,s.id)
     return reply(200,{})
