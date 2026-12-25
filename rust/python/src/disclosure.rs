@@ -1,6 +1,6 @@
 //! What one agent may disclose to another, for the trusted Python host.
 
-use crate::{ask, count, denied, readings, refused, run};
+use crate::{ask, count, denied, gate, refused, run};
 use ephemeral_host::disclosure::{Disclosure, Event, Proposal, Question, Reason};
 use ephemeral_host::disclosure::{Reuse, Transform};
 use ephemeral_host::{Gate, Refusal};
@@ -104,7 +104,7 @@ impl Declassifier {
     fn new(log: Py<PyAny>, clock: Py<PyAny>) -> Self {
         let log =
             Box::new(move |event: &Event| ask(|py| log.call1(py, (entry(py, event)?,))).is_some());
-        let gate = Gate::new(Decides::new(log), readings(clock));
+        let gate = gate(Decides::new(log), clock);
         Declassifier { gate }
     }
 

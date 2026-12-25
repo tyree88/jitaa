@@ -11,6 +11,14 @@ use std::time::{Duration, Instant};
 /// One reading in seconds, or `None` when it cannot be read. It is called while the host decides.
 pub type Clock = Box<dyn Fn() -> Option<f64> + Send + Sync>;
 
+/// Runs a step that blocks until another thread goes on. It lets go of what that thread may need meanwhile, such as
+/// an interpreter lock.
+pub type Idle = fn(&(dyn Fn() + Sync));
+
+/// How long a thread waits for its turn before it looks again by itself. On macOS a signal can make `notify_one`
+/// pass one waiting thread over for as long as others come.
+const PASSED_OVER: Duration = Duration::from_millis(20);
+
 /// Why a protected call gave the worker nothing. Only `Denied` may reach the worker.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failed<E> {
@@ -35,28 +43,80 @@ pub trait Store {
 }
 
 /// `T` is what decides behind it: the host, or another mediator with the same lock, clock and log rules.
-pub struct Gate<T = Host> {
+pub struct Gate<T: Send = Host> {
+    /// Only the thread whose turn it is locks the host, so nobody ever waits for this lock.
     host: Mutex<T>,
-    /// The thread that is deciding, so its own log or clock cannot call back and wait for itself.
-    deciding: Mutex<Option<ThreadId>>,
+    turns: Mutex<Turns>,
+    /// Wakes one thread that waits for its turn.
+    free: Condvar,
+    /// Wakes every ending that waits, after each decision.
     changed: Condvar,
     clock: Clock,
+    idle: Option<Idle>,
+}
+
+#[derive(Default)]
+struct Turns {
+    /// The thread that is deciding. Its own log or clock cannot call back and wait for itself.
+    deciding: Option<ThreadId>,
+    /// How many decisions are over.
+    over: u64,
 }
 
 /// The host, held for one decision.
-struct Turn<'a, T = Host> {
+struct Turn<'a, T: Send = Host> {
     gate: &'a Gate<T>,
     host: Option<MutexGuard<'a, T>>,
 }
 
-impl<T> Gate<T> {
+impl<T: Send> Gate<T> {
     pub fn new(host: T, clock: Clock) -> Self {
         Gate {
             host: Mutex::new(host),
-            deciding: Mutex::default(),
+            turns: Mutex::default(),
+            free: Condvar::new(),
             changed: Condvar::new(),
             clock,
+            idle: None,
         }
+    }
+
+    /// Block only inside `idle`, for callers that hold a lock which the deciding thread may need.
+    pub fn blocking_in(self, idle: Idle) -> Self {
+        let idle = Some(idle);
+        Gate { idle, ..self }
+    }
+
+    fn block(&self, step: &(dyn Fn() + Sync)) {
+        match self.idle {
+            Some(idle) => idle(step),
+            None => step(),
+        }
+    }
+
+    fn turns(&self) -> MutexGuard<'_, Turns> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn decider(&self) -> Option<ThreadId> {
+        self.turns().deciding
+    }
+
+    /// Take the turn once no thread is deciding. A thread that had to wait has its turn before it leaves `idle`. It
+    /// then competes for the interpreter lock only with threads that do not wait for this host.
+    fn take(&self, mut turns: MutexGuard<'_, Turns>) {
+        while turns.deciding.is_some() {
+            let woken = self.free.wait_timeout(turns, PASSED_OVER);
+            turns = woken.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        turns.deciding = Some(thread::current().id());
+    }
+
+    /// Give the turn back, after the host is unlocked.
+    fn leave(&self, mut turns: MutexGuard<'_, Turns>) {
+        turns.deciding = None;
+        drop(turns);
+        self.free.notify_one();
     }
 
     /// After a panic cut a decision short the host answers nothing, so every use is denied.
@@ -64,20 +124,19 @@ impl<T> Gate<T> {
         if self.decider() == Some(thread::current().id()) {
             return Err(Refusal::Unavailable);
         }
-        let host = self.host.lock().map_err(|_| Refusal::Unavailable)?;
-        self.decides(Some(thread::current().id()));
-        let host = Some(host);
-        Ok(Turn { gate: self, host })
-    }
-
-    fn decider(&self) -> Option<ThreadId> {
-        let deciding = self.deciding.lock();
-        *deciding.unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn decides(&self, thread: Option<ThreadId>) {
-        let mut deciding = self.deciding.lock().unwrap_or_else(PoisonError::into_inner);
-        *deciding = thread;
+        let turns = self.turns();
+        if turns.deciding.is_none() {
+            self.take(turns);
+        } else {
+            drop(turns);
+            self.block(&|| self.take(self.turns()));
+        }
+        let mut turn = Turn {
+            gate: self,
+            host: None,
+        };
+        turn.host = Some(self.host.lock().map_err(|_| Refusal::Unavailable)?);
+        Ok(turn)
     }
 
     /// Run one step on the host, such as a change of policy.
@@ -392,14 +451,19 @@ impl Turn<'_> {
             if left.is_zero() {
                 return false;
             }
-            let Some(host) = self.host.take() else {
-                return false;
-            };
-            self.gate.decides(None);
-            let woken = self.gate.changed.wait_timeout(host, left);
+            let gate = self.gate;
+            self.host = None;
+            // Read before the turn is given back, so no decision after that is missed.
+            let turns = gate.turns();
+            let seen = turns.over;
+            gate.leave(turns);
+            gate.block(&|| {
+                let waiting = |turns: &mut Turns| turns.over == seen;
+                let woken = gate.changed.wait_timeout_while(gate.turns(), left, waiting);
+                gate.take(woken.unwrap_or_else(PoisonError::into_inner).0);
+            });
             // An ending still applies after another decision was cut short.
-            self.host = Some(woken.unwrap_or_else(PoisonError::into_inner).0);
-            self.gate.decides(Some(thread::current().id()));
+            self.host = Some(gate.host.lock().unwrap_or_else(PoisonError::into_inner));
         }
         true
     }
@@ -428,23 +492,25 @@ impl Turn<'_> {
     }
 }
 
-impl<T> Deref for Turn<'_, T> {
+impl<T: Send> Deref for Turn<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
         self.host.as_ref().expect("held except while it waits")
     }
 }
 
-impl<T> DerefMut for Turn<'_, T> {
+impl<T: Send> DerefMut for Turn<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         self.host.as_mut().expect("held except while it waits")
     }
 }
 
-impl<T> Drop for Turn<'_, T> {
+impl<T: Send> Drop for Turn<'_, T> {
     fn drop(&mut self) {
-        self.gate.decides(None);
         self.host = None;
+        let mut turns = self.gate.turns();
+        turns.over += 1;
+        self.gate.leave(turns);
         self.gate.changed.notify_all();
     }
 }

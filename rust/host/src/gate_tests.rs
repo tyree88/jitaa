@@ -7,7 +7,7 @@ use super::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -262,6 +262,43 @@ impl Worker for Leaving<'_> {
     }
 }
 
+/// A worker that is unbound while it proves its channel, and whose own cleanup calls the registry.
+struct Last;
+
+static LAST: LazyLock<Workers<Last>> = LazyLock::new(Workers::default);
+
+impl Worker for Last {
+    type Channel = u8;
+    type Instance = ();
+
+    fn instance(&self) -> Result<(), Unavailable> {
+        Ok(())
+    }
+
+    fn is(&self, _: &()) -> Result<bool, Unavailable> {
+        Ok(true)
+    }
+
+    fn proves(&self, _: &u8) -> Result<bool, Unavailable> {
+        LAST.unbind("worker-a");
+        Ok(true)
+    }
+}
+
+impl Drop for Last {
+    fn drop(&mut self) {
+        LAST.unbind("worker-a");
+    }
+}
+
+#[test]
+fn a_worker_unbound_while_it_is_asked_is_dropped_with_nothing_locked() {
+    assert_eq!(LAST.bind("worker-a", Last), Ok(true));
+    let (told, answer) = channel();
+    thread::spawn(move || told.send(LAST.verify(&1)));
+    assert_eq!(answer.recv_timeout(LONG), Ok(Ok(None)));
+}
+
 fn peer(channel: u8, instance: &str) -> Peer {
     let instance = Arc::new(Mutex::new(Ok(instance.into())));
     Peer { channel, instance }
@@ -353,6 +390,56 @@ fn an_ending_waits_for_a_commit_already_allowed_and_nothing_else_does() {
         thread::sleep(SHORT);
         assert!(lab.read(&peer, metadata).is_ok());
         done.store(true, SeqCst);
+        go.send(Ok(())).unwrap();
+        assert_eq!(write.join().unwrap(), Ok(()));
+        assert_eq!(ending.join().unwrap(), Ok(State::Cancelled));
+    });
+}
+
+/// How often the gate below blocked.
+static BLOCKED: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn a_call_blocks_in_idle_and_only_while_it_must_wait() {
+    let Lab { gate, now, events } = lab();
+    let idle = |step: &(dyn Fn() + Sync)| {
+        BLOCKED.fetch_add(1, SeqCst);
+        step();
+    };
+    let gate = Arc::new(Arc::into_inner(gate).unwrap().blocking_in(idle));
+    let lab = Lab { gate, now, events };
+    let blocked = |times: u64| {
+        let started = Instant::now();
+        while BLOCKED.load(SeqCst) < times {
+            assert!(started.elapsed() < LONG, "blocked outside idle");
+            thread::yield_now();
+        }
+    };
+    let handle = lab.approve("one", "metadata.write");
+    let peer = lab.approve("two", "metadata.read");
+    assert!(lab.read(&peer, metadata).is_ok());
+    assert_eq!(BLOCKED.load(SeqCst), 0);
+    thread::scope(|scope| {
+        let (entered, inside) = channel();
+        let (go, gone) = channel();
+        let deciding = scope.spawn({
+            let gate = &lab.gate;
+            move || gate.with(|_| entered.send(()).and(Ok(gone.recv_timeout(LONG))))
+        });
+        inside.recv_timeout(LONG).unwrap();
+        let read = scope.spawn(|| lab.read(&peer, metadata));
+        blocked(1);
+        go.send(()).unwrap();
+        assert!(read.join().unwrap().is_ok());
+        assert!(deciding.join().unwrap().is_ok());
+    });
+    let before = BLOCKED.load(SeqCst);
+    let (shelf, entered, go) = shelf(&lab, None);
+    thread::scope(|scope| {
+        let write = scope.spawn(|| lab.write(&handle, &shelf));
+        entered.recv_timeout(LONG).unwrap();
+        let ending = scope.spawn(|| lab.cancel(&handle, LONG));
+        blocked(before + 1);
         go.send(Ok(())).unwrap();
         assert_eq!(write.join().unwrap(), Ok(()));
         assert_eq!(ending.join().unwrap(), Ok(State::Cancelled));

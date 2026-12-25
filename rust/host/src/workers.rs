@@ -86,8 +86,9 @@ impl<W: Worker> Workers<W> {
             }
         }
         // It may have been unbound while it was asked.
-        let current = self.bound();
         Ok(proven.and_then(|(alias, entry)| {
+            // `entry` may be the last hold on the worker. It goes after the lock, as in `unbind`.
+            let current = self.bound();
             let held = current.get(&alias)?.as_ref()?;
             Arc::ptr_eq(held, &entry).then_some(alias)
         }))
