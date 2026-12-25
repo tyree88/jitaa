@@ -444,8 +444,8 @@ class Authority:
         only its store knows whether it landed.
 
         Limit: when a commit fails on a store that has no `revoke`, the write is kept as `failed` and nothing waits for
-        it, though that store may still apply it. Check the store for each `failed` write before another authority
-        starts. No code does."""
+        it, though that store may still apply it. Before another authority starts, have the store finish or refuse
+        each `failed` write: a check that finds no effect yet does not show that none will come. No code does."""
         if self._lock._is_owned():
             # Its own log or clock called. That call could confirm while the record that called it is unwritten.
             raise ConnectionError("The host cannot decide")
