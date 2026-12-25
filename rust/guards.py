@@ -17,9 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = {"E": "rust/src/lib.rs", "H": "rust/host/src/lib.rs", "A": "rust/host/src/audit.rs",
          "W": "rust/host/src/writes.rs", "K": "rust/host/src/workers.rs", "G": "rust/host/src/gate.rs",
          "T": "rust/host/src/tasks.rs", "C": "rust/host/src/conversations.rs", "D": "rust/host/src/disclosure.rs",
-         "P": "rust/host/src/commission.rs", "B": "rust/python/src/lib.rs"}
+         "P": "rust/host/src/commission.rs", "L": "rust/host/src/delegation.rs", "B": "rust/python/src/lib.rs"}
 APPROVE = ("        self.recorded(&Event {\n            adapter: receipt.adapter.clone(),\n"
-           '            ..event(Some(&approval), owner, "approve", APPROVED, Some(now))\n        })?;\n')
+           '            ..event(Some(&approval), owner, phase, APPROVED, Some(now))\n        })?;\n')
 ADAPTER = ("        if let Some(name) = &held.request.capability {\n            if !self.capabilities.contains_key(name) {\n"
            "                return Err(Denied::CapabilityUnverified);\n            }\n"
            "            let approved = ask.adapter.zip(held.receipt.definition.as_deref());\n"
@@ -89,12 +89,12 @@ GUARDS = [
     ("H", "define: a version changes meaning", "return Err(Refusal::Redefined);", ""),
     ("H", "approve: malformed request", "!well_formed(&request) || ", ""),
     ("H", "approve: malformed requester", " || !requester.is_none_or(valid_alias)", ""),
-    ("H", "approve: no permission", "!self.permissions.contains(&scope) || ", "false && !self.permissions.contains(&scope) || "),
+    ("H", "approve: no permission", "!permitted || ", "false && !permitted || "),
     ("H", "approve: recipient other than the worker", " || request.recipient != request.worker", ""),
     ("H", "approve: restricted resource", "self.restricted(&request.resource) || ", ""),
     ("H", "approve: narrower operation required", " || self.narrower_required(owner, &request.resource)", ""),
     ("H", "approve: preapproved around a review", "        if preapproved\n", "        if false && preapproved\n"),
-    ("H", "approve: key reused with another request", "held.request != request || ", ""),
+    ("H", "approve: key reused with another request", "if held.request != request\n                || ", "if "),
     ("H", "approve: key reused by another requester", " || held.requester != requester", ""),
     ("H", "approve: a retry issues another assignment", "            return Ok(held.receipt.clone());\n", ""),
     ("H", "approve: a retry reads the clock", "            return Ok(held.receipt.clone());\n", "            clock();\n            return Ok(held.receipt.clone());\n"),
@@ -102,7 +102,7 @@ GUARDS = [
     ("H", "approve: unreadable clock", "clock().ok_or(Refusal::InvalidTime)?", "clock().unwrap_or(0.0)"),
     ("H", "approve: non-finite deadline", "!deadline.is_finite() || deadline <= now", "deadline <= now"),
     ("H", "approve: deadline not after now", "!deadline.is_finite() || deadline <= now", "!deadline.is_finite()"),
-    ("H", "approve: pools ignored", "        self.reserve(owner, request.reads, now)?;\n", ""),
+    ("H", "approve: pools ignored", "        self.reserve(owner, reads, now)?;\n", ""),
     ("H", "approve: handle fits an alias", 'handle: format!("A{}", random_hex::<32>()?),', "handle: random_hex::<32>()?,"),
     ("H", "approve: kept without its record", APPROVE, APPROVE.replace("self.recorded", "let _ = self.recorded").replace("?;", ";")),
     ("H", "approve: not recorded", APPROVE, ""),
@@ -174,7 +174,7 @@ GUARDS = [
     ("H", "own: an ended assignment ends again", "            (Some(held), Some(_)) if !open(held.state) => Ok(held.state),\n", ""),
     ("H", "own: non-finite reading", "            (Some(_), Some(now)) if !now.is_finite() => Err(Denied::Decision(Denial::InvalidTime)),\n", ""),
     ("H", "own: no expiry", "                if now >= held.receipt.deadline {\n                    held.state = State::Expired;\n                } else if phase", "                if false {\n                    held.state = State::Expired;\n                } else if phase"),
-    ("H", "own: ending not owed", "        if changed {\n            self.audit.owe(event);\n            self.audit.settled();\n        } else if", "        if false {\n        } else if"),
+    ("H", "own: ending not owed", "            self.audit.owe(event);\n            if let (Some(serial)", "            self.audit.written(&event);\n            if let (Some(serial)"),
     ("H", "own: active status without its record", "} else if !self.audit.written(&event) && event.allowed() {", "} else if !self.audit.written(&event) && false {"),
     ("H", "resume: by anyone", "h.owner == owner && h.state == State::Suspended", "h.state == State::Suspended"),
     ("H", "resume: of an assignment that is not suspended", "h.owner == owner && h.state == State::Suspended", "h.owner == owner"),
@@ -183,7 +183,7 @@ GUARDS = [
     ("H", "resume: past the deadline", "let (state, reason) = if now >= held.receipt.deadline {", "let (state, reason) = if false {"),
     ("H", "resume: under a restriction", "} else if self.restricted(&resource) {", "} else if false {"),
     ("H", "resume: without its record", "            self.recorded(&resumed)?;\n", "            let _ = self.recorded(&resumed);\n"),
-    ("H", "resume: expiry not owed", "            self.audit.owe(expired);\n        }\n        if state != State::Active", "            let _ = expired;\n        }\n        if state != State::Active"),
+    ("H", "resume: expiry not owed", "            self.audit.owe(expired);\n            if let", "            let _ = expired;\n            if let"),
     ("H", "resume: refusal not recorded", "            self.audit.written(&resumed);\n", ""),
     ("H", "added fault: resuming gives back the spent reads", "            held.state = state;\n        }\n        if state == State::Expired {", "            held.state = state;\n            held.charges = 0;\n        }\n        if state == State::Expired {"),
     ("H", "added fault: resuming starts a new deadline", "            held.state = state;\n        }\n        if state == State::Expired {", "            held.state = state;\n            held.receipt.deadline = now + held.request.duration as f64;\n        }\n        if state == State::Expired {"),
@@ -206,7 +206,7 @@ GUARDS = [
     ("H", "restrict: stops every resource", "if applies && held.request.resource == resource {", "if applies {"),
     ("H", "restrict: a lapsed assignment does not expire", "                held.state = if now >= held.receipt.deadline {\n                    State::Expired\n                } else {\n                    stopped\n                };", "                held.state = stopped;"),
     ("H", "suspend: not counted", "                    held.suspensions += 1;\n", ""),
-    ("H", "restrict: endings not recorded", "                self.audit.owe(ended);\n            }\n        }\n        self.confirmed", "                let _ = ended;\n            }\n        }\n        self.confirmed"),
+    ("H", "restrict: endings not recorded", "                self.audit.owe(ended);\n                if held.state", "                let _ = ended;\n                if held.state"),
     ("H", "restrict record: handle as the ending's request ID", "let ended = event(Some(held), actor, name(held.state), APPROVED, Some(now));", "let ended = called(held.receipt.handle.clone(), Some(held), actor, name(held.state), APPROVED, Some(now));"),
     ("H", "restrict: acknowledged while a write may land", "self.confirmed(&self.on(resource))", "self.confirmed(&HashSet::new())"),
     ("H", "lift: without its record", '            ..event(None, actor, "lift", APPROVED, Some(now))\n        })?;', '            ..event(None, actor, "lift", APPROVED, Some(now))\n        })\n        .ok();'),
@@ -367,8 +367,8 @@ GUARDS = [
     ("P", "publish: the assignment stays open", "let _ = self.close(&owner, handle, Ending::Complete, now);", "let _ = owner;"),
     ("P", "publish: no record", "} else if !self.audit.written(&event) && answer.is_ok() {", "} else if !self.audit.written(&event) && false {"),
 
-    ("B", "binding record: leaves out the task", '[("task", &event.task), ("effect", &event.effect)]', '[("effect", &event.effect)]'),
-    ("B", "binding record: leaves out the effect", '[("task", &event.task), ("effect", &event.effect)]', '[("task", &event.task)]'),
+    ("B", "binding record: leaves out the task", '        ("task", &event.task),\n', ""),
+    ("B", "binding record: leaves out the effect", '        ("effect", &event.effect),\n', ""),
     ("B", "binding record: leaves out the parents", "if !event.parents.is_empty() {", "if false {"),
     ("B", "binding task: the parent ignored", "Some(parent) => ephemeral_host::Task::under(owner, &parent.0),", "Some(_) => ephemeral_host::Task::new(owner),"),
 
@@ -385,11 +385,11 @@ GUARDS = [
     ("T", "task under: an ending covers only the task itself", "self == task || above.any(|(_, live)| Arc::ptr_eq(live, &task.live))", "{ above.next(); self == task }"),
     ("H", "task record: leaves out the parents", "parents: task.map(Task::parents).unwrap_or_default(),", "parents: Vec::new(),"),
     ("H", "task approve: ended or another owner's", "if task.as_ref().is_some_and(|task| !task.admits(owner)) {", "if false {"),
-    ("H", "task approve: key reused in another task", " || held.task != task", ""),
-    ("H", "task use: decides after the task stopped", "let stopped = held.task.as_ref().is_some_and(|task| !task.live());", "let stopped = false;"),
+    ("H", "task approve: key reused in another task", "                || held.task != task\n", ""),
+    ("H", "task use: decides after the task stopped", "let stopped = held.stopped();", "let stopped = false;"),
     ("H", "task use: reference not compared", "if held.task.as_ref().and_then(Task::reference) != ask.task {", "if false {"),
-    ("H", "task status: active after the task stopped", "if open(held.state) && held.task.as_ref().is_some_and(|task| !task.live()) {", "if false {"),
-    ("H", "task resume: after the task stopped", "        let held = held.filter(|h| h.task.as_ref().is_none_or(|task| task.live()));\n", ""),
+    ("H", "task status: active after the task stopped", "if open(held.state) && held.stopped() {", "if false {"),
+    ("H", "task resume: after the task stopped", "        let held = held.filter(|h| !h.stopped());\n", ""),
     ("H", "task end: ends grants outside the task", "if !held.task.as_ref().is_some_and(|own| own.within(task)) {", "if false {"),
     ("G", "gate end task: waits for the host before it stops", "        if self.decider() != Some(thread::current().id()) {\n            task.stop(owner)?;\n        }\n        let mut host = self.enter()?;\n", "        let mut host = self.enter()?;\n        task.stop(owner)?;\n"),
     ("G", "gate end task: the host's own log or clock stops it", "if self.decider() != Some(thread::current().id()) {", "if true {"),
@@ -471,6 +471,63 @@ GUARDS = [
     ("B", "binding abort: a failed abort counts as done", ".map(drop)\n            .ok_or_else(denied)", ".map(drop)\n            .or(Some(()))\n            .ok_or_else(denied)"),
     ("B", "binding ask: a question that cannot start counts as asked", "ask(|py| question.call1(py, (id,))).is_some()", "ask(|py| question.call1(py, (id,))).is_some() || true"),
     ("B", "binding: host locked with the interpreter", "let answer = py.detach(call);", "let _ = py;\n    let answer = call();"),
+    # An allowance to delegate (#262).
+    ("L", "delegation allow: the owner is the delegator", "request.worker != owner\n            && ", ""),
+    ("L", "delegation allow: the owner is a recipient", "\n            && !recipients.contains(owner)", ""),
+    ("L", "delegation allow: the delegator is a recipient", "\n            && !recipients.contains(&request.worker)", ""),
+    ("L", "delegation allow: no read limit", "request.reads.is_some() && ", ""),
+    ("L", "delegation allow: no definition", "request.capability.is_some() && ", ""),
+    ("L", "delegation allow: no grants", " && grants >= 1", ""),
+    ("L", "delegation allow: no recipient", " || recipients.is_empty()", ""),
+    ("H", "delegation allow: one permitted recipient is enough", "recipients.iter().all(may)", "recipients.iter().any(may)"),
+    ("H", "delegation allow: recorded like an approval", '            "allow"\n', '            "approve"\n'),
+    ("H", "delegation use: the allowance is a grant", "if held.allows() {\n            return Err", "if false {\n            return Err"),
+    ("L", "delegation request: another worker's allowance", "if held.request.worker != worker {", "if false {"),
+    ("L", "delegation request: a due expiry is not final", "if open(held.state) && now >= held.receipt.deadline {\n            held.state = State::Expired;", "if false {\n            held.state = State::Expired;"),
+    ("L", "delegation request: an expiry leaves its grants open", "            self.fell(serial, worker, now);\n", "            let _ = serial;\n"),
+    ("L", "delegation request: under a suspended allowance", "if held.state != State::Active {", "if false {"),
+    ("L", "delegation request: under a stopped allowance", "if held.stopped() {", "if false {"),
+    ("L", "delegation request: while an ending waits", "if held.stopping > 0 {", "if false {"),
+    ("L", "delegation request: any recipient", "if !recipients.contains(&asked.worker) {", "if false {"),
+    ("L", "delegation request: any action", "&own.action", "&asked.action"),
+    ("L", "delegation request: any resource", "&own.resource", "&asked.resource"),
+    ("L", "delegation request: any definition", "&own.capability", "&asked.capability"),
+    ("L", "delegation request: another route is ignored", "\n            || asked.adapter.is_some() && asked.adapter != held.receipt.adapter", ""),
+    ("L", "delegation request: a retry mints again", "match self.asked.keys.get(&named) {", "match None::<&String> {"),
+    ("L", "delegation request: steps around a review", "Some(&delegator), true, request", "Some(&delegator), false, request"),
+    ("H", "delegation request: a failure to review stops only its worker", "(held.request.worker == request.worker\n                        || above.is_some() && held.above() == above)", "{\n                        let _ = above;\n                        held.request.worker == request.worker\n                    }"),
+    ("H", "delegation request: a failure to review stops every allowance", "above.is_some() && held.above() == above", "above.is_some()"),
+    ("L", "delegation request: answered without its record", "recorded.map(|()| receipt.reference)", "recorded.map_or(Ok(receipt.reference.clone()), |()| Ok(receipt.reference))"),
+    ("H", "delegation retry: the same key for another part", "                || held.link != link\n", ""),
+    ("L", "delegation bounds: outlives the allowance", "let within = deadline <= held.receipt.deadline;", "let within = true;"),
+    ("L", "delegation bounds: each request is compared alone", "if held.above() != Some(above) {\n                continue;", "if held.above() != Some(above) || true {\n                continue;"),
+    ("L", "delegation bounds: counts what others issued", "if held.above() != Some(above) {\n                continue;", "if held.above().is_none() {\n                continue;"),
+    ("L", "delegation bounds: any number of reads", "within && fits && issued", "within && issued"),
+    ("L", "delegation bounds: any number of grants", " && issued <= grants", ""),
+    ("L", "delegation bounds: an open grant holds only what it spent", "Some(limit) if open(held.state) => limit,", "Some(_) if open(held.state) => held.charges,"),
+    ("L", "delegation bounds: an ended grant frees what it spent", "_ => held.charges,", "_ => 0,"),
+    ("L", "delegation bounds: a due grant keeps its reads", "            if open(held.state) && now >= held.receipt.deadline {\n                held.state", "            if false {\n                held.state"),
+    ("H", "delegation pool: a grant is counted beside its allowance", "allowances.contains(&above)", "false && allowances.contains(&above)"),
+    ("H", "delegation pool: a grant reserves again", "                Some(0)\n", "                request.reads\n"),
+    ("H", "delegation flag: a grant follows only its task", "self.branch.as_ref().or(self.task.as_ref())", "self.task.as_ref()"),
+    ("L", "delegation flag: a grant does not share it", "Ok(held.and_then(|held| held.branch.clone()))", "{\n                let _ = held;\n                Ok(None)\n            }"),
+    ("L", "delegation stop: the end of one grant stops its siblings", "held.allows() && may(held)", "may(held)"),
+    ("L", "delegation stop: anybody stops it", "held.allows() && may(held)", "{\n            let _ = &may;\n            held.allows()\n        }"),
+    ("G", "delegation close: waits before it stops", "        host.sever(handle, |held| held.owner == owner);\n", ""),
+    ("G", "delegation surrender: waits before it stops", "        host.sever(handle, |held| held.request.worker == worker);\n", ""),
+    ("H", "delegation end: does not wait for a grant's write", "held.map(|serial| self.branch(serial)).unwrap_or_default()", "held.into_iter().collect()"),
+    ("H", "delegation end: confirmed while a grant's write may land", "self.confirmed(&self.branch(serial))", "self.confirmed(&HashSet::from([serial]))"),
+    ("H", "delegation close: leaves its grants open", "            self.fell(serial, owner, now);\n        }\n        self.confirmed", "            let _ = now;\n        }\n        self.confirmed"),
+    ("H", "delegation surrender: leaves its grants open", "self.fell(serial, worker, now);", "let _ = (serial, now);"),
+    ("H", "delegation resume: an expiry leaves its grants open", "                self.fell(serial, owner, now);\n", "                let _ = serial;\n"),
+    ("H", "delegation suspend: an expiry leaves its grants open", "            self.fell(serial, actor, now);\n", "            let _ = serial;\n"),
+    ("L", "delegation end: ends every grant", "if held.above() == Some(serial) && open(held.state) {", "if open(held.state) {"),
+    ("L", "delegation end: ends a grant twice", "if held.above() == Some(serial) && open(held.state) {", "if held.above() == Some(serial) {"),
+    ("L", "delegation end: a lapsed grant does not expire", "held.state = if now >= held.receipt.deadline {", "held.state = if false {"),
+    ("L", "delegation end: not recorded", "                let ended = event(Some(held), principal, name(held.state), APPROVED, Some(now));\n                self.audit.owe(ended);\n", "                let _ = principal;\n"),
+    ("L", "delegation list: any owner's grants", ".filter(|held| held.owner == owner)", ".filter(|held| held.owner == owner || true)"),
+    ("H", "delegation record: leaves out the allowance", "upstream: held.and_then(|held| held.upstream().cloned()),", "upstream: None,"),
+    ("B", "binding record: leaves out the allowance", '        ("upstream", &event.upstream),\n', ""),
 ]
 
 
@@ -559,7 +616,7 @@ if __name__ == "__main__":
         chosen = [guard for guard in chosen if guard[0] != "B"]
     changed = False
     cases = {name: case.split(",") for name, case in wanted.items() if case}
-    broken = check(min((file for file, *_ in chosen), key="EHAWKGTCDPB".index), sorted({case for listed in cases.values() for case in listed}))
+    broken = check(min((file for file, *_ in chosen), key="EHAWKGTCDPLB".index), sorted({case for listed in cases.values() for case in listed}))
     assert broken is None, f"The unchanged copy fails: {broken}"
     changed = True
     short = lambda text: " ".join(text.split())[:90] or "(removed)"

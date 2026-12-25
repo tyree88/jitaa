@@ -25,7 +25,7 @@ BUILD = "$Format:%H$"
 COMMIT_WAIT = 2.0
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
-                     "propose", "collect", "recall", "escalate", "take", "write"})
+                     "propose", "collect", "recall", "escalate", "take", "write", "delegate"})
 
 
 def _plain(value, depth=0):
@@ -1519,6 +1519,13 @@ class MetadataTool:
         self._admit(message, {"reference", "request_key"}, "take", request_id)
         return self._decide(channel, "take", request_id, lambda worker: self.authority.take(
             worker, message["reference"], message["request_key"], request_id))
+
+    def delegate(self, channel, message):
+        """The verified worker asks for a grant for another worker under its allowance. Only the Rust engine has one."""
+        if mediate := getattr(self.authority, "mediate_delegate", None):
+            return mediate(self, channel, message)
+        self.authority.record_denial("delegate", "not_delegable", secrets.token_hex(12))
+        raise PermissionError("Access denied")
 
     def surrender(self, channel, message):
         """The verified worker gives up its own assignment. The reply never says why."""

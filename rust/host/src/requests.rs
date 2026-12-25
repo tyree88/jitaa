@@ -40,7 +40,7 @@ pub(crate) struct Requests {
     given: HashMap<(String, String), String>,
     /// (owner, worker, the worker's request key) and the host's own key for that approval. A worker's text never
     /// becomes a request key, so it cannot reach an approval its owner made.
-    keys: HashMap<(String, String, String), String>,
+    pub(crate) keys: HashMap<(String, String, String), String>,
     /// By number, so an owner reads the oldest first.
     cases: BTreeMap<u64, (Case, Answer)>,
     opened: u64,

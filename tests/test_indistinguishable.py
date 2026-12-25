@@ -73,7 +73,7 @@ class State:
         self.sent, self.reached, self.oracle = [], Counter(), []  # Probes sent; operations done; model findings
         self.checkpoint = (0, 0, 0, "")  # Event counts and configuration at the last probe
 
-    def call(self, worker, method, quiet=False, **message):
+    def call(self, worker, method, /, quiet=False, **message):
         """The host routes one worker call, as LocalWorker.invoke does, and records what the worker sees.
 
         quiet: a call that sets up the hidden fact. It is neither recorded nor renamed, and a refusal raises, but
@@ -211,6 +211,8 @@ def p14_peer_handle_or_unknown(t, variant):
     s.call(A, "status", handle=probe)
     s.call(A, "surrender", handle=probe)
     s.call(A, "invoke", handle=probe, resource="alpha", **READ)
+    s.call(A, "delegate", handle=probe, worker=B, resource="alpha", action="metadata.read", capability="region",
+           duration=5, reads=1, request_key="d")
     s.call(B, "status", handle=theirs)
     s.call(B, "invoke", handle=theirs, resource="alpha", **READ)
     return s
