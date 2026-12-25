@@ -118,6 +118,23 @@ test('revoke during upstream I/O withholds that result, blocks retries and leave
   assert.equal(requests.length,3)
 })
 
+for(const name of ['EPHEMERAL_ENGINE','EA_HOST']) test('an unknown '+name+' ends the gateway session before the provider',async t=>{
+  const before=process.env[name]
+  process.env[name]='unknown'
+  t.after(()=>{
+    if(before===undefined) delete process.env[name]
+    else process.env[name]=before
+  })
+  const {open,requests,source}=await setup(t)
+  const a=await open('A')
+  const first=a.call()
+  await until(()=>source(a.id).state==='Needs approval')
+  await a.decide('approve')
+  assert.equal((await first).isError,true)
+  assert.equal(source(a.id).state,'Unavailable')
+  assert.equal(requests.length,0)
+})
+
 test('owner denial before approval never reaches the provider',async t=>{
   const {open,requests,source}=await setup(t)
   const a=await open('A')
@@ -129,7 +146,7 @@ test('owner denial before approval never reaches the provider',async t=>{
   assert.equal(requests.length,0)
 })
 
-test('gateway call budget is enforced by the core and provider removal ends linked access',async t=>{
+test('gateway call budget is enforced by the core and provider removal ends the read but not the session',async t=>{
   const {open,requests,send,up,source}=await setup(t)
   const a=await open('Budget')
   const first=a.call()
@@ -139,8 +156,10 @@ test('gateway call budget is enforced by the core and provider removal ends link
   assert.equal((await a.call()).isError,true)
   assert.equal(requests.length,20)
   assert.equal((await send({action:'remove',id:up})).status,200)
-  assert.equal(source(a.id).state,'Revoked')
+  assert.equal(source(a.id).state,'Connected')
+  assert.deepEqual(source(a.id).gateway.grants,[])
   assert.equal((await a.call()).isError,true)
+  assert.equal(source(a.id).gateway.request,undefined)
   assert.equal(requests.length,20)
 })
 
@@ -180,7 +199,7 @@ test('registration rejects unknown models and external clients cannot claim loca
   assert.equal(await add({task,local:true,modelId:'/a/file.gguf'}),400)
   assert.equal(await add({local:false,modelId:'0'.repeat(64)}),400)
   assert.equal(await add({local:false,uid:'untrusted'}),400)
-  assert.deepEqual(hub.snapshot('owner'),{sources:[],events:[]})
+  assert.deepEqual(hub.snapshot('owner'),{sources:[],events:[],decisions:[]})
   assert.equal(await add({local:false}),201)
   assert.deepEqual(hub.snapshot('owner').sources[0].gateway.scope,[])
 })
@@ -221,8 +240,11 @@ test('dynamic MCP discovery uses owner listings, binds each server and withholds
   await send({action:'remove',id:other})
   block.resolve()
   assert.equal((await waiting).isError,true)
-  assert.equal(gateway().state,'Revoked')
-  assert.equal((await a.call(reads[0].name)).isError,true)
+  // Only the source that went loses its read.
+  assert.equal(gateway().state,'Active')
+  assert.equal((await a.call(reads[1].name)).isError,true)
+  assert.deepEqual((await a.call(reads[0].name)).structuredContent,{ready:3})
+  assert.equal(requests.length,4)
   assert.ok(a.events().some(e=>e.operation==='Withheld'&&e.connection===other))
   assert.ok(!JSON.stringify(a.events()).includes('unapproved'))
 })
@@ -280,4 +302,34 @@ test('a Job without a fixed completion target still releases its approved count'
   assert.ok(await gateway.decide('approve',gateway.view().request))
   assert.deepEqual((await read).structuredContent,{count:3,desired:null})
   assert.equal(gateway.view().sample,'3 succeeded · no fixed completion target')
+})
+
+test('all Kubernetes feeds of an execution share one client, and the loss of one feed does not close it',async t=>{
+  const job=uid=>({kind:'Job',name:uid,namespace:'default',uid})
+  let watches=['one','two'].map(id=>({id,name:id,type:'k8s',cluster:'local',context:'lab',items:[job(id)]}))
+  const gateway=new Gateway({name:'Reader',dynamic:true},()=>{},()=>watches)
+  t.after(()=>gateway.dispose())
+  gateway.state='Connected'
+  // Stands for the private kubectl process, so that the test sees who closes it.
+  const held=Promise.withResolvers(),seen=[]
+  gateway.clients.set('k8s',{client:{async close(){seen.push('closed')},async callTool({arguments:{uid}},_,{signal}){
+    seen.push(uid)
+    await Promise.race([held.promise,once(signal,'abort').then(()=>{throw Error('Aborted')})])
+    return {structuredContent:{count:1,desired:1}}
+  }}})
+  const call=(name,args)=>gateway.call({name,arguments:args},{signal:new AbortController().signal})
+  await call('discover_workloads',{kind:'Job'})
+  const reads=[]
+  for(const uid of ['one','two']){
+    reads.push(call('job_completions',{source:uid,uid}))
+    await until(()=>gateway.view().request)
+    assert.ok(await gateway.decide('approve',gateway.view().request))
+  }
+  await until(()=>seen.length===2)
+  watches=watches.slice(1)
+  assert.equal(await gateway.lose('one'),true)
+  assert.equal((await reads[0]).isError,true)
+  held.resolve()
+  assert.deepEqual((await reads[1]).structuredContent,{count:1,desired:1})
+  assert.deepEqual(seen,['one','two'])
 })

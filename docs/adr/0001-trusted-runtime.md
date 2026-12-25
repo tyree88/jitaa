@@ -6,7 +6,7 @@ Accepted for design on 2026-12-18 by the maintainer. [Rust M4](../../BUILD_PLAN.
 
 The organization governs authority. A trusted supervisor manages one independent local runtime for its application (B1). An agent chooses how to pursue its objective within that authority. The primary goal is one enforcement implementation. Language independence is a requirement and operational cost is a constraint.
 
-Today the Python host enforces protected reads. It can use the [stateless Rust evaluator](../../rust/README.md) for invocation and release, and the [Rust host](../../rust/README.md#approvals-in-the-rust-host) for approvals. The independent Rust host below is the destination. The evaluator alone cannot detect stale facts.
+Today the Python host enforces protected reads by default. A host can select the in-process [Rust host](../../rust/README.md#run-the-protected-tool-with-rust) instead. It then decides approvals, state, guarded reads and writes and their records alone, with the [stateless Rust evaluator](../../rust/README.md#decision-contract) as its first check. The independent Rust host below is the destination. The evaluator alone cannot detect stale facts.
 
 ## Trust and control
 

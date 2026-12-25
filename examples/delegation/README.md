@@ -29,7 +29,7 @@ The host reserves a fresh alias and starts the clock at approval. Only the bound
 
 ## Repeat with PostgreSQL
 
-With Docker running Linux containers, run `examples/postgres/run.sh`. The [delegation test](../postgres/test_postgres.py#L161) follows the eight direct tests. The host uses a restricted reader and checks PostgreSQL counters serially. Both workers run without networking. After the owner changes alpha from east to north, A adds zero reads and B adds one with a false finding. Cancellation during another read adds one lookup and releases nothing. A fresh review succeeds and a copied old handle adds zero reads.
+With Docker running Linux containers, run `examples/postgres/run.sh`. The [delegation test](../postgres/test_postgres.py#L198) follows the nine direct tests. The host uses a restricted reader and checks PostgreSQL counters serially. Both workers run without networking. After the owner changes alpha from east to north, A adds zero reads and B adds one with a false finding. Cancellation during another read adds one lookup and releases nothing. A fresh review succeeds and a copied old handle adds zero reads.
 
 This path uses the same fixed specialist. The separate [live model walkthrough](../postgres/README.md) tests tool selection with preselected workers.
 

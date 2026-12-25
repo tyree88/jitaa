@@ -26,7 +26,7 @@ jobs:
 
   rust-decisions:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: rust
@@ -44,6 +44,23 @@ jobs:
       - run: cargo fmt --manifest-path host/Cargo.toml --check
       - run: cargo clippy --manifest-path host/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path host/Cargo.toml --locked
+      # The host as a process, with real workers and a fixture provider around it.
+      - run: cargo fmt --manifest-path service/Cargo.toml --check
+      - run: cargo clippy --manifest-path service/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path service/Cargo.toml --locked
+      - run: cargo build --manifest-path service/Cargo.toml --locked
+      - run: python3 -B -m unittest discover -s ../tests -p rust_service_suite.py -v
+      # The runner compares every guard in its list with the code before the first one, and stops on a stale entry (PFL-244).
+      - run: |
+          python3 -B guards.py "$RUNNER_TEMP/guards" --unit "task: any owner stops it"
+      # The client suite also runs the JavaScript client, on the Node that the Playground job uses.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26'
+      - run: python3 -B -m unittest discover -s ../tests -p rust_client_suite.py -v
+      # The local package built twice from this commit, then installed, rehearsed and rolled back in new environments, with
+      # both clients on its service.
+      - run: ./package.sh "$RUNNER_TEMP/packages"
 
   rust-python-binding:
     runs-on: ubuntu-latest
@@ -59,6 +76,14 @@ jobs:
       - run: cargo clippy --manifest-path rust/python/Cargo.toml --locked --all-targets -- -D warnings
       - run: python3 -m pip install --no-deps ./rust/python
       - run: python3 -B -m unittest discover -s tests -p rust_binding_suite.py -v
+      # T1 to T9 and the broken client through two client processes, with every Python decision turned into a failure.
+      - run: python3 -B -m unittest discover -s tests -p rust_replay_suite.py -v
+      # Endings raced against a held read or commit, ordered by events.
+      - run: python3 -B -m unittest discover -s tests -p rust_race_suite.py -v
+      # Each shared case alone: fails when one fails or contradicts the list that names it.
+      - run: PYTHONPATH=. python3 -B tests/rust_coverage.py
+      # The engine switch in both directions, through real client processes (#142).
+      - run: python3 -B -m unittest discover -s tests -p cutover_rehearsal.py -v
 
   postgres:
     runs-on: ubuntu-latest
@@ -71,10 +96,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: examples/postgres/run.sh
+      # Again with the compiled host deciding. tests/engine.py fails a case if any record came from another engine.
+      - run: python3 -m pip install --no-deps ./rust/python
+      - run: examples/postgres/run.sh
+        env:
+          EPHEMERAL_ENGINE: rust
 
   playground:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25  # Both engines took 14 minutes on a slow runner.
     defaults:
       run:
         working-directory: examples/example-app
@@ -85,7 +115,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '26'
           cache: npm
@@ -93,7 +123,17 @@ jobs:
       # Parse temporary kubeconfigs in the discovery tests. No live cluster is needed.
       - run: python3 -m pip install kubernetes==29.0.0
       - run: npm ci
+      # test/rust.test.mjs runs on this binary. Without it the step below fails: nothing skips those tests here.
+      - run: cargo build --manifest-path ../../rust/service/Cargo.toml --locked
       - run: npm test
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run browser
+      # Both again with the compiled host deciding. test/engine.test.mjs and the browser suite fail if it did not.
+      - run: python3 -m pip install --no-deps ../../rust/python
+      - run: npm test
+        env:
+          EPHEMERAL_ENGINE: rust
+      - run: npm run browser
+        env:
+          EPHEMERAL_ENGINE: rust

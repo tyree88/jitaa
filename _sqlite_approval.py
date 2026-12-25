@@ -343,13 +343,14 @@ class _SQLiteApprovals(Authority):
                 if prior is not None:
                     return self._retry(owner, prior["reference"], request, asked)
                 definition = self._definition(request)
+                adapter = self._serving(request, definition)
                 lapsed = []
                 self._reserve(owner, request, now, self._holdings(db, now, lapsed))
                 deadline = float(now) + request.duration
                 if not math.isfinite(deadline) or deadline <= now:
                     raise ValueError("Invalid deadline")
                 assignment = Assignment(owner, request, secrets.token_hex(12), deadline, definition=definition,
-                                        requester=asked, projection=self._projection)
+                                        requester=asked, projection=self._projection, adapter=adapter)
                 self._insert(db, assignment, digest, now)
 
             for ended in lapsed:
@@ -358,7 +359,7 @@ class _SQLiteApprovals(Authority):
             handle = secrets.token_urlsafe()
             self._assignments[handle] = assignment
             self._handles[assignment.reference] = handle
-            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
+            self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now, adapter=adapter)
             return handle
 
     def _holdings(self, db, now, lapsed):
@@ -539,6 +540,10 @@ class _SQLiteApprovals(Authority):
             # Tie resumption to the restriction history visible in this transaction.
             snapshot["restrictions"] = db.execute("SELECT MAX(revision) FROM restriction_events").fetchone()[0]
         self._append(db, assignment, state, now, snapshot)
+
+    def retire(self, abandon=()):
+        # SQLITE API REQUIRED: a retirement that the store records, for every generation that opens it (#139, #142).
+        raise NotImplementedError("SQLite retirement API required")
 
     def close(self, owner, handle, outcome):
         if outcome not in ("cancelled", "completed"):

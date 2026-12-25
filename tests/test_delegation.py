@@ -1,11 +1,14 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from tempfile import NamedTemporaryFile
-from threading import Event
+from threading import Event, get_ident
 from unittest.mock import Mock, patch
 import unittest
 
-from examples.delegation.review import Commissioner, Finding, Proposal, Specialist, discover
+from authorization import MetadataTool
+from examples.delegation.review import (Commissioner, Finding, Proposal, PublicationDenied, Specialist,
+                                        UnsupportedFinding, discover)
 from scenario import Scenario
 
 
@@ -21,9 +24,11 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class ApprovalTests(unittest.TestCase):
+    commissioner = Commissioner
+
     # principle P05.1 P23.1
     def test_independent_owner(self):
-        host = Commissioner()
+        host = self.commissioner()
         proposal = Proposal("alpha")
         for actor in ("discovery", "specialist", None):
             with self.assertRaises(PermissionError):
@@ -38,12 +43,12 @@ class ApprovalTests(unittest.TestCase):
 
     # principle P23.3
     def test_the_assignment_records_the_requesting_agent_apart_from_the_owner(self):
-        review = Commissioner().decide("owner", "one", Proposal("alpha"), allow=True)
+        review = self.commissioner().decide("owner", "one", Proposal("alpha"), allow=True)
         approval = [e for e in review.authority.events if e["phase"] == "approve"]
         self.assertEqual([(e["principal"], e["requester"]) for e in approval], [("owner", "discovery")])
 
     def test_duplicate_decisions(self):
-        host = Commissioner()
+        host = self.commissioner()
 
         def approve(resource="alpha", seconds=60):
             return host.decide("owner", "one", Proposal(resource), allow=True, seconds=seconds)
@@ -58,10 +63,12 @@ class ApprovalTests(unittest.TestCase):
 
 
 class LaunchTests(unittest.TestCase):
+    commissioner = Commissioner
+
     def setUp(self):
         self.now = 0
         self.lab = Scenario()
-        self.host = Commissioner(lambda: self.now)
+        self.host = self.commissioner(lambda: self.now)
         self.review = self.approve("a")
 
     def approve(self, key, resource="alpha"):
@@ -128,11 +135,28 @@ class LaunchTests(unittest.TestCase):
                 self.fail()
             self.assertIsNotNone(started[0].poll())
 
+    def test_a_channel_that_cannot_be_kept_leaves_no_started_process(self):
+        class Unkept:
+            __slots__ = ()  # Nothing can refer to it weakly, so no host can tell it from the channels of other runs.
+
+        started = []
+
+        def launch(alias):
+            started.append(Specialist(alias))
+            self.addCleanup(started[0].close)
+            started[0].channel = Unkept()
+            return started[0]
+
+        with self.assertRaises(TypeError), self.review.start("owner", self.lab.metadata, launch):
+            self.fail()
+        self.assertIsNotNone(started[0].process.poll())
+        self.assertEqual(self.review.cancel("owner"), "cancelled")
+
     def test_reused_channel(self):
         with self.review.start("owner", self.lab.metadata) as a:
             self.assertEqual(a.worker.exchange("ready"), "ready")
             peer = self.approve("peer")
-            with self.assertRaisesRegex(PermissionError, "Channel already bound"):
+            with self.assertRaisesRegex(PermissionError, "Channel already bound|Access denied"):
                 with peer.start("owner", self.lab.metadata, lambda _: a.worker):
                     self.fail()
             self.assertFalse(self.lab.calls)
@@ -223,6 +247,22 @@ input()
             self.assertNotIn(run.review._handle, trace)
             self.assertNotIn("private", trace)
 
+    def test_an_unsupported_claim_raises_its_own_error(self):
+        # A caller tells a claim that the result does not support from a refused publication (`live.py`).
+        with self.assertRaises(UnsupportedFinding), self.review.start("owner", self.lab.metadata) as run:
+            exchange = run.worker.exchange
+            run.worker.exchange = lambda value, *, limit: (
+                {"matches_east": False} if "region" in value else exchange(value, limit=limit))
+            run.deliver("reviewer")
+        self.assertEqual((len(self.lab.calls), self.review.cancel("owner")), (1, "cancelled"))
+        # Any other refused publication is not that error.
+        review = self.approve("refused")
+        with self.assertRaises(PublicationDenied) as refused, review.start("owner", self.lab.metadata) as run:
+            assess = run._assess
+            run._assess = lambda: (assess(), review.cancel("owner"))[0]
+            run.deliver("reviewer")
+        self.assertNotIsInstance(refused.exception, UnsupportedFinding)
+
     def test_cancel_before_shutdown(self):
         with self.review.start("owner", self.lab.metadata) as run:
             with self.assertRaises(PermissionError):
@@ -270,8 +310,142 @@ input()
         self.assertEqual(len(self.lab.calls), before + 1)
         self.assertEqual(review.cancel("owner"), end)
 
+    # principle P13
+    def test_a_change_after_the_release_stops_the_finding_and_not_its_peer(self):
+        steward = ("steward", "owner", "alpha")
+
+        def suspend(review):
+            review.authority.suspend(*steward)
+
+        def resume(review):
+            suspend(review)
+            review.authority.lift(*steward)
+            review.authority.resume("owner", review._handle)
+
+        def restrict(review):
+            review.authority.restrict(*steward)
+
+        def narrow(review):
+            review.authority.narrower = {"alpha": "require"}
+            review.authority.settle("owner", "alpha")
+
+        def fail(review):
+            review.authority.recovery = {"alpha": "review"}
+            review.authority.authorize(review.alias, review._handle, "metadata.read", "alpha", "retry", "invoke")
+            review.authority.fail(review._handle, "retry")
+
+        def resume_then_narrow(review):  # The suspension since the read outranks the later rule, as at a release.
+            resume(review)
+            narrow(review)
+
+        for name, reason, change in (("a", "suspended", suspend), ("b", "suspended", resume),
+                                     ("c", "revoked", restrict),
+                                     ("d", "narrower_required", narrow), ("e", "review_required", fail),
+                                     ("f", "suspended", resume_then_narrow)):
+            with self.subTest(reason=reason, change=name):
+                self.host = self.commissioner(lambda: self.now)
+                review, peer = self.approve(name), self.approve(name + "-peer", "beta")
+                review.authority.stewards = {steward}
+                with (review.start("owner", self.lab.metadata) as run,
+                      peer.start("owner", self.lab.metadata) as other):
+                    assess = run._assess
+
+                    def then_change():
+                        finding = assess()
+                        change(review)
+                        return finding
+
+                    run._assess = then_change
+                    with self.assertRaises(PublicationDenied):
+                        run.deliver("reviewer")
+                    self.assertEqual(len(review.releases()), 1)
+                    self.assertEqual(review.authority.events[-1]["phase"], "publish")
+                    self.assertEqual(review.authority.events[-1]["reason"], reason)
+                    self.assertEqual(other.deliver("reviewer"), Finding(False))
+
+    @contextmanager
+    def a_suspension_that_waits_and_is_then_refused(self, review):
+        """The run is covered, and the suspension waits for the held commit of another grant on the resource. In the
+        end the clock fails, so nothing is suspended."""
+        authority, store = review.authority, Scenario()
+        writer = next(worker for _, worker, resource in authority.permissions if resource == "alpha")
+        handle = authority.approve("owner", worker=writer, recipient=writer, action="metadata.write",
+                                   resource="alpha", duration=60, request_key=f"write-{review.alias}")
+        tool = MetadataTool(authority, lambda _: writer, self.lab.metadata, store=store)
+        entered, asked, resume, commit = Event(), Event(), Event(), store.commit
+
+        def held(staged):
+            entered.set()
+            self.assertTrue(resume.wait(15))
+            commit(staged)
+
+        def suspend():
+            self.blind.add(get_ident())
+            try:
+                authority.suspend("steward", "owner", "alpha")
+            finally:
+                self.blind.clear()
+
+        store.commit, store.revoke = held, lambda request_id: asked.set()
+        authority.stewards = {("steward", "owner", "alpha")}
+        with patch("authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
+            try:
+                write = pool.submit(tool.write, None, {"handle": handle, "resource": "alpha", "value": "first"})
+                self.assertTrue(entered.wait(5))
+                suspension = pool.submit(suspend)
+                self.assertTrue(asked.wait(5))
+                yield
+                self.assertFalse(suspension.done())
+            finally:
+                resume.set()
+            self.assertEqual(write.result(timeout=5), {"committed": True})
+            self.assertIsInstance(suspension.exception(timeout=5), (PermissionError, ValueError))
+
+    # principle P07.1 P22 P13
+    def test_a_run_starts_and_publishes_nothing_while_an_ending_that_covers_it_waits(self):
+        self.blind = set()  # The threads for which the clock fails.
+        self.host = self.commissioner(lambda: float("nan") if get_ident() in self.blind else self.now)
+        last = lambda review: [review.authority.events[-1][key] for key in ("phase", "reason")]
+
+        review = self.approve("launch")
+        with self.a_suspension_that_waits_and_is_then_refused(review):
+            with self.assertRaises(PermissionError), review.start("owner", self.lab.metadata, self.fail):
+                self.fail()
+            self.assertEqual(last(review), ["launch", "authority_unavailable"])
+        with review.start("owner", self.lab.metadata) as run:  # The refusal spent nothing.
+            self.assertEqual(run.deliver("reviewer"), Finding(True))
+
+        review = self.approve("publish")
+        with ExitStack() as held, review.start("owner", self.lab.metadata) as run:
+            assess = run._assess
+
+            def then_wait():
+                finding = assess()
+                held.enter_context(self.a_suspension_that_waits_and_is_then_refused(review))
+                return finding
+
+            run._assess = then_wait
+            with self.assertRaises(PublicationDenied):
+                run.deliver("reviewer")
+            self.assertEqual(last(review), ["publish", "authority_unavailable"])
+
+        # A bind reads nothing, and its refusal would end the run although the suspension is refused.
+        review = self.approve("bind")
+        with ExitStack() as held:
+            def launch(alias):
+                held.enter_context(self.a_suspension_that_waits_and_is_then_refused(review))
+                return Specialist(alias)
+
+            with review.start("owner", self.lab.metadata, launch) as run:
+                reads = len(self.lab.calls)
+                with self.assertRaises(PermissionError):
+                    run._read()
+                self.assertEqual(len(self.lab.calls), reads)
+                held.close()
+                self.assertEqual(run.deliver("reviewer"), Finding(True))
+
     def test_exit_and_cleanup_error(self):
-        with self.assertRaisesRegex(PermissionError, "Worker exited") as failure:
+        with self.assertRaisesRegex(PermissionError, "Worker exited|Publication denied") as failure:
             with self.review.start("owner", self.lab.metadata) as run:
                 assess = run._assess
 

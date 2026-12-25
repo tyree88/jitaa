@@ -8,13 +8,13 @@ Each run used a disposable copy, one changed behavior and a fresh Docker fixture
 
 | Deliberate change | Test that failed | Observed failure |
 | --- | --- | --- |
-| Treat cancelled assignments as active | [test_live_access](test_postgres.py#L66) | The cancelled handle still returned a result. |
-| Ignore the resource when checking scope | [test_live_access](test_postgres.py#L62) | An alpha approval allowed beta. |
-| Skip worker matching at invocation while retaining the recipient check | [test_identity](test_postgres.py#L50) | The lookup counter reached 3 instead of 0. |
-| Ignore the deadline | [test_expiry](test_postgres.py#L81) | The read succeeded at exactly 300 seconds. |
-| Skip the check before releasing the result | [test_cancel_before_release](test_postgres.py#L95) | The tool returned data after cancellation during the lookup. |
-| Join workers to the fixture’s private database network | [test_isolation](test_postgres.py#L34) | The worker opened a TCP connection to PostgreSQL. This probe tests reachability only. |
-| Reopen previous handles on approval for the same worker and resource | [test_fresh_approval_keeps_cancelled_handle_denied](test_postgres.py#L135) | Replaying the cancelled handle succeeded after the fresh read. |
+| Treat cancelled assignments as active | [test_live_access](test_postgres.py#L58) | The cancelled handle still returned a result. |
+| Ignore the resource when checking scope | [test_live_access](test_postgres.py#L58) | An alpha approval allowed beta. |
+| Skip worker matching at invocation while retaining the recipient check | [test_identity](test_postgres.py#L42) | The lookup counter reached 3 instead of 0. |
+| Ignore the deadline | [test_expiry](test_postgres.py#L82) | The read succeeded at exactly 300 seconds. |
+| Skip the check before releasing the result | [test_cancel_before_release](test_postgres.py#L91) | The tool returned data after cancellation during the lookup. |
+| Join workers to the fixture’s private database network | [test_isolation](test_postgres.py#L35) | The worker opened a TCP connection to PostgreSQL. This probe tests reachability only. |
+| Reopen previous handles on approval for the same worker and resource | [test_fresh_approval_keeps_cancelled_handle_denied](test_postgres.py#L152) | Replaying the cancelled handle succeeded after the fresh read. |
 
 ## Reverse flow
 

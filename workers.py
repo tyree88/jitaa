@@ -1,12 +1,28 @@
 """Host-owned worker bindings and optional Docker transport."""
 
 import json
+import os
 import select
 import subprocess
 from contextlib import ExitStack, suppress
 from types import MappingProxyType
 
 from authorization import METHODS
+
+
+# The suites and examples read this in the trusted host only. Authority refuses a name it does not know.
+ENGINE = os.environ.get("EPHEMERAL_ENGINE", "python")
+# EA_HOST names the host process that the JavaScript client starts. This one is Python: asked for another, it must
+# not decide in its place.
+if os.environ.get("EA_HOST") not in (None, "", "python", ENGINE):
+    raise ValueError("EA_HOST asks for another host than EPHEMERAL_ENGINE selects here")
+
+
+def bindings():
+    """With Rust selected, the compiled host also decides which worker a channel proves."""
+    if ENGINE == "rust":
+        from _ephemeral_authorization import Workers  # A missing extension stops here.
+        return Workers()
 
 
 IMAGE = "busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
@@ -85,8 +101,10 @@ class DockerWorker(StreamWorker):
 class Host:
     """One test owns its bindings. A retired worker alias cannot be recycled."""
 
-    def __init__(self, launch, agents=None):
-        """agents: trusted (issuer, subject) -> organizational agent (P47). An agent holds no authority itself."""
+    def __init__(self, launch, agents=None, *, bindings=None):
+        """agents: trusted (issuer, subject) -> organizational agent (P47). An agent holds no authority itself.
+        bindings: a compiled `Workers`, which then decides which worker a channel proves."""
+        self._bindings = bindings
         agents = {} if agents is None else agents
         if not isinstance(agents, dict) or not all(
                 type(key) is tuple and len(key) == 2 and all(type(part) is str and part for part in key)
@@ -119,6 +137,10 @@ class Host:
         if identity is not None:
             # Match issuer and subject together. The same subject from another issuer is another principal.
             self._agents[alias] = self._map.get(identity)
+        if self._bindings:
+            self._bindings.bind(alias, client)
+            if identity is not None and self._agents[alias] is None:
+                self._bindings.unbind(alias)  # An identity no trusted mapping names is never verified.
         return client
 
     def agent(self, alias):
@@ -134,6 +156,8 @@ class Host:
     def unbind(self, alias):
         # Leave the channel open so an in-flight read can finish without releasing data.
         self._instances.pop(alias, None)
+        if self._bindings:
+            self._bindings.unbind(alias)
 
     def retire(self, alias, settled=None):
         """settled: for a planned retirement, the host's check that this execution leaves nothing unresolved.
@@ -152,6 +176,8 @@ class Host:
             client.close()
 
     def verify(self, channel):
+        if self._bindings:
+            return self._bindings.verify(channel)  # Rust decides whom a channel proves, also when there is none.
         if channel is None:
             return None
         matches = []
@@ -164,5 +190,6 @@ class Host:
         return matches[0] if len(matches) == 1 else None
 
     def close(self):
-        self._instances.clear()
+        for alias in list(self._instances):
+            self.unbind(alias)
         self._cleanup.close()

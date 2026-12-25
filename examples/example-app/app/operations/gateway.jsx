@@ -1,5 +1,6 @@
 import {useLocalModel} from './model'
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react'
+import {activity,assignments,direct,routedIds,standing} from './network.mjs'
 import './gateway.css'
 
 function Key({credential,dynamic,done}){
@@ -8,7 +9,7 @@ function Key({credential,dynamic,done}){
   const env='export EA_MCP_GATEWAY='+endpoint+'\nexport EA_MCP_KEY='+credential
   return <>
     <h2>Connect your agent</h2>
-    <p>Use the Python SDK or any MCP client with Streamable HTTP and a Bearer header. This key opens one session. Connect within 5 minutes. Each new access request waits up to 45 seconds for your approval. Denial or timeout ends the session.</p>
+    <p>Use the Python SDK or any MCP client with Streamable HTTP and a Bearer header. This key opens one session. Connect within 5 minutes. Each new access request waits up to 45 seconds for your approval. A denial or a timeout refuses that read for the rest of the session. The other reads go on.</p>
     <code>{endpoint}</code>
     <details><summary>Show one-time connection key</summary><pre>{credential}</pre></details>
     <p>Install from the repository root and provide the environment to your agent process only. Keep the key out of code, prompts and shell history.</p>
@@ -133,82 +134,200 @@ export function ConnectAgent({session,feeds,inventory,focus}){
   </>
 }
 
-function Countdown({deadline}){
+function useNow(){
   const [now,set]=useState(Date.now)
   useEffect(()=>{
     const timer=setInterval(()=>set(Date.now()),1000)
     return ()=>clearInterval(timer)
   },[])
-  const remaining=Math.max(0,Math.ceil((deadline-now)/1000))
-  return <code>{Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')} left</code>
+  return now
 }
 
-function Access({session,source,connected}){
+function Countdown({deadline}){
+  const now=useNow()
+  const remaining=Math.max(0,Math.ceil((deadline-now)/1000))
+  return <code>{remaining?Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0')+' left':'Time is over'}</code>
+}
+
+const given=inputs=>inputs?.length?' · Inputs '+inputs.join(', '):''
+
+// The task text and the input values are not in the stream. They come only for this action and leave with it.
+function Private({session,source}){
+  const [shown,show]=useState()
+  const [error,fail]=useState(false)
+  const {execution,model,grants,scope}=source.gateway
+  if(!model&&![...grants,...scope].some(r=>r.inputs?.length)) return null
+  async function reveal(){
+    fail(false)
+    if(shown) return show()
+    try{show(await session.send('feeds',{action:'reveal',id:source.id,execution}))}
+    catch{fail(true)}
+  }
+  return <div className="gwPrivate">
+    <button aria-expanded={!!shown} onClick={reveal}>{shown?'Hide':'Show'} task and input values</button>
+    {shown?.task&&<p className="gwTask">{shown.task}</p>}
+    {shown&&Object.entries(shown.inputs).map(([request,input])=><code key={request}>Request {request} {JSON.stringify(input)}</code>)}
+    {error&&<p role="alert">Could not read the private values.</p>}
+  </div>
+}
+
+function Over({children}){
+  const text=useRef()
+  useLayoutEffect(()=>text.current.focus(),[])
+  return <p className="gwOver" tabIndex={-1} ref={text}>{children}</p>
+}
+
+// The row under the focus keeps its place after its item is gone, as a text without a control. So the focus is not lost,
+// and no key that the owner presses now reaches the next row.
+function Rows({items,row,over}){
+  const [held,hold]=useState()
+  const gone=held&&!items.some(item=>item.id===held.item.id)
+  const focused=useRef()
+  function settle(next){
+    focused.current=next
+    // Not while a mouse button is down: a row that goes at the press moves the target of the click.
+    if(gone&&document.querySelector(':active')) window.addEventListener('mouseup',()=>setTimeout(()=>hold(focused.current)),{once:true})
+    else hold(next)
+  }
+  function leave(e){
+    if(document.hasFocus()&&!e.currentTarget.contains(e.relatedTarget)) settle()
+  }
+  return (gone?items.toSpliced(held.at,0,held.item):items).map((item,at)=><div key={item.id} onFocus={()=>settle({item,at})} onBlur={leave}>
+    {gone&&item===held.item?<Over>{over(item)}</Over>:row(item)}</div>)
+}
+
+const did=r=>[r.actor,r.tool,r.connectionName,r.target,r.operation].filter(Boolean).join(' · ')
+// What the agent does now, from the events of the gateway.
+function Now({events,source}){
+  const {open,last}=activity(events,source.id)
+  return <div className="gwNow">
+    {source.gateway.inFlight>0?open.map(r=><p key={r.call}><b>Now</b> {did(r)}</p>):
+      <p>{last?'No call in flight · Last '+did(last):'No call yet'}</p>}
+  </div>
+}
+
+// One approved request. It has its own limit, deadline and reference, and the owner can end it alone.
+// It stays on the card until the authority confirms the end.
+function Grant({grant:r,recipient,execution,busy,aside,end,marked}){
+  const id=useId(),now=useNow()
+  return <div className="gwGrant" aria-current={marked}>
+  <details>
+    <summary>{standing(r,now)} · {r.connection} · {r.tool} · {r.target} {marked&&<b>Selected</b>} <Countdown deadline={r.deadline}/></summary>
+    {r.uid&&<code>Workload {r.uid}</code>}
+    <code>Source {r.source}</code>
+    <code>Read {r.tool}{given(r.inputs)} → {r.fields.join(', ')}</code>
+    <code>Results go to {recipient} · Up to {r.reads} calls</code>
+    <code>Execution {execution}</code>
+    <code>Request {r.request}</code>
+    <code>Assignment {r.assignment}</code>
+  </details>
+  <button className="gwRevoke" aria-describedby={id+' '+aside} aria-label={(busy?'Ending':'End assignment')+' · '+r.tool+' · '+r.connection+' · '+r.target} aria-disabled={busy} onClick={end}>
+    {busy?'Ending…':'End assignment · '+r.tool}</button>
+  <small id={id}>Ends only {recipient} → gateway → {r.connection} · {r.tool} · {r.target}</small>
+  </div>
+}
+
+// The one request that waits for the owner. Its controls name it, so they never decide the next one.
+function Request({request:g,name,busy,connected,hold,marked,decide}){
+  const pending=g.state==='Needs approval',off=!!busy||!connected||!!hold||!pending
+  function approve(e){
+    e.preventDefault()
+    if(!off) decide('approve',{request:g.id,form:g.remote&&new FormData(e.currentTarget)})
+  }
+  return <form className="gwScope" onSubmit={approve} aria-label={'Request '+g.requestedTool+' of '+name}>
+    <b>Requested {g.requestedTool}{marked&&' · Selected'}</b>
+    <p>{name} called {g.requestedTool} on {g.connection||g.target}. The first use of a read in an execution needs your approval. The agent gave no reason.</p>
+    <span>Only this tool and target · Up to 20 calls · 5 minutes from this approval</span>
+    <code>Results go to {name} · Execution {g.execution} · Request {g.id}</code>
+    {g.uid&&<code>{g.connection!==g.context&&g.connection+' · '}{g.context} · {g.target} · UID {g.uid}</code>}
+    {g.remote?<div className="gwReview">
+      <strong>{g.connection} · {g.target}</strong>
+      <ReadScope remote={g.remote}/>
+    </div>:g.scope.map(r=><code key={r.tool}>{r.tool}{given(r.inputs)} → {r.projection.join(', ')}</code>)}
+    {hold&&<p>{hold}</p>}
+    <div className="opButtons">
+      <button className="opPrimary" aria-disabled={off}>Approve access</button>
+      <button type="button" aria-disabled={!!busy||!pending} onClick={()=>{if(!busy&&pending) decide('deny',{request:g.id})}}>Deny request</button>
+    </div>
+  </form>
+}
+
+function Access({session,source,connected,events,selection={},select,hold}){
   const [error,fail]=useState('')
   const [busy,wait]=useState('')
+  const aside=useId()
   const {name,gateway:g,state}=source
-  const pending=state==='Needs approval'
-  async function decide(decision,form){
+  const waiting=['Needs approval','Approving'].includes(state)
+  const chosen=selection.source===source.id
+  async function decide(decision,{request,form,assignment}={}){
     fail('')
-    wait(decision)
+    wait(assignment??decision)
     try{
       const scope=form?{server:g.remote.server,tool:g.remote.tool,input:JSON.parse(form.get('args')),
         fields:form.get('fields').split(',').map(s=>s.trim()),trusted:form.get('trusted')==='on'}:undefined
-      await session.send('feeds',{action:'decision',decision,id:source.id,execution:g.execution,request:g.request,scope})
-    }catch(err){fail(err.status===400||err instanceof SyntaxError?'Check the inputs and allowed fields.':'Decision unconfirmed. Check the latest gateway state.')}
+      await session.send('feeds',{action:'decision',decision,id:source.id,execution:g.execution,request,assignment,scope})
+    }catch(err){fail(err.status===400||err instanceof SyntaxError?'Check the inputs and allowed fields.':
+      err.status===409?'Refused. It is over or changed, or the engine did not allow it. Nothing else was affected.':
+      'Decision unconfirmed. Check the latest gateway state.')}
     finally{wait('')}
   }
-  return <article className="gwAccess" data-state={state} aria-label={name+' gateway'}>
+  const short=item=>[item.tool||item.requestedTool,item.connection,item.target].filter(Boolean).join(' · ')
+  return <article className="gwAccess" data-state={state} aria-label={name+' gateway'} aria-current={chosen}>
     <div className="opRow">
       <div className="gwName">
-        <b>{name}</b><span>{state}</span>
+        <b>{name}</b><span>{state}</span>{chosen&&<b>Selected</b>}
         <code>{g.model?'Local · '+g.model:'External agent'}</code>
         {g.deadline&&<Countdown deadline={g.deadline}/>}
       </div>
       <div className="opButtons">
-        <code>{g.calls} {g.calls===1?'call':'calls'} · {g.inFlight} {pending?'waiting':'in flight'}</code>
-        {pending && <>
-          {!g.remote&&<button className="opPrimary" onClick={()=>decide('approve')} disabled={!connected||!!busy}>Approve access</button>}
-          <button onClick={()=>decide('deny')} disabled={!!busy}>Deny &amp; end</button>
-        </>}
-        {!g.closed && <button className="gwRevoke" disabled={busy==='revoke'} onClick={()=>decide('revoke')}>
-          {busy==='revoke'?'Revoking…':'Revoke access'}</button>}
+        <code>{g.calls} {g.calls===1?'call':'calls'} · {g.inFlight} {waiting?'waiting':'in flight'}</code>
+        {select&&<button aria-pressed={chosen} aria-label={'Select '+name} onClick={()=>select(chosen?{}:{source:source.id})}>{chosen?'Selected':'Select'}</button>}
+        {!g.closed && <button className="gwRevoke" aria-describedby={aside} aria-disabled={busy==='revoke'} onClick={()=>{if(busy!=='revoke') decide('revoke')}}>
+          {busy==='revoke'?'Ending execution…':'End execution'}</button>}
       </div>
     </div>
-    {g.task&&<p className="gwTask">{g.task}</p>}
+    <Now events={events} source={source}/>
+    <Private session={session} source={source}/>
     <div className="gwTarget"><strong>{g.connection&&!g.uid&&!g.remote&&g.connection+' · '}{g.target}</strong>{g.sample&&<span>
       Last read · {g.sampleTarget} · {g.sample} · {new Date(g.sampleAt).toISOString().slice(11,19)} UTC
     </span>}
-      {g.grants?.map(r=><code key={[r.source,r.tool,r.uid].join(':')}>Allowed · {r.connection} · {r.tool} · {r.target}</code>)}
       {state==='Active' && <code>{g.invoked} invoked · {g.released} released</code>}</div>
-    {(pending||state==='Approving') && <div className="gwScope">
-      <b>Requested {g.requestedTool}</b>
-      <span>Only this tool and target · Up to 20 calls · 5 minutes from first approval</span>
-      {g.uid&&<code>{g.connection!==g.context&&g.connection+' · '}{g.context} · {g.target} · UID {g.uid}</code>}
-      {g.remote&&pending?<form className="gwReview" key={g.request} onSubmit={e=>{e.preventDefault();decide('approve',new FormData(e.currentTarget))}}>
-        <strong>{g.connection} · {g.target}</strong>
-        <ReadScope remote={g.remote}/>
-        <button className="opPrimary" disabled={!connected||!!busy}>Approve access</button>
-      </form>:g.scope.map(r=><code key={r.tool}>{r.tool} {r.input&&JSON.stringify(r.input)} → {r.projection.join(', ')}</code>)}
-    </div>}
+    <Rows items={g.grants?.map(r=>({...r,id:r.request}))||[]} over={r=>short(r)+' · Assignment '+r.assignment+' is over'} row={r=>
+      <Grant grant={r} recipient={name} execution={g.execution} aside={aside} marked={!!selection.source&&r.source===selection.source}
+        busy={busy===r.assignment} end={()=>{if(busy!==r.assignment) decide('end',{assignment:r.assignment})}}/>}/>
+    <Rows items={waiting?[{...g,state,id:g.request}]:[]} over={r=>short(r)+' · Request '+r.id+(g.grants?.some(a=>a.request===r.id)?' is approved':' is over')} row={r=>
+      <Request request={r} {...{name,busy,connected,hold,decide}} marked={!!selection.source&&r.requestedSource===selection.source}/>}/>
+    {!g.closed&&<p id={aside} className="gwAside">End stops only what goes through the gateway. {direct}</p>}
     {error&&<p role="alert">{error}</p>}
   </article>
 }
 
-export function GatewayAccess({session,feeds}){
+function Assignments({feeds,selection,open}){
+  useNow() // An assignment can reach its deadline without an event.
+  const routes=selection.source&&routedIds(feeds.events,feeds.sources,selection.source)
+  const known=assignments(feeds).filter(a=>!routes||a.source===selection.source||routes.has(a.assignment))
+  return known.length>0&&<details className="gwResult" open={open}>
+    <summary>Assignments · {known.length} · Last confirmed by the engine and live state</summary>
+    {known.map(a=><div className="gwAssigned" key={a.assignment}><code>{a.assignment}</code> {feeds.sources.find(s=>s.id===a.source)?.name}{a.tool&&' · '+a.tool}
+      {' · Last confirmed '}{a.confirmed==='unknown'?'unknown':a.confirmed.phase+' at '+new Date(a.confirmed.at).toISOString()}
+      {' · Live state '}{a.live}</div>)}
+  </details>
+}
+
+export function GatewayAccess({session,feeds,selection={},select,panel,hold}){
   const agents=feeds.sources.filter(s=>s.gateway?.execution)
-  if(!agents.length) return null
   return <section className="gwAgents" aria-label="Gateway access">
     {agents.filter(s=>s.gateway.problem).map(s=>
       <p key={s.id} role="alert">{s.name} · {s.gateway.problem}</p>)}
-    {agents.filter(s=>!s.gateway.closed).map(s=>
-      <Access key={s.id} source={s} session={session} connected={feeds.state==='Connected'}/>)}
+    <Rows items={agents.filter(s=>!s.gateway.closed)} over={s=>s.name+' · Execution '+s.gateway.execution+' is over'} row={s=>
+      <Access source={s} connected={feeds.state==='Connected'} events={feeds.events} {...{session,selection,select,hold}}/>}/>
     {agents.filter(s=>s.gateway.closed&&s.gateway.model&&s.gateway.sample).map(s=>
       <details className="gwResult" key={s.id}>
         <summary>{s.name} · {s.state} · Last read · {s.gateway.sampleTarget} · {s.gateway.sample}</summary>
-        <p>{s.gateway.task}</p>
+        <Private session={session} source={s}/>
         {feeds.events.filter(e=>e.execution===s.gateway.execution&&e.measurement).reverse().map(e=>
           <div key={e.seq}><code>{e.target} · {e.tool}</code> {e.measurement}</div>)}
       </details>)}
+    <Assignments {...{feeds,selection}} open={panel==='Assignments'}/>
   </section>
 }

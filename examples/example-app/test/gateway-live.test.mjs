@@ -42,7 +42,9 @@ test('real Python SDK and Qwen use the private kind MCP server and lose access m
   const first=events().find(e=>e.operation==='Approved').call
   await wait(()=>snapshot().sources[0].state==='Needs approval')
   assert.equal(snapshot().sources[0].gateway.requestedTool,'watch_deployment')
-  assert.equal((await command({id,execution,request:first,action:'decision',decision:'approve'})).status,409)
+  // A repeated approval is accepted and approves nothing else.
+  assert.equal((await command({id,execution,request:first,action:'decision',decision:'approve'})).status,200)
+  assert.equal(snapshot().sources[0].state,'Needs approval')
   assert.equal((await decide('approve')).status,200)
   await wait(()=>events().some(e=>e.operation==='Invoked'&&e.tool==='watch_deployment'))
   assert.equal(snapshot().sources[0].gateway.sample,'0 / 1 ready')
@@ -58,7 +60,7 @@ test('real Python SDK and Qwen use the private kind MCP server and lose access m
   assert.equal(sample.uid,target.uid)
   assert.equal(sample.measurement,'0 / 1 ready')
   assert.deepEqual(events().filter(e=>e.call===sample.call).reverse().map(e=>e.operation),
-    ['Requested','Waiting for approval','Approving','Approved','Invoked','Released'])
+    ['Requested','Waiting for approval','Approving','Approved','Invoked','Provider answered','Released'])
 })
 
 test('live discovery releases identities only, and a second UID needs a distinct owner decision',
@@ -108,8 +110,9 @@ test('live discovery releases identities only, and a second UID needs a distinct
   assert.ok((await first).structuredContent)
   const next=await pending(b.uid)
   assert.notEqual(next,request)
-  assert.equal((await decide('approve',request)).status,409)
+  assert.equal((await decide('approve',request)).status,200)
   assert.equal((await decide('deny',request)).status,409)
+  assert.equal(view().request,next)
   assert.equal(view().invoked,1)
   assert.ok((await read(a.uid)).structuredContent)
   assert.equal(view().request,next)
@@ -177,10 +180,12 @@ test('dashboard namespace watches and host contexts stay separate even with iden
   assert.ok((await pending).structuredContent)
   const another=read(first)
   for(let i=0;i<100&&!view().request;i++) await delay(20)
-  assert.equal((await approve(original)).status,409)
+  assert.equal((await approve(original)).status,200)
+  assert.equal(view().state,'Needs approval')
   assert.equal(view().connection,'Lab feed')
   assert.equal(view().invoked,1)
   await command({action:'remove',id:first})
   assert.equal((await another).isError,true)
-  assert.equal(view().state,'Revoked')
+  assert.equal(view().state,'Active')
+  assert.deepEqual(view().grants.map(g=>g.source),[second])
 })

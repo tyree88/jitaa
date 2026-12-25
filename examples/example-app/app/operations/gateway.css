@@ -30,13 +30,29 @@
 .gwName code,.gwTarget code { overflow-wrap:anywhere }
 .gwDialog { max-height:90dvh; overflow-y:auto }
 .gwTask { margin:12px 0 4px; font-size:16px; overflow-wrap:anywhere }
+.gwPrivate { margin-top:10px }
+.gwPrivate>button { padding:5px 11px; font-size:13px; border-radius:6px }
+.gwPrivate code { display:block; margin-top:5px; color:var(--ink-dim); overflow-wrap:anywhere }
 .gwDialog textarea { resize:vertical; line-height:1.45 }
 .gwScope code,.gwTarget span,.gwTarget strong { overflow-wrap:anywhere }
+.gwGrant { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:start; gap:4px 16px; margin-top:8px; font-size:14px; overflow-wrap:anywhere }
+.gwGrant summary { display:flex; flex-wrap:wrap; gap:4px 12px; border:0; padding:4px 0; font-size:14px }
+.gwGrant details { flex:1 1 320px }
+.gwGrant button { padding:5px 11px; font-size:13px; border-radius:6px }
+.gwGrant details>code { display:block; margin-top:5px; color:var(--ink-dim) }
 .gwResult { padding:10px 0; color:var(--ink-dim); overflow-wrap:anywhere; font-size:14px }
-.gwResult summary { cursor:pointer; color:var(--ink) }
+.gwResult summary { display:block; cursor:pointer; color:var(--ink) }
 .gwResult div { padding:5px 0 }
 .gwReview { display:grid; gap:10px; max-width:620px; overflow-wrap:anywhere }
 .gwReview label { display:grid; gap:6px }
 .gwReview input:not([type=checkbox]) { width:100%; padding:9px; color:var(--ink); background:#0f1114; border:var(--line); border-radius:6px }
 .gwReview .gwTrust { display:flex; gap:8px; align-items:center }
-.gwReview button { justify-self:start; padding:10px 14px; border-radius:6px }
+.gwScope .opButtons { margin-top:6px }
+.gwScope p { max-width:760px }
+.gwAccess button[aria-disabled=true] { opacity:.5; cursor:default }
+.gwNow { margin-top:8px; font-size:14px; overflow-wrap:anywhere }
+.gwNow p+p { margin-top:3px }
+.gwOver { margin:8px 0; padding:8px 12px; border:var(--line); border-radius:6px; color:var(--ink-dim); font-size:14px; overflow-wrap:anywhere }
+.gwOver:focus-visible { outline:2px solid var(--gold-hi); outline-offset:2px }
+.gwGrant small { flex:1 0 100%; color:var(--ink-dim) }
+.gwAside { margin:10px 0 0; font-size:14px; color:var(--ink-dim) }

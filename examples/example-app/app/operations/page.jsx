@@ -40,6 +40,15 @@ function download(events) {
 
 const tools = ['Overview','Access map','Requests','Decisions','Assignments','Workers','Resources','Replay']
 const slug = name=>name.toLowerCase().replaceAll(' ','-')
+// The page keeps its state in the address. The selection adds only IDs there, and never a name or a text.
+function address(parts,selection) {
+  const query = [...parts,...Object.entries(selection).map(([key,id])=>key+'='+id)].join('&')
+  return '/operations'+(query && '?'+query)
+}
+function readSelection(query) {
+  const id = key=>/^[\w-]{1,64}$/.test(query.get(key) || '') ? {[key]:query.get(key)} : {}
+  return {...id('source'),...(query.get('source')==='run' && /^[ab]$/.test(query.get('agent')) && id('agent')),...id('call')}
+}
 
 export default function Operations() {
   const live = useRun('/ops')
@@ -50,12 +59,19 @@ export default function Operations() {
   const [researchDraft,setResearchDraft] = useState()
   const [panel,setPanel] = useState({name:'Overview'})
   const [menu,toggle] = useState(false)
+  // One selection for every panel: {source} is an agent, which has one execution, or a connection. A call can narrow it.
+  const [selection,setSelection] = useState({})
+  const [graph,setGraph] = useState({query:'',kind:''})
+  function select(next) {
+    setSelection(next)
+    const parts = location.search.slice(1).split('&').filter(part=>part && !/^(source|agent|call)=/.test(part))
+    history.replaceState(null,'',address(parts,next))
+  }
   function choose(mode, name='Overview', replace=false) {
     setChoice(mode)
     setPanel({name})
     toggle(false)
-    const params = mode!=='workloads' ? '?'+mode : name==='Overview' ? '' : '?view='+slug(name)
-    const url = '/operations'+params
+    const url = address(mode!=='workloads' ? [mode] : name==='Overview' ? [] : ['view='+slug(name)],selection)
     if (url!==location.pathname+location.search) history[replace?'replaceState':'pushState'](null,'',url)
     window.scrollTo(0,0)
   }
@@ -65,6 +81,7 @@ export default function Operations() {
       const name = [...tools,'Connections','Live graph'].find(item=>slug(item)===query.get('view'))
       setChoice(query.has('research')?'research':'workloads')
       setPanel({name:name || 'Overview'})
+      setSelection(readSelection(query))
       toggle(false)
     }
     restore()
@@ -130,6 +147,6 @@ export default function Operations() {
       </div>
     </div>
   </aside>
-  if (mode === 'workloads') return <Workloads feeds={feeds} session={session} panel={panel} focus={(name,replace)=>choose('workloads',name,replace)} draft={draft} setDraft={setDraft} mast={mast} download={download}/>
+  if (mode === 'workloads') return <Workloads {...{selection,select,graph,setGraph}} feeds={feeds} session={session} panel={panel} focus={(name,replace)=>choose('workloads',name,replace)} draft={draft} setDraft={setDraft} mast={mast} download={download}/>
   return <Research task={researchDraft} setTask={setResearchDraft} session={session} mast={mast} download={download}/>
 }

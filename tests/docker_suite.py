@@ -1,10 +1,10 @@
 import unittest
 
-from test_authorization import AuthorizationCases
+from engine import EngineCases
 from workers import DockerWorker, docker
 
 
-class DockerAuthorizationTests(AuthorizationCases, unittest.TestCase):
+class DockerAuthorizationTests(EngineCases, unittest.TestCase):
     def launch(self, alias):
         return DockerWorker()
 

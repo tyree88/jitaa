@@ -1,0 +1,46 @@
+# Made-up objects for the throwaway server of task_status_live.py. No container ever starts.
+apiVersion: v1
+kind: Namespace
+metadata: {name: ea-265}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ea-alpha, namespace: ea-265}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: ea-alpha}}
+  template:
+    metadata: {labels: {app: ea-alpha}}
+    spec: {containers: [{name: never-started, image: never-pulled}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ea-beta, namespace: ea-265}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: ea-beta}}
+  template:
+    metadata: {labels: {app: ea-beta}}
+    spec: {containers: [{name: never-started, image: never-pulled}]}
+---
+# The adapter's account. Its role is the outer limit, also when the adapter is wrong.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: reader, namespace: ea-265}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: reader, namespace: ea-265}
+rules:
+  - {apiGroups: [apps], resources: [deployments/status], resourceNames: [ea-alpha, ea-beta], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: reader, namespace: ea-265}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reader}
+subjects: [{kind: ServiceAccount, name: reader, namespace: ea-265}]
+---
+# The account of a worker that tries to go around the adapter. It has no role.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: probe, namespace: ea-265}

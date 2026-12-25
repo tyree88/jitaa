@@ -1,4 +1,5 @@
 import {Machine,ReviewServer,connectionName} from './machine'
+import {direct,evidence,merge,reach,stamp,standing} from './network.mjs'
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState,useEffect,useRef} from 'react'
 import './network.css'
@@ -11,23 +12,27 @@ export const types={
   aws:['AWS AgentCore','List runtimes every minute using the host’s AWS profile. AWS API usage may incur charges. Traces require an exporter.'],
   platform:['Managed platform','Receive OpenTelemetry traces from your platform or a local collector.'],
 }
-export const stamp=at=>new Date(at).toISOString().slice(11,23)+' UTC'
 
 export function useFeeds(ready){
-  const [data,setData]=useState({sources:[],events:[],state:'Connecting'})
+  const [data,setData]=useState({sources:[],events:[],decisions:[],state:'Connecting'})
   useEffect(()=>{
     if(!ready) return
     setData(prev=>({...prev,state:'Connecting'}))
     const stream=new EventSource('/ops/feeds')
     stream.onmessage=({data})=>{
-      const {sources,events,delta}=JSON.parse(data)
-      setData(previous=>({state:'Connected',sources,events:events||
-        [...delta.reverse(),...previous.events].filter(e=>sources.some(s=>s.id===e.source)).slice(0,300)}))
+      const message=JSON.parse(data)
+      setData(previous=>({...merge(previous,message),state:'Connected'}))
     }
     stream.onerror=()=>setData(previous=>({...previous,state:'Disconnected'}))
     return ()=>stream.close()
   },[ready])
   return data
+}
+
+export function Reach({source:{type,gateway}}){
+  const {observe,control}=reach[type]
+  return <div className="netReach"><p><b>Observe</b> {observe}</p>
+    <p><b>Control</b> {gateway?.closed?'Nothing to approve or end. This execution is over.':control}</p></div>
 }
 
 function Setup({token,close}){
@@ -52,7 +57,22 @@ function Setup({token,close}){
   </>
 }
 
-function Dialog({intent,session,close}){
+// What a disconnect would end now: the approved and waiting reads on this source, or all reads of this execution.
+function Affected({source,feeds}){
+  const reads=feeds.sources.filter(s=>s.gateway&&!s.gateway.closed).flatMap(({id,name,gateway:g})=>
+    [...g.grants.map(r=>({...r,label:standing(r)})).filter(r=>r.label!=='Not allowed'),
+      ...(g.request?[{request:g.request,source:g.requestedSource,connection:g.connection,tool:g.requestedTool,target:g.target,label:'Waiting for approval'}]:[])]
+      .filter(r=>id===source.id||r.source===source.id).map(r=>({...r,id,name})))
+  const agents=new Set(reads.map(r=>r.id)).size,count=reads.length+(reads.length===1?' read':' reads')
+  return <>
+    <p>{!reach[source.type].label.startsWith('Mediated')?reach[source.type].control:source.gateway?(source.gateway.closed?'This execution has already ended.':'Ends this execution with '+count+'. Other executions go on.'):
+      reads.length?'Ends '+count+' in '+agents+(agents===1?' execution':' executions')+'. Each execution keeps its session and its reads on other sources.':
+      'No execution has an approved or waiting read on this source.'}{reads.length>0&&' '+direct}</p>
+    {reads.length>0&&<ul>{reads.map(r=><li key={r.id+r.request}>{r.name} · {r.connection} · {r.tool} · {r.target} · {r.label}</li>)}</ul>}
+  </>
+}
+
+function Dialog({intent,session,feeds,close}){
   const dialog=useRef()
   const [type,set]=useState('k8s')
   const [choices,load]=useState(intent.choices)
@@ -76,6 +96,7 @@ function Dialog({intent,session,close}){
       else close()
     }catch(err){
       fail(err.status===409?'Choose a unique name. Each workspace holds up to 16 connections.':
+        action==='remove'&&err.status===503?'The source is disconnected and its reads have stopped. The engine did not confirm the end. Check the live graph.':
         err.status===400?'Check the source fields. URLs must use public HTTPS or 127.0.0.1 and have no credentials, query or fragment.':
         'Connection update failed. Check the host and reload to reconnect.')
     }finally{wait(false)}
@@ -115,8 +136,9 @@ function Dialog({intent,session,close}){
         <p>Saved locally for this browser. Collection continues while the host runs, including when this tab is closed.</p>
       </>:<>
         <h2>{action==='remove'?'Disconnect ':action==='retry'?'Retry ':'Issue a trace key for '}{source.name}?</h2>
-        <p>{action==='remove'?'Stops collection and any linked gateway access, invalidates the key and removes this source’s local history. Remote services are unchanged.':
+        <p>{action==='remove'?'Stops collection, invalidates the key and removes this source’s local history. Remote services are unchanged.':
           action==='rotate'?'Any previous exporter key for this connection stops working immediately.':'Restarts discovery with the saved settings.'}</p>
+        {action==='remove'&&<Affected source={source} feeds={feeds}/>}
       </>}
       {error && <p role="alert">{error}</p>}
       <div className="opButtons">
@@ -143,15 +165,16 @@ export function Registry({session,feeds,focus,inventory}){
     <GatewayAccess {...{session,feeds}}/>
     {feeds.sources.map(s=><article className="netSource" key={s.id} data-type={s.type}>
       <div className="opRow">
-        <div><strong>{s.name}</strong><small>{s.gateway?'MCP gateway · '+s.gateway.target+(s.gateway.model?' · '+s.gateway.model:''):types[s.type][0]+' · '+(s.context?s.context+' / ':'')+s.address}</small></div>
+        <div><strong>{s.name}</strong> <code>{reach[s.type].label}</code><small>{s.gateway?'MCP gateway · '+s.gateway.target+(s.gateway.model?' · '+s.gateway.model:''):types[s.type][0]+' · '+(s.context?s.context+' / ':'')+s.address}</small></div>
         <div><b data-failed={!!s.problem}>{s.state}</b>
-          <small>{s.gateway?s.gateway.execution?.slice(0,8):s.updated && 'Last data '+stamp(s.updated)}{s.lastTrace?' · Trace '+stamp(s.lastTrace):!s.gateway&&s.type!=='k8s'?' · No traces yet':''}</small></div>
+          <small>{s.gateway?s.gateway.execution?.slice(0,8):evidence(s).join(' · ')}</small></div>
         <div className="opButtons">
           {s.problem && !s.machine && <button onClick={()=>open({source:s,action:'retry'})}>Retry</button>}
           {!s.gateway && s.type!=='k8s' && <button onClick={()=>open({source:s,action:'rotate'})}>Trace key</button>}
           <button onClick={()=>open({source:s,action:'remove'})}>Disconnect</button>
         </div>
       </div>
+      <Reach source={s}/>
       {s.state==='Paused'&&<p>Review this server under On this machine to reconnect after a restart.</p>}
       {s.problem&&<p role="alert">{s.problem}</p>}
       {s.records && <details><summary>{s.records.length} {({mcp:'tools',a2a:'skills',aws:'runtimes',k8s:'objects'})[s.type]} · Inspect inventory</summary>
@@ -161,6 +184,6 @@ export function Registry({session,feeds,focus,inventory}){
   </section>
     <Machine {...{session,feeds,open}}/>
     {intent?.action==='connect'?<ReviewServer {...{intent,session}} close={()=>open(null)}/>:
-      intent && <Dialog intent={intent} session={session} close={()=>open(null)}/>}
+      intent && <Dialog intent={intent} session={session} feeds={feeds} close={()=>open(null)}/>}
   </>
 }

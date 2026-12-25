@@ -25,15 +25,19 @@ GitHub refuses direct pushes, force pushes and deletion on both branches, and me
 
 ### Issue tracker
 
-Track specs and implementation tasks in GitHub Issues. See [issue tracker](docs/agents/issue-tracker.md).
+Track specs and implementation tasks in GitHub Issues. Start from the [issue tracker](docs/agents/issue-tracker.md) and its next-work query; check native blockers and readiness before selecting a scoped, authorized issue. A tracker, optional experiment, or evidence-review item is not an implementation task.
 
 ### Triage labels
 
-Use the five default triage labels. See [triage labels](docs/agents/triage-labels.md).
+Use the five default triage roles and separate readiness labels. See [triage labels](docs/agents/triage-labels.md).
 
 ### Domain docs
 
 Use one domain context for the repository. See [domain docs](docs/agents/domain.md).
+
+### Product requirements
+
+Use [PRD.md](PRD.md) as the product contract and long-term direction. Before implementing or reviewing an issue, read the relevant PRD outcome and linked GitHub issue, not unrelated requirements. Reference the product outcome and issue in the change review. When the stated outcome is demonstrably verified, update its PRD status and link the exact evidence; distinguish dev-only, released, skipped and unsupported behavior. Retain completed requirements. GitHub Issues and the build plan own the implementation scope and dependencies; do not start future PRD direction without a scoped, authorized issue.
 
 ### Foundational architectural principles
 

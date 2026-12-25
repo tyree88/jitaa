@@ -61,8 +61,9 @@ test('local owner commands stay within one run and replay has no side effects', 
   const starts = await Promise.all([recovery(first, 'initial'), recovery(first, 'initial')])
   assert.deepEqual(starts.map(r => r.status).sort(), [200, 409])
   const snapshot = await (await recovery(first, 'status')).json()
-  assert.equal(snapshot.rows.length, 1)
-  assert.equal(snapshot.rows[0].reads, 1)
+  // The SQLite store has no Rust engine, so a Rust host refuses to open it.
+  assert.equal(snapshot.failed, process.env.EPHEMERAL_ENGINE === 'rust')
+  assert.deepEqual(snapshot.rows.map(row => row.reads), snapshot.failed ? [] : [1])
   assert.deepEqual((await (await recovery(second, 'status')).json()).rows, [])
   assert.equal((await recovery(second, 'retry')).status, 409)
   const start = async cookie => (await (await send('start', cookie, { run: null })).json()).run

@@ -38,42 +38,66 @@ export async function selectModel(id){
   if(available.runner) return available.models.find(m=>m.id===id)
 }
 
-// A private process owns the Authority and assignment handles. No provider
-// request blocks its stdin loop, so close can win while a call is outstanding.
-function authority(worker,rules,onLoss){
-  const child=spawn('python3',['-B','-u',script('gateway_authority.py')],{
-    env:{PATH:process.env.PATH,PYTHONPATH:root},stdio:['pipe','pipe','ignore']})
+// One private process holds every grant of one investigation: the executions of one owner that are open together.
+// It decides and the gateway only asks. No provider request blocks its stdin loop, so close can win while a call is
+// outstanding. When it is lost, all of those executions end.
+function authority(){
+  // Both engines fix the workers when an authority is built, so every execution ID exists before the first approval.
+  // shortcut: 256 executions, then no new one until all have ended. Raise it when an engine can add a worker.
+  const workers=Array.from({length:256},()=>randomUUID())
+  const members=new Set()
+  const executions=new Map() // Also those that left: a record can still name them.
   const pending=new Map()
-  let stopped=false
+  let child,joined=0,ended=false
   function stop(){
-    if(stopped) return
-    stopped=true
-    for(const item of pending.values()) item(false)
+    if(ended) return
+    ended=true
+    for(const settle of pending.values()) settle({ok:false})
     pending.clear()
-    child.stdin.end()
-    child.kill()
-    onLoss()
+    child?.stdin.end()
+    child?.kill()
+    for(const gateway of members) gateway.finish('Unavailable')
   }
-  child.on('error',stop)
-  child.on('exit',stop)
-  child.stdin.on('error',stop)
-  createInterface({input:child.stdout}).on('line',line=>{
-    try{
-      const {id,ok}=JSON.parse(line)
-      pending.get(id)(ok===true)
-      pending.delete(id)
-    }catch{stop()}
-  })
-  function send(data,id=randomUUID()){
-    if(stopped) return Promise.resolve(false)
-    return new Promise(resolve=>{
-      const timer=setTimeout(stop,5000)
-      pending.set(id,ok=>{clearTimeout(timer);resolve(ok)})
-      child.stdin.write(JSON.stringify({...data,id})+'\n')
+  function start(){
+    child=spawn('python3',['-B','-u',script('gateway_authority.py')],{
+      env:{PATH:process.env.PATH,PYTHONPATH:root,EPHEMERAL_ENGINE:process.env.EPHEMERAL_ENGINE,EA_HOST:process.env.EA_HOST},stdio:['pipe','pipe','ignore']})
+    child.on('error',stop)
+    child.on('exit',stop)
+    child.stdin.on('error',stop)
+    createInterface({input:child.stdout}).on('line',line=>{
+      try{
+        const {id,records,...reply}=JSON.parse(line)
+        // First, so that a decision stands before what the gateway does with it.
+        for(const {worker,...record} of records) executions.get(worker)?.decided(record)
+        pending.get(id)(reply)
+        pending.delete(id)
+      }catch{stop()}
     })
+    child.stdin.write(JSON.stringify({workers})+'\n')
   }
-  const ready=send({worker,routes:rules},'ready')
-  return {ready,send,stop}
+  return {
+    get ended(){return ended},
+    get full(){return joined===workers.length},
+    join(gateway){
+      members.add(gateway)
+      executions.set(workers[joined],gateway)
+      return workers[joined++]
+    },
+    leave(gateway){
+      members.delete(gateway)
+      if(!members.size) stop()
+    },
+    send(data){
+      if(ended) return Promise.resolve({ok:false})
+      if(!child) start()
+      return new Promise(resolve=>{
+        const id=randomUUID()
+        const timer=setTimeout(stop,5000)
+        pending.set(id,reply=>{clearTimeout(timer);resolve(reply)})
+        child.stdin.write(JSON.stringify({...data,id})+'\n')
+      })
+    },
+  }
 }
 
 function project(rule,reply){
@@ -96,7 +120,8 @@ function project(rule,reply){
 // A gateway belongs to one owner-created execution. Only the registration
 // credential reaches the client. Never accept caller-supplied routes or handles.
 export class Gateway {
-  constructor(cfg,record,inventory,syncing){
+  constructor(cfg,record,inventory,syncing,shared=authority()){
+    this.authority=shared
     this.syncing=syncing
     this.inventory=inventory
     this.remote=new Map()
@@ -106,7 +131,7 @@ export class Gateway {
     this.catalog=new Map()
     this.discoveries=0
     this.record=record
-    this.execution=randomUUID()
+    this.execution=shared.join(this)
     this.target=cfg.dynamic?'Connected sources':cfg.address||new URL(cfg.url).host
     this.state=cfg.model?'Loading model':'Waiting for agent'
     this.inFlight=0
@@ -127,6 +152,7 @@ export class Gateway {
       if(this.closed&&this.state!=='Ended') return
       if(code===3) this.problem='No supported read matched the task. Check the synced workload kinds and MCP tool names.'
       if(code===4) this.problem='No exact match or too many matches. Check the connected sources or narrow the task.'
+      if(code===2) this.problem='A read was refused, so the task stopped. Check the gateway events.'
       if(code===1 && this.state==='Loading model'){
         this.problem='Model failed to load. Check the configured GGUF file, SHA-256 and llama-server.'
       }else if(code===1) this.problem='Could not complete this task. Check the model and gateway events.'
@@ -141,20 +167,34 @@ export class Gateway {
     return key
   }
   matches(key){return this.digest===hash(key)}
-  get closed(){return this.ending || terminal.has(this.state)}
+  get closed(){return this.ending || this.over}
+  // The end is final. Until then it can still turn out that the engine did not confirm it.
+  get over(){return terminal.has(this.state)}
   view(){
     const p=this.pending
-    return {execution:this.execution,task:this.task,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
+    return {execution:this.execution,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
       remote:p?.rule.remote?{server:p.rule.source,tool:p.rule.tool,inputs:p.rule.inputs,outputs:p.rule.outputs}:undefined,model:this.cfg.model,problem:this.problem,sample:this.sample,sampleAt:this.sampleAt,
       sampleTarget:this.sampleTarget,state:this.state,deadline:p?.deadline??this.deadline,calls:this.calls,
-      request:p?.call,requestedTool:p?.rule.tool,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
+      request:p?.call,requestedTool:p?.rule.tool,requestedSource:p?.rule.source,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
       target:p?.target??this.target,uid:p?.uid,closed:this.closed,
-      grants:this.closed?[]:[...this.grants.values()].filter(g=>g.active).map(g=>({tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source})),
-      scope:p?[{tool:p.rule.tool,projection:p.rule.projection,input:this.cfg.dynamic?undefined:p.rule.input}]:[]}
+      grants:this.closed?[]:[...this.grants.values()].filter(g=>g.assignment&&!g.outcome).map(g=>({ending:g.ending,tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source,
+        request:g.call,assignment:g.assignment,inputs:Object.keys(g.rule.input),fields:g.rule.projection,reads:g.reads,deadline:g.deadline})),
+      scope:p?[{tool:p.rule.tool,projection:p.rule.projection,inputs:this.cfg.dynamic?undefined:Object.keys(p.rule.input)}]:[]}
+  }
+  // What the view leaves out: the task text and the input values by request. Only for an owner who asks for them.
+  reveal(){
+    return {task:this.task,inputs:Object.fromEntries([...this.grants.values()].map(p=>[p.call,p.rule.input]))}
   }
   emit(operation,detail={}){
     this.record({at:Date.now(),kind:'Gateway',actor:this.cfg.name,target:this.target,
       operation,execution:this.execution,model:this.cfg.model,modelId:this.cfg.modelId,...detail})
+  }
+  // One record of the engine, as it wrote it. The time is when it arrived, because the engine has its own clock. A record
+  // of a use names the call. The other records have an ID that only the engine knows.
+  decided({number,phase,decision,reason,assignment,request,task}){
+    const use=['invoke','release','failed'].includes(phase)
+    this.record({at:Date.now(),kind:'Engine',actor:this.cfg.name,target:assignment||'No assignment',execution:this.execution,
+      operation:phase,result:reason,decision,assignment,task,number,[use?'call':'engineRequest']:request})
   }
   expire(ms){
     clearTimeout(this.timer)
@@ -177,58 +217,125 @@ export class Gateway {
     this.state=state==='Revoked'?'Revoking':'Closing'
     this.stopCalls()
     this.closing=(async()=>{
-      const outcomes=await Promise.all([...this.grants.values()].map(async g=>{
-        if(!g.auth) return true
-        const ok=await g.auth.send({phase:'close',outcome:state==='Ended'?'completed':'cancelled'})
-        g.auth.stop()
-        return ok
-      }))
-      const ok=outcomes.every(Boolean)
+      const {ok}=this.asked?await this.authority.send({phase:'close',worker:this.execution,
+        outcome:state==='Ended'?'completed':'cancelled'}):{ok:true}
+      this.authority.leave(this)
       this.state=ok?state:'Unavailable'
       this.emit(this.state)
       return ok
     })()
     return this.closing
   }
+  // The request that a decision names. Only an execution with one fixed route may leave the name out.
+  requested(request){
+    if(request===undefined&&!this.cfg.dynamic) return this.pending
+    return [...this.grants.values()].find(p=>p.call===request)
+  }
   async decide(action,request,scope){
     if(this.closed) return false
-    if(action==='revoke') return this.finish('Revoked')
-    const p=this.pending
-    if(this.state!=='Needs approval'||!p||performance.now()>=p.until||
-        (this.cfg.dynamic && request!==p.call)) return false
-    if(action==='deny') return this.finish('Denied')
+    if(action==='revoke') return await this.finish('Revoked')||{outcome:'unconfirmed'}
+    const p=this.requested(request)
+    if(!p||p.ending||!p.active&&performance.now()>=p.until) return false
+    if(action==='deny'){
+      if(this.state!=='Needs approval'||p!==this.pending) return false
+      await this.retire(p,'Denied')
+      return true
+    }
     if(action!=='approve') return false
-    if(!this.current(p.rule)){
+    if(!p.active&&!this.current(p.rule)){
       this.problem='The connection or resource changed. Rediscover it in a fresh task.'
-      await this.finish('Unavailable')
+      await this.retire(p,'Request ended')
       return false
     }
-    if(p.rule.remote){
-      if(!scope||scope.server!==p.rule.source||scope.tool!==p.rule.tool||!scope.trusted) return false
-      p.rule.input=scope.input
-      p.rule.projection=scope.fields
+    let rule=p.rule
+    if(rule.remote){
+      if(!scope||scope.server!==rule.source||scope.tool!==rule.tool||!scope.trusted) return false
+      rule={...rule,input:scope.input,projection:scope.fields}
     }
-    this.state='Approving'
-    p.note('Approving')
+    if(this.state==='Needs approval'&&p===this.pending){
+      this.state='Approving'
+      p.note('Approving')
+    }
     const started=performance.now()
-    p.auth=authority(this.execution,[p.rule],()=>{if(!this.closed) this.finish('Unavailable')})
-    if(!await p.auth.ready||this.closed||performance.now()>=p.until) return false
-    if(!this.current(p.rule)){
-      await this.finish('Unavailable')
+    this.asked=true
+    // A repeat goes to the authority too. It returns the first assignment, or refuses a scope that differs.
+    p.asked=this.authority.send({phase:'approve',worker:this.execution,request:p.call,route:rule})
+    const {ok,assignment,reads,seconds}=await p.asked
+    // Also when the request ended meanwhile: what the engine approved then has to end too.
+    if(ok&&!p.assignment) Object.assign(p,{rule,assignment,reads})
+    if(this.closed||p.ending) return false
+    if(!ok){
+      if(p===this.pending) this.state='Needs approval'
+      p.note('Approval refused')
       return false
     }
-    clearTimeout(p.timer)
-    p.active=true
-    this.pending=undefined
-    this.state='Active'
-    // Subsequent approvals never renew the first grant's deadline.
-    if(!this.started){
-      this.started=true
-      this.expire(Math.max(0,300000-(performance.now()-started)))
+    if(!p.active){
+      const late=performance.now()>=p.until
+      if(late||!this.current(rule)){
+        await this.retire(p,late?'Request expired':'Request ended')
+        return false
+      }
+      const left=seconds*1000-(performance.now()-started)
+      // Each assignment has its own deadline, which the authority decides. The execution lasts as long as the last one,
+      // so both take it from one reading of the clock.
+      this.expire(left)
+      Object.assign(p,{active:true,deadline:this.deadline,until:this.until})
+      this.settle(p,'Active')
+      p.note('Approved')
     }
-    p.note('Approved')
-    p.gate.resolve(true)
-    return true
+    return {assignment:p.assignment,deadline:p.deadline}
+  }
+  async end(assignment){
+    const p=[...this.grants.values()].find(g=>g.assignment&&g.assignment===assignment)
+    if(p) return {assignment,outcome:await this.retire(p)}
+  }
+  // The owner removed this source or its listing failed. Ends what waits or is approved on it, and nothing else.
+  // Every source has its own client, but all Kubernetes feeds share one and a local server belongs to its source.
+  async lose(source){
+    if(this.closed) return this.over||this.closing
+    const lost=[...this.grants.values()].filter(g=>g.rule.source===source)
+    const ends=lost.map(p=>this.retire(p,'Request ended'))
+    this.clients.get(source)?.client.close().catch(()=>{})
+    this.clients.delete(source)
+    return !(await Promise.all(ends)).includes('unconfirmed')
+  }
+  // Ends one request, with its assignment if it has one, and keeps the session. The command alone stops every use here,
+  // before the first wait, and only the engine's answer says that the assignment ended. The same read then gets no new
+  // prompt in this execution. A request that is at the provider is given up at once: its late result is never offered to
+  // the engine for release.
+  async retire(p,reason){
+    if(p.outcome) return p.outcome
+    p.active=false
+    p.ending=true
+    for(const request of p.requests) request.abort()
+    if(p===this.pending){
+      this.settle(p,[...this.grants.values()].some(g=>g.active)?'Active':'Connected')
+      p.note(reason)
+    }
+    // The engine can be deciding an approval of it now. Without an answer nobody knows what it approved.
+    if(!p.assignment){
+      await p.asked
+      if(!p.assignment) return p.asked&&this.authority.ended?'unconfirmed':undefined
+    }
+    p.note('Ending assignment')
+    const {ok,outcome}=await this.authority.send({phase:'end',worker:this.execution,assignment:p.assignment})
+    if(!ok) p.note('End unconfirmed')
+    else if(!p.outcome){
+      p.outcome=outcome
+      const now=performance.now()
+      const left=[...this.grants.values()].filter(g=>g.active&&g.until>now)
+      // The execution lasts as long as the last one that is left. With none left it keeps the time it has.
+      if(!this.closed&&left.length) this.expire(Math.max(...left.map(g=>g.until))-now)
+      if(this.state==='Active'&&!left.length) this.state='Connected'
+      p.note('Assignment ended',{result:outcome})
+    }
+    return p.outcome??'unconfirmed'
+  }
+  settle(p,state){
+    clearTimeout(p.timer)
+    this.pending=undefined
+    this.state=state
+    p.gate.resolve(!p.ending)
   }
   async access(rule,call,note,signal){
     const uid=rule.kubernetes?rule.input.uid:undefined
@@ -239,26 +346,25 @@ export class Gateway {
       const existing=this.grants.get(key)
       if(existing){
         if(uid && (existing.target!==label(rule.input)||existing.rule.provider!==rule.provider)) return null
-        return await existing.gate.promise?existing:null
+        await existing.gate.promise // One that ended stays inactive, and the refusal then names it.
+        return existing
       }
       if(this.pending){
-        if(!await this.pending.gate.promise) return null
+        await this.pending.gate.promise
         continue
       }
       if(this.grants.size>=24) return null
       const ms=Math.min(45000,this.until-performance.now())
-      const p={rule,call,note,uid,gate:Promise.withResolvers(),target:uid?label(rule.input):rule.remote?providerName(rule):this.target,
+      const p={rule,call,uid,note:(op,details)=>note(op,{request:call,assignment:p.assignment,...details}),requests:new Set(),gate:Promise.withResolvers(),target:uid?label(rule.input):rule.remote?providerName(rule):this.target,
         deadline:Date.now()+ms,until:performance.now()+ms,
-        timer:setTimeout(()=>this.finish('Expired'),ms).unref()}
+        timer:setTimeout(()=>this.retire(p,'Request expired'),ms).unref()}
       this.pending=p
       this.grants.set(key,p)
       this.state='Needs approval'
-      note('Waiting for approval')
-      return await p.gate.promise?p:null
+      p.note('Waiting for approval')
+      await p.gate.promise
+      return p
     }
-  }
-  uses(source){
-    return [...this.grants.values()].some(g=>g.rule.source===source)
   }
   current(rule){
     if(!rule.source) return true
@@ -358,17 +464,24 @@ export class Gateway {
     return !this.closed && !['Waiting for agent','Loading model'].includes(this.state)
       && !signal.aborted && performance.now()<this.until
   }
+  // The authority compares the worker and the whole route with the approval, at the call and again at the release.
+  async ask(phase,{assignment,rule},call){
+    return (await this.authority.send({phase,worker:this.execution,assignment,route:rule,call})).ok
+  }
   async call({name,arguments:args={},task},extra){
     const call=randomUUID()
     const discover=this.cfg.dynamic && name==='discover_workloads'
     const rule=this.route(name,args)
-    const tool=rule?.tool||(/^[-.\w]{1,128}$/.test(name)?name:'Unrecognized tool')
+    // A name that nobody offers is text of the worker.
+    const tool=rule?.tool||this.remote.get(name)?.tool||
+      (discover||name===this.cfg.tool||Object.hasOwn(checks,name)?name:'Unrecognized tool')
     const started=performance.now()
     const signal=AbortSignal.any([this.stop.signal,extra.signal])
     const target=rule?.kubernetes?{target:label(rule.input),uid:rule.input.uid,resource:rule.input.kind,
       provider:rule.provider,connection:rule.source,connectionName:rule.connection}:
       (rule?.remote||rule?.fixed)?{target:rule.connection,connection:rule.source,provider:providerName(rule)}:{}
-    const note=(op,details)=>this.emit(op,{tool,call,...target,...details})
+    let grant,admitted=false,settled=false,outcome='Blocked',result,sample
+    const note=(op,details)=>this.emit(op,{tool,call,request:grant?.call,assignment:grant?.assignment,...target,...details})
     const blocked=(!rule&&!discover)||task||!this.live(signal)||this.inFlight>=4||rule&&!this.current(rule)
     this.calls++
     if(!blocked) this.inFlight++
@@ -386,27 +499,31 @@ export class Gateway {
       else note('Discovery complete',{resource:args.kind,count:result.structuredContent.workloads.length})
       return result
     }
-    let auth,grant,admitted=false,settled=false,outcome='Blocked',result,sample
     try{
       grant=await this.access(rule,call,note,signal)
-      const allowed=()=>this.live(signal)&&this.current(rule)
-      if(!grant||!allowed()) return deny()
-      auth=grant.auth
+      // The clock of the authority can stop while the machine sleeps, so the deadline is checked on this one too.
+      const allowed=()=>this.live(signal)&&performance.now()<grant.until&&this.current(rule)
+      if(!grant?.active||!allowed()) return deny()
       const client=await this.connect(grant.rule)
       if(!allowed()) return deny()
-      admitted=await auth.send({phase:'invoke',tool,call})
-      if(!admitted||!allowed()) return deny()
+      admitted=await this.ask('invoke',grant,call)
+      if(!admitted||!grant.active||!allowed()) return deny()
       const {input,projection}=grant.rule
       this.invoked++
       note('Invoked',{fields:projection.join(', '),provider:rule.kubernetes?rule.provider:providerName(rule),
         argumentNames:Object.keys(input).join(', ')||'None'})
-      const reply=await client.callTool({name:tool,arguments:input},undefined,{signal,timeout:20000})
+      // One for each request and only until it returns. On a shared one the MCP client would cancel finished requests too.
+      const request=new AbortController()
+      grant.requests.add(request)
+      const reply=await client.callTool({name:tool,arguments:input},undefined,
+        {signal:AbortSignal.any([signal,request.signal]),timeout:20000}).finally(()=>grant.requests.delete(request))
+      note('Provider answered',{result:reply.isError?'Error':'OK'})
       result=project(grant.rule,reply)
       if(rule.kubernetes) sample=measurement(tool,result)
       if(!allowed()) return deny()
-      const released=await auth.send({phase:'release',tool,call})
+      const released=await this.ask('release',grant,call)
       settled=true
-      if(!released||!allowed()) return deny()
+      if(!released||!grant.active||!allowed()) return deny()
       this.released++
       if(sample){
         this.sample=sample
@@ -416,11 +533,11 @@ export class Gateway {
       outcome='Released'
       return response(result)
     }catch{
-      outcome=this.closed?'Blocked':'Failed'
+      outcome=this.closed||grant?.ending?'Blocked':'Failed'
       return deny()
     }finally{
       this.inFlight--
-      if(admitted&&!settled&&!this.closed) auth.send({phase:'fail',tool,call})
+      if(admitted&&!settled&&!this.closed) this.ask('fail',grant,call)
       if(outcome==='Blocked'&&admitted) outcome='Withheld'
       note(outcome,{duration:Math.round(performance.now()-started),
         ...(outcome==='Released'?{fields:grant.rule.projection.join(', '),measurement:sample}:{})})
@@ -453,7 +570,8 @@ export class Gateway {
     this.state='Ended'
     this.record=()=>{}
     this.stopCalls()
-    for(const g of this.grants.values()) g.auth?.stop()
+    if(this.asked) this.authority.send({phase:'close',worker:this.execution,outcome:'cancelled'})
+    this.authority.leave(this)
     this.server?.close().catch(()=>{})
   }
 }

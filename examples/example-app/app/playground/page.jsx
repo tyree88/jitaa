@@ -65,7 +65,7 @@ export default function Home() {
   const live = upcoming ? provider.startsWith('Qwen') : latest?.mode === 'Qwen'
   const interruptedRead = phase === 'finished' && events.some(e =>
     e.kind === 'blockedRelease' && e.alias === 'a' && e.reason === 'cancelled')
-  const issues = events.filter(e => e.kind === 'inconclusive')
+  const issues = events.filter(e => e.kind === 'inconclusive' || e.kind === 'failure' && e.reason)
   const unresolved = phase === 'finished' && events.some(e => ['exitFailed', 'cleanupFailed'].includes(e.kind))
   const workers = Object.entries(latest?.workers || {})
   const log = events.filter(e => e.kind !== 'checkpoint')

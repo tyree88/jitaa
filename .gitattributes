@@ -1,0 +1,4 @@
+# `git archive` writes the commit into the three files of the Rust engine. _rust_authority.py compares them.
+/authorization.py export-subst
+/_rust_authority.py export-subst
+/rust/python/src/lib.rs export-subst

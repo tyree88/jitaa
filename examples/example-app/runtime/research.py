@@ -14,6 +14,7 @@ from local_models import resolve_model
 from planner import LocalModel, PlanningError
 
 from pod import HERE, ROOT, PodAgent, Stopped, supervise
+from workers import ENGINE
 
 SCOPE = json.loads((HERE / "research-scope.json").read_text())
 
@@ -114,8 +115,9 @@ class Agent(PodAgent):
         self.words = None
         self.cap = Capability("repo-" + self.resource, 1, ("status",))
         config = {"files": self.files, "projection": "ranked-lines-v1"}
-        self.auth = Authority({("owner", alias, self.resource)}, time.monotonic,
-                              capabilities=[self.cap], adapters={binding("repo", config): {self.cap.digest}})
+        self.adapter = binding("repo", config)
+        self.auth = Authority({("owner", alias, self.resource)}, time.monotonic, engine=ENGINE,
+                              capabilities=[self.cap], adapters={self.adapter: {self.cap.digest}})
         self.auth.discoverable = {(alias, self.resource, self.cap.reference)}
         self.tool = MetadataTool(self.auth, self.verify, self.lookup, field="status",
                                  adapter="repo", configuration=config)
@@ -208,9 +210,19 @@ class Agent(PodAgent):
     def publish(self, answer, sources=None):
         with self.lock:
             self.check()
-            if self.verify(self.channel) != self.alias:
+            if ENGINE == "rust":
+                # The compiled host decides the finding on its evidence of the last read, and completes the assignment.
+                # This host formats the answer itself from released lines, so the worker makes no claim to compare.
+                try:
+                    self.auth.publish(self.handle, self.verify(self.channel), self.alias, self.request, answer, answer,
+                                      self.adapter)
+                    state = "completed"
+                except PermissionError:
+                    state = self.auth.close("owner", self.handle, "cancelled")
+            elif self.verify(self.channel) != self.alias:
                 raise ValueError
-            state = self.auth.close("owner", self.handle, "completed")
+            else:
+                state = self.auth.close("owner", self.handle, "completed")
             self.ended = True
             if state != "completed":
                 self.emit("expired" if state == "expired" else "withheld")

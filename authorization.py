@@ -5,11 +5,12 @@ import json
 import logging
 import re
 import secrets
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import astuple, dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
 from types import MappingProxyType
+from weakref import proxy, ref
 
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 CAPABILITY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]{0,2}")
@@ -17,11 +18,14 @@ DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 # An approved adapter: its ID and the digest of its configuration (P46.5).
 BINDING = re.compile(IDENTIFIER.pattern + "@" + DIGEST.pattern)
 FIELDS = ("region", "status")
+# rust/package.sh builds from `git archive`, which writes the commit here, in _rust_authority.py and in the Rust
+# extension. _rust_authority.py loads only when all three are the same (PFL-198).
+BUILD = "$Format:%H$"
 # Seconds an ending waits for writes already past their commit check (P07). Real time: it bounds I/O.
 COMMIT_WAIT = 2.0
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
-                     "propose", "collect", "recall", "escalate", "take", "write"})
+                     "propose", "collect", "recall", "escalate", "take", "write", "delegate"})
 
 
 def _plain(value, depth=0):
@@ -101,6 +105,7 @@ class Request:
     request_key: str
     reads: int | None = None  # Provider reads this assignment may spend; None means no limit
     capability: str | None = None  # name@version of a registered definition; None uses the host's projection
+    adapter: str | None = None  # The configured adapter that serves it; None takes the only approved one
 
     def __post_init__(self):
         # Reject ambiguous names instead of rewriting them before the provider call.
@@ -116,6 +121,9 @@ class Request:
         if self.capability is not None and (type(self.capability) is not str
                                             or not CAPABILITY.fullmatch(self.capability)):
             raise ValueError("Invalid capability")
+        if self.adapter is not None and (self.capability is None or type(self.adapter) is not str
+                                         or not BINDING.fullmatch(self.adapter)):
+            raise ValueError("Invalid adapter")
 
 
 @dataclass
@@ -131,6 +139,7 @@ class Assignment:
     unreviewed: bool = False  # A provider failure the owner has not reviewed yet (P30)
     requester: str | None = None  # Who asked for it, recorded apart from the approving owner (P23.3)
     projection: str | None = None  # Host default at approval, or the first one configured after it
+    adapter: str | None = None  # The one configured adapter that may serve the definition (P46)
 
     def status(self, now):
         if self.state in OPEN and now >= self.deadline:
@@ -166,18 +175,22 @@ class Unconfirmed(RuntimeError):
 class Authority:
     """The host authenticates owners and workers. Workers can only call the protected tool."""
 
+    def __new__(cls, *args, engine="python", **policy):
+        if engine == "rust":
+            from _rust_authority import RustAuthority  # A missing extension stops here, never a fallback to Python.
+            if cls is Authority:
+                cls = RustAuthority
+            elif not issubclass(cls, RustAuthority):
+                raise ValueError("This authority has no Rust engine")
+        elif engine != "python":
+            raise ValueError("Unknown authorization engine")
+        return super().__new__(cls)
+
     def __init__(self, permissions, clock, *, engine="python", disclosed=(), stewards=(),
                  organization_reads=None, owner_reads=None, preapproved=None, capabilities=(), adapters=None,
                  projection=None):
-        if engine == "rust":
-            from _ephemeral_authorization import Host, evaluate
-
-            if not callable(evaluate):
-                raise RuntimeError("Invalid Rust authorization binding")
-            self._native_evaluate = evaluate
-        elif engine != "python":
-            raise ValueError("Unknown authorization engine")
-        self._engine = engine
+        if engine != "python":  # Only __new__ selects an engine, so a subclass that passes one on gets no silent Python.
+            raise ValueError("This authority has no Rust engine" if engine == "rust" else "Unknown authorization engine")
         # Reentrant: a preapproved request approves while holding it.
         self._lock = RLock()
         self._issued = {}  # (worker, resource) -> derived key of the one assignment its preapproval issued
@@ -188,12 +201,13 @@ class Authority:
         self._commits_done = Condition(self._lock)
         self._fences = {}  # request id -> its store's revoke, from the commit check until the outcome is known
         self._asking = set()  # request ids a store is being asked to refuse now
+        self._stopping = {}  # an ending that waits -> references that start nothing new until it is over (PFL-254)
         self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
         self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
-        self._late = {}  # request id -> reference of a fenced write no longer waited for, outcome still unknown
+        # request id -> reference of a write no longer waited for, outcome still unknown. One with no fence only
+        # holds up a retirement, until its store call reports.
+        self._late = {}
         self.permissions = frozenset(permissions)
-        if engine == "rust":
-            self._native_host = Host(self.permissions)
         self.resources = {resource for _, _, resource in self.permissions}
         self.clock = clock
         self.disclosed = disclosed
@@ -206,6 +220,7 @@ class Authority:
         self._projection = None
         if projection is not None:
             self.projection = projection
+        self._owner_reads = {}
         self.organization_reads = organization_reads  # Shared read pool, or None for no limit
         self.owner_reads = owner_reads                # Owner -> read pool for that owner's approvals
         self.preapproved = preapproved                # (worker, resource) -> (owner, duration, reads)
@@ -221,6 +236,7 @@ class Authority:
         self._restrictions = set()  # (level, resource)
         self.events = []
         self._owed = []  # Records of changes that stand but that the log has not taken yet, oldest first
+        self._retired = False  # Set for good by `retire`. Nothing is approved here again.
 
     def _record(self, assignment, actor, phase, reason, request_id, target=None, *, now=None, adapter=None,
                 stands=False):
@@ -249,7 +265,7 @@ class Authority:
                                               event["phase"], event["reason"], event["request_id"])
             if stands:
                 return
-            self._invoked.pop(event["request_id"], None)
+            self._forget(event["request_id"])
             if self._committing.pop(event["request_id"], None):
                 self._commits_done.notify_all()
             if event["decision"] == "allow":
@@ -266,10 +282,10 @@ class Authority:
         """Write the records still owed, in order. False while the log refuses one."""
         while self._owed:
             event = self._owed.pop(0)  # Taken out first: a log may call back into this host while it appends.
-            logged = False
+            logged = False  # An interrupt before the `try` below loses this one record (PFL-184).
             try:
                 logged = self._logged(event)
-            finally:  # Even when interrupted, the record is still owed.
+            finally:  # An interrupt inside the log leaves the record owed.
                 if not logged:
                     self._owed.insert(0, event)
             if not logged:
@@ -300,7 +316,7 @@ class Authority:
     def record_denial(self, phase, reason, request_id, actor=None, target=None, *, now=None):
         with self._lock:
             if phase == "release":
-                self._invoked.pop(request_id, None)
+                self._forget(request_id)
             self._record(None, actor, phase, reason, request_id, target, now=now)
 
     def _sample(self):
@@ -345,8 +361,8 @@ class Authority:
             raise PermissionError("Approval denied")
         key = (owner, request.request_key)
         with self._lock:
-            # A restricted resource refuses new approvals and retries alike.
-            if any(resource == request.resource for _, resource in self._restrictions):
+            # A retired authority and a restricted resource refuse new approvals and retries alike.
+            if self._retired or any(resource == request.resource for _, resource in self._restrictions):
                 raise PermissionError("Approval denied")
             # P29: a required narrower operation refuses new approvals and retries alike.
             if self._narrower_required(owner, request.resource):
@@ -364,67 +380,35 @@ class Authority:
                 handle = self._handles.get(assignment.reference)
                 if handle is None or self._assignments.get(handle) is not assignment:
                     raise PermissionError("Approval denied")
-                if self._engine == "rust" and self._rust_approval(owner, requester, request)[0] != handle:
-                    raise PermissionError("Approval denied")
                 return handle
 
-            if self._engine == "rust":
-                # Nothing is registered here, so Rust may only hold an attempt that never finished. Forget it.
-                self._native_host.withdraw(owner, request.request_key)
             definition = self._definition(request)
+            adapter = self._serving(request, definition)
             now = self._decision_time()
             if not usable(now + request.duration) or now + request.duration <= now:
                 # A deadline no reading can be compared with, or one already past (PFL-132), as SQLite refuses.
                 raise ValueError("Invalid authority time")
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
-            if self._engine == "rust":
-                handle, reference, deadline, pinned = self._rust_approval(owner, requester, request, now)
-                # The checks above stay until Rust covers every rule (#130), so the two must agree.
-                if handle in self._assignments or (deadline, pinned) != (now + request.duration, definition):
-                    raise PermissionError("Approval denied")
-            else:
-                handle, reference, deadline = secrets.token_urlsafe(), secrets.token_hex(12), now + request.duration
+            handle, reference, deadline = secrets.token_urlsafe(), secrets.token_hex(12), now + request.duration
             assignment = Assignment(owner, request, reference, deadline, definition=definition, requester=asked,
-                                    projection=self._projection)
+                                    projection=self._projection, adapter=adapter)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
-            # Registered first, so a restriction the log makes as it takes the record finds this assignment.
-            self._assignments[handle] = assignment
-            self._handles[assignment.reference] = handle
-            self._requests[key] = assignment
             try:
-                self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
+                # Registered first, so a restriction the log makes as it takes the record finds this assignment.
+                self._assignments[handle] = assignment
+                self._handles[assignment.reference] = handle
+                self._requests[key] = assignment
+                self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now, adapter=adapter)
             except BaseException:  # No record, no approval, and nothing for a retry to duplicate (EA-REV-010).
-                del self._assignments[handle], self._handles[assignment.reference], self._requests[key]
-                if self._engine == "rust":
-                    self._native_host.withdraw(owner, request.request_key)
+                self._assignments.pop(handle, None)  # An interrupt can come before any of the three (PFL-184).
+                self._handles.pop(assignment.reference, None)
+                self._requests.pop(key, None)
                 raise
             return handle
 
-    def _rust_approval(self, owner, requester, request, now=None):
-        """The compiled host's (handle, reference, deadline, definition). A retry gives it no reading."""
-        try:
-            handle, reference, deadline, definition = self._native_host.approve(owner, requester, astuple(request), now)
-        except (PermissionError, ValueError):
-            raise
-        except Exception:
-            # Never approve through another engine or show a native error.
-            raise PermissionError("Approval denied") from None
-        return handle, reference, deadline, definition
-
-    def _rust(self, call, *args):
-        """Give the compiled host the change this host just decided. None when it refuses, fails or is not selected.
-
-        The caller goes on with an ending either way. `_in_step` then denies every use of an assignment whose two
-        states differ, so a fault here can only narrow access."""
-        if self._engine != "rust":
-            return None
-        try:
-            return getattr(self._native_host, call)(*args)
-        except Exception:  # Never show a native error.
-            return None
-
-    def _in_step(self, assignment, handle):
-        return self._engine != "rust" or assignment is None or self._rust("state", handle) == assignment.state
+    def _forget(self, request_id):
+        """No release will follow this invoke."""
+        self._invoked.pop(request_id, None)
 
     def close(self, owner, handle, outcome):
         if outcome not in ("cancelled", "completed"):
@@ -439,7 +423,6 @@ class Authority:
                 self._confirm({assignment.reference})
                 return before  # Nothing left to decide, so no reading is needed.
             now = self._decision_time()
-            self._rust("act", owner, handle, outcome, now)
             if assignment.status(now) in OPEN:
                 assignment.state = outcome
                 self._record(assignment, owner, outcome, "approved", secrets.token_hex(12), now=now)
@@ -448,6 +431,75 @@ class Authority:
                 self._record(assignment, owner, assignment.state, "approved", secrets.token_hex(12), now=now)
             self._confirm({assignment.reference})
             return assignment.state
+
+    def retire(self, abandon=()):
+        """Stop this authority for good, before another one takes its place (#142). One reading ends every open
+        assignment, and nothing is approved, read, released or committed here again. Start no other authority until
+        this returns.
+
+        It raises Unconfirmed while a call that this authority admitted is still in flight, a store call that it
+        allowed has not reported, a store has not answered whether a write landed, or a record is owed. Retire again
+        to ask the stores, and write the records, again. `abandon` is a collection of the request IDs of calls that
+        will never return: each is kept as a failure. A commit that was already allowed is never abandoned, because
+        only its store knows whether it landed.
+
+        Limit: when a commit fails on a store that has no `revoke`, the write is kept as `failed` and nothing waits for
+        it, though that store may still apply it. Check the store for each `failed` write before another authority
+        starts. No code does."""
+        if self._lock._is_owned():
+            # Its own log or clock called. That call could confirm while the record that called it is unwritten.
+            raise ConnectionError("The host cannot decide")
+        if isinstance(abandon, str):  # Its letters would each be taken as a request ID.
+            raise TypeError("abandon takes a collection of request IDs")
+        abandon = list(abandon)
+        if not all(isinstance(request_id, str) for request_id in abandon):
+            raise TypeError("A request ID is text")  # Before anything ends, as the Rust host refuses it.
+        for request_id in abandon:
+            request_id.encode()  # UnicodeEncodeError for a lone surrogate, which the Rust host cannot take either.
+        with self._lock:
+            if not self._retired or any(held.state in OPEN for held in self._assignments.values()):
+                now = self._decision_time()
+                if not self._retired:
+                    # The record that marks the retirement is owed with the flag, so an interrupt later in this call
+                    # cannot leave a retired authority without it.
+                    self._owed.append(self._event(None, None, "retire", "approved", secrets.token_hex(12), None, now))
+                    self._retired = True
+                # Every change comes before the first record, and each record is owed before the next change, as for
+                # a restriction. An interrupt in this loop leaves the rest open, so retiring again ends them (PFL-184).
+                event = None
+                for assignment in self._assignments.values():
+                    state = self._narrowed(assignment, now, "revoked")
+                    if state:
+                        if event:
+                            self._owed.append(event)
+                        event = self._event(assignment, None, state, "approved", secrets.token_hex(12), None, now)
+                        self._apply(assignment, state)
+                if event:
+                    self._audit(event, stands=True)
+            for request_id in abandon:
+                reference = self._invoked.get(request_id, (None, None))[1]
+                if reference is not None and request_id not in self._committing:
+                    self.fail(self._handles.get(reference), request_id)
+            for request_id in self._unknown(set(self._handles)):
+                if request_id in self._committing:
+                    self._ending.add(request_id)
+                self._ask(request_id)
+            settled = self._settled_log()
+            if self._committing or self._late:
+                raise Unconfirmed("Access ended, but a write may still land")
+            if self._invoked:
+                raise Unconfirmed("Access ended, but a call is still in flight")
+            if not settled:
+                raise Unconfirmed("Access ended, but its record is not written yet")
+
+    def unsettled(self):
+        """What is not settled yet: the request IDs of calls and writes by what each waits for, the phases of the
+        records that are owed, and the restrictions in force as level/resource. It holds no handle."""
+        with self._lock:
+            waiting = {name: list(getattr(self, f"_{name}"))
+                       for name in ("invoked", "committing", "late", "failing", "fences", "asking", "ending")}
+            return {**waiting, "owed": [event["phase"] for event in self._owed],
+                    "restrictions": [f"{level}/{resource}" for level, resource in self._restrictions]}
 
     @property
     def disclosed(self):
@@ -474,8 +526,6 @@ class Authority:
                    and IDENTIFIER.fullmatch(e[2]) for e in entries):
             raise ValueError("Invalid steward policy")
         with self._lock:
-            if self._engine == "rust":
-                self._native_host.govern(entries)
             self._stewards = entries
 
     @property
@@ -486,22 +536,24 @@ class Authority:
     def organization_reads(self, reads):
         if reads is not None and (type(reads) is not int or reads < 0):
             raise ValueError("Invalid read pool")
-        if reads is not None:
-            self._no_unbudgeted_assignments()
-        self._organization_reads = reads
+        with self._lock:
+            if reads is not None:
+                self._no_unbudgeted_assignments()
+            self._organization_reads = reads
 
     @property
     def owner_reads(self):
-        return self._owner_reads
+        return MappingProxyType(self._owner_reads)  # A view: an edit in place would skip Rust (PFL-226).
 
     @owner_reads.setter
     def owner_reads(self, pools):
         pools = dict(pools or {})
         if not all(type(reads) is int and reads >= 0 for reads in pools.values()):
             raise ValueError("Invalid read pool")
-        if pools:
-            self._no_unbudgeted_assignments()
-        self._owner_reads = pools
+        with self._lock:
+            if pools:
+                self._no_unbudgeted_assignments()
+            self._owner_reads = pools
 
     def _no_unbudgeted_assignments(self):
         # A pool cannot count an assignment that has no read limit.
@@ -515,7 +567,6 @@ class Authority:
             if held.state in OPEN and now >= held.deadline:
                 # Record expiry before freeing reads, so a clock that steps back cannot reuse them.
                 held.state = "expired"
-                self._rust("act", held.request.worker, self._handles.get(held.reference), "status", now)
                 self._record(held, actor, "expired", "approved", secrets.token_hex(12), now=now)
             yield held.owner, self._held(held, now)
 
@@ -528,14 +579,13 @@ class Authority:
         with self._lock:
             registry, defined = {}, dict(self._defined)
             for definition in definitions or ():
-                if not isinstance(definition, Capability):
+                # A subclass can give any digest, so the digest is computed here, as the Rust host computes it.
+                if not isinstance(definition, Capability) or definition.digest != Capability.digest.fget(definition):
                     raise ValueError("Invalid capability")
                 # A version never changes meaning, even after removal. Removal makes pinned assignments deny.
                 if defined.setdefault(definition.reference, definition.digest) != definition.digest:
                     raise ValueError("Capability definitions are immutable")
                 registry[definition.reference] = definition
-            if self._engine == "rust":
-                self._native_host.define([(name, definition.digest) for name, definition in registry.items()])
             self._capabilities, self._defined = registry, defined
 
     @property
@@ -582,10 +632,11 @@ class Authority:
     def _failed(self, handle, request_id):
         """The assignment whose approved invoke this host-issued request ID names, or None."""
         assignment, invoked = self._assignments.get(handle), self._invoked.pop(request_id, None)
-        committing = self._committing.pop(request_id, None)
+        committing = self._committing.get(request_id)
         if committing:
             if request_id in self._fences:
                 self._late[request_id] = committing  # A failed call does not show that nothing will land.
+            del self._committing[request_id]  # Only once it is kept: an interrupt in between must not lose it.
             self._commits_done.notify_all()
         return assignment if assignment and invoked and invoked[1] == assignment.reference else None
 
@@ -595,13 +646,15 @@ class Authority:
 
         Waiting releases the lock, so a hung store never blocks other decisions, and an assignment can be approved
         and start a commit meanwhile: `covered()` is read again at each wake and at the end, so that commit counts.
+        What was approved before the wait starts nothing new during it (PFL-254), also when the ending is then refused.
         One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07). Keeping it drops its
-        registration, so when it returns `committed` quarantines its receipt (P20.3). The lock is held from here until
-        the ending is applied, so nothing registers in between.
+        registration, so when it returns `committed` quarantines its receipt (P20.3). Until its store call reports,
+        only a retirement still waits for it, also when an interrupt stops this ending while it keeps the failure
+        (PFL-229). The lock is held from here until the ending is applied, so nothing registers in between.
 
         A store that offers `revoke` is asked to refuse each covered write instead of only being waited for, once per
         ending and on a thread, so a hung store holds neither the lock nor the ending."""
-        asked = set()
+        asked, ending = set(), object()
 
         def settled():
             references = covered()
@@ -613,11 +666,18 @@ class Authority:
                     self._ask(request_id)
             return references.isdisjoint(self._committing.values()) and not self._unknown(references)
 
-        if not self._commits_done.wait_for(settled, COMMIT_WAIT):
-            references = covered()
-            for request_id, reference in list(self._committing.items()):
-                if reference in references:
-                    self.fail(self._handles.get(reference), request_id)
+        try:
+            self._stopping[ending] = covered()
+            if not self._commits_done.wait_for(settled, COMMIT_WAIT):
+                references = covered()
+                for request_id, reference in list(self._committing.items()):
+                    if reference in references:
+                        # Kept as late before it leaves `_committing`: `fail` reads the clock and writes a record, and
+                        # an interrupt in either must not leave a write that can still land in neither (PFL-229).
+                        self._late[request_id] = reference  # Its store call has not reported, with a fence or without.
+                        self.fail(self._handles.get(reference), request_id)
+        finally:
+            self._stopping.pop(ending, None)
 
     def _unknown(self, references):
         """Request ids of fenced writes under these assignments whose outcome the store has not confirmed."""
@@ -667,6 +727,7 @@ class Authority:
     def _confirm(self, references):
         """Caller holds the lock and has applied the ending. Never acknowledge one a write may still outrun."""
         if self._unknown(references):
+            self._settled_log()  # The records of endings that took effect do not wait for that write.
             raise Unconfirmed("Access ended, but a write may still land")
         if not self._settled_log():
             raise Unconfirmed("Access ended, but its record is not written yet")
@@ -702,6 +763,8 @@ class Authority:
                 self._ending.discard(request_id)
                 self.fail(handle, request_id)
                 del self._failing[request_id]
+                if request_id not in self._fences:
+                    self._late.pop(request_id, None)  # Its store call reported, and no store can be asked more.
 
     def _on(self, resource):
         """References of every assignment on a resource, for an ending that applies to all of them."""
@@ -715,13 +778,13 @@ class Authority:
         whose credential lapses during the failure still has its failure kept."""
         with self._lock:
             assignment = self._failed(handle, request_id)
-            if not assignment:
-                return
-            worker = assignment.request.worker
-            assignment.unreviewed = True
-            self._record(assignment, worker, "failed",
-                         "review_required" if self._mandatory_review(assignment) else "retry_permitted",
-                         request_id, assignment.request.resource)
+            if assignment:
+                assignment.unreviewed = True
+            now = self._sample() if assignment else None
+            if assignment:
+                self._record(assignment, assignment.request.worker, "failed",
+                             "review_required" if self._mandatory_review(assignment) else "retry_permitted",
+                             request_id, assignment.request.resource, now=UNDATED if now is None else now)
 
     def _reviewable(self, assignment, owner, now):
         return (assignment is not None and assignment.owner == owner and assignment.unreviewed
@@ -797,6 +860,19 @@ class Authority:
             raise ValueError("Unknown capability")
         return definition.digest
 
+    def _serving(self, request, definition):
+        """The one adapter that an approval covers. Policy says which adapters may serve a definition, never which one
+        a grant takes when there are several."""
+        if definition is None:
+            return None
+        approved = [adapter for adapter, digests in self._adapters.items()
+                    if definition in digests and request.adapter in (None, adapter)]
+        if not approved:
+            raise PermissionError("Approval denied")
+        if len(approved) > 1:
+            raise ValueError("Name one of the approved adapters")
+        return approved[0]
+
     def _implementation(self, assignment, adapter):
         """A pinned assignment reads only through an approved adapter for its unchanged definition."""
         if assignment.definition is None:
@@ -804,7 +880,8 @@ class Authority:
         current = self._capabilities.get(assignment.request.capability)
         if current is None or current.digest != assignment.definition:
             return "capability_unverified"
-        if type(adapter) is not str or assignment.definition not in self._adapters.get(adapter, ()):
+        if (type(adapter) is not str or adapter != assignment.adapter
+                or assignment.definition not in self._adapters.get(adapter, ())):
             return "adapter_unapproved"
         return "approved"
 
@@ -839,7 +916,8 @@ class Authority:
 
     @property
     def preapproved(self):
-        return self._preapproved
+        # Read-only: a withdrawal made in place would not reach the host that decides.
+        return MappingProxyType(self._preapproved)
 
     @preapproved.setter
     def preapproved(self, policy):
@@ -911,7 +989,9 @@ class Authority:
             return {"reference": reference}
 
     def _governs(self, owner, case):
-        return case is not None and (owner, case["worker"], case["resource"]) in self.permissions
+        # Nobody governs a case on a retired authority, so no offer is made or withdrawn there (#142).
+        return (case is not None and not self._retired
+                and (owner, case["worker"], case["resource"]) in self.permissions)
 
     def escalations(self, owner):
         """The open cases this owner could grant. Workers never see this list."""
@@ -1093,14 +1173,18 @@ class Authority:
             self._steward(phase, actor, level, resource)  # The wait released the lock, so policy may have changed.
             now = self._restriction_time(phase, actor, resource)
             self._restrictions.add((level, resource))
-            self._rust(phase, actor, level, resource, now)  # Before a record, which can call back into this host.
-            covered = list(self._assignments.values())  # The log can approve more as it takes a record.
-            self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
-            for assignment in covered:
+            # Every change comes before the first record. The log can call back into this host as it takes one, and
+            # an interrupt there must not leave the rest active. Each record is owed before the next change, so an
+            # interrupt loses at most one record: in this loop that of the last ending it made, in `_settled_log` the
+            # one it had just taken out (PFL-184).
+            event = self._event(None, actor, phase, "approved", secrets.token_hex(12), resource, now)
+            for assignment in self._assignments.values():
                 state = assignment.request.resource == resource and self._narrowed(assignment, now, ending)
                 if state:
+                    self._owed.append(event)
+                    event = self._event(assignment, actor, state, "approved", secrets.token_hex(12), None, now)
                     self._apply(assignment, state)
-                    self._record(assignment, actor, state, "approved", secrets.token_hex(12), now=now)
+            self._audit(event, stands=True)
             self._confirm(self._on(resource))
 
     def resume(self, owner, handle):
@@ -1113,9 +1197,6 @@ class Authority:
             now = self._restriction_time("resume", owner, assignment.request.resource)
             reason = self._resumption(assignment, now, any(
                 resource == assignment.request.resource for _, resource in self._restrictions))
-            if (self._engine == "rust" and self._rust("act", owner, handle, "resume", now) != assignment.state
-                    and assignment.state == "active"):
-                assignment.state, reason = "suspended", "authority_unavailable"  # Access returns only if both agree.
             if assignment.state == "expired":
                 self._record(assignment, owner, "expired", "approved", secrets.token_hex(12), now=now)
             try:
@@ -1123,7 +1204,6 @@ class Authority:
             except BaseException:
                 if assignment.state == "active":
                     assignment.state = "suspended"  # No record, no resumption.
-                    self._rust("undo_resume", owner, handle)
                 raise
             if reason != "approved":
                 raise PermissionError("Resumption denied")
@@ -1151,8 +1231,6 @@ class Authority:
             except BaseException:
                 self._restrictions |= before  # No record, no lift.
                 raise
-            if (level, resource) not in self._restrictions:  # Unless the log restricted it again.
-                self._rust("lift", actor, level, resource)
 
     def _restriction_time(self, phase, actor, resource):
         # A change that cannot be dated is refused without fencing, so both stores agree. See PFL-071.
@@ -1178,9 +1256,6 @@ class Authority:
                 reason = "clock_unavailable"
             else:
                 reason, assignment.state = step(assignment, now)
-                self._rust("act", worker, handle, phase, now)
-                if reason == "approved" and assignment.state == "active" and not self._in_step(assignment, handle):
-                    reason = "authority_unavailable"
             self._audit(self._event(assignment, worker, phase, reason, request_id, None, now),
                         stands=bool(assignment) and assignment.state != before)
             return reason
@@ -1227,58 +1302,9 @@ class Authority:
             raise PermissionError("Access denied")
         return {"active": False, **({"reason": reason} if reason in self.disclosed else {})}
 
-    def _rust_reason(self, phase, worker, action, resource, assignment, now):
-        facts = None
-        if assignment:
-            request = assignment.request
-            facts = (request.worker, request.recipient, request.resource,
-                     assignment.state, assignment.deadline)
-        try:
-            result = self._native_evaluate(phase, worker, action, resource, now, facts)
-        except Exception:
-            # Never retry through another engine or copy native errors into the trace.
-            return "authority_unavailable"
-        if type(result) is not tuple or len(result) != 2:
-            return "authority_unavailable"
-        reason, expire = result
-        if type(reason) is not str or type(expire) is not bool:
-            return "authority_unavailable"
-        if not expire and reason in {
-            "unknown_assignment", "wrong_recipient", "wrong_worker",
-            "outside_assignment", "invalid_time", "invalid_assignment",
-        }:
-            return reason
-        if not expire and reason in (*TERMINAL, "suspended"):
-            # Only the host can confirm that authority has already ended.
-            return reason if assignment and assignment.state == reason else "authority_unavailable"
-
-        # Only these two results can enable a read or change live state.
-        # Reject contradictory facts without retrying the decision in Python.
-        if result not in (("approved", False), ("expired", True)):
-            return "authority_unavailable"
-        # Only expiry may come from a suspended assignment. A native allow needs an active one.
-        if not assignment or assignment.state not in (OPEN if expire else ("active",)) \
-                or phase not in ("invoke", "release"):
-            return "authority_unavailable"
-        if worker != request.worker or request.recipient != worker:
-            return "authority_unavailable"
-        if not (isfinite(now) and isfinite(assignment.deadline)):
-            return "authority_unavailable"
-        if expire != (now >= assignment.deadline):
-            return "authority_unavailable"
-        if expire:
-            assignment.state = "expired"
-        elif action != request.action or resource != request.resource:
-            return "authority_unavailable"
-        return reason
-
     def _evaluate(self, assignment, worker, action, resource, phase, now, adapter=None):
         """Caller serializes the decision and any lazy expiry with its journal."""
-        # Specialist launch and bind, and every write decision, still use the Python reference.
-        if self._engine == "rust" and phase not in ("launch", "bind") and not (
-                assignment and assignment.request.action == "metadata.write"):
-            reason = self._rust_reason(phase, worker, action, resource, assignment, now)
-        elif not assignment:
+        if not assignment:
             reason = "unknown_assignment"
         elif phase == "release" and worker != assignment.request.recipient:
             reason = "wrong_recipient"
@@ -1290,6 +1316,9 @@ class Authority:
             reason = assignment.state
         elif action != assignment.request.action or resource != assignment.request.resource:
             reason = "outside_assignment"
+        elif phase != "bind" and any(assignment.reference in covered for covered in self._stopping.values()):
+            # A bind reads nothing, and refusing it would end the run even if the ending is then refused.
+            reason = "authority_unavailable"
         else:
             reason = "approved"
         if reason == "approved" and phase in ("invoke", "release"):
@@ -1321,23 +1350,19 @@ class Authority:
             if now is None:
                 # EA-REV-001: deny a clock that cannot be read, and record it without sampling again.
                 if phase == "release":
-                    self._invoked.pop(request_id, None)
+                    self._forget(request_id)
                 self._audit(self._event(assignment, worker, phase, "clock_unavailable", request_id,
                                                resource, None, adapter))
                 raise PermissionError("Access denied")
             before = assignment and assignment.state
-            if self._in_step(assignment, handle):
-                reason = self._evaluate(assignment, worker, action, resource, phase, now, adapter)
-                if assignment and assignment.state != before:
-                    self._rust("act", assignment.request.worker, handle, "status", now)
-            else:
-                reason = "authority_unavailable"
+            reason = self._evaluate(assignment, worker, action, resource, phase, now, adapter)
             reason = self._since_invoke(assignment, phase, reason, request_id)
             self._audit(self._event(assignment, worker, phase, reason, request_id, resource, now, adapter),
                         stands=bool(assignment) and assignment.state != before)  # Only an expiry changes it here.
             if reason != "approved":
                 raise PermissionError("Access denied")
-            return self._released(assignment)
+            # A launch or bind releases nothing, so it needs no definition.
+            return self._released(assignment) if phase in ("invoke", "release") else None
 
     def approve_read(self, owner, *, worker, resource, duration, request_key):
         """Approve one host-defined read, returned only to the named worker."""
@@ -1461,6 +1486,8 @@ class MetadataTool:
 
     def discover(self, channel, message):
         """The verified worker lists the capabilities policy lets it discover for one resource."""
+        if mediate := getattr(self.authority, "mediate_discover", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"resource"}, "discover", request_id)
         return self._decide(channel, "discover", request_id,
@@ -1468,6 +1495,8 @@ class MetadataTool:
 
     def request(self, channel, message):
         """The verified worker asks for its own assignment under preapproved policy."""
+        if mediate := getattr(self.authority, "mediate_request", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"resource", "request_key"}, "request", request_id)
         return self._decide(channel, "request", request_id, lambda worker: self.authority.request(
@@ -1475,6 +1504,8 @@ class MetadataTool:
 
     def escalate(self, channel, message):
         """P39: the verified worker makes its case for broader authority. The reply never depends on the outcome."""
+        if mediate := getattr(self.authority, "mediate_escalate", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"resource", "question"}, "escalate", request_id)
         return self._decide(channel, "escalate", request_id, lambda worker: self.authority.escalate(
@@ -1482,13 +1513,24 @@ class MetadataTool:
 
     def take(self, channel, message):
         """The verified worker takes the owner's offer, decided afresh under current policy."""
+        if mediate := getattr(self.authority, "mediate_take", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"reference", "request_key"}, "take", request_id)
         return self._decide(channel, "take", request_id, lambda worker: self.authority.take(
             worker, message["reference"], message["request_key"], request_id))
 
+    def delegate(self, channel, message):
+        """The verified worker asks for a grant for another worker under its allowance. Only the Rust engine has one."""
+        if mediate := getattr(self.authority, "mediate_delegate", None):
+            return mediate(self, channel, message)
+        self.authority.record_denial("delegate", "not_delegable", secrets.token_hex(12))
+        raise PermissionError("Access denied")
+
     def surrender(self, channel, message):
         """The verified worker gives up its own assignment. The reply never says why."""
+        if mediate := getattr(self.authority, "mediate_surrender", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle"}, "surrender", request_id)
         self._decide(channel, "surrender", request_id,
@@ -1497,27 +1539,33 @@ class MetadataTool:
 
     def status(self, channel, message):
         """The verified worker asks whether its own assignment is still active."""
+        if mediate := getattr(self.authority, "mediate_status", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle"}, "status", request_id)
         return self._decide(channel, "status", request_id,
                             lambda worker: self.authority.status(worker, message["handle"], request_id))
 
     def invoke(self, channel, message):
+        # One authority decides the whole request, even if the tool moves to another meanwhile (#142, PFL-185).
+        authority = self.authority
+        if mediate := getattr(authority, "mediate_read", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle", "action", "resource"}, "invoke", request_id)
         handle, action, resource = message["handle"], message["action"], message["resource"]
         if action == "metadata.write":
             # The method fixes the operation. A write assignment never reads through invoke.
-            self._decide(channel, "invoke", request_id, lambda worker: self.authority.record_denial(
-                "invoke", "outside_assignment", request_id, worker, resource))
+            _decide(authority, lambda: self.verify(channel), "invoke", request_id, lambda worker:
+                    authority.record_denial("invoke", "outside_assignment", request_id, worker, resource))
             raise PermissionError("Access denied")
 
         def check(phase):
-            return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
-                worker, handle, action, resource, request_id, phase, binding(self.adapter, self.configuration)),
-                resource)
+            return _decide(authority, lambda: self.verify(channel), phase, request_id,
+                           lambda worker: authority.authorize(worker, handle, action, resource, request_id, phase,
+                                                              binding(self.adapter, self.configuration)), resource)
 
-        fields = check("invoke") or self.authority._projection_for(handle, self.field)
+        fields = check("invoke") or authority._projection_for(handle, self.field)
         # Never hold the authority lock across I/O. Cancellation may win before release.
         try:
             metadata = self.provider(resource, request_id)
@@ -1525,7 +1573,7 @@ class MetadataTool:
                 raise ValueError("Malformed provider result")
         except BaseException:
             # The read's outcome is uncertain. The host keeps the failure; policy decides the retry.
-            self.authority.fail(handle, request_id)
+            authority.fail(handle, request_id)
             raise
         # A pinned definition fixes the fields. The adapter's extra output never passes.
         check("release")
@@ -1533,44 +1581,48 @@ class MetadataTool:
 
     def write(self, channel, message):
         """P07: stage one status value, then commit it only if the assignment is still live."""
+        authority = self.authority  # As for a read: one authority decides the whole request.
+        if mediate := getattr(authority, "mediate_write", None):
+            return mediate(self, channel, message)
         request_id = secrets.token_hex(12)
         self._admit(message, {"handle", "resource", "value"}, "invoke", request_id)
         handle, resource, value = message["handle"], message["resource"], message["value"]
         if self.store is None or not IDENTIFIER.fullmatch(value):
-            self.authority.record_denial("invoke", "malformed_request", request_id)
+            authority.record_denial("invoke", "malformed_request", request_id)
             raise PermissionError("Access denied")
 
         def check(phase):
-            return self._decide(channel, phase, request_id, lambda worker: self.authority.authorize(
-                worker, handle, "metadata.write", resource, request_id, phase,
-                binding(self.adapter, self.configuration)), resource)
+            return _decide(authority, lambda: self.verify(channel), phase, request_id,
+                           lambda worker: authority.authorize(worker, handle, "metadata.write", resource, request_id,
+                                                              phase, binding(self.adapter, self.configuration)),
+                           resource)
 
         check("invoke")
         try:
             staged = self.store.prepare(resource, value, request_id)
         except BaseException:
-            self.authority.fail(handle, request_id)
+            authority.fail(handle, request_id)
             raise
         # For a write, release is the commit decision. Nothing is visible before it passes.
         # A store with `revoke` can still refuse the write after it, so an ending need not trust this check.
-        self.authority.fence(request_id, getattr(self.store, "revoke", None))
+        authority.fence(request_id, getattr(self.store, "revoke", None))
         try:
             check("release")
         except BaseException:
-            self.authority.fence(request_id, None)
+            authority.fence(request_id, None)
             try:
                 self.store.abort(staged)
             except Exception:  # The denial stands, and never shows the worker the store's error (P14).
-                self.authority.record_denial("abort", "abort_failed", request_id, target=resource)
+                authority.record_denial("abort", "abort_failed", request_id, target=resource)
             raise
         try:
             self.store.commit(staged)
         except BaseException as error:
             # Whether the effect landed is uncertain. The host keeps the failure for review.
-            if self.authority.commit_failed(handle, request_id) and isinstance(error, Exception):
+            if authority.commit_failed(handle, request_id) and isinstance(error, Exception):
                 raise PermissionError("Access denied") from None  # As for any write that ended (P14).
             raise
-        if not self.authority.committed(request_id):
+        if not authority.committed(request_id):
             raise PermissionError("Access denied")
         return {"committed": True}
 
@@ -1589,13 +1641,47 @@ class Conversation:
     preapproval: tuple = None  # The preapproval a worker opened it under; None when an owner permitted it
 
 
+def _only_rust(gate, kind, python, rust, decided=()):
+    """Stop unless Rust's limits and rules are the only ones that `gate` has. Rust has its own copy of each limit in
+    `_RUST` and reads none from Python, and it never asks a rule that a subclass replaces, so a changed one would
+    decide nothing (PFL-238). A Rust object asks when it is built and again before each call that reaches Rust: of
+    itself, of the class that the Python engine reads, and of its own class when that is a subclass. Unchanged means
+    the shipped object or the same whole number, never a value that only says it is equal."""
+    shipped = all(found is kept or type(found) is int and found == kept
+                  for holder in (gate, python) for name, kept in _RUST[python].items()
+                  for found in [getattr(holder, name)])
+    own = type(gate) is rust or decided and all(getattr(type(gate), name) is getattr(rust, name) for name in decided)
+    if not (shipped and own):
+        raise ValueError(f"This {kind} has no Rust engine")
+
+
+def _uncopied(self, protocol):
+    """`__reduce_ex__` of a Rust object. Its copy would share the compiled object: a policy set on one would decide for
+    both, and the other would read back its old one (PFL-238)."""
+    if vars(self).get("_compiled") is not None:
+        raise TypeError("A copy would share the compiled object")
+    return object.__reduce_ex__(self, protocol)
+
+
 class Conversations:
     """The trusted host mediates every message between workers. Talking confers no other authority."""
 
     LIMIT = 2000  # Bytes of one message's JSON encoding, so a reply always fits one transport frame
     REFERENCE = re.compile(r"[a-f0-9]{24}")
 
-    def __init__(self, policy, clock, verify, preapproved=()):
+    def __new__(cls, *args, engine="python", **kwargs):
+        if engine == "rust":
+            if cls is Conversations:
+                cls = _RustConversations
+            elif not issubclass(cls, _RustConversations):
+                raise ValueError("This mediator has no Rust engine")
+        elif engine != "python":
+            raise ValueError("Unknown conversation engine")
+        return super().__new__(cls)
+
+    def __init__(self, policy, clock, verify, preapproved=(), *, engine="python"):
+        if engine != "python":  # Only __new__ selects an engine, so a subclass that passes one on gets no silent Python.
+            raise ValueError("This mediator has no Rust engine" if engine == "rust" else "Unknown conversation engine")
         self.policy = frozenset(policy)  # (owner, sender, recipient) the organization allows
         self.preapproved = preapproved
         self.clock = clock
@@ -1971,6 +2057,139 @@ class Conversations:
         return {"messages": []}
 
 
+class _RustConversations(Conversations):
+    """`Conversations(..., engine="rust")`: the compiled mediator alone decides and records. Python verifies the
+    channel, checks a message's keys and types, and passes the data on. It keeps none of the state that the Python
+    rules need, so a rule that did not reach Rust fails here instead of deciding. Replace `policy` or `preapproved`
+    to change it: a set edited in place does not reach Rust."""
+
+    def __init_subclass__(cls, **options):
+        super().__init_subclass__(**options)
+        # Rust decides with its own rules and limits. It would never ask one that a subclass replaces, and a replaced
+        # call would never reach Rust. Each name is looked up as a call would find it, so a parent's counts too.
+        for name in _MEDIATED:
+            if getattr(cls, name) is not getattr(_RustConversations, name):
+                raise TypeError(f"Rust decides {name}, so a subclass cannot replace it")
+
+    __reduce_ex__ = _uncopied
+
+    def __setattr__(self, name, value):
+        if name in _RUST[Conversations]:  # Rust has its own. One set on this object would decide nothing (PFL-226).
+            raise AttributeError(f"Rust decides {name}, so it cannot be set")
+        super().__setattr__(name, value)
+
+    @property
+    def _native(self):
+        """The compiled mediator, for one call. A changed limit, and a rule that a subclass got past the check above,
+        stop here as they stop the construction."""
+        _only_rust(self, "mediator", Conversations, _RustConversations, _MEDIATED)
+        return self._compiled
+
+    @_native.setter
+    def _native(self, compiled):
+        self._compiled = compiled
+
+    def __init__(self, policy, clock, verify, preapproved=(), *, engine="rust"):
+        if engine != "rust":
+            raise ValueError("This mediator has only the Rust engine")
+        _only_rust(self, "mediator", Conversations, _RustConversations, _MEDIATED)
+        vars(self).update(_RUST[Conversations])  # It reads Rust's own limits back, whatever the class says later.
+        from _rust_authority import Conversations as Compiled  # It refuses an extension from another build.
+        self.clock = clock
+        self.verify = verify
+        self.events = []
+        self._lock = RLock()  # Guards the policy kept here for reading back. Rust has its own.
+        talk = proxy(self)  # The compiled object cannot be collected in a cycle with this one.
+        self._native = Compiled(lambda event: talk.events.append(event), lambda: talk.clock())
+        self.policy = policy
+        self.preapproved = preapproved
+
+    @property
+    def policy(self):
+        return self._policy
+
+    @policy.setter
+    def policy(self, scopes):
+        scopes = frozenset(scopes)
+        self._native.sizes()  # Refused here while the log or clock runs, or it would wait for its own caller.
+        with self._lock:
+            self._native.allow(scopes)
+            self._policy = scopes
+
+    @property
+    def preapproved(self):
+        return self._preapproved
+
+    @preapproved.setter
+    def preapproved(self, entries):
+        entries = list(entries)
+        self._native.sizes()  # Refused here, as for `policy`.
+        with self._lock:
+            self._native.preapprove(entries)
+            self._preapproved = MappingProxyType({entry[1:4]: entry for entry in entries})
+
+    def _decided(self, act, *args):
+        return getattr(self._native, act)(*args)
+
+    def _proved(self, channel):
+        try:
+            return self.verify(channel)
+        except OSError:
+            return None
+
+    def _heard(self, act, channel, message, *keys):
+        worker = self._proved(channel)
+        shaped = (isinstance(message, dict) and set(message) == set(keys)
+                  and all(type(value) is str and not re.search(r"[\ud800-\udfff]", value) for value in message.values()))
+        return self._decided(act, worker, tuple(message[key] for key in keys) if shaped else None)
+
+    def permit(self, owner, sender, recipient, purpose, duration, questions=1, replies=1, *, task=None):
+        return self._decided("permit", (owner, sender, recipient, purpose, duration, questions, replies), task)
+
+    def revoke(self, owner, reference):
+        try:
+            self._decided("revoke", owner, reference)
+        except RuntimeError as error:  # It ended and its record is owed, as `Authority` says it.
+            raise Unconfirmed(str(error)) from None
+
+    def retire(self, worker):
+        return self._decided("retire", worker)
+
+    def handoff(self, owner, reference, previous, channel):
+        self._decided("handoff", owner, reference, previous, self._proved(channel))
+
+    def disclose(self, owner, reference):
+        self._decided("disclose", owner, reference)
+
+    def invite(self, channel, message):
+        return {"conversation": self._heard("invite", channel, message, "recipient", "purpose")}
+
+    def accept(self, channel, message):
+        self._heard("accept", channel, message, "conversation")
+        return {"accepted": True}
+
+    def leave(self, channel, message):
+        self._heard("leave", channel, message, "conversation")
+        return {"ended": True}
+
+    def ask(self, channel, message):
+        self._heard("ask", channel, message, "conversation", "text")
+        return {"sent": True}
+
+    def reply(self, channel, message):
+        self._heard("reply", channel, message, "conversation", "text")
+        return {"sent": True}
+
+    def receive(self, channel, message):
+        delivered = self._heard("receive", channel, message)
+        return {"messages": [dict(zip(("conversation", "kind", "from", "text"), delivered))] if delivered else []}
+
+
+# Rust decides every one of these names, looked up as a call on a mediator finds them.
+_MEDIATED = tuple(sorted(name for name in {*vars(Conversations), *vars(_RustConversations)}
+                         if not name.startswith("__")))
+
+
 @dataclass
 class Disclosure:
     proposer: str
@@ -1995,7 +2214,19 @@ class Declassifier:
     MAX_AGE = 300    # Seconds after which recorded evidence is too old to declassify
     OUTPUT_LIMIT = 64
 
-    def __init__(self, policy, clock, verify, release=None, protected=None, audiences=None):
+    def __init__(self, policy, clock, verify, release=None, protected=None, audiences=None, *, engine="python"):
+        if engine == "rust":
+            # Rust has its own rules and limits, not those of a subclass or of a class that was changed.
+            _only_rust(self, "declassifier", Declassifier, Declassifier)
+            vars(self).update(_RUST[Declassifier])  # It reads Rust's own back, whatever the class says later.
+            from _rust_authority import Declassifier as Native  # It refuses an extension from another build.
+        elif engine != "python":
+            raise ValueError("Unknown authorization engine")
+        self._lock = RLock()  # With Rust, it guards only the policy kept here for reading back. Rust has its own.
+        gate = ref(self)
+        # With Rust, the compiled gate alone holds the evidence, decisions and findings, reads the clock and writes
+        # every record.
+        self._native = Native(self._log(), lambda: gate().clock()) if engine == "rust" else None
         self.policy = policy  # (proposer, recipient, purpose, source, transform, parameter)
         self.protected = protected or {}  # P33: source -> range of values it can take; no exact value is released
         self.audiences = audiences or {}  # P34: relay -> the verified recipient it serves
@@ -2004,13 +2235,70 @@ class Declassifier:
         self.verify = verify
         # Host check at release, such as the source's restrictions and whether the two may communicate.
         self.release = release
-        self._lock = RLock()
+        self.events = []
+        if self._native is not None:
+            return
         self._evidence = {}    # reference -> (source, value, observed_at, reader), recorded by the host only
         self._decisions = {}
         self._latest = {}      # (proposer, recipient, purpose, evidence) -> its one decision
         self._known = {}       # (audience, source) -> (low, high) delivered so far, None where unbounded
         self._retained = {}    # P09: source -> (newest observation, {(evidence, transform, parameter, output)})
-        self.events = []
+
+    def __setattr__(self, name, value):
+        # Rust has its own limits and transformations. One set on a Rust gate would decide nothing (PFL-226).
+        if name in _RUST[Declassifier] and vars(self).get("_compiled") is not None:
+            raise AttributeError(f"Rust decides {name}, so it cannot be set")
+        super().__setattr__(name, value)
+
+    __reduce_ex__ = _uncopied
+
+    @property
+    def _native(self):
+        """The compiled gate of the Rust engine, for one call, and None with the Python engine. A limit or a rule that
+        is no longer Rust's own stops here, as it stops the construction."""
+        if self._compiled is not None:
+            _only_rust(self, "declassifier", Declassifier, Declassifier)
+        return self._compiled
+
+    @_native.setter
+    def _native(self, compiled):
+        self._compiled = compiled
+
+    def _log(self):
+        """What writes the compiled gate's records to the current `events`. It must not keep this gate alive."""
+        gate = ref(self)
+
+        def write(event):
+            try:
+                gate().events.append(event)
+            except Exception:
+                logging.getLogger(__name__).error("Audit record not written: phase=%s reason=%s",
+                                                  event["phase"], event["reason"])
+                raise
+        return write
+
+    def _adopt(self, name, checked, entries):
+        """Take a checked policy. The compiled gate takes it first, so if it refuses, neither changes."""
+        if self._native is None:
+            setattr(self, "_" + name, checked)
+            return
+        # Refused here while the log, the clock or the release check runs, or it would wait for its own caller.
+        self._native.forget("")
+        with self._lock:
+            getattr(self._native, name)(entries)
+            setattr(self, "_" + name, checked)
+
+    def _rust(self, phase, worker, *asked, call=None):
+        """The compiled gate's answer to one call, at its own one reading of the clock. It has already recorded a
+        denial."""
+        try:
+            return getattr(self._native, call or phase)(worker, *asked)
+        except PermissionError:
+            raise
+        except Exception:  # Never decide in Python instead, or show a native error.
+            with suppress(Exception):
+                self._log()(self._event(None, worker, phase, "authority_unavailable", self._now()))
+            raise PermissionError("Access denied") from None
 
     @property
     def reuse(self):
@@ -2023,7 +2311,7 @@ class Declassifier:
                    and all(type(value) is str and IDENTIFIER.fullmatch(value) for value in entry[:3])
                    and entry[3] in self.TRANSFORMS and type(entry[4]) is int for entry in checked):
             raise ValueError("Invalid reuse policy")
-        self._reuse = checked
+        self._adopt("reuse", checked, checked)
 
     @property
     def protected(self):
@@ -2039,7 +2327,8 @@ class Declassifier:
                 and all(bound(end) for end in span) and (None in span or span[0] < span[1])
                 for source, span in ranges.items()):
             raise ValueError("Invalid protected sources")
-        self._protected = MappingProxyType(dict(ranges))
+        checked = dict(ranges)
+        self._adopt("protected", MappingProxyType(checked), checked)
 
     @property
     def audiences(self):
@@ -2053,7 +2342,8 @@ class Declassifier:
         ) or not all(type(served) is str and IDENTIFIER.fullmatch(served) and served not in mapping
                      for served in mapping.values()):
             raise ValueError("Invalid audiences")
-        self._audiences = MappingProxyType(dict(mapping))
+        checked = dict(mapping)
+        self._adopt("audiences", MappingProxyType(checked), checked)
 
     def _audience(self, recipient):
         return self._audiences.get(recipient, recipient)
@@ -2104,7 +2394,7 @@ class Declassifier:
                     or entry[4] not in self.TRANSFORMS or type(entry[5]) is not int or entry[0] == entry[1]
                     or checked.setdefault(entry[:5], entry[5]) != entry[5]):
                 raise ValueError("Invalid declassification policy")
-        self._policy = checked
+        self._adopt("policy", checked, [key + (parameter,) for key, parameter in checked.items()])
 
     def _now(self):
         try:
@@ -2113,18 +2403,25 @@ class Declassifier:
         except Exception:
             return None  # Any clock fault refuses, however it fails.
 
-    def record(self, source, value, reader):
+    def record(self, source, value, reader, *, task=None):
         """The host records a confidential value that this worker read. Agents never supply evidence."""
-        now = self._now()
+        native = self._native is not None
+        if task is not None and not native:
+            raise ValueError("Tasks require the Rust engine")
+        now = None if native else self._now()  # Rust reads the clock itself, and refuses without a reading.
         if (not all(type(name) is str and IDENTIFIER.fullmatch(name) for name in (source, reader))
-                or type(value) is not int or now is None):
+                or type(value) is not int or not native and now is None):
             raise ValueError("Invalid evidence")
+        if native:
+            return self._native.record(source, value, reader, task)
         reference = secrets.token_hex(12)
         with self._lock:
             self._evidence[reference] = (source, value, now, reader)
         return reference
 
     def forget(self, reference):
+        if self._native is not None:
+            return self._native.forget(reference)
         with self._lock:
             self._evidence.pop(reference, None)
             # Findings resting on withdrawn evidence go too, so recall cannot answer from them.
@@ -2135,10 +2432,22 @@ class Declassifier:
                 else:
                     del self._retained[source]
 
+    @staticmethod
+    def _event(decision, actor, phase, reason, now, **terms):
+        # The decision and its terms, never the output or the confidential value.
+        return {"time": now, "decision": decision, "principal": actor, "phase": phase,
+                "verdict": "allow" if reason == "approved" else "deny", "reason": reason, **terms}
+
     def _record(self, decision, actor, phase, reason, now, **terms):
-        # Record the decision and its terms, never the output or the confidential value.
-        self.events.append({"time": now, "decision": decision, "principal": actor, "phase": phase,
-                            "verdict": "allow" if reason == "approved" else "deny", "reason": reason, **terms})
+        self.events.append(self._event(decision, actor, phase, reason, now, **terms))
+
+    def _refuse(self, worker, phase):
+        """Turn a call away before any rule: its channel proved no worker, or its message has the wrong shape."""
+        if self._native is not None:
+            self._rust(phase, worker, phase, call="refuse")
+        else:
+            self._record(None, worker, phase, "unverified" if worker is None else "malformed_request", self._now())
+        raise PermissionError("Access denied")
 
     def _admit(self, channel, message, keys, phase):
         try:
@@ -2146,21 +2455,22 @@ class Declassifier:
         except OSError:
             worker = None
         if worker is None:
-            self._record(None, None, phase, "unverified", self._now())
-            raise PermissionError("Access denied")
+            self._refuse(None, phase)
         references = keys & {"evidence", "decision"}
         if (not isinstance(message, dict) or set(message) != keys
                 or not all(type(value) is str for value in message.values())
                 or any(re.search(r"[\ud800-\udfff]", value) for value in message.values())
                 or not all(self.REFERENCE.fullmatch(message[key]) for key in references)
                 or len(message.get("output", "")) > self.OUTPUT_LIMIT):
-            self._record(None, worker, phase, "malformed_request", self._now())
-            raise PermissionError("Access denied")
+            self._refuse(worker, phase)
         return worker
 
     def propose(self, channel, message):
         """Approve the proposal only if policy allows it and the output is exactly what the host computes."""
         worker = self._admit(channel, message, {"evidence", "transform", "recipient", "purpose", "output"}, "propose")
+        if self._native is not None:
+            return {"decision": self._rust("propose", worker, *(message[key] for key in (
+                "evidence", "transform", "recipient", "purpose", "output")))}
         with self._lock:
             now = self._now()
             question = (worker, message["recipient"], message["purpose"])
@@ -2208,6 +2518,9 @@ class Declassifier:
         """The bound recipient receives the approved output once, after every check passes again."""
         worker = self._admit(channel, message, {"decision"}, "collect")
         reference = message["decision"]
+        if self._native is not None:
+            return self._delivery(*self._rust("collect", worker, reference,
+                                              lambda *terms: self._releasable(Disclosure(*terms))))
         with self._lock:
             now = self._now()
             decision = self._decisions.get(reference)
@@ -2252,21 +2565,27 @@ class Declassifier:
             if evidence[2] == observed:
                 findings.add((decision.evidence, decision.transform, decision.parameter, decision.output))
                 self._retained[decision.source] = (observed, findings)
-            # A digest ties the answer to its evidence without handing out a usable reference.
-            return {"output": decision.output, "provenance": {
-                "evidence": hashlib.sha256(decision.evidence.encode()).hexdigest(), "source": decision.source,
-                "observed_at": evidence[2], "transform": decision.transform, "proposer": decision.proposer,
-                "purpose": decision.purpose}}
+            return self._delivery(decision.output, decision.evidence, decision.source, evidence[2],
+                                  decision.transform, decision.proposer, decision.purpose)
+
+    @staticmethod
+    def _delivery(output, evidence, source, observed, transform, proposer, purpose):
+        # A digest ties the answer to its evidence without handing out a usable reference.
+        return {"output": output, "provenance": {
+            "evidence": hashlib.sha256(evidence.encode()).hexdigest(), "source": source, "observed_at": observed,
+            "transform": transform, "proposer": proposer, "purpose": purpose}}
 
     def recall(self, channel, message):
         """P09: answer from a retained finding, after checking current permission, purpose, fit and freshness."""
         worker = self._admit(channel, message, {"source", "transform", "threshold", "purpose"}, "recall")
         if (not all(IDENTIFIER.fullmatch(message[key]) for key in ("source", "purpose"))
                 or not re.fullmatch(r"[0-9]{1,9}", message["threshold"])):
-            self._record(None, worker, "recall", "malformed_request", self._now())
-            raise PermissionError("Access denied")
+            self._refuse(worker, "recall")
         source, transform, purpose = message["source"], message["transform"], message["purpose"]
         threshold = int(message["threshold"])
+        if self._native is not None:
+            output, observed = self._rust("recall", worker, source, transform, threshold, purpose)
+            return self._finding(output, source, observed, transform)
         with self._lock:
             now = self._now()
             observed = output = None
@@ -2292,4 +2611,15 @@ class Declassifier:
             if reason != "approved":
                 raise PermissionError("Access denied")
             self._learn(self._audience(worker), source, transform, threshold, output)
+        return self._finding(output, source, observed, transform)
+
+    @staticmethod
+    def _finding(output, source, observed, transform):
         return {"output": output, "provenance": {"source": source, "observed_at": observed, "transform": transform}}
+
+
+# What Rust has its own copy of, with the value that this module shipped, by the class whose Python engine reads it.
+# It is kept here and not on a class or an object, where a replaced table would turn `_only_rust` off.
+_RUST = MappingProxyType({owner: MappingProxyType({name: getattr(owner, name) for name in names}) for owner, names in (
+    (Authority, ("QUESTION_LIMIT", "ESCALATION_LIMIT")), (Conversations, ("LIMIT", "REFERENCE")),
+    (Declassifier, ("LIFETIME", "MAX_AGE", "TRANSFORMS")))})

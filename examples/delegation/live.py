@@ -13,7 +13,7 @@ from examples.postgres.fixture import fixture
 from examples.postgres.gateway import IMAGE
 from examples.postgres.inference import model
 from examples.postgres.provider import Postgres
-from workers import DockerWorker
+from workers import DockerWorker, ENGINE
 from .planner import propose
 from .reasoning import ModelError, ModelWorker, Session
 from .review import Commissioner, Finding, PROGRAM, PublicationDenied, UnsupportedFinding, discover
@@ -264,6 +264,8 @@ def concurrent_cases(port, first_lab, repetition):
 
 
 def main():
+    if ENGINE != "python":  # These runs commission in Python and read one log for each run. No silent Python decision.
+        raise SystemExit("The live walkthrough has no Rust engine. Unset EPHEMERAL_ENGINE")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--phase", type=int, choices=(1, 2, 3, 4), default=1)

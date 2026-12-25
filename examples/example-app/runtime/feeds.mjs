@@ -42,6 +42,8 @@ async function contexts(){
   return JSON.parse(stdout)
 }
 const capacity=300
+// The engine's records of all executions of one owner. One execution can use 24 grants of 20 calls and stay below.
+const history=1200
 const managed=new Set(['mcp','a2a','aws'])
 const access=cfg=>cfg.address?cfg.address:cfg.type==='k8s'?cfg.namespace+'/'+cfg.kind:
   cfg.type==='aws'?cfg.region:managed.has(cfg.type)?new URL(cfg.url).host:'OTLP / HTTP'
@@ -56,28 +58,48 @@ export function feeds(file=':memory:',origin){
     CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, owner TEXT, cfg TEXT, token TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, owner TEXT, source TEXT, dedup TEXT, row TEXT,
       UNIQUE(source,dedup));
-    CREATE INDEX IF NOT EXISTS recent ON events(owner,seq)`)
+    CREATE INDEX IF NOT EXISTS recent ON events(owner,seq);
+    CREATE TABLE IF NOT EXISTS gaps(source TEXT PRIMARY KEY, dropped INTEGER)`)
   const sources=new Map()
   const listeners=new Map()
-  const insert=db.prepare('INSERT OR IGNORE INTO events(owner,source,dedup,row) VALUES(?,?,?,?)')
-  const trim=db.prepare('DELETE FROM events WHERE owner=? AND seq < (SELECT seq FROM events WHERE owner=? ORDER BY seq DESC LIMIT 1 OFFSET ?)')
+  const insert=db.prepare('INSERT OR IGNORE INTO events(seq,owner,source,dedup,row) VALUES(?,?,?,?,?)')
+  const trim=db.prepare('DELETE FROM events WHERE owner=? AND seq < (SELECT seq FROM events WHERE owner=? ORDER BY seq DESC LIMIT 1 OFFSET ?) RETURNING source')
+  const gap=db.prepare('INSERT INTO gaps VALUES(?,1) ON CONFLICT(source) DO UPDATE SET dropped=dropped+1')
+  // One number for each row, also for the engine's records. SQLite would give the number of a removed last row again.
+  let last=db.prepare('SELECT max(seq) AS seq FROM events').get().seq||0
   const recent=db.prepare('SELECT seq,row FROM events WHERE owner=? ORDER BY seq DESC LIMIT ?')
   const forOwner=owner=>[...sources.values()].filter(s=>s.owner===owner)
   function view(owner){
-    return forOwner(owner).map(({id,cfg,state,updated,lastTrace,records,problem,gateway})=>({
+    return forOwner(owner).map(({id,cfg,state,updated,lastTrace,records,problem,gateway,dropped,decisions})=>({
       id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,
-      state:gateway?.state||state,updated,lastTrace,records,problem,
+      state:gateway?.state||state,updated,lastTrace,records,problem,dropped,
+      // Without a gateway the host does not hold these records any more.
+      decisions:gateway&&{dropped:decisions.dropped,since:decisions.rows[0]?.seq??0},
       ...(cfg.type==='gateway'?{gateway:gateway?.view()||{closed:true,model:cfg.model,target:cfg.target?cfg.target.namespace+'/'+cfg.target.name:cfg.tool||(cfg.dynamic?'Connected sources':'Kubernetes'),scope:[]}}:{}),
     }))
   }
   function snapshot(owner){
-    return {sources:view(owner),events:recent.all(owner,capacity).map(({seq,row})=>({...JSON.parse(row),seq}))}
+    return {sources:view(owner),events:recent.all(owner,capacity).map(({seq,row})=>({...JSON.parse(row),seq})),
+      decisions:forOwner(owner).flatMap(s=>s.decisions.rows).sort((a,b)=>b.seq-a.seq)}
   }
   function send(res,data){
     if(!res.write('data: '+JSON.stringify(data)+'\n\n')) {
       // Slow tabs reconnect to a bounded snapshot instead of queuing events.
       if(res.writableLength>2*1024*1024) res.destroy()
     }
+  }
+  // The records of the engine stay in memory with their execution, so no other row can push them out of the feed.
+  function decided(owner,s,row){
+    row={...row,source:s.id,received:Date.now(),seq:++last}
+    s.decisions.rows.push(row)
+    const all=forOwner(owner).map(s=>s.decisions)
+    if(all.reduce((n,d)=>n+d.rows.length,0)>history){
+      // The longest history pays, so a busy execution takes nothing from the others.
+      const most=all.reduce((a,b)=>b.rows.length>a.rows.length?b:a)
+      most.rows.shift()
+      most.dropped++
+    }
+    for(const res of listeners.get(owner)||[]) send(res,{sources:view(owner),delta:[],decisions:[row]})
   }
   function publish(owner,source,rows=[]){
     const delta=[]
@@ -88,14 +110,16 @@ export function feeds(file=':memory:',origin){
         for(const row of rows){
           const event={...row,source,received}
           const dedup=row.spanId?row.trace+'/'+row.spanId:null
-          const result=insert.run(owner,source,dedup,JSON.stringify(event))
-          if(result.changes) delta.push({...event,seq:Number(result.lastInsertRowid)})
+          const seq=++last
+          if(insert.run(seq,owner,source,dedup,JSON.stringify(event)).changes) delta.push({...event,seq})
         }
-        trim.run(owner,owner,capacity-1)
+        const old=trim.all(owner,owner,capacity-1)
+        for(const row of old) gap.run(row.source)
         db.exec('COMMIT')
+        for(const row of old) if(sources.has(row.source)) sources.get(row.source).dropped++
       } catch(e){db.exec('ROLLBACK');throw e}
     }
-    for(const res of listeners.get(owner)||[]) send(res,{sources:view(owner),delta:delta.slice(-capacity)})
+    for(const res of listeners.get(owner)||[]) send(res,{sources:view(owner),delta:delta.slice(-capacity),decisions:[]})
   }
   function stream(owner,res){
     const set=listeners.get(owner)||new Set()
@@ -128,9 +152,8 @@ export function feeds(file=':memory:',origin){
       'Could not list tools. Check the local command or endpoint and required sign-in. Review it under On this machine to reconnect.':
       s.cfg.type==='k8s'?'Watch interrupted. Check context, list/watch RBAC and the 500 object limit. Retrying with a fresh list.':
       'Discovery failed. Check the endpoint, profile and permissions. Retrying in 60s.'
-    for(const child of forOwner(s.owner)){
-      if(child.gateway?.uses(s.id)) child.gateway.finish('Unavailable')
-    }
+    // A later listing can offer the same tools again, so what was approved before must not come back with it.
+    for(const child of forOwner(s.owner)) child.gateway?.lose(s.id)
     publish(s.owner,s.id)
     if(s.cfg.machine) stop(s)
     else later(s,60000)
@@ -217,7 +240,8 @@ export function feeds(file=':memory:',origin){
     }catch{fail(s)}
   }
   function attach(owner,id,cfg,entry){
-    const s={owner,id,cfg,controller:new AbortController(),state:managed.has(cfg.type)||cfg.type==='k8s'?'Connecting':'Awaiting traces'}
+    const s={owner,id,cfg,controller:new AbortController(),state:managed.has(cfg.type)||cfg.type==='k8s'?'Connecting':'Awaiting traces',
+      dropped:db.prepare('SELECT dropped FROM gaps WHERE source=?').get(id)?.dropped||0,decisions:{rows:[],dropped:0}}
     const last=db.prepare("SELECT row FROM events WHERE source=? AND dedup IS NOT NULL ORDER BY seq DESC LIMIT 1").get(id)
     if(last){
       s.lastTrace=JSON.parse(last.row).received
@@ -309,6 +333,9 @@ export function feeds(file=':memory:',origin){
       const prior=entry&&owned.find(s=>s.cfg.machine===cfg.machine)
       if(prior?!['Paused','Failed','Stale'].includes(prior.state):owned.length>=16||sources.size>=64) return reply(409)
       if(owned.some(s=>s!==prior&&s.cfg.name===cfg.name)) return reply(409)
+      // The open executions of an owner are one investigation and share one authority.
+      const shared=owned.map(s=>s.gateway?.authority).find(a=>a&&!a.ended)
+      if(cfg.type==='gateway'&&shared?.full) return reply(409)
       const id=prior?.id||crypto.randomUUID()
       const token=['platform','agent'].includes(cfg.type)?key():null
       if(prior){
@@ -317,7 +344,7 @@ export function feeds(file=':memory:',origin){
       }else db.prepare('INSERT INTO sources VALUES(?,?,?,?)').run(id,owner,JSON.stringify(cfg),token?digest(token):null)
       const source=attach(owner,id,cfg,entry)
       if(cfg.type==='gateway'){
-        const gateway=new Gateway(cfg,row=>publish(owner,id,[row]),()=>inventory(owner,local),syncing)
+        const gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),()=>inventory(owner,local),syncing,shared)
         source.gateway=gateway
         const credential=gateway.issue()
         if(launch) gateway.launch(origin,credential,input.config.route.task.trim())
@@ -329,16 +356,22 @@ export function feeds(file=':memory:',origin){
     }
     const s=sources.get(input.id)
     if(!s||s.owner!==owner) return reply(404)
+    if(['decision','reveal'].includes(input.action)&&(!s.gateway||input.execution!==s.gateway.execution)) return reply(409)
+    if(input.action==='reveal') return reply(200,s.gateway.reveal())
     if(input.action==='decision'){
-      if(!s.gateway || input.execution!==s.gateway.execution) return reply(409)
+      if(input.decision==='end'){
+        const ended=await s.gateway.end(input.assignment)
+        return ended?reply(ended.outcome==='unconfirmed'?503:200,ended):reply(409)
+      }
       let scope
-      if(input.decision==='approve' && s.gateway.pending?.rule.remote){
+      if(input.decision==='approve' && s.gateway.requested(input.request)?.rule.remote){
         const parsed=external.safeParse(input.scope)
         if(!parsed.success) return reply(400)
         scope=parsed.data
       }
-      if(!await s.gateway.decide(input.decision,input.request,scope)) return reply(409)
-      return reply(200,{})
+      const done=await s.gateway.decide(input.decision,input.request,scope)
+      if(!done) return reply(409)
+      return reply(done.outcome==='unconfirmed'?503:200,done===true?{}:done)
     }
     if(input.action==='rotate' && !['k8s','gateway'].includes(s.cfg.type)){
       const token=key()
@@ -351,16 +384,23 @@ export function feeds(file=':memory:',origin){
       next.records=s.records
       next.updated=s.updated
     }else if(input.action==='remove'){
-      stop(s)
-      await Promise.all(forOwner(owner).filter(child=>child.cfg.server===s.id||child.gateway?.uses(s.id))
-        .map(child=>child.gateway?.finish('Revoked')))
+      const ended=[]
+      // An execution stays listed until its end is known, so that the disconnect of a source still finds it and waits too.
+      if(s.gateway?.over===false) ended.push(await s.gateway.finish('Revoked'))
+      // Before the wait below, so that no other command finds the source or opens it again while the engine answers.
       sources.delete(s.id)
+      stop(s)
+      ended.push(...await Promise.all(forOwner(owner).map(child=>child.gateway?.lose(s.id))))
       db.exec('BEGIN')
       try{
         db.prepare('DELETE FROM sources WHERE id=?').run(s.id)
-        db.prepare('DELETE FROM events WHERE source=?').run(s.id)
+        for(const table of ['events','gaps']) db.prepare(`DELETE FROM ${table} WHERE source=?`).run(s.id)
         db.exec('COMMIT')
       }catch(e){db.exec('ROLLBACK');throw e}
+      if(ended.includes(false)){
+        publish(owner,s.id)
+        return reply(503,{outcome:'unconfirmed'})
+      }
     }else return reply(400)
     publish(owner,s.id)
     return reply(200,{})

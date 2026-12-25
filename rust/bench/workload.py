@@ -21,23 +21,26 @@ def require(condition, message):
 
 
 def track_engine(auth, engine):
-    """One counting wrapper on each host path, outside the decision library."""
-    require(auth._engine == engine, "wrong engine")
-    if engine == "python":
-        require(not hasattr(auth, "_native_evaluate"), "unexpected extension")
-        method, phase = "_evaluate", 4
-    else:
-        method, phase = "_native_evaluate", 0
-    evaluate = getattr(auth, method)
-    if engine == "rust":
-        require(isbuiltin(evaluate) and evaluate.__module__.split(".")[0] == "_ephemeral_authorization",
-                "expected compiled evaluator")
+    """One counter on each host path, outside the decision library."""
+    native = getattr(auth, "_host", None)
+    require((native is None) == (engine == "python"), "wrong engine")
     calls = {"invoke": count(), "release": count()}
+    if native is None:
+        method, evaluate = "_evaluate", auth._evaluate
 
-    def measured(*args):
-        answer = evaluate(*args)
-        next(calls[args[phase]])
-        return answer
+        def measured(*args):
+            answer = evaluate(*args)
+            next(calls[args[4]])
+            return answer
+    else:
+        # The compiled host makes both decisions of a read in one call, and records each as it makes it.
+        require(isbuiltin(native.authorize), "expected the compiled host")
+        method, write = "_write", auth._write
+
+        def measured(event):
+            write(event)
+            if event["phase"] in calls:
+                next(calls[event["phase"]])
 
     def check(invokes, releases):
         actual = next(calls["invoke"]), next(calls["release"])
