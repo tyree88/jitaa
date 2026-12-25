@@ -3,6 +3,7 @@ rust_chain_cases.py. rust_binding_suite.py collects these cases."""
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from itertools import product
 from threading import Barrier, Event
 from time import monotonic, sleep
 from unittest.mock import patch
@@ -329,18 +330,23 @@ class RustDelegationTests(ChainLab):
         self.assertEqual([self.auth._host.state(handle) for handle in (one, two, three, unrelated)],
                          ["cancelled", "surrendered", "cancelled", "active"])
 
-    def test_an_expiry_that_a_request_or_a_resume_finds_ends_the_branch(self):
-        for how in ("request", "resume"):
+    def test_an_expiry_that_another_call_finds_ends_the_branch(self):
+        for how in ("request", "resume", "suspend"):
             with self.subTest(how):
                 self.setUp()
                 allowance = self.allow()
                 message = self.message(allowance, duration=60)
                 self.assertIsNotNone(self.send(message))
-                if how == "resume":
+                if how != "request":
                     self.auth.suspend(*self.STEWARD)
                     self.auth.lift(*self.STEWARD)
+                if how == "suspend":
+                    self.auth.resume("ann", allowance)  # Its grant stays suspended, so the next suspension skips it.
                 self.now = 60
-                if how == "resume":
+                if how == "suspend":
+                    self.auth.suspend(*self.STEWARD)
+                    self.auth.lift(*self.STEWARD)
+                elif how == "resume":
                     with self.assertRaises(PermissionError):
                         self.auth.resume("ann", allowance)
                 else:
@@ -349,6 +355,10 @@ class RustDelegationTests(ChainLab):
                 (grant,) = self.auth.delegated("ann")
                 self.assertEqual([self.auth._host.state(handle) for handle in (allowance, grant["handle"])],
                                  ["expired", "expired"])
+                self.assertEqual([event["reason"] for event in self.auth.events if event["phase"] == "expired"
+                                  and event["assignment"] == grant["reference"]], ["approved"])
+                with self.assertRaises(PermissionError):
+                    self.auth.resume("ann", grant["handle"])
                 self.assertEqual(self.read(grant["handle"], worker=self.stock), "expired")
                 self.assertIsNone(self.send(message))
                 self.assertEqual((self.issued(), self.counts()), (1, NOTHING))
@@ -973,8 +983,9 @@ class RustDelegationTests(ChainLab):
                 self.assertEqual((len(ended), len(set(ended))), ({"upper": 5, "lower": 3, "grant": 1}[level],) * 2)
 
     def test_an_expiry_at_either_level_ends_what_is_below_it(self):
-        for how in ("a request below", "a request above", "an allowance", "a resume", "a pool"):
-            with self.subTest(how):
+        for how, bottom in product(("a request below", "a request above", "a status", "a surrender", "a resume",
+                                    "a suspension", "an allowance", "a pool"), ("active", "suspended")):
+            with self.subTest(how, bottom=bottom):
                 self.setUp()
                 if how == "a pool":
                     self.auth.owner_reads = {"ann": 40}
@@ -982,15 +993,24 @@ class RustDelegationTests(ChainLab):
                 lower = self.below(upper, duration=20)
                 grant = self.third(lower, duration=20)
                 late = self.message(upper, reads=1, duration=1)
-                if how == "a resume":
+                if bottom == "suspended" or how == "a resume":
                     self.auth.suspend(*self.STEWARD)
                     self.auth.lift(*self.STEWARD)
-                    self.auth.resume("ann", upper)
+                    # Each link is resumed alone, so a link can be active above one that is still suspended.
+                    for link in [upper] + [lower] * (how != "a resume") + [grant] * (bottom == "active"):
+                        self.auth.resume("ann", link)
                 self.now = 20
                 if how == "a request below":
                     self.assertIsNone(self.third(lower, duration=1))
                 elif how == "a request above":
                     self.assertIsNotNone(self.send(late))
+                elif how == "a status":
+                    self.assertFalse(self.active(self.stock, lower))
+                elif how == "a surrender":
+                    self.assertEqual(self.stock.invoke(self.orders, {"handle": lower}, "surrender"), {"active": False})
+                elif how == "a suspension":
+                    self.auth.suspend(*self.STEWARD)
+                    self.auth.lift(*self.STEWARD)
                 elif how == "an allowance":
                     self.assertIsNotNone(self.below(upper, reads=1, duration=1))
                 elif how == "a pool":
@@ -998,10 +1018,19 @@ class RustDelegationTests(ChainLab):
                 else:
                     with self.assertRaises(PermissionError):
                         self.auth.resume("ann", lower)
-                self.now = 0
-                self.assertEqual(self.states(upper, lower, grant), ["active", "expired", "expired"])
+                self.now = 0  # A clock that steps back revives nothing.
+                self.assertEqual(self.states(upper, lower, grant),
+                                 ["suspended" if how == "a suspension" else "active", "expired", "expired"])
+                for link in (lower, grant):
+                    with self.assertRaises(PermissionError):
+                        self.auth.resume("ann", link)
                 self.assertEqual(self.read(grant, worker=self.audit), "expired")
                 self.assertIsNone(self.third(lower))
+                below = [entry["reference"] for entry in self.auth.delegated("ann")[:2]]
+                ended = [event["assignment"] for event in self.auth.events if event["phase"] == "expired"]
+                # An end that a worker's own call finds is recorded as that call.
+                own = how in ("a request below", "a status", "a surrender")
+                self.assertEqual(sorted(ended), sorted(below[own:]))
                 self.assertEqual(self.counts(), NOTHING)
         self.setUp()
         upper = self.allow()

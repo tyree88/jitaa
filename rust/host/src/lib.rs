@@ -1137,7 +1137,8 @@ impl Host {
             requested_resource: self.known(resource),
             ..event(None, actor, phase, APPROVED, Some(now))
         });
-        for held in self.approvals.values_mut() {
+        let mut lapsed = Vec::new();
+        for (serial, held) in &mut self.approvals {
             let applies = match how {
                 Narrowing::Restrict => open(held.state),
                 Narrowing::Suspend => held.state == State::Active,
@@ -1153,7 +1154,14 @@ impl Host {
                 }
                 let ended = event(Some(held), actor, name(held.state), APPROVED, Some(now));
                 self.audit.owe(ended);
+                if held.state == State::Expired && held.allows() {
+                    lapsed.push(*serial);
+                }
             }
+        }
+        // A grant that was suspended before is skipped above, but not the end of its allowance.
+        for serial in lapsed {
+            self.fell(serial, actor, now);
         }
         self.confirmed(&self.on(resource))
     }
