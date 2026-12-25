@@ -78,3 +78,8 @@
   .machineRow { grid-template-columns:minmax(0,1fr) auto; gap:4px 8px }
   .machineRow>:last-child { grid-column:2; grid-row:1/3 }
 }
+.netReach { margin:10px 0 0; font-size:14px; color:var(--ink-dim) }
+.netReach p { margin:4px 0 }
+.netReach b { color:var(--ink); margin-right:8px }
+.netSource strong+code { margin-left:8px }
+.netSources button { flex-wrap:wrap }

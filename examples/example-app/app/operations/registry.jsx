@@ -1,5 +1,5 @@
 import {Machine,ReviewServer,connectionName} from './machine'
-import {merge,standing} from './network.mjs'
+import {direct,evidence,merge,reach,stamp,standing} from './network.mjs'
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState,useEffect,useRef} from 'react'
 import './network.css'
@@ -12,7 +12,6 @@ export const types={
   aws:['AWS AgentCore','List runtimes every minute using the host’s AWS profile. AWS API usage may incur charges. Traces require an exporter.'],
   platform:['Managed platform','Receive OpenTelemetry traces from your platform or a local collector.'],
 }
-export const stamp=at=>new Date(at).toISOString().slice(11,23)+' UTC'
 
 export function useFeeds(ready){
   const [data,setData]=useState({sources:[],events:[],decisions:[],state:'Connecting'})
@@ -28,6 +27,12 @@ export function useFeeds(ready){
     return ()=>stream.close()
   },[ready])
   return data
+}
+
+export function Reach({source:{type,gateway}}){
+  const {observe,control}=reach[type]
+  return <div className="netReach"><p><b>Observe</b> {observe}</p>
+    <p><b>Control</b> {gateway?.closed?'Nothing to approve or end. This execution is over.':control}</p></div>
 }
 
 function Setup({token,close}){
@@ -60,9 +65,9 @@ function Affected({source,feeds}){
       .filter(r=>id===source.id||r.source===source.id).map(r=>({...r,id,name})))
   const agents=new Set(reads.map(r=>r.id)).size,count=reads.length+(reads.length===1?' read':' reads')
   return <>
-    <p>{source.gateway?(source.gateway.closed?'This execution has already ended.':'Ends this execution with '+count+'. Other executions go on.'):
+    <p>{!reach[source.type].label.startsWith('Mediated')?reach[source.type].control:source.gateway?(source.gateway.closed?'This execution has already ended.':'Ends this execution with '+count+'. Other executions go on.'):
       reads.length?'Ends '+count+' in '+agents+(agents===1?' execution':' executions')+'. Each execution keeps its session and its reads on other sources.':
-      'No execution has an approved or waiting read on this source.'}</p>
+      'No execution has an approved or waiting read on this source.'}{reads.length>0&&' '+direct}</p>
     {reads.length>0&&<ul>{reads.map(r=><li key={r.id+r.request}>{r.name} · {r.connection} · {r.tool} · {r.target} · {r.label}</li>)}</ul>}
   </>
 }
@@ -160,15 +165,16 @@ export function Registry({session,feeds,focus,inventory}){
     <GatewayAccess {...{session,feeds}}/>
     {feeds.sources.map(s=><article className="netSource" key={s.id} data-type={s.type}>
       <div className="opRow">
-        <div><strong>{s.name}</strong><small>{s.gateway?'MCP gateway · '+s.gateway.target+(s.gateway.model?' · '+s.gateway.model:''):types[s.type][0]+' · '+(s.context?s.context+' / ':'')+s.address}</small></div>
+        <div><strong>{s.name}</strong> <code>{reach[s.type].label}</code><small>{s.gateway?'MCP gateway · '+s.gateway.target+(s.gateway.model?' · '+s.gateway.model:''):types[s.type][0]+' · '+(s.context?s.context+' / ':'')+s.address}</small></div>
         <div><b data-failed={!!s.problem}>{s.state}</b>
-          <small>{s.gateway?s.gateway.execution?.slice(0,8):s.updated && 'Last data '+stamp(s.updated)}{s.lastTrace?' · Trace '+stamp(s.lastTrace):!s.gateway&&s.type!=='k8s'?' · No traces yet':''}</small></div>
+          <small>{s.gateway?s.gateway.execution?.slice(0,8):evidence(s).join(' · ')}</small></div>
         <div className="opButtons">
           {s.problem && !s.machine && <button onClick={()=>open({source:s,action:'retry'})}>Retry</button>}
           {!s.gateway && s.type!=='k8s' && <button onClick={()=>open({source:s,action:'rotate'})}>Trace key</button>}
           <button onClick={()=>open({source:s,action:'remove'})}>Disconnect</button>
         </div>
       </div>
+      <Reach source={s}/>
       {s.state==='Paused'&&<p>Review this server under On this machine to reconnect after a restart.</p>}
       {s.problem&&<p role="alert">{s.problem}</p>}
       {s.records && <details><summary>{s.records.length} {({mcp:'tools',a2a:'skills',aws:'runtimes',k8s:'objects'})[s.type]} · Inspect inventory</summary>

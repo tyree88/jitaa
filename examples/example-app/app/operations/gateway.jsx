@@ -1,6 +1,6 @@
 import {useLocalModel} from './model'
-import {useEffect,useRef,useState} from 'react'
-import {assignments,standing} from './network.mjs'
+import {useEffect,useId,useRef,useState} from 'react'
+import {assignments,direct,standing} from './network.mjs'
 import './gateway.css'
 
 function Key({credential,dynamic,done}){
@@ -173,8 +173,8 @@ function Private({session,source}){
 
 // One approved request. It has its own limit, deadline and reference, and the owner can end it alone.
 // It stays on the card until the authority confirms the end.
-function Grant({grant:r,recipient,execution,busy,end}){
-  const now=useNow()
+function Grant({grant:r,recipient,execution,busy,aside,end}){
+  const id=useId(),now=useNow()
   return <div className="gwGrant">
   <details>
     <summary>{standing(r,now)} · {r.connection} · {r.tool} · {r.target} <Countdown deadline={r.deadline}/></summary>
@@ -186,14 +186,16 @@ function Grant({grant:r,recipient,execution,busy,end}){
     <code>Request {r.request}</code>
     <code>Assignment {r.assignment}</code>
   </details>
-  <button className="gwRevoke" aria-label={(busy?'Ending':'End assignment')+' · '+r.tool+' · '+r.connection+' · '+r.target} disabled={busy} onClick={end}>
+  <button className="gwRevoke" aria-describedby={id+' '+aside} aria-label={(busy?'Ending':'End assignment')+' · '+r.tool+' · '+r.connection+' · '+r.target} disabled={busy} onClick={end}>
     {busy?'Ending…':'End assignment · '+r.tool}</button>
+  <small id={id}>Ends only {recipient} → gateway → {r.connection} · {r.tool} · {r.target}</small>
   </div>
 }
 
 function Access({session,source,connected}){
   const [error,fail]=useState('')
   const [busy,wait]=useState('')
+  const aside=useId()
   const {name,gateway:g,state}=source
   const pending=state==='Needs approval'
   async function decide(decision,form,assignment){
@@ -219,7 +221,7 @@ function Access({session,source,connected}){
           {!g.remote&&<button className="opPrimary" onClick={()=>decide('approve')} disabled={!connected||!!busy}>Approve access</button>}
           <button onClick={()=>decide('deny')} disabled={!!busy}>Deny request</button>
         </>}
-        {!g.closed && <button className="gwRevoke" disabled={busy==='revoke'} onClick={()=>decide('revoke')}>
+        {!g.closed && <button className="gwRevoke" aria-describedby={aside} disabled={busy==='revoke'} onClick={()=>decide('revoke')}>
           {busy==='revoke'?'Ending execution…':'End execution'}</button>}
       </div>
     </div>
@@ -228,7 +230,7 @@ function Access({session,source,connected}){
       Last read · {g.sampleTarget} · {g.sample} · {new Date(g.sampleAt).toISOString().slice(11,19)} UTC
     </span>}
       {state==='Active' && <code>{g.invoked} invoked · {g.released} released</code>}</div>
-    {g.grants?.map(r=><Grant key={r.request} grant={r} recipient={name} execution={g.execution}
+    {g.grants?.map(r=><Grant key={r.request} grant={r} recipient={name} execution={g.execution} aside={aside}
       busy={busy===r.assignment} end={()=>decide('end',undefined,r.assignment)}/>)}
     {(pending||state==='Approving') && <div className="gwScope">
       <b>Requested {g.requestedTool}</b>
@@ -241,6 +243,7 @@ function Access({session,source,connected}){
         <button className="opPrimary" disabled={!connected||!!busy}>Approve access</button>
       </form>:g.scope.map(r=><code key={r.tool}>{r.tool}{given(r.inputs)} → {r.projection.join(', ')}</code>)}
     </div>}
+    {!g.closed&&<p id={aside} className="gwAside">End stops only what goes through the gateway. {direct}</p>}
     {error&&<p role="alert">{error}</p>}
   </article>
 }

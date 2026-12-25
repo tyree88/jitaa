@@ -1,7 +1,7 @@
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState} from 'react'
-import {stamp} from './registry'
-import {localRows,paths,record} from './network.mjs'
+import {Reach} from './registry'
+import {evidence,localRows,paths,reach,record,stamp} from './network.mjs'
 
 const hues=['#9bc1ff','#e8a0ec','#7ce1bf','#ffc483','#c3a8ff','#78dce8']
 function color(value){
@@ -31,7 +31,7 @@ function Inspect({row,source,filterTrace,rows,pick}){
         <button onClick={()=>filterTrace(trace)}>Follow trace</button>
         {parentRow && <button onClick={()=>pick(parentRow.id)}>Parent span ↗</button>}
       </div>
-      <p>Reported by the exporter. Trace IDs link spans across sources and do not establish identity or permission.</p>
+      <p>Reported by the exporter. Trace IDs link spans across sources and do not establish identity. The report proves no permission, gateway decision or delivery.</p>
     </>}
     {kind==='Kubernetes' && <p>Object metadata. The watch does not identify the caller.</p>}
     {kind==='Inventory' && <p>Directory metadata. No permission or invocation is implied.</p>}
@@ -67,6 +67,7 @@ export function Network({session,roles,feeds,inventory,focus}){
   function reset(q=''){
     search(q);scope('');select('');pick(null)
   }
+  const chosen=feeds.sources.find(s=>s.id===source)
   const failed=feeds.sources.filter(s=>s.problem)
   const gaps=feeds.sources.filter(s=>s.dropped||s.decisions?.dropped||s.type==='gateway'&&!s.decisions)
   return <div className="net">
@@ -89,8 +90,9 @@ export function Network({session,roles,feeds,inventory,focus}){
     <div className="netSources"  aria-label="Connection activity">
       {feeds.sources.map(s=><button key={s.id} aria-pressed={s.id===source} onClick={()=>{reset();scope(source===s.id?'':s.id)}}>
         <i data-active={!s.problem && (s.records||s.lastTrace||s.state==='Active')?'yes':'no'}/><b>{s.name}</b>
-        <small>{s.state}{s.records?' · '+s.records.length:''}</small></button>)}
+        <small>{reach[s.type].label} · {s.state}{s.records?' · '+s.records.length:''}</small></button>)}
     </div>
+    {chosen&&<><Reach source={chosen}/>{!chosen.gateway&&<p>{evidence(chosen).join(' · ')}</p>}</>}
     <div className="netControls">
       <input type="search" aria-label="Search events" placeholder="Find agent, tool, resource, trace ID…" value={query} onChange={e=>search(e.target.value)}/>
       <select aria-label="Filter source" value={source} onChange={e=>scope(e.target.value)}>

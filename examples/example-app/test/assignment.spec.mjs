@@ -67,7 +67,7 @@ async function investigate(page,origin,tools,run){
     await list()
     for(const tool of tools) await approve(tool)
     await expect(card.locator('.gwGrant')).toHaveCount(tools.length)
-    await run({calls,card,read,connect,list,approve,end:tool=>card.getByRole('button',{name:'End assignment · '+tool+' · Provider'}),
+    await run({calls,card,read,add,connect,list,approve,end:tool=>card.getByRole('button',{name:'End assignment · '+tool+' · Provider'}),
       hold(){held=Promise.withResolvers();return held.resolve}})
   }finally{
     held?.resolve()
@@ -145,6 +145,72 @@ test('the owner sees which reads a disconnect ends, and only those end',async({p
     await rows.filter({hasText:'Provider'}).getByRole('button',{name:'Disconnect'}).click()
     await dialog.getByRole('button',{name:'Disconnect source'}).click()
     await expect(dialog.getByRole('alert')).toContainText('The engine did not confirm the end.')
+  })
+})
+
+test('each connection says what can be seen and stopped there, and shows no control that does nothing',async({page})=>{
+  await investigate(page,'http://127.0.0.1:3118',['alpha'],async({card,add,end})=>{
+    await add({name:'Card',type:'a2a',url:'http://127.0.0.1:3118/.well-known/agent-card.json'})
+    // The host has no such profile, so the listing fails before any request to AWS.
+    await add({name:'Runtimes',type:'aws',profile:'no-such-profile-'+randomUUID(),region:'us-east-1'})
+    const {token}=await add({name:'Traces',type:'agent'})
+    const route='Ends only Reader → gateway → Provider · alpha · ',aside='A direct call with the agent’s own access is not affected.'
+    await expect(card.locator('.gwGrant')).toContainText(route)
+    await expect(card).toContainText(aside)
+    await expect(end('alpha')).toHaveAccessibleDescription(new RegExp('^'+route+'.*'+aside))
+    await expect(card.getByRole('button',{name:'End execution'})).toHaveAccessibleDescription(new RegExp(aside))
+
+    await page.goto('http://127.0.0.1:3118/operations?view=connections')
+    const row=name=>page.locator('.netSource').filter({has:page.getByText(name,{exact:true})})
+    const nothing='Nothing to approve or end. No call goes through the gateway on this connection.'
+    const unknown='No reports received, activity unknown'
+    for(const [name,...said] of [['Provider','Mediated reads',/Last data \d\d:/,unknown,aside],['Reader','Mediated',aside],
+      ['Card','Directory only',/Last data \d\d:/,unknown,nothing],
+      ['Runtimes','Directory only · Proved with a fixture only','Listing failed',unknown,nothing],['Traces','Reported only',unknown,nothing]]){
+      for(const text of said) await expect(row(name)).toContainText(text)
+    }
+    await expect(row('Traces')).not.toContainText(/\b0\b/)
+    // A report changes when something was last heard, and adds no control.
+    const now=Date.now()+'000000'
+    const reply=await page.request.post('http://127.0.0.1:3118/ops/v1/traces',{headers:{authorization:'Bearer '+token},
+      data:{resourceSpans:[{scopeSpans:[{spans:[{traceId:'1'.repeat(32),spanId:'1'.repeat(16),startTimeUnixNano:now,endTimeUnixNano:now,
+        attributes:[['gen_ai.agent.name','Reader'],['gen_ai.tool.name','alpha']].map(([key,stringValue])=>({key,value:{stringValue}}))}]}]}]}})
+    expect(reply.status()).toBe(200)
+    await expect(row('Traces')).toContainText(/Last report \d\d:/)
+    for(const [name,buttons] of [['Card',['Trace key','Disconnect']],['Runtimes',['Retry','Trace key','Disconnect']],['Traces',['Trace key','Disconnect']]]){
+      await expect(row(name).getByRole('button')).toHaveText(buttons)
+    }
+    await expect(page.getByRole('button',{name:/^(Approve|Deny|End|Revoke)/})).toHaveText(['End execution','End assignment · alpha'])
+    const dialog=page.getByRole('dialog',{name:'Source settings'})
+    for(const [name,text] of [['Card',nothing],['Traces',nothing],['Provider',aside]]){
+      await row(name).getByRole('button',{name:'Disconnect'}).click()
+      await expect(dialog).toContainText(text)
+      await dialog.getByRole('button',{name:'Cancel'}).click()
+    }
+    for(const width of [1440,390]){
+      await page.setViewportSize({width,height:900})
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
+    }
+
+    await page.goto('http://127.0.0.1:3118/operations?view=live-graph')
+    const chip=name=>page.locator('.netSources').getByRole('button',{name:new RegExp('^'+name)})
+    await expect(chip('Card')).toContainText('Directory only')
+    await expect(chip('Traces')).toContainText('Reported only')
+    await chip('Traces').click()
+    await expect(page.locator('.netReach')).toContainText(nothing)
+    await page.locator('.netLog button').filter({hasText:'Reader'}).click()
+    await expect(page.locator('.netInspector')).toContainText('The report proves no permission, gateway decision or delivery.')
+    await expect(page.locator('.netInspector').getByRole('button')).toHaveText(['Follow trace'])
+    await chip('Reader').click()
+    await expect(page.locator('.netReach')).toContainText('Each read can be approved, denied and ended')
+    for(const width of [390,1440]){
+      await page.setViewportSize({width,height:900})
+      // The line above the assignments is a line of text, not a column of letters.
+      expect((await page.getByText('Last confirmed by the engine and live state').boundingBox()).height).toBeLessThan(80)
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
+    }
+    await card.getByRole('button',{name:'End execution'}).click()
+    await expect(page.locator('.netReach')).toContainText('Nothing to approve or end. This execution is over.')
   })
 })
 

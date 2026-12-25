@@ -7,7 +7,7 @@ import {Readable} from 'node:stream'
 import {gzipSync} from 'node:zlib'
 import {feeds} from '../runtime/feeds.mjs'
 import {dashboardURL} from '../runtime/sources.mjs'
-import {calls,merge,paths,record} from '../app/operations/network.mjs'
+import {calls,evidence,merge,paths,reach,record} from '../app/operations/network.mjs'
 
 const run=(hub,input,owner='a')=>hub.command(owner,input,(status,result)=>({status,...result}))
 const span={
@@ -150,4 +150,25 @@ test('rows that arrive twice, late or with the call ID of another source keep ev
   assert.deepEqual([part.filtered,part.rows.length,part.calls.map(c=>[c.source,c.phases.length])],[true,1,[['two',2]]])
   // Without its first row a call is shown as incomplete, and one without an outcome is not a success.
   assert.deepEqual(calls(view(whole).filter(row=>![1,7].includes(row.seq))).map(c=>[c.outcome,c.incomplete]),[['Blocked',false],['unknown',true]])
+})
+
+test('each type of connection says what it can show and stop, and missing evidence stays unknown',()=>{
+  assert.deepEqual(Object.fromEntries(Object.entries(reach).map(([type,r])=>[type,r.label])),{gateway:'Mediated',k8s:'Mediated reads',
+    mcp:'Mediated reads',a2a:'Directory only',aws:'Directory only · Proved with a fixture only',agent:'Reported only',platform:'Reported only'})
+  // Only a mediated route has something to stop, and it says that a direct call goes on.
+  for(const [type,{label,control}] of Object.entries(reach)){
+    assert.equal(/A direct call .* is not affected/.test(control),label.startsWith('Mediated'),type)
+    assert.equal(/^Nothing /.test(control),!label.startsWith('Mediated'),type)
+  }
+  const at=Date.UTC(2030,0,1,12),time='12:00:00.000 UTC',none='No reports received, activity unknown'
+  for(const [source,said] of [
+    [{type:'mcp',state:'Synced',updated:at},['Last data '+time,none]],
+    [{type:'a2a',state:'Stale',updated:at},['Stale listing, last read '+time,none]],
+    [{type:'k8s',state:'Connecting',updated:at},['Stale listing, last read '+time]], // A retry keeps the old records.
+    [{type:'aws',state:'Failed'},['Listing failed',none]],
+    [{type:'mcp',state:'Paused',lastTrace:at},['No current listing','Last report '+time]],
+    [{type:'agent',state:'Awaiting traces'},[none]],
+    [{type:'platform',state:'Traces received',lastTrace:at},['Last report '+time]],
+    [{type:'gateway',state:'Active'},[]],
+  ]) assert.deepEqual(evidence(source),said)
 })
