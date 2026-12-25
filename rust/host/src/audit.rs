@@ -14,6 +14,8 @@ pub struct Event {
     pub request_id: String,
     /// The host's label of the task that the assignment belongs to.
     pub task: Option<String>,
+    /// The labels of the tasks above that one, outermost first.
+    pub parents: Vec<String>,
     /// The public reference of the assignment.
     pub assignment: Option<String>,
     pub principal: Option<String>,

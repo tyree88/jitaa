@@ -148,9 +148,10 @@ class RustAuthority(Authority):
     def record_denial(self, phase, reason, request_id, actor=None, target=None):
         self._host.refuse(phase, reason, request_id, actor, target)
 
-    def task(self, owner):
-        """Start an empty local task. Only Rust holds its live flag."""
-        return Task(owner)
+    def task(self, owner, parent=None):
+        """Start an empty local task. Only Rust holds its live flag. One made under the owner's live `parent` ends with
+        it and gets no access from it."""
+        return Task(owner, parent)
 
     def end_task(self, owner, task):
         with _ending():

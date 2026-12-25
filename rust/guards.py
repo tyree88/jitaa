@@ -363,6 +363,8 @@ GUARDS = [
 
     ("B", "binding record: leaves out the task", '[("task", &event.task), ("effect", &event.effect)]', '[("effect", &event.effect)]'),
     ("B", "binding record: leaves out the effect", '[("task", &event.task), ("effect", &event.effect)]', '[("task", &event.task)]'),
+    ("B", "binding record: leaves out the parents", "if !event.parents.is_empty() {", "if false {"),
+    ("B", "binding task: the parent ignored", "Some(parent) => ephemeral_host::Task::under(owner, &parent.0),", "Some(_) => ephemeral_host::Task::new(owner),"),
 
     # Tasks (#279). The first word says which step the task guards.
     ("T", "task: any owner stops it", "if self.owner != owner {", "if false {"),
@@ -370,13 +372,19 @@ GUARDS = [
     ("T", "task: takes another owner's work", "self.owner == owner && self.live()", "self.live()"),
     ("T", "task: takes work after its ending", "self.owner == owner && self.live()", "self.owner == owner"),
     ("T", "task: every task is the same", "Arc::ptr_eq(&self.live, &other.live)", "self.owner == other.owner"),
+    # A task under a parent (#255).
+    ("T", "task under: any owner's parent", "if !parent.admits(&owner) {", "if !parent.live() {"),
+    ("T", "task under: keeps only the direct parent", "let mut above = parent.above.clone();", "let mut above = Vec::new();"),
+    ("T", "task under: outlives the tasks above it", "self.live.load(Ordering::Acquire) && above.all(|(_, live)| live.load(Ordering::Acquire))", "{ above.next(); self.live.load(Ordering::Acquire) }"),
+    ("T", "task under: an ending covers only the task itself", "self == task || above.any(|(_, live)| Arc::ptr_eq(live, &task.live))", "{ above.next(); self == task }"),
+    ("H", "task record: leaves out the parents", "parents: task.map(Task::parents).unwrap_or_default(),", "parents: Vec::new(),"),
     ("H", "task approve: ended or another owner's", "if task.as_ref().is_some_and(|task| !task.admits(owner)) {", "if false {"),
     ("H", "task approve: key reused in another task", " || held.task != task", ""),
     ("H", "task use: decides after the task stopped", "let stopped = held.task.as_ref().is_some_and(|task| !task.live());", "let stopped = false;"),
     ("H", "task use: reference not compared", "if held.task.as_ref().and_then(Task::reference) != ask.task {", "if false {"),
     ("H", "task status: active after the task stopped", "if open(held.state) && held.task.as_ref().is_some_and(|task| !task.live()) {", "if false {"),
     ("H", "task resume: after the task stopped", "        let held = held.filter(|h| h.task.as_ref().is_none_or(|task| task.live()));\n", ""),
-    ("H", "task end: ends grants outside the task", "if held.task.as_ref() != Some(task) {", "if false {"),
+    ("H", "task end: ends grants outside the task", "if !held.task.as_ref().is_some_and(|own| own.within(task)) {", "if false {"),
     ("G", "gate end task: waits for the host before it stops", "        if self.decider() != Some(thread::current().id()) {\n            task.stop(owner)?;\n        }\n        let mut host = self.enter()?;\n", "        let mut host = self.enter()?;\n        task.stop(owner)?;\n"),
     ("G", "gate end task: the host's own log or clock stops it", "if self.decider() != Some(thread::current().id()) {", "if true {"),
     ("G", "gate end task: does not wait for a commit", "        host.drain(patience, |host| task.serials(host));\n", ""),

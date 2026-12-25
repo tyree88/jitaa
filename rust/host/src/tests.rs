@@ -1018,6 +1018,7 @@ fn a_record_carries_aliases_and_no_secret() {
         adapter: some(&named),
         requester: some("lead"),
         effect: None,
+        parents: Vec::new(),
     };
     assert_eq!(book.events[1], invoke);
     let denied = |reason| Event {
@@ -1402,5 +1403,37 @@ fn a_grant_answers_only_under_the_task_it_was_approved_in() {
             ..release
         };
         assert_eq!(host.authorize(&handle, strayed, Some(0.0)), wrong);
+    }
+}
+
+#[test]
+fn a_task_ends_with_each_task_above_it_and_with_no_other() {
+    let under = |task: &Task| Task::under("owner".into(), task).unwrap();
+    let parent = Task::new("owner".into()).unwrap();
+    let (one, two) = (under(&parent), under(&parent));
+    let grandchild = under(&two);
+    let all = [&parent, &one, &two, &grandchild];
+    let live = || all.map(Task::live);
+    // Which of the four end with each one.
+    let within = |task| all.map(|below: &Task| below.within(task));
+    assert_eq!(within(&parent), [true; 4]);
+    assert_eq!(within(&one), [false, true, false, false]);
+    assert_eq!(within(&two), [false, false, true, true]);
+    assert_eq!(within(&grandchild), [false, false, false, true]);
+    let labels = [&parent, &two].map(|task| task.label().to_string());
+    assert_eq!(grandchild.parents(), labels);
+    assert!(parent.parents().is_empty());
+
+    let refused = |owner: &str, task| Task::under(owner.into(), task).err();
+    let no = Some(Refusal::NotPermitted);
+    assert_eq!(refused("backup", &grandchild), no);
+    assert_eq!(one.stop("backup"), Err(Refusal::NotPermitted));
+    assert_eq!(live(), [true; 4]);
+    assert_eq!(one.stop("owner"), Ok(()));
+    assert_eq!(live(), [true, false, true, true]);
+    assert_eq!(parent.stop("owner"), Ok(()));
+    assert_eq!(live(), [false; 4]);
+    for task in all {
+        assert_eq!(refused("owner", task), no);
     }
 }

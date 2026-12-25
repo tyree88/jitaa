@@ -126,6 +126,9 @@ fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
             entry.set_item(name, value)?;
         }
     }
+    if !event.parents.is_empty() {
+        entry.set_item("parents", &event.parents)?;
+    }
     Ok(entry)
 }
 
@@ -270,15 +273,19 @@ fn asking(question: Py<PyAny>) -> Ask {
     Arc::new(move |id| ask(|py| question.call1(py, (id,))).is_some())
 }
 
-/// The same Rust flag is shared by every grant attached to this task.
+/// The same Rust flag is shared by every grant attached to this task, and by every task under it.
 #[pyclass(frozen)]
 struct Task(ephemeral_host::Task);
 
 #[pymethods]
 impl Task {
     #[new]
-    fn new(owner: String) -> PyResult<Self> {
-        let task = ephemeral_host::Task::new(owner);
+    #[pyo3(signature = (owner, parent=None))]
+    fn new(owner: String, parent: Option<&Self>) -> PyResult<Self> {
+        let task = match parent {
+            Some(parent) => ephemeral_host::Task::under(owner, &parent.0),
+            None => ephemeral_host::Task::new(owner),
+        };
         task.map(Self)
             .map_err(|refusal| refused(refusal, "Task denied"))
     }
