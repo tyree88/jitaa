@@ -312,6 +312,9 @@ function Access({session,source,feeds,selection={},select,hold}){
         fields:form.get('fields').split(',').map(s=>s.trim()),trusted:form.get('trusted')==='on'}:undefined
       await session.send('feeds',{action:'decision',decision,id:source.id,execution:g.execution,request,assignment,scope,...terms})
     }catch(err){fail(err.status===400||err instanceof SyntaxError?'Check the inputs and allowed fields.':
+      err.status===401?'Operator session expired. Sign in again. Existing grants were not revoked.':
+      err.status===403?'Principal not authorized for this workspace. Existing grants were not revoked.':
+      err.status===503&&err.revoked===false?(err.message||'Principal verifier unavailable. Existing grants were not revoked.'):
       err.status===409?'Refused. It is over or changed, or the engine did not allow it. Nothing else was affected.':
       'Decision unconfirmed. Check the latest gateway state.')}
     finally{wait('')}

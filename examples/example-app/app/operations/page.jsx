@@ -50,9 +50,40 @@ function readSelection(query) {
   return {...id('source'),...(query.get('source')==='run' && /^[ab]$/.test(query.get('agent')) && id('agent')),...id('call')}
 }
 
+function OwnerSignIn({login, initialError}) {
+  const [key, setKey] = useState('')
+  const [workspace, setWorkspace] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState(initialError || '')
+  async function submit(e) {
+    e.preventDefault()
+    setPending(true)
+    setError('')
+    try {
+      await login(key, workspace.trim() || undefined)
+      setKey('')
+    } catch (err) {
+      setError(err.message || 'Sign in failed.')
+    } finally {
+      setPending(false)
+    }
+  }
+  return <section className="ivBox" aria-label="Owner sign in">
+    <h2>Owner sign in</h2>
+    <p>Sign in with your workspace owner key. Keys are verified against stored hashes on the host and never saved in the browser.</p>
+    <form onSubmit={submit}>
+      <label>Owner key<input type="password" name="key" value={key} onChange={e=>setKey(e.target.value)} required autoComplete="off"/></label>
+      <label>Workspace (optional)<input type="text" name="workspace" value={workspace} onChange={e=>setWorkspace(e.target.value)} maxLength={64} autoComplete="off"/></label>
+      {error && <p role="alert">{error}</p>}
+      <div className="opButtons"><button type="submit" className="opPrimary" disabled={pending || !key}>{pending ? 'Signing in…' : 'Sign in'}</button></div>
+    </form>
+  </section>
+}
+
 export default function Operations() {
   const live = useRun('/ops')
-  const feeds=useFeeds(live.run!==undefined)
+  const needsSignIn = live.auth?.mode === 'verified' && !live.auth.authenticated
+  const feeds=useFeeds(live.run!==undefined && !needsSignIn)
   const waiting=feeds.sources.filter(s=>s.gateway && s.state==='Needs approval').length
   const [choice, setChoice] = useState(null)
   const [draft,setDraft] = useState({})
@@ -143,10 +174,15 @@ export default function Operations() {
       {!workspace && waiting>0 && <button className="gwAlert" onClick={()=>choose('workloads','Live graph')}>Review agent access ↗</button>}
       {!canSwitch && <small className="dbLock">Finish this task to start another.</small>}
       <div className="dbLinks">
-        <code><Icon name="Workers"/>{live.error?'Host unavailable':live.run===undefined?'Connecting…':'Local session'}</code>
+        <code><Icon name="Workers"/>{live.error?'Host unavailable':live.run===undefined?'Connecting…':
+          live.auth?.mode==='verified'?(live.auth.authenticated?live.auth.principal+' · '+live.auth.workspace:'Sign in required'):
+          'Local evaluation · unverified loopback cookie'}</code>
+        {live.auth?.mode==='verified' && live.auth.authenticated &&
+          <button type="button" onClick={live.logout}>Sign out</button>}
       </div>
     </div>
   </aside>
+  if (needsSignIn) return <div className="ops dbShell">{mast}<main className="opBody"><OwnerSignIn login={live.login} initialError={live.auth?.error}/></main></div>
   if (mode === 'workloads') return <Workloads {...{selection,select,graph,setGraph}} feeds={feeds} session={session} panel={panel} focus={(name,replace)=>choose('workloads',name,replace)} draft={draft} setDraft={setDraft} mast={mast} download={download}/>
   return <Research task={researchDraft} setTask={setResearchDraft} session={session} mast={mast} download={download}/>
 }
