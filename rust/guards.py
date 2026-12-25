@@ -321,6 +321,7 @@ GUARDS = [
     ("H", "task use: decides after the task stopped", "let stopped = held.task.as_ref().is_some_and(|task| !task.live());", "let stopped = false;"),
     ("H", "task use: reference not compared", "if held.task.as_ref().and_then(Task::reference) != ask.task {", "if false {"),
     ("H", "task status: active after the task stopped", "if open(held.state) && held.task.as_ref().is_some_and(|task| !task.live()) {", "if false {"),
+    ("H", "task resume: after the task stopped", "        let held = held.filter(|h| h.task.as_ref().is_none_or(|task| task.live()));\n", ""),
     ("H", "task end: ends grants outside the task", "if held.task.as_ref() != Some(task) {", "if false {"),
     ("G", "gate end task: waits for the host before it stops", "        if self.decider() != Some(thread::current().id()) {\n            task.stop(owner)?;\n        }\n        let mut host = self.enter()?;\n", "        let mut host = self.enter()?;\n        task.stop(owner)?;\n"),
     ("G", "gate end task: the host's own log or clock stops it", "if self.decider() != Some(thread::current().id()) {", "if true {"),

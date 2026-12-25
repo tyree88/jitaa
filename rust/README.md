@@ -325,7 +325,7 @@ The same host keeps the state of each assignment, the restrictions in force and 
 
 - The owner cancels, completes or resumes. The assigned worker surrenders or asks for status. A steward restricts, suspends or lifts.
 - The first ending stays. Time ends an open assignment before any other act can, and a clock that steps back revives nothing.
-- A restricted or suspended resource refuses new approvals, retries and resumption. Lifting revives nothing. Only a suspended assignment resumes.
+- A restricted or suspended resource refuses new approvals, retries and resumption. Lifting revives nothing. Only a suspended assignment resumes, and none whose task has stopped, even if the ending is not confirmed yet.
 - A new host knows no earlier handle.
 
 There is one copy of this state. A use that finds the deadline makes the expiry final in the same call, whatever the phase and although the call is denied (PFL-183).

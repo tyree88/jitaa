@@ -582,6 +582,29 @@ class RustHostTests(unittest.TestCase):
         self.assertEqual([self.auth.events[-1][field] for field in ("phase", "principal", "decision")],
                          ["cancelled", self.owner, "allow"])
 
+    def test_a_suspended_grant_of_a_stopped_task_does_not_resume(self):
+        one, two = self.auth.task(self.owner), self.auth.task(self.owner)
+        ended, peer, alone = (
+            self.auth.approve(self.owner, task=task, **dict(EXAMPLE, request_key=key))
+            for key, task in (("ended", one), ("peer", two), ("alone", None)))
+        self.auth.suspend(*self.STEWARD)
+        self.lab.now = None
+        with self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
+            self.auth.end_task(self.owner, one)
+        self.lab.now = 1
+        self.auth.lift(*self.STEWARD)
+        with self.assertRaisesRegex(PermissionError, "^Resumption denied$"):
+            self.auth.resume(self.owner, ended)
+        self.assertEqual([self.auth.events[-1][field] for field in ("phase", "reason", "decision")],
+                         ["resume", "not_resumable", "deny"])
+        for handle in (peer, alone):
+            self.auth.resume(self.owner, handle)
+            self.assertEqual(self.auth._host.state(handle), "active")
+        # The refusal stored nothing, so the repeated ending still records the cancellation.
+        self.auth.end_task(self.owner, one)
+        self.assertEqual([self.auth.events[-1][field] for field in ("phase", "principal", "decision")],
+                         ["cancelled", self.owner, "allow"])
+
     def test_task_stops_before_waiting_for_an_admitted_commit(self):
         task = self.auth.task(self.owner)
         read = self.auth.approve(self.owner, task=task, **EXAMPLE)
