@@ -317,18 +317,23 @@ class RustDelegationTests(ChainLab):
         self.assertEqual([self.auth._host.state(handle) for handle in (one, two, three, unrelated)],
                          ["cancelled", "surrendered", "cancelled", "active"])
 
-    def test_an_expiry_that_a_request_or_a_resume_finds_ends_the_branch(self):
-        for how in ("request", "resume"):
+    def test_an_expiry_that_another_call_finds_ends_the_branch(self):
+        for how in ("request", "resume", "suspend"):
             with self.subTest(how):
                 self.setUp()
                 allowance = self.allow()
                 message = self.message(allowance, duration=60)
                 self.assertIsNotNone(self.send(message))
-                if how == "resume":
+                if how != "request":
                     self.auth.suspend(*self.STEWARD)
                     self.auth.lift(*self.STEWARD)
+                if how == "suspend":
+                    self.auth.resume("ann", allowance)  # Its grant stays suspended, so the next suspension skips it.
                 self.now = 60
-                if how == "resume":
+                if how == "suspend":
+                    self.auth.suspend(*self.STEWARD)
+                    self.auth.lift(*self.STEWARD)
+                elif how == "resume":
                     with self.assertRaises(PermissionError):
                         self.auth.resume("ann", allowance)
                 else:
@@ -337,6 +342,10 @@ class RustDelegationTests(ChainLab):
                 (grant,) = self.auth.delegated("ann")
                 self.assertEqual([self.auth._host.state(handle) for handle in (allowance, grant["handle"])],
                                  ["expired", "expired"])
+                self.assertEqual([event["reason"] for event in self.auth.events if event["phase"] == "expired"
+                                  and event["assignment"] == grant["reference"]], ["approved"])
+                with self.assertRaises(PermissionError):
+                    self.auth.resume("ann", grant["handle"])
                 self.assertEqual(self.read(grant["handle"], worker=self.stock), "expired")
                 self.assertIsNone(self.send(message))
                 self.assertEqual((self.issued(), self.counts()), (1, NOTHING))
