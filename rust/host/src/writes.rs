@@ -1,7 +1,7 @@
 //! Writes past their commit check. The host decides that a write may commit, then a store commits it, so an ending
 //! must learn which came first. Nothing here waits: `Gate` does, with the host unlocked.
 
-use crate::{called, Approval, Host};
+use crate::{called, Approval, Denied, Host};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -17,7 +17,14 @@ pub enum Landed {
     Revoked,
 }
 
-/// Every map is by request ID.
+/// The last write that was allowed to cause a named effect. Kept until its store refuses it.
+pub(crate) struct Attempt {
+    request_id: String,
+    serial: u64,
+    landed: bool,
+}
+
+/// Every map but `effects` is by request ID.
 #[derive(Default)]
 pub(crate) struct Writes {
     /// Decided writes, until their store reports. An ending waits for them.
@@ -33,6 +40,32 @@ pub(crate) struct Writes {
     /// Writes no longer waited for, with an unknown outcome. One with no fence only holds up a retirement, until
     /// its store call reports.
     pub late: HashMap<String, u64>,
+    /// By resource and the owner's name for the effect, so another grant, task, worker, owner or adapter meets it too.
+    effects: HashMap<(String, String), Attempt>,
+}
+
+impl Writes {
+    pub fn attempt(&mut self, effect: (String, String), request_id: &str, serial: u64) {
+        let attempt = Attempt {
+            request_id: request_id.into(),
+            serial,
+            landed: false,
+        };
+        self.effects.insert(effect, attempt);
+    }
+
+    /// Whether the named effect that this write was allowed to cause is known to have landed. `None` without one.
+    pub fn attempted(&self, request_id: &str) -> Option<bool> {
+        let mut attempts = self.effects.values();
+        let attempt = attempts.find(|attempt| attempt.request_id == request_id);
+        attempt.map(|attempt| attempt.landed)
+    }
+
+    /// This write did not land and never will, so its effect may be attempted again.
+    pub fn unattempted(&mut self, request_id: &str) {
+        self.effects
+            .retain(|_, attempt| attempt.request_id != request_id);
+    }
 }
 
 impl Host {
@@ -63,6 +96,37 @@ impl Host {
                 .failing
                 .values()
                 .any(|failing| *failing == serial)
+    }
+
+    /// Refuse an effect that landed or still may, whichever grant attempted it. A live commit is only waited for. One
+    /// that nothing waits for is asked about again.
+    pub(crate) fn attemptable(&mut self, serial: u64) -> Result<(), Denied> {
+        let request = self.approvals.get(&serial).map(|held| &held.request);
+        let effect = request.and_then(|r| Some((r.resource.clone(), r.effect.clone()?)));
+        let Some(attempt) = effect.and_then(|effect| self.writes.effects.get(&effect)) else {
+            return Ok(());
+        };
+        if attempt.landed {
+            return Err(Denied::Refused("effect_committed"));
+        }
+        let id = attempt.request_id.clone();
+        if self.writes.late.contains_key(&id) {
+            self.ask(&id);
+        }
+        Err(Denied::OutcomeUnknown)
+    }
+
+    /// Keep once that a named effect landed, also under an assignment that has ended. It releases nothing.
+    fn landed(&mut self, request_id: &str, now: Option<f64>) {
+        let mut attempts = self.writes.effects.values_mut();
+        let Some(attempt) = attempts.find(|a| a.request_id == request_id && !a.landed) else {
+            return;
+        };
+        attempt.landed = true;
+        let held = self.approvals.get(&attempt.serial);
+        let event = outcome_of(held, request_id, "committed", now);
+        self.audit.owe(event);
+        self.audit.settled();
     }
 
     pub(crate) fn ask(&mut self, request_id: &str) {
@@ -130,10 +194,12 @@ impl Host {
         let late = self.writes.late.remove(request_id);
         let serial = late.or(self.writes.committing.get(request_id).copied());
         if outcome == Landed::Committed {
+            self.landed(request_id, now);
             return; // A landed write is still waited for.
         }
         // Nothing landed, so there is no uncertain effect to review.
         self.writes.committing.remove(request_id);
+        self.writes.unattempted(request_id);
         self.invoked.remove(request_id);
         if let Some(held) = serial.and_then(|serial| self.approvals.get(&serial)) {
             let event = outcome_of(Some(held), request_id, "revoked", now);
@@ -150,6 +216,7 @@ impl Host {
         self.writes.fences.remove(request_id);
         self.writes.late.remove(request_id);
         self.writes.ending.remove(request_id);
+        self.landed(request_id, now);
         let held = serial.and_then(|serial| self.approvals.get(&serial));
         if held.is_some_and(|held| receivable(held, now)) {
             self.invoked.remove(request_id);

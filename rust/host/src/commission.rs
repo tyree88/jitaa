@@ -109,6 +109,8 @@ impl Host {
             request_key: request_key.into(),
             reads: None,
             capability: None,
+            adapter: None,
+            effect: None,
         };
         if !listed
             || proposal.action != request.action

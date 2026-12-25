@@ -61,6 +61,7 @@ type Fields<'py> = (
     String,
     Option<Bound<'py, PyAny>>,
     Option<String>,
+    Option<String>,
 );
 
 /// (owner, seconds, reads) that a preapproval gives (worker, resource).
@@ -119,6 +120,12 @@ fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
     entry.set_item("capability", &event.capability)?;
     entry.set_item("adapter", &event.adapter)?;
     entry.set_item("requester", &event.requester)?;
+    // The Python engine has neither, so a record holds only the one that applies.
+    for (name, value) in [("task", &event.task), ("effect", &event.effect)] {
+        if let Some(value) = value {
+            entry.set_item(name, value)?;
+        }
+    }
     Ok(entry)
 }
 
@@ -270,8 +277,10 @@ struct Task(ephemeral_host::Task);
 #[pymethods]
 impl Task {
     #[new]
-    fn new(owner: String) -> Self {
-        Self(ephemeral_host::Task::new(owner))
+    fn new(owner: String) -> PyResult<Self> {
+        let task = ephemeral_host::Task::new(owner);
+        task.map(Self)
+            .map_err(|refusal| refused(refusal, "Task denied"))
     }
 }
 
@@ -923,7 +932,8 @@ impl Host {
     }
 
     /// Returns (handle, reference, deadline, definition). An identical retry reads no clock.
-    #[pyo3(signature = (owner, requester, request, preapproved=false, task=None))]
+    #[pyo3(signature = (owner, requester, request, preapproved=false, task=None, effect=None))]
+    #[allow(clippy::too_many_arguments)] // The positional call Python makes.
     fn approve(
         &self,
         py: Python<'_>,
@@ -932,9 +942,19 @@ impl Host {
         request: Fields<'_>,
         preapproved: bool,
         task: Option<&Task>,
+        effect: Option<String>,
     ) -> PyResult<(String, String, f64, Option<String>)> {
-        let (worker, action, resource, recipient, duration, request_key, reads, capability) =
-            request;
+        let (
+            worker,
+            action,
+            resource,
+            recipient,
+            duration,
+            request_key,
+            reads,
+            capability,
+            adapter,
+        ) = request;
         let request = Request {
             worker,
             action,
@@ -944,6 +964,8 @@ impl Host {
             request_key,
             reads: reads.as_ref().map(count).transpose()?,
             capability,
+            adapter,
+            effect,
         };
         let receipt = run(py, || {
             self.gate.approve_in(

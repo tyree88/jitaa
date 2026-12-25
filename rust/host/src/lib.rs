@@ -54,6 +54,13 @@ pub struct Request {
     pub reads: Option<i64>,
     /// `name@version` of a registered definition. `None` uses the host's projection.
     pub capability: Option<String>,
+    /// The configured adapter, `name@sha256:<digest>`, that may serve a pinned definition. `None` takes the only one
+    /// that policy approves for it.
+    pub adapter: Option<String>,
+    /// The owner's name for the one external effect that a write may cause, shared by every grant for it. On one
+    /// resource a named effect lands at most once in this generation. `None` identifies no effect: each write counts
+    /// as a new one.
+    pub effect: Option<String>,
 }
 
 /// The host's record of an approval. No `Debug`: the handle is a bearer secret.
@@ -64,6 +71,8 @@ pub struct Receipt {
     pub deadline: f64,
     /// Digest of the capability definition pinned at approval.
     pub definition: Option<String>,
+    /// The one configured adapter that may serve it. An adapter approved later needs an approval of its own.
+    pub adapter: Option<String>,
 }
 
 /// Restricted reasons for the host. `Unconfirmed` and `MayLand` say that access has ended. Two more can leave a
@@ -416,8 +425,7 @@ impl Host {
         approved: impl IntoIterator<Item = (String, String)>,
     ) -> Result<(), Refusal> {
         self.adapters = whole(approved, |(adapter, digest)| {
-            let configured = |(name, digest)| valid_alias(name) && valid_digest(digest);
-            adapter.split_once('@').is_some_and(configured) && valid_digest(digest)
+            valid_adapter(adapter) && valid_digest(digest)
         })?;
         Ok(())
     }
@@ -572,6 +580,7 @@ impl Host {
             Some(name) if self.capabilities.contains_key(name) => self.defined.get(name).cloned(),
             Some(_) => return Err(Refusal::UnknownCapability),
         };
+        let adapter = self.serving(&request, definition.as_deref())?;
         let now = clock().ok_or(Refusal::InvalidTime)?;
         let deadline = now + request.duration as f64;
         // PFL-132: refuse a deadline that no later reading can be compared with, or one already past.
@@ -585,6 +594,7 @@ impl Host {
             reference: random_hex::<12>()?,
             deadline,
             definition,
+            adapter,
         };
         let approval = Approval {
             task,
@@ -598,18 +608,33 @@ impl Host {
             unreviewed: false,
             projection: self.projection.clone(),
         };
-        self.recorded(&event(
-            Some(&approval),
-            owner,
-            "approve",
-            APPROVED,
-            Some(now),
-        ))?;
+        self.recorded(&Event {
+            adapter: receipt.adapter.clone(),
+            ..event(Some(&approval), owner, "approve", APPROVED, Some(now))
+        })?;
         self.issued += 1;
         self.requests.insert(key, self.issued);
         self.handles.insert(receipt.handle.clone(), self.issued);
         self.approvals.insert(self.issued, approval);
         Ok(receipt)
+    }
+
+    /// The one adapter that an approval covers. Policy says which adapters may serve a definition, never which one a
+    /// grant takes when there are several.
+    fn serving(&self, request: &Request, digest: Option<&str>) -> Result<Option<String>, Refusal> {
+        let Some(digest) = digest else {
+            return Ok(None);
+        };
+        let named = request.adapter.as_ref();
+        let mut approved = self
+            .adapters
+            .iter()
+            .filter(|(adapter, to)| to == digest && named.is_none_or(|named| named == adapter));
+        match (approved.next(), approved.next()) {
+            (Some((adapter, _)), None) => Ok(Some(adapter.clone())),
+            (None, _) => Err(Refusal::NotPermitted),
+            _ => Err(Refusal::Malformed),
+        }
     }
 
     /// The state last decided for this handle, or `None` for one this generation never issued.
@@ -668,6 +693,7 @@ impl Host {
         } else if !self.audit.written(&event) && answer.is_ok() {
             self.invoked.remove(ask.request_id);
             self.writes.committing.remove(ask.request_id);
+            self.writes.unattempted(ask.request_id);
             return Err(Denied::Unrecorded);
         }
         // A read's released result can support a finding. A write's release only allows its commit.
@@ -742,7 +768,8 @@ impl Host {
             let approved = ask.adapter.zip(held.receipt.definition.as_deref());
             if !approved.is_some_and(|(adapter, digest)| {
                 self.adapters.contains(&(adapter.into(), digest.into()))
-            }) {
+            }) || ask.adapter != held.receipt.adapter.as_deref()
+            {
                 return Err(Denied::AdapterUnapproved);
             }
         }
@@ -752,8 +779,14 @@ impl Host {
         if self.undecided(serial) {
             return Err(Denied::OutcomeUnknown);
         }
+        self.attemptable(serial)?;
         let held = self.approvals.get(&serial).ok_or(unknown)?;
         if ask.phase == Phase::Release {
+            if let Some(effect) = &held.request.effect {
+                // From here the effect may land, so no other grant may attempt it before this outcome is known.
+                let effect = (held.request.resource.clone(), effect.clone());
+                self.writes.attempt(effect, ask.request_id, serial);
+            }
             if let Some(started) = invoked.filter(|_| ask.action == "metadata.write") {
                 // The commit follows. Keep the invoke until the outcome is reported.
                 self.invoked.insert(ask.request_id.into(), started);
@@ -797,15 +830,18 @@ impl Host {
             return;
         };
         held.unreviewed = true;
-        let reason = if self.reviewed.contains(&held.request.resource) {
-            "review_required"
-        } else {
-            "retry_permitted"
+        let (phase, reason) = match self.writes.attempted(request_id) {
+            // Its own record says that it landed.
+            Some(true) => return,
+            // A lost reply to a named effect is no failure and permits no retry.
+            Some(false) => ("commit", "outcome_unknown"),
+            None if self.reviewed.contains(&held.request.resource) => ("failed", "review_required"),
+            None => ("failed", "retry_permitted"),
         };
         let (id, worker) = (request_id.into(), &held.request.worker);
         self.audit.owe(Event {
             requested_resource: Some(held.request.resource.clone()),
-            ..called(id, Some(held), worker, "failed", reason, now)
+            ..called(id, Some(held), worker, phase, reason, now)
         });
         self.audit.settled();
     }
@@ -1195,9 +1231,11 @@ fn called(
     now: Option<f64>,
 ) -> Event {
     let request = held.map(|held| &held.request);
+    let task = held.and_then(|held| held.task.as_ref());
     Event {
         time: finite(now),
         request_id,
+        task: task.map(|task| task.label().into()),
         assignment: held.map(|held| held.receipt.reference.clone()),
         principal: (!principal.is_empty()).then(|| principal.into()),
         worker: request.map(|request| request.worker.clone()),
@@ -1209,6 +1247,7 @@ fn called(
         capability: held.and_then(|held| held.receipt.definition.clone()),
         adapter: None,
         requester: held.map(|held| held.requester.clone()),
+        effect: request.and_then(|request| request.effect.clone()),
     }
 }
 
@@ -1236,6 +1275,14 @@ fn well_formed(request: &Request) -> bool {
             .reads
             .is_none_or(|reads| (1..=1000).contains(&reads))
         && request.capability.as_deref().is_none_or(valid_capability)
+        && request
+            .adapter
+            .as_deref()
+            .is_none_or(|adapter| request.capability.is_some() && valid_adapter(adapter))
+        && request
+            .effect
+            .as_deref()
+            .is_none_or(|effect| request.action == "metadata.write" && valid_alias(effect))
 }
 
 /// A policy is taken whole or not at all: one entry outside the rule refuses the others with it.
@@ -1263,6 +1310,12 @@ fn valid_digest(digest: &str) -> bool {
     let hex = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
     let digits = digest.strip_prefix("sha256:");
     digits.is_some_and(|digits| digits.len() == 64 && digits.bytes().all(hex))
+}
+
+/// `name@sha256:<digest of the configuration>`.
+fn valid_adapter(adapter: &str) -> bool {
+    let configured = |(name, digest)| valid_alias(name) && valid_digest(digest);
+    adapter.split_once('@').is_some_and(configured)
 }
 
 /// `name@version`, with a version from 1 to 999 in its one canonical form.

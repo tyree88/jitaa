@@ -160,10 +160,12 @@ class RustAuthority(Authority):
         return self.approve(owner, worker=worker, recipient=worker, action="metadata.read",
                             resource=resource, duration=duration, request_key=request_key, task=task)
 
-    def approve(self, owner, *, requester=None, preapproved=False, task=None, **fields):
+    def approve(self, owner, *, requester=None, preapproved=False, task=None, effect=None, **fields):
+        """effect: the owner's name for the one external effect of a write. Every grant that names it on this
+        resource shares one attempt at a time, and none may write once it landed."""
         request = Request(**fields)
         self._requester(owner, requester)
-        return self._host.approve(owner, requester, astuple(request), preapproved, task)[0]
+        return self._host.approve(owner, requester, astuple(request), preapproved, task, effect)[0]
 
     def close(self, owner, handle, outcome):
         with _ending():

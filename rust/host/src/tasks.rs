@@ -8,7 +8,9 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct Task {
     owner: String,
-    /// What a caller in another process calls it. It proves nothing.
+    /// Its name in the records only.
+    label: String,
+    /// What a caller in another process calls it. It proves nothing, and no record holds it.
     reference: Option<String>,
     live: Arc<AtomicBool>,
 }
@@ -21,12 +23,13 @@ impl PartialEq for Task {
 }
 
 impl Task {
-    pub fn new(owner: String) -> Self {
-        Self {
+    pub fn new(owner: String) -> Result<Self, Refusal> {
+        Ok(Self {
             owner,
+            label: random_hex::<12>()?,
             reference: None,
             live: Arc::new(AtomicBool::new(true)),
-        }
+        })
     }
 
     /// A task with a reference of its own, for callers that cannot hold the task itself.
@@ -34,13 +37,17 @@ impl Task {
         let reference = random_hex::<12>()?;
         let task = Self {
             reference: Some(reference.clone()),
-            ..Self::new(owner)
+            ..Self::new(owner)?
         };
         Ok((reference, task))
     }
 
     pub(crate) fn reference(&self) -> Option<&str> {
         self.reference.as_deref()
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        &self.label
     }
 
     pub fn live(&self) -> bool {

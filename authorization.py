@@ -105,6 +105,7 @@ class Request:
     request_key: str
     reads: int | None = None  # Provider reads this assignment may spend; None means no limit
     capability: str | None = None  # name@version of a registered definition; None uses the host's projection
+    adapter: str | None = None  # The configured adapter that serves it; None takes the only approved one
 
     def __post_init__(self):
         # Reject ambiguous names instead of rewriting them before the provider call.
@@ -120,6 +121,9 @@ class Request:
         if self.capability is not None and (type(self.capability) is not str
                                             or not CAPABILITY.fullmatch(self.capability)):
             raise ValueError("Invalid capability")
+        if self.adapter is not None and (self.capability is None or type(self.adapter) is not str
+                                         or not BINDING.fullmatch(self.adapter)):
+            raise ValueError("Invalid adapter")
 
 
 @dataclass
@@ -135,6 +139,7 @@ class Assignment:
     unreviewed: bool = False  # A provider failure the owner has not reviewed yet (P30)
     requester: str | None = None  # Who asked for it, recorded apart from the approving owner (P23.3)
     projection: str | None = None  # Host default at approval, or the first one configured after it
+    adapter: str | None = None  # The one configured adapter that may serve the definition (P46)
 
     def status(self, now):
         if self.state in OPEN and now >= self.deadline:
@@ -377,6 +382,7 @@ class Authority:
                 return handle
 
             definition = self._definition(request)
+            adapter = self._serving(request, definition)
             now = self._decision_time()
             if not usable(now + request.duration) or now + request.duration <= now:
                 # A deadline no reading can be compared with, or one already past (PFL-132), as SQLite refuses.
@@ -384,14 +390,14 @@ class Authority:
             self._reserve(owner, request, now, self._memory_holdings(owner, now))
             handle, reference, deadline = secrets.token_urlsafe(), secrets.token_hex(12), now + request.duration
             assignment = Assignment(owner, request, reference, deadline, definition=definition, requester=asked,
-                                    projection=self._projection)
+                                    projection=self._projection, adapter=adapter)
             # The sample that set the deadline also dates the record, so no clock read follows the change (PFL-054).
             try:
                 # Registered first, so a restriction the log makes as it takes the record finds this assignment.
                 self._assignments[handle] = assignment
                 self._handles[assignment.reference] = handle
                 self._requests[key] = assignment
-                self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now)
+                self._record(assignment, owner, "approve", "approved", secrets.token_hex(12), now=now, adapter=adapter)
             except BaseException:  # No record, no approval, and nothing for a retry to duplicate (EA-REV-010).
                 self._assignments.pop(handle, None)  # An interrupt can come before any of the three (PFL-184).
                 self._handles.pop(assignment.reference, None)
@@ -848,6 +854,19 @@ class Authority:
             raise ValueError("Unknown capability")
         return definition.digest
 
+    def _serving(self, request, definition):
+        """The one adapter that an approval covers. Policy says which adapters may serve a definition, never which one
+        a grant takes when there are several."""
+        if definition is None:
+            return None
+        approved = [adapter for adapter, digests in self._adapters.items()
+                    if definition in digests and request.adapter in (None, adapter)]
+        if not approved:
+            raise PermissionError("Approval denied")
+        if len(approved) > 1:
+            raise ValueError("Name one of the approved adapters")
+        return approved[0]
+
     def _implementation(self, assignment, adapter):
         """A pinned assignment reads only through an approved adapter for its unchanged definition."""
         if assignment.definition is None:
@@ -855,7 +874,8 @@ class Authority:
         current = self._capabilities.get(assignment.request.capability)
         if current is None or current.digest != assignment.definition:
             return "capability_unverified"
-        if type(adapter) is not str or assignment.definition not in self._adapters.get(adapter, ()):
+        if (type(adapter) is not str or adapter != assignment.adapter
+                or assignment.definition not in self._adapters.get(adapter, ())):
             return "adapter_unapproved"
         return "approved"
 
