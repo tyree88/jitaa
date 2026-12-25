@@ -7,7 +7,7 @@ const time = at=>new Date(at).toISOString().slice(11,23)+' UTC'
 const external = {
   a2a:['A2A agent','Agent card · Skills','EA_A2A_CARD_URL','A trusted A2A v1 agent card URL. Only the public card is fetched.'],
   mcp:['MCP server','Streamable HTTP · Tools','EA_MCP_URL','A trusted Streamable HTTP endpoint. Sync lists tools without invoking them.'],
-  agentcore:['Amazon Bedrock AgentCore','Managed runtimes','EA_AGENTCORE_REGION + EA_AGENTCORE_PROFILE','A region and a local AWS profile with permission to list agent runtimes.'],
+  agentcore:['Amazon Bedrock AgentCore','Managed runtimes · Proved with a fixture only','EA_AGENTCORE_REGION + EA_AGENTCORE_PROFILE','A region and a local AWS profile with permission to list agent runtimes.'],
 }
 
 export function useCatalog(session,enabled) {
@@ -121,7 +121,7 @@ export function Connections({inventory,session,focus,feeds}) {
     </section>
     <Syncs history={inventory.history}/>
     {(failed || Object.values(config||{}).some(Boolean)) && <section className="ivBox"><h2>Host directories</h2>
-      <p>Sync reads advertised skills, tool definitions or runtime metadata. Each source requires host configuration. No remote task is launched.</p>
+      <p>Sync reads advertised skills, tool definitions or runtime metadata. Each source requires host configuration. No remote task is launched. Directory only: nothing to approve or end here.</p>
       {failed ? <p role="alert">Could not load connector settings.</p> :
         Object.keys(external).filter(id=>config?.[id]).map(id=><Source key={id} id={id} enabled={config?.[id]} send={session.send}/>)}
     </section>}

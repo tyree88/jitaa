@@ -7,7 +7,7 @@ import {Readable} from 'node:stream'
 import {gzipSync} from 'node:zlib'
 import {feeds} from '../runtime/feeds.mjs'
 import {dashboardURL} from '../runtime/sources.mjs'
-import {calls,merge,paths,record} from '../app/operations/network.mjs'
+import {activity,calls,evidence,merge,paths,reach,record,selected} from '../app/operations/network.mjs'
 
 const run=(hub,input,owner='a')=>hub.command(owner,input,(status,result)=>({status,...result}))
 const span={
@@ -150,4 +150,53 @@ test('rows that arrive twice, late or with the call ID of another source keep ev
   assert.deepEqual([part.filtered,part.rows.length,part.calls.map(c=>[c.source,c.phases.length])],[true,1,[['two',2]]])
   // Without its first row a call is shown as incomplete, and one without an outcome is not a success.
   assert.deepEqual(calls(view(whole).filter(row=>![1,7].includes(row.seq))).map(c=>[c.outcome,c.incomplete]),[['Blocked',false],['unknown',true]])
+})
+
+test('a selection of a connection brings the records of the engine, and no report of a trace joins it',()=>{
+  const row=(seq,kind,source,operation,more)=>({seq,kind,source,actor:source,operation,...more})
+  const rows=[
+    row(1,'Gateway','reader','Requested',{call:'a',connection:'mcp'}),
+    row(2,'Engine','reader','approve',{assignment:'A'}),
+    row(3,'Gateway','reader','Approved',{call:'a',connection:'mcp',assignment:'A'}),
+    row(4,'Engine','reader','invoke',{call:'a',assignment:'A'}),
+    row(5,'Gateway','reader','Released',{call:'a',connection:'mcp',assignment:'A'}),
+    row(6,'Gateway','reader','Invoked',{call:'b',connection:'other',assignment:'B'}),
+    row(7,'Engine','reader','invoke',{call:'b',assignment:'B'}),
+    row(8,'Trace','app','reported',{call:'a',assignment:'A'}),
+    row(9,'Kubernetes','cluster','Watched',{}),
+    row(10,'Engine','second','end',{assignment:'C'}),
+    row(11,'Gateway','reader','Requested',{call:'c',connection:'other'}),
+  ].reverse()
+  const pick=(selection,sources)=>selected(rows,selection,sources).map(r=>r.seq).sort((a,b)=>a-b)
+  assert.deepEqual(pick({}),[1,2,3,4,5,6,7,8,9,10,11])
+  assert.deepEqual(pick({source:'reader'}),[1,2,3,4,5,6,7,11])
+  assert.deepEqual(pick({source:'mcp'}),[1,2,3,4,5])
+  // An assignment that is live counts when the row that names its connection is gone.
+  assert.deepEqual(pick({source:'mcp'},[{id:'second',gateway:{grants:[{source:'mcp',assignment:'C'}]}}]),[1,2,3,4,5,10])
+  assert.deepEqual(pick({source:'mcp',call:'a'}),[1,2,3,4,5])
+  assert.deepEqual(pick({call:'c'}),[11])
+  assert.deepEqual(pick({source:'gone'}),[])
+  const {open,last}=activity(rows,'reader')
+  assert.deepEqual([open.map(r=>r.seq),last.seq],[[11,6],5])
+})
+
+test('each type of connection says what it can show and stop, and missing evidence stays unknown',()=>{
+  assert.deepEqual(Object.fromEntries(Object.entries(reach).map(([type,r])=>[type,r.label])),{gateway:'Mediated',k8s:'Mediated reads',
+    mcp:'Mediated reads',a2a:'Directory only',aws:'Directory only · Proved with a fixture only',agent:'Reported only',platform:'Reported only'})
+  // Only a mediated route has something to stop, and it says that a direct call goes on.
+  for(const [type,{label,control}] of Object.entries(reach)){
+    assert.equal(/A direct call .* is not affected/.test(control),label.startsWith('Mediated'),type)
+    assert.equal(/^Nothing /.test(control),!label.startsWith('Mediated'),type)
+  }
+  const at=Date.UTC(2030,0,1,12),time='12:00:00.000 UTC',none='No reports received, activity unknown'
+  for(const [source,said] of [
+    [{type:'mcp',state:'Synced',updated:at},['Last data '+time,none]],
+    [{type:'a2a',state:'Stale',updated:at},['Stale listing, last read '+time,none]],
+    [{type:'k8s',state:'Connecting',updated:at},['Stale listing, last read '+time]], // A retry keeps the old records.
+    [{type:'aws',state:'Failed'},['Listing failed',none]],
+    [{type:'mcp',state:'Paused',lastTrace:at},['No current listing','Last report '+time]],
+    [{type:'agent',state:'Awaiting traces'},[none]],
+    [{type:'platform',state:'Traces received',lastTrace:at},['Last report '+time]],
+    [{type:'gateway',state:'Active'},[]],
+  ]) assert.deepEqual(evidence(source),said)
 })

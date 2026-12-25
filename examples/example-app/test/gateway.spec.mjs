@@ -57,6 +57,9 @@ test('launch local monitor, approve the exact UID, revoke a live watch and inspe
   await expect(log).toContainText('Withheld')
   await expect(log).not.toContainText('Released')
   await page.reload()
+  await expect(log).toContainText('Withheld')
+  await expect(log).not.toContainText('Revoked') // The page still follows the call.
+  await click(page,'Clear selection')
   await expect(log).toContainText('Revoked')
   await expect(page.getByRole('button',{name:'Approve access'})).toHaveCount(0)
 })

@@ -28,6 +28,50 @@ export function localRows(events,roles,inventory){
   return rows
 }
 
+export const stamp=at=>new Date(at).toISOString().slice(11,23)+' UTC'
+
+export const direct='A direct call with the agent’s own access is not affected.'
+const routed='A supported read that an agent sends through the gateway can be approved and ended. '+direct
+const nothing='Nothing to approve or end. No call goes through the gateway on this connection.'
+const reports=' An exporter with the trace key can add reports of activity.'
+// What the owner can see on a connection and what can be stopped there. The type alone decides that: not the name, the
+// listing or a report.
+export const reach={
+  gateway:{label:'Mediated',observe:'Each call that this agent sends through the gateway, with its decision and outcome. Its other calls are not seen.',
+    control:'Each read can be approved, denied and ended, and so can the execution. '+direct},
+  k8s:{label:'Mediated reads',observe:'Object metadata from a list and watch. It does not show who changed an object.',control:routed},
+  mcp:{label:'Mediated reads',observe:'The tool listing, and calls through the gateway.'+reports,control:routed},
+  a2a:{label:'Directory only',observe:'The skills on the agent card. A listed skill is offered, not used.'+reports,control:nothing},
+  aws:{label:'Directory only · Proved with a fixture only',observe:'The runtime listing. A listed runtime is available, not used. No real AWS account has tested this listing.'+reports,control:nothing},
+  agent:{label:'Reported only',observe:'Traces as the exporter reports them. They can be late, incomplete or wrong.',control:nothing},
+  platform:{label:'Reported only',observe:'Traces as the exporter reports them. They can be late, incomplete or wrong.',control:nothing},
+}
+
+// How recent the evidence of a connection is. What nobody listed or reported stays unknown and is not a zero.
+export function evidence({type,state,updated,lastTrace}){
+  const listed=['Synced','Listed','Watching'].includes(state)?'Last data '+stamp(updated):updated?'Stale listing, last read '+stamp(updated):
+    state==='Failed'?'Listing failed':'No current listing'
+  const reported=lastTrace?'Last report '+stamp(lastTrace):'No reports received, activity unknown'
+  return [...(['k8s','mcp','a2a','aws'].includes(type)?[listed]:[]),...(['k8s','gateway'].includes(type)?[]:[reported])]
+}
+
+// The calls and assignments that the gateway routed to one connection. The engine names no connection in its records.
+export function routedIds(rows,sources,connection){
+  const all=new Set(sources.flatMap(s=>s.gateway?.grants||[]).filter(g=>g.source===connection).map(g=>g.assignment))
+  for(const r of rows) if(r.kind==='Gateway'&&r.connection===connection) for(const id of [r.call,r.assignment]) if(id) all.add(id)
+  return all
+}
+
+// The rows of one selection. A call also brings the engine's records of the assignment that it used. A trace joins neither,
+// whatever ID it reports.
+export function selected(rows,{source,call},sources=[]){
+  const ids=source?routedIds(rows,sources,source):undefined
+  const own=r=>['Gateway','Engine'].includes(r.kind)
+  const assignment=call&&rows.find(r=>own(r)&&r.call===call&&r.assignment)?.assignment
+  return rows.filter(r=>(!source||r.source===source||r.connection===source||own(r)&&(ids.has(r.call)||ids.has(r.assignment)))&&
+    (!call||own(r)&&(r.call===call||!!assignment&&!r.call&&r.assignment===assignment)))
+}
+
 export function paths(rows){
   const actors=new Map()
   for(const row of rows){
@@ -90,6 +134,14 @@ export function calls(rows){
   // Every call starts with this row, so without it older ones are gone.
   for(const entry of all.values()) entry.incomplete=!entry.phases.some(p=>p.operation==='Requested')
   return [...all.values()]
+}
+
+// What an agent does now: the latest row of each gateway call without an outcome, and the outcome of its latest call.
+export function activity(rows,source){
+  const own=newest(rows.filter(r=>r.source===source&&r.kind==='Gateway'&&r.call))
+  const over=own.filter(r=>outcomes.has(r.operation)),ended=new Set(over.map(r=>r.call))
+  const open=own.filter((r,i)=>!ended.has(r.call)&&own.findIndex(other=>other.call===r.call)===i)
+  return {open,last:over[0]}
 }
 
 // The record that the owner downloads: the rows on the page, and the whole history of the calls in them.

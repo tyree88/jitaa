@@ -47,4 +47,12 @@
 .gwReview label { display:grid; gap:6px }
 .gwReview input:not([type=checkbox]) { width:100%; padding:9px; color:var(--ink); background:#0f1114; border:var(--line); border-radius:6px }
 .gwReview .gwTrust { display:flex; gap:8px; align-items:center }
-.gwReview button { justify-self:start; padding:10px 14px; border-radius:6px }
+.gwScope .opButtons { margin-top:6px }
+.gwScope p { max-width:760px }
+.gwAccess button[aria-disabled=true] { opacity:.5; cursor:default }
+.gwNow { margin-top:8px; font-size:14px; overflow-wrap:anywhere }
+.gwNow p+p { margin-top:3px }
+.gwOver { margin:8px 0; padding:8px 12px; border:var(--line); border-radius:6px; color:var(--ink-dim); font-size:14px; overflow-wrap:anywhere }
+.gwOver:focus-visible { outline:2px solid var(--gold-hi); outline-offset:2px }
+.gwGrant small { flex:1 0 100%; color:var(--ink-dim) }
+.gwAside { margin:10px 0 0; font-size:14px; color:var(--ink-dim) }

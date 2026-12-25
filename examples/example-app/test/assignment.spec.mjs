@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test'
 import {execFileSync,spawn} from 'node:child_process'
 import {createHash,randomUUID} from 'node:crypto'
-import {createServer} from 'node:http'
+import {createServer,request} from 'node:http'
 import {once} from 'node:events'
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -12,10 +12,11 @@ import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotoco
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
-// A real MCP provider on loopback with made-up data, and a plain MCP client as the worker, with an approval for each tool.
+// A real MCP provider on loopback with made-up data and its own log, and a plain MCP client as the worker, with an approval
+// for each tool. More workers and providers can join.
 async function investigate(page,origin,tools,run){
   let held
-  const providers=[]
+  const providers=[],clients=[],added=[],log=[]
   async function serve(tools){
     const calls=Object.fromEntries(tools.map(tool=>[tool,0]))
     const provider=createServer(async(req,res)=>{
@@ -24,6 +25,7 @@ async function investigate(page,origin,tools,run){
         annotations:{readOnlyHint:true},inputSchema:{type:'object',properties:{}}}))}))
       service.setRequestHandler(CallToolRequestSchema,async({params:{name}})=>{
         calls[name]++
+        log.push({tool:name,at:Date.now()})
         await held?.promise
         return {structuredContent:{status:name+' ready'},content:[]}
       })
@@ -36,12 +38,15 @@ async function investigate(page,origin,tools,run){
     await once(provider,'listening')
     return {calls,url:'http://127.0.0.1:'+provider.address().port+'/mcp'}
   }
-  const client=new Client({name:'plain',version:'1'})
   try{
     await page.goto(origin+'/operations?view=live-graph')
     await expect(page.getByRole('button',{name:'Connect agent',exact:true})).toBeEnabled()
-    const add=config=>page.evaluate(async config=>(await fetch('/ops/feeds',{method:'POST',
-      headers:{'content-type':'application/json'},body:JSON.stringify({action:'add',config})})).json(),config)
+    async function add(config){
+      const source=await page.evaluate(async config=>(await fetch('/ops/feeds',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify({action:'add',config})})).json(),config)
+      added.push(source.id)
+      return source
+    }
     async function connect(name,tools){
       const {calls,url}=await serve(tools)
       await add({name,type:'mcp',url})
@@ -49,29 +54,39 @@ async function investigate(page,origin,tools,run){
       return calls
     }
     const calls=await connect('Provider',tools)
-    const {credential}=await add({name:'Reader',type:'gateway',route:{local:false}})
-    await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),
-      {requestInit:{headers:{authorization:'Bearer '+credential}}}))
-    let listed
-    const read=title=>client.callTool({name:listed.find(tool=>tool.title===title).name,arguments:{}})
-    const card=page.getByRole('article',{name:'Reader gateway'})
-    async function approve(tool){
-      const reply=read(tool)
-      await expect(card).toContainText('Requested '+tool)
-      await card.getByLabel('Allowed output fields',{exact:false}).fill('status')
-      await card.getByRole('checkbox').check()
-      await card.getByRole('button',{name:'Approve access'}).click()
-      expect((await reply).structuredContent).toEqual({status:tool+' ready'})
+    async function join(name){
+      const {id,credential}=await add({name,type:'gateway',route:{local:false}})
+      const client=new Client({name:'plain',version:'1'})
+      clients.push(client)
+      await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),
+        {requestInit:{headers:{authorization:'Bearer '+credential}}}))
+      let listed
+      const read=title=>client.callTool({name:listed.find(tool=>tool.title===title).name,arguments:{}})
+      const card=page.getByRole('article',{name:name+' gateway'})
+      async function fill(tool){
+        await expect(card).toContainText('Requested '+tool)
+        await card.getByLabel('Allowed output fields',{exact:false}).fill('status')
+        await card.getByRole('checkbox').check()
+      }
+      async function approve(tool){
+        const reply=read(tool)
+        await fill(tool)
+        await card.getByRole('button',{name:'Approve access'}).click()
+        expect((await reply).structuredContent).toEqual({status:tool+' ready'})
+      }
+      const list=async()=>{listed=(await client.listTools()).tools}
+      await list()
+      return {id,card,read,fill,approve,list,end:tool=>card.getByRole('button',{name:'End assignment · '+tool+' · Provider'})}
     }
-    const list=async()=>{listed=(await client.listTools()).tools}
-    await list()
-    for(const tool of tools) await approve(tool)
-    await expect(card.locator('.gwGrant')).toHaveCount(tools.length)
-    await run({calls,card,read,connect,list,approve,end:tool=>card.getByRole('button',{name:'End assignment · '+tool+' · Provider'}),
-      hold(){held=Promise.withResolvers();return held.resolve}})
+    const reader=await join('Reader')
+    for(const tool of tools) await reader.approve(tool)
+    await expect(reader.card.locator('.gwGrant')).toHaveCount(tools.length)
+    await run({...reader,calls,log,add,connect,join,hold(){held=Promise.withResolvers();return held.resolve}})
   }finally{
     held?.resolve()
-    await client.close()
+    for(const client of clients) await client.close()
+    // The tests share one host, which holds a limited number of connections.
+    for(const id of added) await page.request.post(origin+'/ops/feeds',{headers:{origin},data:{action:'remove',id}}).catch(()=>{})
     for(const provider of providers){
       provider.closeAllConnections()
       provider.close()
@@ -145,6 +160,72 @@ test('the owner sees which reads a disconnect ends, and only those end',async({p
     await rows.filter({hasText:'Provider'}).getByRole('button',{name:'Disconnect'}).click()
     await dialog.getByRole('button',{name:'Disconnect source'}).click()
     await expect(dialog.getByRole('alert')).toContainText('The engine did not confirm the end.')
+  })
+})
+
+test('each connection says what can be seen and stopped there, and shows no control that does nothing',async({page})=>{
+  await investigate(page,'http://127.0.0.1:3118',['alpha'],async({card,add,end})=>{
+    await add({name:'Card',type:'a2a',url:'http://127.0.0.1:3118/.well-known/agent-card.json'})
+    // The host has no such profile, so the listing fails before any request to AWS.
+    await add({name:'Runtimes',type:'aws',profile:'no-such-profile-'+randomUUID(),region:'us-east-1'})
+    const {token}=await add({name:'Traces',type:'agent'})
+    const route='Ends only Reader → gateway → Provider · alpha · ',aside='A direct call with the agent’s own access is not affected.'
+    await expect(card.locator('.gwGrant')).toContainText(route)
+    await expect(card).toContainText(aside)
+    await expect(end('alpha')).toHaveAccessibleDescription(new RegExp('^'+route+'.*'+aside))
+    await expect(card.getByRole('button',{name:'End execution'})).toHaveAccessibleDescription(new RegExp(aside))
+
+    await page.goto('http://127.0.0.1:3118/operations?view=connections')
+    const row=name=>page.locator('.netSource').filter({has:page.getByText(name,{exact:true})})
+    const nothing='Nothing to approve or end. No call goes through the gateway on this connection.'
+    const unknown='No reports received, activity unknown'
+    for(const [name,...said] of [['Provider','Mediated reads',/Last data \d\d:/,unknown,aside],['Reader','Mediated',aside],
+      ['Card','Directory only',/Last data \d\d:/,unknown,nothing],
+      ['Runtimes','Directory only · Proved with a fixture only','Listing failed',unknown,nothing],['Traces','Reported only',unknown,nothing]]){
+      for(const text of said) await expect(row(name)).toContainText(text)
+    }
+    await expect(row('Traces')).not.toContainText(/\b0\b/)
+    // A report changes when something was last heard, and adds no control.
+    const now=Date.now()+'000000'
+    const reply=await page.request.post('http://127.0.0.1:3118/ops/v1/traces',{headers:{authorization:'Bearer '+token},
+      data:{resourceSpans:[{scopeSpans:[{spans:[{traceId:'1'.repeat(32),spanId:'1'.repeat(16),startTimeUnixNano:now,endTimeUnixNano:now,
+        attributes:[['gen_ai.agent.name','Reader'],['gen_ai.tool.name','alpha']].map(([key,stringValue])=>({key,value:{stringValue}}))}]}]}]}})
+    expect(reply.status()).toBe(200)
+    await expect(row('Traces')).toContainText(/Last report \d\d:/)
+    for(const [name,buttons] of [['Card',['Trace key','Disconnect']],['Runtimes',['Retry','Trace key','Disconnect']],['Traces',['Trace key','Disconnect']]]){
+      await expect(row(name).getByRole('button')).toHaveText(buttons)
+    }
+    await expect(page.getByRole('button',{name:/^(Approve|Deny|End|Revoke)/})).toHaveText(['End execution','End assignment · alpha'])
+    const dialog=page.getByRole('dialog',{name:'Source settings'})
+    for(const [name,text] of [['Card',nothing],['Traces',nothing],['Provider',aside]]){
+      await row(name).getByRole('button',{name:'Disconnect'}).click()
+      await expect(dialog).toContainText(text)
+      await dialog.getByRole('button',{name:'Cancel'}).click()
+    }
+    for(const width of [1440,390]){
+      await page.setViewportSize({width,height:900})
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
+    }
+
+    await page.goto('http://127.0.0.1:3118/operations?view=live-graph')
+    const chip=name=>page.locator('.netSources').getByRole('button',{name:new RegExp('^'+name)})
+    await expect(chip('Card')).toContainText('Directory only')
+    await expect(chip('Traces')).toContainText('Reported only')
+    await chip('Traces').click()
+    await expect(page.locator('.netReach')).toContainText(nothing)
+    await page.locator('.netLog button').filter({hasText:'Reader'}).click()
+    await expect(page.locator('.netInspector')).toContainText('The report proves no permission, gateway decision or delivery.')
+    await expect(page.locator('.netInspector').getByRole('button')).toHaveText(['Follow trace'])
+    await chip('Reader').click()
+    await expect(page.locator('.netReach')).toContainText('Each read can be approved, denied and ended')
+    for(const width of [390,1440]){
+      await page.setViewportSize({width,height:900})
+      // The line above the assignments is a line of text, not a column of letters.
+      expect((await page.getByText('Last confirmed by the engine and live state').boundingBox()).height).toBeLessThan(80)
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
+    }
+    await card.getByRole('button',{name:'End execution'}).click()
+    await expect(page.locator('.netReach')).toContainText('Nothing to approve or end. This execution is over.')
   })
 })
 
@@ -272,4 +353,355 @@ test('the page hides the task text, shows the gap and exports the record of the 
     if(host.exitCode===null){host.kill();await once(host,'exit')}
     rmSync(dir,{recursive:true})
   }
+})
+
+// What the host says now, and a command from another tab of the same owner.
+const host=page=>page.evaluate(()=>new Promise(resolve=>{
+  const stream=new EventSource('/ops/feeds')
+  stream.onmessage=({data})=>{stream.close();resolve(JSON.parse(data))}
+}))
+const source=async(page,id)=>(await host(page)).sources.find(s=>s.id===id)
+const command=(page,body)=>page.evaluate(async body=>(await fetch('/ops/feeds',{method:'POST',
+  headers:{'content-type':'application/json'},body:JSON.stringify(body)})).status,body)
+async function saved(page){
+  const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export JSON'}).click()])
+  return JSON.parse(readFileSync(await file.path(),'utf8'))
+}
+const chip=(page,name)=>page.locator('.netSources').getByRole('button',{name:new RegExp('^'+name)})
+const panel=(page,name)=>page.getByRole('navigation',{name:/Investigation tools|Workspace/}).getByRole('button',{name,exact:true})
+const origin='http://127.0.0.1:3118'
+
+test('one selection of an agent, a connection or a call holds on every panel, after a reload and after a reconnect',async({page})=>{
+  test.setTimeout(90000)
+  await investigate(page,origin,['alpha'],async({id,card,approve,connect,list,join,log})=>{
+    const other=await connect('Other',['gamma'])
+    await list()
+    await approve('gamma')
+    const second=await join('Second')
+    await second.approve('alpha')
+    const rows=page.locator('.netLog button')
+    const shown=async()=>new Set(await page.locator('.netLog button span:first-of-type').allInnerTexts())
+
+    // An agent
+    await chip(page,'Reader').click()
+    await page.reload()
+    await expect(chip(page,'Reader')).toHaveAttribute('aria-pressed','true')
+    await chip(page,'Reader').click()
+    await expect(chip(page,'Reader')).toHaveAttribute('aria-pressed','false')
+    await card.getByRole('button',{name:'Select Reader'}).click()
+    const url=new RegExp('[?&]source='+id+'(&|$)')
+    await expect(page).toHaveURL(url)
+    const selection=page.getByLabel('Selection',{exact:true})
+    async function agent(){
+      await expect(page).toHaveURL(url)
+      await expect(selection).toContainText('Reader')
+      await expect(card).toHaveAttribute('aria-current','true')
+      await expect(second.card).toBeVisible() // Another agent stays within reach.
+      await expect(second.card).not.toHaveAttribute('aria-current','true')
+    }
+    await agent()
+    await expect(chip(page,'Reader')).toHaveAttribute('aria-pressed','true')
+    expect(await shown()).toEqual(new Set(['Reader']))
+    const assigned=page.locator('.gwAssigned')
+    for(const [name,part,count] of [['Access map','.netActor',1],['Requests','.gwAccess',2],['Workers','.gwAccess',2],
+      ['Assignments','.gwAssigned',2],['Decisions','.netCall',2],['Replay','.netCall',2],['Live graph','.netCall',2]]){
+      await panel(page,name).click()
+      await expect(page.getByRole('heading',{level:1})).toHaveText(name)
+      await agent()
+      await expect(page.locator(part)).toHaveCount(count)
+      await expect(page.locator(part).last()).toBeVisible()
+      // A filter is only where it has rows to filter.
+      await expect(page.getByLabel('Search events')).toHaveCount(['Requests','Workers','Assignments'].includes(name)?0:1)
+      await page.reload()
+      await expect(page.getByRole('heading',{level:1})).toHaveText(name)
+      await agent()
+      await expect(page.locator(part)).toHaveCount(count)
+    }
+    await panel(page,'Connections').click()
+    await panel(page,'Resources').click()
+    await panel(page,'Live graph').click()
+    await agent()
+    await page.goBack()
+    await page.goBack()
+    await page.goBack()
+    await agent()
+
+    // A connection, with the calls of both agents and the records of the engine that name no connection
+    await panel(page,'Live graph').click()
+    await chip(page,'Provider').click()
+    await expect(selection).toContainText('Provider')
+    await expect(page.locator('.netCall')).toHaveCount(2)
+    await expect(assigned).toHaveCount(2)
+    const engine=rows.filter({hasText:/^\d.*(Reader|Second)\s*(approve|invoke|release)/s})
+    await expect(engine).toHaveCount(6)
+    await expect(page.locator('.netLog')).not.toContainText('gamma')
+    await page.getByLabel('Evidence type').selectOption('Engine')
+    await panel(page,'Decisions').click()
+    await expect(page.getByLabel('Evidence type')).toHaveValue('Engine')
+    await panel(page,'Live graph').click()
+    await page.getByLabel('Evidence type').selectOption('')
+
+    // One call, compared with the export, the engine and the log of the provider
+    await page.locator('.netCall').filter({hasText:'Reader'}).click()
+    const steps=page.locator('.netSteps li')
+    await expect(steps.filter({hasText:'Engine'})).toHaveText([/approve/,/invoke/,/release/])
+    await expect(steps.filter({hasText:'Gateway'})).toHaveText([/Requested/,/Waiting for approval/,/Approving/,/Approved/,/Invoked/,/Released/])
+    await expect(steps.filter({hasText:'Provider answered'})).toHaveCount(1)
+    await page.reload()
+    await expect(steps).toHaveCount(10)
+    const file=await saved(page)
+    expect(file.calls).toHaveLength(1)
+    const [followed]=file.calls
+    expect(page.url()).toContain('call='+followed.call)
+    expect([followed.source,followed.tool,followed.outcome,followed.receipt]).toEqual([id,'alpha','Released','unknown'])
+    const {decisions}=await host(page)
+    expect(decisions.filter(row=>row.call===followed.call).map(row=>row.operation).sort()).toEqual(['invoke','release'])
+    const phase=name=>followed.phases.find(p=>p.operation===name).at
+    const between=log.filter(row=>row.at>=phase('Invoked')&&row.at<=phase('Provider answered'))
+    expect(between.map(row=>row.tool)).toEqual(['alpha'])
+    expect(log.map(row=>row.tool)).toEqual(['alpha','gamma','alpha'])
+    expect(other).toEqual({gamma:1})
+
+    // The connection of the page to the host is cut, another tab ends the read, and the page comes back with the same selection and the live state.
+    const grant=(await source(page,id)).gateway,assignment=grant.grants.find(g=>g.tool==='alpha').assignment
+    const relay=createServer((req,res)=>req.pipe(request(origin+req.url,{method:req.method,headers:{...req.headers,host:new URL(origin).host,origin}},
+      reply=>{res.writeHead(reply.statusCode,reply.headers);reply.pipe(res)}).on('error',()=>res.destroy())))
+    relay.listen(0,'127.0.0.1')
+    await once(relay,'listening')
+    const {port}=relay.address()
+    await page.goto(page.url().replace(origin,'http://127.0.0.1:'+port))
+    await expect(steps).toHaveCount(10)
+    relay.close()
+    relay.closeAllConnections()
+    await expect(page.locator('main')).toContainText('Disconnected')
+    const reply=await page.request.post(origin+'/ops/feeds',{headers:{origin},data:{action:'decision',decision:'end',id,execution:grant.execution,assignment}})
+    expect(reply.status()).toBe(200)
+    await expect(card.locator('.gwGrant')).toHaveCount(2)
+    relay.listen(port,'127.0.0.1')
+    await expect(card.locator('.gwGrant')).toHaveCount(1,{timeout:15000})
+    await expect(steps.filter({hasText:'Assignment ended'})).toHaveCount(1)
+    expect(page.url()).toContain('call='+followed.call)
+    await page.goto(page.url().replace('http://127.0.0.1:'+port,origin))
+    relay.close()
+    relay.closeAllConnections()
+
+    // A selection that is gone selects nothing else, also not an agent with the same name.
+    await selection.getByRole('button',{name:'All calls'}).click()
+    await card.getByRole('button',{name:'Select Reader'}).click()
+    expect(await command(page,{action:'remove',id})).toBe(200)
+    await join('Reader')
+    await expect(card).toBeVisible()
+    await expect(selection).toContainText('is gone')
+    await expect(card).not.toHaveAttribute('aria-current','true')
+    await expect(rows).toHaveCount(0)
+    await selection.getByRole('button',{name:'Clear selection'}).click()
+    await expect(selection).toHaveCount(0)
+    await expect(page).toHaveURL(origin+'/operations?view=live-graph')
+    await expect(rows).not.toHaveCount(0)
+  })
+})
+
+for(const width of [1440,390]) test('two agents wait at once and the owner approves one and ends the read of the other from the keyboard · '+width,async({page})=>{
+  test.setTimeout(60000)
+  await page.setViewportSize({width,height:900})
+  await investigate(page,origin,['alpha','beta'],async({card,read,calls,end,join,hold})=>{
+    const second=await join('Second')
+    // Tab until the control has the focus, and see that the focus shows.
+    async function reach(target){
+      for(let n=0;n<150;n++){
+        if(await target.evaluate(e=>e===document.activeElement)) break
+        await page.keyboard.press('Tab')
+      }
+      await expect(target).toBeFocused()
+      await expect(target).toBeInViewport()
+      expect(await target.evaluate(e=>getComputedStyle(e).outlineStyle)).toBe('solid')
+    }
+    await expect(second.card).toContainText('No call yet')
+    const asked=second.read('beta')
+    await expect(second.card).toContainText('Needs approval')
+    await expect(second.card).toContainText('Second · beta · Provider · Waiting for approval')
+    await expect(second.card).toContainText('Second called beta on Provider. The first use of a read in an execution needs your approval. The agent gave no reason.')
+    await expect(card).toContainText('No call in flight · Last Reader · beta · Provider · Released')
+    await expect(card).not.toContainText('needs your approval')
+
+    const open=hold(),late=read('alpha')
+    await expect(card).toContainText('Now Reader · alpha · Provider · Invoked')
+    await page.evaluate(()=>document.activeElement.blur())
+    await reach(end('alpha'))
+    await page.keyboard.press('Enter')
+    expect((await late).isError).toBe(true)
+    await expect(card.locator('.gwGrant')).toHaveCount(1)
+    await expect(second.card).toContainText('Requested beta')
+    // The focus stands where the ended read was, on a text and on no other control.
+    await expect(page.locator(':focus')).toHaveText(/alpha · Provider · .* is over/)
+    await page.keyboard.press('Enter')
+    await expect(card.locator('.gwGrant')).toHaveCount(1)
+
+    await reach(second.card.getByLabel('Allowed output fields',{exact:false}))
+    await page.keyboard.type('status')
+    await reach(second.card.getByRole('checkbox'))
+    await page.keyboard.press('Space')
+    await reach(second.card.getByRole('button',{name:'Approve access'}))
+    await page.keyboard.press('Enter')
+    await expect.poll(()=>calls.beta).toBe(2)
+    open()
+    expect((await asked).structuredContent).toEqual({status:'beta ready'})
+    expect((await read('beta')).structuredContent).toEqual({status:'beta ready'})
+    expect(calls).toEqual({alpha:2,beta:3})
+    // The rest of the investigation, with the same keys
+    await page.evaluate(()=>document.activeElement.blur())
+    await reach(card.getByRole('button',{name:'Select Reader'}))
+    await page.keyboard.press('Enter')
+    await expect(page.getByLabel('Selection',{exact:true})).toContainText('Reader')
+    const call=page.locator('.netCall').first()
+    await reach(call)
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.netSteps li')).not.toHaveCount(0)
+    await reach(page.locator('.netLog button').first())
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
+    await page.evaluate(()=>document.activeElement.blur())
+    if(width<700){
+      await reach(page.getByRole('button',{name:'Navigation'}))
+      await page.keyboard.press('Enter')
+    }
+    await reach(panel(page,'Decisions'))
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('heading',{level:1})).toHaveText('Decisions')
+    await expect(page.getByLabel('Selection',{exact:true})).toContainText('Reader')
+    await expect(page.locator('.netSteps li')).not.toHaveCount(0)
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
+    await page.evaluate(()=>document.activeElement.blur())
+    await reach(second.card.getByRole('button',{name:'End execution'}))
+    await page.keyboard.press('Enter')
+    await expect(second.card).toHaveCount(0)
+    await expect(page.locator(':focus')).toHaveText(/Second · .* is over/)
+    await expect(card.locator('.gwGrant')).toHaveCount(1)
+  })
+})
+
+test('a focused control keeps its target when the request, the assignment or the agent behind it changes',async({page})=>{
+  test.setTimeout(60000)
+  await investigate(page,origin,['alpha','beta'],async({id,card,read,calls,connect,list,join,end})=>{
+    await connect('Other',['gamma','delta'])
+    await list()
+    const {execution,grants}=(await source(page,id)).gateway
+    const old=body=>command(page,{action:'decision',id,execution,...body})
+
+    // Another tab denies the request under the focus, and the next request comes up in the same place.
+    const first=read('gamma')
+    await expect(card).toContainText('Requested gamma')
+    const {request}=(await source(page,id)).gateway
+    const next=read('delta')
+    await card.getByRole('button',{name:'Deny request'}).focus()
+    expect(await old({decision:'deny',request})).toBe(200)
+    expect((await first).isError).toBe(true)
+    await expect(card).toContainText('Requested delta')
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Space')
+    await page.waitForTimeout(300)
+    let now=(await source(page,id)).gateway
+    expect([now.state,now.requestedTool]).toEqual(['Needs approval','delta'])
+    await expect(page.locator(':focus')).toHaveText(/gamma · Other · .* is over/)
+    expect(await old({decision:'deny',request})).toBe(409)
+    expect(await old({decision:'approve',request,scope:{server:now.remote.server,tool:'delta',input:{},fields:['status'],trusted:true}})).not.toBe(200)
+    expect((await source(page,id)).gateway.requestedTool).toBe('delta')
+    await card.getByRole('button',{name:'Deny request'}).click()
+    expect((await next).isError).toBe(true)
+
+    // Another tab ends the read under the focus.
+    await end('alpha').focus()
+    expect(await old({decision:'end',assignment:grants[0].assignment})).toBe(200)
+    await expect(end('alpha')).toHaveCount(0)
+    await page.keyboard.press('Enter')
+    await expect(page.locator(':focus')).toHaveText(/alpha · Provider · .* is over/)
+    expect((await source(page,id)).gateway.grants.map(g=>g.assignment)).toEqual([grants[1].assignment])
+    expect((await read('beta')).structuredContent).toEqual({status:'beta ready'})
+
+    // The event that the owner inspects stays when another call arrives.
+    const second=await join('Second')
+    const inspector=page.locator('.netInspector')
+    await page.locator('.netLog button').filter({hasText:/^\d.*Reader\s*Released/s}).first().click()
+    await inspector.getByRole('button',{name:'Follow call'}).focus()
+    const inspected=await inspector.locator('div').filter({has:page.locator('dt',{hasText:/^call$/})}).locator('dd').innerText()
+    await second.approve('beta')
+    await inspector.getByRole('button',{name:'Follow call'}).focus()
+    await page.keyboard.press('Enter')
+    expect(page.url()).toContain('call='+inspected)
+    await page.getByRole('button',{name:'Clear selection'}).click()
+    // Also when the owner chose no event, so that the page shows the latest one
+    const latest=await inspector.locator('dd').allInnerTexts()
+    await inspector.getByRole('button',{name:'Follow call'}).focus()
+    await read('beta')
+    await expect(page.locator('.netLog button').first()).toContainText('Reader')
+    expect(await inspector.locator('dd').allInnerTexts()).toEqual(latest)
+
+    // An agent with the same name takes the place of the one under the focus.
+    await card.getByRole('button',{name:'End execution'}).focus()
+    expect(await command(page,{action:'remove',id})).toBe(200)
+    const twin=await join('Reader')
+    await expect(card).toContainText('Connected')
+    await page.keyboard.press('Enter')
+    await expect(page.locator(':focus')).toHaveText(new RegExp('Reader · Execution '+execution+' is over'))
+    expect(await old({decision:'revoke'})).toBe(404)
+    expect((await source(page,twin.id)).gateway.closed).toBe(false)
+    await twin.approve('beta')
+    await expect(page.getByText('Execution '+execution+' is over')).toHaveCount(0)
+    expect(calls).toEqual({alpha:1,beta:5})
+  })
+})
+
+test('a paused view and a replay send no approval, and their stop controls act on the live state',async({page})=>{
+  test.setTimeout(60000)
+  await investigate(page,origin,['alpha','beta'],async({card,read,calls,end,join})=>{
+    const second=await join('Second')
+    await page.getByRole('button',{name:'Pause view'}).click()
+    const rows=page.locator('.netLog button'),before=await rows.count()
+    const asked=second.read('beta')
+    await second.fill('beta')
+    const approve=second.card.getByRole('button',{name:'Approve access'})
+    await second.card.getByLabel('Allowed output fields',{exact:false}).press('Enter')
+    await approve.click({force:true})
+    await approve.press('Enter')
+    await page.waitForTimeout(500)
+    expect(calls).toEqual({alpha:1,beta:1})
+    await expect(approve).toBeDisabled()
+    await expect(second.card).toContainText('Resume the view to approve.')
+    // Ending works, on the live state, and the paused rows stay as they are.
+    await end('alpha').click()
+    await expect(card.locator('.gwGrant')).toHaveCount(1)
+    expect((await read('alpha')).isError).toBe(true)
+    await expect(rows).toHaveCount(before)
+    await page.getByRole('button',{name:'Resume'}).click()
+    await expect(rows).not.toHaveCount(before)
+    await approve.click() // With what the owner typed before
+    expect((await asked).structuredContent).toEqual({status:'beta ready'})
+
+    await card.getByRole('button',{name:'Select Reader'}).click()
+    await panel(page,'Replay').click()
+    const slider=page.getByRole('slider',{name:'Replay position'})
+    const all=await rows.count()
+    await slider.focus()
+    await page.keyboard.press('Home')
+    await expect(rows).toHaveCount(1)
+    await page.keyboard.press('ArrowRight')
+    await expect(rows).toHaveCount(2)
+    const denied=second.read('alpha')
+    await second.fill('alpha')
+    await second.card.getByLabel('Allowed output fields',{exact:false}).press('Enter')
+    await approve.click({force:true})
+    await page.waitForTimeout(500)
+    expect(calls).toEqual({alpha:1,beta:2})
+    await expect(second.card).toContainText('A replay sends no approval.')
+    await second.card.getByRole('button',{name:'Deny request'}).click()
+    expect((await denied).isError).toBe(true)
+    await read('beta')
+    await expect(rows).toHaveCount(2) // New rows do not move the replay.
+    await expect(slider).not.toHaveAttribute('max',String(all))
+    await slider.press('End')
+    await expect.poll(()=>rows.count()).toBeGreaterThan(all)
+    await card.getByRole('button',{name:'End execution'}).click()
+    await expect(card).toHaveCount(0)
+    await expect(second.card.locator('.gwGrant')).toHaveCount(1)
+    expect(calls).toEqual({alpha:1,beta:3})
+  })
 })
