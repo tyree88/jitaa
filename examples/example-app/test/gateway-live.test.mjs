@@ -60,7 +60,7 @@ test('real Python SDK and Qwen use the private kind MCP server and lose access m
   assert.equal(sample.uid,target.uid)
   assert.equal(sample.measurement,'0 / 1 ready')
   assert.deepEqual(events().filter(e=>e.call===sample.call).reverse().map(e=>e.operation),
-    ['Requested','Waiting for approval','Approving','Approved','Invoked','Released'])
+    ['Requested','Waiting for approval','Approving','Approved','Invoked','Provider answered','Released'])
 })
 
 test('live discovery releases identities only, and a second UID needs a distinct owner decision',

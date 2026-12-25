@@ -22,6 +22,7 @@ import {CallToolRequestSchema,CancelledNotificationSchema,ListToolsRequestSchema
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {playground} from '../runtime/api.mjs'
+import {merge,record} from '../app/operations/network.mjs'
 
 const sdk=fileURLToPath(new URL('../../../sdk/python',import.meta.url))
 const root=fileURLToPath(new URL('../../..',import.meta.url))
@@ -48,6 +49,9 @@ def answer(text, **options):
 
 def watch(frame, event, _):
     code = frame.f_code
+    if event == "return" and (os.path.basename(code.co_filename), code.co_name) == ("gateway_authority.py", "approve"):
+        with open(folder + "/handles", "a") as file:
+            file.write((frame.f_locals.get("handle") or "") + "\\n")
     if event == "call" and (os.path.basename(code.co_filename), code.co_name) in (
             ("_rust_authority.py", "_write"), ("authorization.py", "_logged")):
         row = frame.f_locals["event"]
@@ -84,8 +88,8 @@ with Agent() as agent:
         call.join()
 `
 
-async function until(what,fn){
-  for(const end=Date.now()+20000;Date.now()<end;await delay(10)){
+async function until(what,fn,ms=20000){
+  for(const end=Date.now()+ms;Date.now()<end;await delay(10)){
     const value=await fn()
     if(value) return value
   }
@@ -93,8 +97,8 @@ async function until(what,fn){
 }
 
 // Wait for a state, then compare what is there, so that a failure shows the state and not only a timeout.
-async function settles(read,expected){
-  await until('a state',()=>isDeepStrictEqual(read(),expected)).catch(()=>{})
+async function settles(read,expected,ms){
+  await until('a state',()=>isDeepStrictEqual(read(),expected),ms).catch(()=>{})
   assert.deepEqual(read(),expected)
 }
 
@@ -143,7 +147,7 @@ async function setup(t){
   const before=process.env.PATH
   const tick=now=>writeFileSync(path('clock'),String(now))
   tick(1000)
-  for(const name of ['starts','trace','stderr']) writeFileSync(path(name),'')
+  for(const name of ['starts','trace','stderr','handles']) writeFileSync(path(name),'')
   writeFileSync(path('clocked.py'),clocked)
   // The gateway starts "python3 -B -u gateway_authority.py". Anything else that starts python3 by name gets it unchanged.
   writeFileSync(path('python3'),`#!/bin/sh\ncase "$3" in *gateway_authority.py) ;; *) exec "${python}" "$@";; esac
@@ -159,7 +163,7 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
     .filter(row=>start.every((value,n)=>row[n]===value))
 
   const calls={alpha:0,beta:0,change:0},others={...calls}
-  let held,places=0,door,cancelled=0,broken=false
+  let held,places=0,door,cancelled=0,broken=false,fault,deaf=false
   // Two servers with the same tools. Each one counts its own calls.
   const serve=(who,calls)=>listen(t,async(req,res)=>{
     if(broken&&who==='provider') return res.writeHead(500).end()
@@ -175,6 +179,8 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
       note(who,'called',name,number)
       await barrier?.promise
       note(who,'answered',name,number)
+      if(fault?.thrown) throw Error(fault.text)
+      if(fault) return {isError:true,structuredContent:{status:fault.text},content:[{type:'text',text:fault.text}]}
       return {structuredContent:{status:barrier?.status??name+' ready',detail:'more',private:sentinel},content:[]}
     })
     service.setNotificationHandler(CancelledNotificationSchema,()=>{cancelled++})
@@ -191,6 +197,8 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
       const send=res[name]
       res[name]=function(chunk,...rest){
         if(typeof chunk==='string'||chunk instanceof Uint8Array) sent+=Buffer.from(chunk)
+        // The reply with a released result is lost on its way to the worker.
+        if(deaf&&chunk&&Buffer.from(chunk).includes(' ready')&&req.url==='/ops/mcp') return res.destroy()
         return send.call(this,chunk,...rest)
       }
     }
@@ -207,21 +215,27 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
     const post=(route,body={})=>fetch(origin+'/ops/'+route,{method:'POST',
       headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)})
     cookie=(await post('session')).headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')
+    // All that this owner was sent, except the reply that hands out a new key.
+    let heard=''
     const command=async body=>{
-      const res=await post('feeds',body)
-      return {status:res.status,...await res.json()}
+      const res=await post('feeds',body),text=await res.text()
+      if(body.action!=='add') heard+=text
+      return {status:res.status,...JSON.parse(text)}
     }
-    let sources=[]
+    let sources=[],feeds={sources:[],events:[],decisions:[]}
     const events=[]
-    const stream=await fetch(origin+'/ops/feeds',{headers:{cookie}})
+    const open=()=>fetch(origin+'/ops/feeds',{headers:{cookie}})
+    const stream=await open()
     ;(async()=>{
       let rest=''
       for await(const chunk of stream.body.pipeThrough(new TextDecoderStream())){
+        heard+=chunk
         const parts=(rest+chunk).split('\n\n')
         rest=parts.pop()
         for(const part of parts) if(part.startsWith('data: ')){
           const data=JSON.parse(part.slice(6))
           sources=data.sources
+          feeds={...merge(feeds,data),state:'Connected'} // As the page keeps it
           for(const event of data.events??data.delta){
             events.push(event)
             if(event.kind==='Gateway') note('owner',event.operation,event.actor,event.tool,event.call)
@@ -247,7 +261,7 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
         return session
       }
       const session=await list()
-      await until(name+' to connect',()=>source(id).state==='Connected')
+      await until(name+' to connect',()=>source(id)?.state==='Connected')
       const {execution}=source(id).gateway
       const view=()=>source(id).gateway
       let last // The request that was approved before. A late view still shows it.
@@ -284,10 +298,25 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
         end:assignment=>command({action:'decision',decision:'end',id,execution,assignment}),
         decide:(decision,request,scope)=>command({action:'decision',decision,id,execution,request,scope})}
     }
-    return {command,connect,agent,source}
+    // The page after a reload: the first message of a new stream.
+    async function reload(){
+      const reader=(await open()).body.pipeThrough(new TextDecoderStream()).getReader()
+      let text=''
+      while(!text.includes('\n\n')) text+=(await reader.read()).value
+      await reader.cancel()
+      heard+=text
+      return {...merge(feeds,JSON.parse(text.split('\n\n')[0].slice(6))),state:'Connected'}
+    }
+    // The file that the owner can download.
+    const file=(from=feeds)=>record({feeds:from,rows:[...from.events,...from.decisions]})
+    return {command,connect,agent,source,reload,file,heard:()=>heard,feeds:()=>feeds}
   }
   return {calls,others,login,tick,authorities,trace,cancelled:()=>cancelled,
     fail(value){broken=value}, // The first server answers no listing.
+    fault(value){fault=value}, // The servers answer each call with this error.
+    deafen(){deaf=true;return ()=>{deaf=false}},
+    handles:()=>readFileSync(path('handles'),'utf8').split('\n').filter(Boolean),
+    stored:()=>readFileSync(path('events'),'latin1'),
     // The next calls wait at the provider until the test opens them. A status says what they answer then.
     hold(count=Infinity,status){
       const barrier=held={...Promise.withResolvers(),status}
@@ -363,9 +392,9 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
       assert.equal((await a.decide('approve',request,scope(server,'alpha',fields,input))).status,409)
     }
     const grants=await until('one grant',()=>a.view().grants.length&&a.view().grants)
-    assert.deepEqual(grants.map(({assignment,request,tool,source,connection,input,fields,reads,deadline})=>
-      ({assignment,request,tool,source,connection,input,fields,reads,deadline})),
-      [{assignment:granted.assignment,request,tool:'alpha',source:server,connection:'Provider',input:{},fields:['status'],
+    assert.deepEqual(grants.map(({assignment,request,tool,source,connection,inputs,fields,reads,deadline})=>
+      ({assignment,request,tool,source,connection,inputs,fields,reads,deadline})),
+      [{assignment:granted.assignment,request,tool:'alpha',source:server,connection:'Provider',inputs:[],fields:['status'],
         reads:20,deadline:granted.deadline}])
     // The repeat gave no new budget: 20 calls in all.
     for(let n=10;n<20;n++) assert.deepEqual(await a.call('alpha'),ready('alpha'))
@@ -464,8 +493,8 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     const {calls,login,tick,hold}=await setup(t)
     // Each reading of the clock is later than the last, so two readings never agree by luck.
     const now=Date.now.bind(Date)
-    let readings=0
-    t.mock.method(Date,'now',()=>now()+readings++)
+    let readings=0,at
+    t.mock.method(Date,'now',()=>at??now()+readings++)
     const owner=await login()
     const server=await owner.connect('Provider')
     const a=await owner.agent('A',first)
@@ -481,6 +510,14 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     tick(1100)
     const beta=await approve('beta')
     assert.ok(beta.deadline>alpha.deadline)
+    // The record that the owner reads at this time. No event comes when an assignment reaches its deadline.
+    const live=time=>{
+      at=time
+      try{return Object.fromEntries(owner.file().assignments.map(row=>[row.assignment,row.live]))}
+      finally{at=undefined}
+    }
+    await settles(live,{[alpha.assignment]:'Allowed',[beta.assignment]:'Allowed'})
+    assert.deepEqual(live(alpha.deadline),{[alpha.assignment]:'Not allowed',[beta.assignment]:'Allowed'})
     // The execution lasts as long as its last assignment.
     await settles(()=>a.view().deadline,beta.deadline)
     tick(1299.999)
@@ -802,8 +839,8 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual([await a.call('beta'),await b.call('alpha')],[ready('beta'),ready('alpha')])
     assert.deepEqual(calls,{alpha:4,beta:2,change:0})
     assert.deepEqual(trace('provider','answered','alpha',3),[])
-    // The worker has its refusal before the provider answers.
-    await settles(()=>trace('worker A','refused','alpha').length,1)
+    // The worker has its refusal before the provider answers, and long before the request would time out after 20 seconds.
+    await settles(()=>trace('worker A','refused','alpha').length,1,5000)
     open()
     assert.equal(await late,null)
     await until('the late answer',()=>trace('provider','answered','alpha',3).length)
@@ -879,7 +916,7 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     const a=await owner.agent('A',first),b=await owner.agent('B',second)
     const {assignment,request}=await a.approve('alpha',server)
     await b.approve('alpha',server)
-    const before=['Requested','Waiting for approval','Approving','Approved','Invoked','Released']
+    const before=['Requested','Waiting for approval','Approving','Approved','Invoked','Provider answered','Released']
     await settles(()=>a.seen(request),before)
     // The reply names the assignment and its state, and nothing about the result.
     assert.deepEqual(await a.end(assignment),{status:200,assignment,outcome:'cancelled'})
@@ -971,6 +1008,147 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.equal(await a.call('alpha'),null)
     assert.deepEqual(calls,{alpha:4,beta:2,change:0})
     nowhere(secret)
+  })
+
+  // The record that the owner exports (#211), against the engine's own log, the provider's log and the receipts.
+  run('the record of a denied, a withheld and a released call holds only what happened in each',async t=>{
+    const {calls,login,trace,hold,deafen}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    const refused=a.call('beta'),denied=await a.pending('beta')
+    assert.equal((await a.decide('deny',denied)).status,200)
+    assert.equal(await refused,null)
+    const alpha=await a.approve('alpha',server),peer=await b.approve('alpha',server)
+    const open=hold(1),late=a.call('alpha')
+    await until('the held call',()=>calls.alpha===3)
+    const withheld=await a.invoked(2)
+    assert.equal((await a.end(alpha.assignment)).outcome,'cancelled')
+    assert.equal(await late,null)
+    open()
+    await until('the late answer',()=>trace('provider','answered','alpha',3).length)
+    // Refused by the gateway: under the assignment that ended, and for the request that was denied
+    assert.deepEqual([await a.call('alpha'),await a.call('beta')],[null,null])
+    // B gets one more result, and the reply with another one is lost before it arrives.
+    assert.deepEqual(await b.call('alpha'),ready('alpha'))
+    const hear=deafen()
+    b.call('alpha').catch(()=>{})
+    await settles(()=>b.view().released,3)
+    hear()
+    const engine=()=>owner.feeds().decisions.toReversed()
+    await settles(()=>engine().length,trace('engine').length)
+
+    // Each record is the engine's own, in its order, and nothing is added.
+    const own=trace('engine').map(([,...row])=>row)
+    assert.deepEqual(engine().map(row=>[row.operation,row.result,row.call??row.engineRequest,row.assignment]),own)
+    assert.deepEqual(engine().map(row=>row.execution),engine().map(row=>row.source===a.id?a.execution:b.execution))
+    const file=owner.file()
+    assert.deepEqual(await owner.reload().then(owner.file).then(({calls,rows,assignments})=>({calls,rows,assignments})),
+      {calls:file.calls,rows:file.rows,assignments:file.assignments})
+    const get=call=>file.calls.find(row=>row.call===call)
+    const phases=call=>get(call).phases.map(({kind,operation,result})=>[kind,operation,result].filter(Boolean).join(' '))
+    assert.deepEqual(phases(denied),['Gateway Requested','Gateway Waiting for approval','Gateway Denied','Gateway Blocked'])
+    assert.deepEqual([get(denied).outcome,get(denied).request,'receipt' in get(denied)],['Blocked',denied,false])
+    // The provider did answer. The gateway did not see it, so the record does not say it.
+    const gave=phases(withheld)
+    assert.deepEqual(gave.filter(row=>row.startsWith('Gateway')),['Gateway Requested','Gateway Invoked','Gateway Withheld'])
+    assert.deepEqual(gave.slice(0,3),['Gateway Requested','Engine invoke approved','Gateway Invoked'])
+    assert.ok(!gave.includes('Engine release approved'))
+    assert.deepEqual([get(withheld).outcome,get(withheld).request,get(withheld).assignment,'receipt' in get(withheld)],
+      ['Withheld',alpha.request,alpha.assignment,false])
+    const later=file.calls.filter(row=>row.source===a.id).slice(-2)
+    assert.deepEqual(later.map(row=>[phases(row.call),row.request,row.assignment]),
+      [[alpha.request,alpha.assignment],[denied,undefined]].map(ids=>[['Gateway Requested','Gateway Blocked'],...ids]))
+    const released=file.calls.filter(row=>row.outcome==='Released')
+    for(const {call} of released){
+      const all=phases(call)
+      assert.deepEqual(all.slice(all.indexOf('Engine invoke approved'),all.indexOf('Gateway Released')+1),['Engine invoke approved',
+        'Gateway Invoked','Gateway Provider answered OK','Engine release approved','Gateway Released'])
+    }
+    // One of the four results arrived nowhere, and the record claims a receipt for none of them.
+    assert.deepEqual([released.length,trace('worker A','received').length+trace('worker B','received').length],[4,3])
+    assert.deepEqual(released.map(row=>row.receipt),Array(4).fill('unknown'))
+    assert.deepEqual([...new Set(file.rows.map(row=>row.kind))].sort(),['Discovery','Engine','Gateway','Inventory'])
+    assert.ok(!file.rows.some(row=>/publi|receipt|received/i.test(row.operation)))
+    // The counts of the providers' own log.
+    const count=operation=>file.rows.filter(row=>row.operation===operation).length
+    assert.deepEqual([count('Invoked'),count('Provider answered')],[trace('provider','called').length,4])
+    assert.deepEqual([calls,trace('provider','answered').length],[{alpha:5,beta:0,change:0},5])
+    // What the engine confirmed last, beside what the gateway allows now.
+    const states=file.assignments.map(row=>[row.assignment,row.confirmed.phase,row.live])
+    assert.deepEqual(states,[[alpha.assignment,'cancelled','Not allowed'],[peer.assignment,'approve','Allowed']])
+  })
+
+  run('the last state that the engine confirmed is not the live state',async t=>{
+    const {login,tick,authorities}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    const {assignment}=await a.approve('alpha',server),peer=await b.approve('alpha',server)
+    const states=()=>Object.fromEntries(owner.file().assignments.map(row=>[row.assignment,[row.confirmed.phase,row.live]]))
+    tick('nan')
+    assert.equal((await a.end(assignment)).status,503)
+    tick(1001)
+    await settles(states,{[assignment]:['approve','End not confirmed'],[peer.assignment]:['approve','Allowed']})
+    assert.equal((await a.end(assignment)).outcome,'cancelled')
+    await settles(states,{[assignment]:['cancelled','Not allowed'],[peer.assignment]:['approve','Allowed']})
+    // The engine is lost. Nobody saw an end of B's assignment, so the record does not show one.
+    process.kill(authorities()[0],'SIGKILL')
+    await settles(()=>b.view().state,'Unavailable')
+    await settles(states,{[assignment]:['cancelled','Not allowed'],[peer.assignment]:['approve','Not allowed']})
+    // Without the stream the page knows no live state at all.
+    const off=owner.file({...owner.feeds(),state:'Disconnected'})
+    assert.deepEqual(off.assignments.map(row=>row.live),['unknown','unknown'])
+    assert.deepEqual(off.sources.find(s=>s.id===b.id).state,{live:'unknown',lastReceived:'Unavailable'})
+  })
+
+  run('no view, reply or export holds a private value unless the owner asks for it',async t=>{
+    const {login,fault,handles,stored,nowhere}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const a=await owner.agent('A',first),b=await owner.agent('B',second)
+    const secret=Object.fromEntries(['argument','tool','input','fixed','thrown','error'].map(name=>[name,name+'-'+randomUUID()]))
+    // The worker sends a private argument, and a private name of a tool that nobody offers.
+    assert.equal(await a.call('alpha',{note:secret.argument}),null)
+    assert.equal(await a.call(secret.tool),null)
+    const read=a.call('alpha'),request=await a.pending('alpha')
+    const {status,assignment}=await a.decide('approve',request,scope(server,'alpha',['status'],{region:secret.input}))
+    assert.equal(status,200)
+    assert.deepEqual(await read,ready('alpha'))
+    // An execution with one fixed read that the owner configured
+    const c=await owner.agent('C',first,{server,tool:'beta',fields:['status'],input:{region:secret.fixed},trusted:true})
+    const fixed=c.call('beta'),asked=await c.pending('beta')
+    assert.deepEqual(c.view().scope,[{tool:'beta',projection:['status'],inputs:['region']}])
+    assert.equal((await c.decide('approve',asked)).status,200)
+    assert.deepEqual(await fixed,ready('beta'))
+    await b.approve('alpha',server)
+    for(const [text,thrown] of [[secret.thrown,true],[secret.error,false]]){
+      fault({text,thrown})
+      assert.equal(await b.call('alpha'),null)
+    }
+    fault()
+    // Commands that are refused, and what the owner reads after a reload
+    assert.equal((await a.decide('approve',request,scope(server,'alpha',['status'],{region:secret.input,other:1}))).status,409)
+    assert.equal((await owner.command({action:'decision',decision:'approve',id:c.id,execution:'other',scope:secret})).status,409)
+    assert.equal((await a.end(secret.input)).status,409)
+    await settles(()=>b.seen().filter(op=>op==='Failed').length,2)
+    const reloaded=await owner.reload(),exported=JSON.stringify([owner.file(),owner.file(reloaded)])
+    assert.ok(owner.heard().includes(assignment)&&exported.includes(assignment)) // The instrument sees references.
+    assert.deepEqual([handles().length>=3,handles().every(value=>value.length>20)],[true,true])
+    const places={stream:owner.heard(),export:exported}
+    for(const value of [sentinel,'ea_mcp_','"input":',...Object.values(secret),...handles()]) for(const [place,text] of Object.entries(places)){
+      assert.ok(!text.includes(value),value.slice(0,8)+' reached the '+place)
+    }
+    nowhere(secret.argument,secret.thrown,secret.error,...handles())
+    // The registration of C is in that file with its fixed input, as before.
+    for(const value of [secret.tool,secret.input]) assert.ok(!stored().includes(value))
+    // The names of the inputs are there, and the owner can ask for the values.
+    assert.deepEqual(a.view().grants[0].inputs,['region'])
+    assert.deepEqual(await owner.command({action:'reveal',id:a.id,execution:a.execution}),{status:200,inputs:{[request]:{region:secret.input}}})
+    assert.ok(!JSON.stringify([owner.file(),await owner.reload()]).includes(secret.input))
+    const other=await login()
+    assert.equal((await other.command({action:'reveal',id:a.id,execution:a.execution})).status,404)
+    assert.equal((await owner.command({action:'reveal',id:a.id,execution:b.execution})).status,409)
   })
 
   run('an end that the authority does not answer or refuses is unconfirmed',async t=>{
@@ -1345,10 +1523,12 @@ test('the authority itself refuses another worker, another scope, an unknown ref
   const say=data=>child.stdin.write(JSON.stringify(data)+'\n')
   async function ask(data){
     say({id:'x',...data})
-    const {id,...reply}=JSON.parse((await lines.next()).value)
+    const {id,records,...reply}=JSON.parse((await lines.next()).value)
     assert.equal(id,'x')
+    written.push(...records)
     return reply
   }
+  const written=[]
   say({workers:['a','b']})
   const route={tool:'alpha',provider:'p',input:{},projection:['status']}
   const approval={phase:'approve',worker:'a',request:'r1',route}
@@ -1379,4 +1559,66 @@ test('the authority itself refuses another worker, another scope, an unknown ref
   assert.deepEqual(await ask(approval),granted)
   assert.deepEqual(await ask({...use,call:'n21'}),{ok:false})
   assert.deepEqual(await ask({...use,worker:'b',assignment:sibling.assignment,call:'s1'}),{ok:true})
+  // Every record came once, in order, with the execution that it is about and nothing that can be used.
+  assert.deepEqual(written.map(row=>row.number),written.map((_,n)=>n))
+  assert.deepEqual([...new Set(written.map(row=>row.worker))].sort(),['a','b'])
+  assert.deepEqual([...new Set(written.flatMap(Object.keys))].sort(),
+    ['assignment','decision','number','phase','reason','request','worker'])
+  assert.deepEqual(written.filter(row=>row.request==='s1'),[{number:written.length-1,phase:'invoke',decision:'allow',
+    reason:'approved',assignment:sibling.assignment,request:'s1',worker:'b'}])
+})
+
+// The model file is made up, so the agent stops before it reads anything. Its task takes the real path until then.
+test('the task of a local agent is shown only when the owner asks for it',{timeout:60000},async t=>{
+  const {login,nowhere,stored}=await setup(t)
+  const dir=mkdtempSync(join(tmpdir(),'assignment-model-')),before={PATH:process.env.PATH,EA_GATEWAY_MODELS:process.env.EA_GATEWAY_MODELS}
+  t.after(()=>{
+    process.env.PATH=before.PATH
+    if(before.EA_GATEWAY_MODELS===undefined) delete process.env.EA_GATEWAY_MODELS
+    else process.env.EA_GATEWAY_MODELS=before.EA_GATEWAY_MODELS
+    rmSync(dir,{recursive:true})
+  })
+  writeFileSync(join(dir,'made-up.gguf'),'no model')
+  writeFileSync(join(dir,'llama-server'),'#!/bin/sh\nexit 1\n',{mode:0o700})
+  writeFileSync(join(dir,'models.json'),JSON.stringify([{name:'Made up',path:join(dir,'made-up.gguf'),sha256:'1'.repeat(64)}]))
+  process.env.PATH=dir+delimiter+before.PATH
+  process.env.EA_GATEWAY_MODELS=join(dir,'models.json')
+  const task='Check the workload of task-'+randomUUID()
+  const owner=await login()
+  const {id,status,...reply}=await owner.command({action:'add',config:{name:'Local',type:'gateway',route:{local:true,modelId:'1'.repeat(64),task}}})
+  assert.deepEqual([status,reply],[201,{}])
+  await settles(()=>owner.source(id)?.state,'Unavailable')
+  assert.match(owner.source(id).gateway.problem,/Model failed to load/)
+  for(const [place,text] of Object.entries({stream:owner.heard(),export:JSON.stringify([owner.file(),owner.file(await owner.reload())]),
+    events:stored()})) assert.ok(!text.includes(task),'The task reached the '+place)
+  const {execution}=owner.source(id).gateway
+  assert.deepEqual(await owner.command({action:'reveal',id,execution}),{status:200,task,inputs:{}})
+  assert.ok(!JSON.stringify([owner.file(),await owner.reload()]).includes(task))
+})
+
+test('the history of the engine is bounded apart from the feed, and both gaps are visible',{timeout:60000},async t=>{
+  const {login,trace,calls}=await setup(t)
+  const owner=await login()
+  const server=await owner.connect('Provider')
+  const a=await owner.agent('A','plain MCP client'),b=await owner.agent('B','plain MCP client')
+  await b.approve('alpha',server)
+  await a.approve('alpha',server)
+  // 19 more reads are allowed. The engine refuses and records every later call.
+  for(let n=0;n<1300;n++) await a.call('alpha')
+  await settles(()=>calls.alpha,21)
+  const gaps=()=>owner.file().sources.filter(s=>s.type==='gateway').map(s=>[s.id,s.dropped.decisions])
+  const total=trace('engine').length
+  await settles(()=>owner.feeds().decisions.length+gaps()[0][1],total)
+  // The feed has nothing of B left, and the noise of A took nothing of B's history.
+  assert.deepEqual(gaps(),[[a.id,total-1200],[b.id,0]])
+  const file=owner.file()
+  assert.deepEqual([file.rows.filter(r=>r.kind==='Engine').length,file.rows.filter(r=>r.kind!=='Engine').length],[1200,300])
+  assert.deepEqual(file.rows.filter(r=>r.source===b.id).map(r=>[r.kind,r.operation]),[['Engine','release'],['Engine','invoke'],['Engine','approve']])
+  assert.deepEqual(file.calls.filter(c=>c.source===b.id).map(c=>[c.outcome,c.incomplete]),[['unknown',true]])
+  assert.ok(file.sources.find(s=>s.id===b.id).dropped.events>=6)
+  assert.deepEqual(file.assignments.map(row=>[row.source,row.confirmed.phase??row.confirmed,row.live]),
+    [[b.id,'approve','Allowed'],[a.id,'unknown','Allowed']])
+  // The page after a reload holds the same rows and counts.
+  const {exportedAt,...same}=file,{exportedAt:_,...again}=owner.file(await owner.reload())
+  assert.deepEqual(again,same)
 })

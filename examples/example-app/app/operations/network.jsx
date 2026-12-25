@@ -1,7 +1,7 @@
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState} from 'react'
 import {stamp} from './registry'
-import {localRows,paths} from './network.mjs'
+import {localRows,paths,record} from './network.mjs'
 
 const hues=['#9bc1ff','#e8a0ec','#7ce1bf','#ffc483','#c3a8ff','#78dce8']
 function color(value){
@@ -23,6 +23,8 @@ function Inspect({row,source,filterTrace,rows,pick}){
       {Object.entries({...fields,trace,spanId,parent}).filter(([,value])=>value!=null).map(([key,value])=>
         <div key={key}><dt>{key}</dt><dd>{key==='duration'?Number(value.toFixed(3))+' ms':String(value)}</dd></div>)}
     </dl>
+    {kind==='Engine' && <p>Written by the authorization engine. The time is when the gateway received it.</p>}
+    {kind==='Gateway' && row.operation==='Released' && <p>The gateway released this result. It does not see whether the agent received it.</p>}
     {row.call && <div className="opButtons"><button onClick={()=>filterTrace(row.call)}>Follow call</button></div>}
     {trace && <>
       <div className="opButtons">
@@ -37,6 +39,14 @@ function Inspect({row,source,filterTrace,rows,pick}){
   </>
 }
 
+function save(value){
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}))
+  link.download='live-graph-'+value.exportedAt.replaceAll(':','-')+'.json'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),2000)
+}
+
 export function Network({session,roles,feeds,inventory,focus}){
   const [source,scope]=useState('')
   const [query,search]=useState('')
@@ -45,9 +55,9 @@ export function Network({session,roles,feeds,inventory,focus}){
   const [frozen,freeze]=useState()
   const [limit,expand]=useState(24)
   const names=new Map([['lab','Local inventory'],['run','Current task'],...feeds.sources.map(s=>[s.id,s.name])])
-  const fresh=[...feeds.events.map(row=>({...row,id:'feed/'+row.seq})),...localRows(session.events,roles,inventory)]
-    .sort((a,b)=>b.received-a.received||(b.sequence||0)-(a.sequence||0))
-  const rows=frozen?frozen.filter(row=>names.has(row.source)):fresh
+  const fresh=[...[...feeds.events,...feeds.decisions].map(row=>({...row,id:'feed/'+row.seq})),...localRows(session.events,roles,inventory)]
+    .sort((a,b)=>b.received-a.received||(b.seq||b.sequence||0)-(a.seq||a.sequence||0))
+  const rows=frozen?frozen.rows.filter(row=>names.has(row.source)):fresh
   const visible=rows.filter(r=>(!source||source===r.source||source===r.connection)&&(!kind||kind===r.kind)&&
     [names.get(r.source),...Object.values(r)].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   const groups=paths(visible)
@@ -58,18 +68,23 @@ export function Network({session,roles,feeds,inventory,focus}){
     search(q);scope('');select('');pick(null)
   }
   const failed=feeds.sources.filter(s=>s.problem)
+  const gaps=feeds.sources.filter(s=>s.dropped||s.decisions?.dropped||s.type==='gateway'&&!s.decisions)
   return <div className="net">
     <div className="opRow opTitle">
       <h1>Live graph</h1>
       <div className="opButtons">
         <code className="ivTag"><i data-live={feeds.state==='Connected'&&!frozen}/>{frozen?'View paused':feeds.state}</code>
-        <button onClick={()=>freeze(frozen?null:rows)}>{frozen?'Resume':'Pause view'}</button>
+        <button onClick={()=>freeze(frozen?null:{rows,feeds,at:new Date().toISOString()})}>{frozen?'Resume':'Pause view'}</button>
+        <button onClick={()=>save(record({feeds:frozen?.feeds||feeds,rows,visible,paused:frozen?.at}))}>Export JSON</button>
         <button onClick={()=>focus('Connections')}>Manage connections ↗</button>
         <ConnectAgent {...{session,feeds,inventory}} focus={view=>{if(view==='Connections') focus(view);else {reset();freeze(null)}}}/>
       </div>
     </div>
     {feeds.state==='Disconnected' && <p role="alert">Source stream disconnected. Showing previous data. Reconnecting…</p>}
     {(failed.length>0||inventory.error) && <p role="alert">Check connections · {[...failed.map(s=>s.name),...(inventory.error?['Local inventory']:[])].join(', ')} unavailable</p>}
+    {gaps.length>0 && <p role="status" className="netGap">Gap · Older rows are gone · {gaps.map(s=>s.name+' · '+[
+      s.dropped&&s.dropped+' events',s.type==='gateway'&&(s.decisions?s.decisions.dropped&&s.decisions.dropped+' engine records':'engine records from before the host restarted'),
+    ].filter(Boolean).join(', ')).join(' · ')}</p>}
     <GatewayAccess {...{session,feeds}}/>
     <div className="netSources"  aria-label="Connection activity">
       {feeds.sources.map(s=><button key={s.id} aria-pressed={s.id===source} onClick={()=>{reset();scope(source===s.id?'':s.id)}}>
@@ -84,7 +99,7 @@ export function Network({session,roles,feeds,inventory,focus}){
       </select>
       <select aria-label="Evidence type" value={kind} onChange={e=>select(e.target.value)}>
         <option value="">All evidence</option>
-        {['Gateway','Trace','Supervisor','Kubernetes','Discovery','Inventory'].map(k=><option key={k}>{k}</option>)}
+        {['Engine','Gateway','Trace','Supervisor','Kubernetes','Discovery','Inventory'].map(k=><option key={k}>{k}</option>)}
       </select>
       <button onClick={()=>reset()}>Reset</button>
     </div>

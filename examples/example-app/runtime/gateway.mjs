@@ -46,6 +46,7 @@ function authority(){
   // shortcut: 256 executions, then no new one until all have ended. Raise it when an engine can add a worker.
   const workers=Array.from({length:256},()=>randomUUID())
   const members=new Set()
+  const executions=new Map() // Also those that left: a record can still name them.
   const pending=new Map()
   let child,joined=0,ended=false
   function stop(){
@@ -65,7 +66,9 @@ function authority(){
     child.stdin.on('error',stop)
     createInterface({input:child.stdout}).on('line',line=>{
       try{
-        const {id,...reply}=JSON.parse(line)
+        const {id,records,...reply}=JSON.parse(line)
+        // First, so that a decision stands before what the gateway does with it.
+        for(const {worker,...record} of records) executions.get(worker)?.decided(record)
         pending.get(id)(reply)
         pending.delete(id)
       }catch{stop()}
@@ -77,6 +80,7 @@ function authority(){
     get full(){return joined===workers.length},
     join(gateway){
       members.add(gateway)
+      executions.set(workers[joined],gateway)
       return workers[joined++]
     },
     leave(gateway){
@@ -168,18 +172,29 @@ export class Gateway {
   get over(){return terminal.has(this.state)}
   view(){
     const p=this.pending
-    return {execution:this.execution,task:this.task,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
+    return {execution:this.execution,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
       remote:p?.rule.remote?{server:p.rule.source,tool:p.rule.tool,inputs:p.rule.inputs,outputs:p.rule.outputs}:undefined,model:this.cfg.model,problem:this.problem,sample:this.sample,sampleAt:this.sampleAt,
       sampleTarget:this.sampleTarget,state:this.state,deadline:p?.deadline??this.deadline,calls:this.calls,
       request:p?.call,requestedTool:p?.rule.tool,requestedSource:p?.rule.source,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
       target:p?.target??this.target,uid:p?.uid,closed:this.closed,
       grants:this.closed?[]:[...this.grants.values()].filter(g=>g.assignment&&!g.outcome).map(g=>({ending:g.ending,tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source,
-        request:g.call,assignment:g.assignment,input:g.rule.input,fields:g.rule.projection,reads:g.reads,deadline:g.deadline})),
-      scope:p?[{tool:p.rule.tool,projection:p.rule.projection,input:this.cfg.dynamic?undefined:p.rule.input}]:[]}
+        request:g.call,assignment:g.assignment,inputs:Object.keys(g.rule.input),fields:g.rule.projection,reads:g.reads,deadline:g.deadline})),
+      scope:p?[{tool:p.rule.tool,projection:p.rule.projection,inputs:this.cfg.dynamic?undefined:Object.keys(p.rule.input)}]:[]}
+  }
+  // What the view leaves out: the task text and the input values by request. Only for an owner who asks for them.
+  reveal(){
+    return {task:this.task,inputs:Object.fromEntries([...this.grants.values()].map(p=>[p.call,p.rule.input]))}
   }
   emit(operation,detail={}){
     this.record({at:Date.now(),kind:'Gateway',actor:this.cfg.name,target:this.target,
       operation,execution:this.execution,model:this.cfg.model,modelId:this.cfg.modelId,...detail})
+  }
+  // One record of the engine, as it wrote it. The time is when it arrived, because the engine has its own clock. A record
+  // of a use names the call. The other records have an ID that only the engine knows.
+  decided({number,phase,decision,reason,assignment,request,task}){
+    const use=['invoke','release','failed'].includes(phase)
+    this.record({at:Date.now(),kind:'Engine',actor:this.cfg.name,target:assignment||'No assignment',execution:this.execution,
+      operation:phase,result:reason,decision,assignment,task,number,[use?'call':'engineRequest']:request})
   }
   expire(ms){
     clearTimeout(this.timer)
@@ -331,7 +346,8 @@ export class Gateway {
       const existing=this.grants.get(key)
       if(existing){
         if(uid && (existing.target!==label(rule.input)||existing.rule.provider!==rule.provider)) return null
-        return await existing.gate.promise?existing:null
+        await existing.gate.promise // One that ended stays inactive, and the refusal then names it.
+        return existing
       }
       if(this.pending){
         await this.pending.gate.promise
@@ -339,14 +355,15 @@ export class Gateway {
       }
       if(this.grants.size>=24) return null
       const ms=Math.min(45000,this.until-performance.now())
-      const p={rule,call,note,uid,requests:new Set(),gate:Promise.withResolvers(),target:uid?label(rule.input):rule.remote?providerName(rule):this.target,
+      const p={rule,call,uid,note:(op,details)=>note(op,{request:call,assignment:p.assignment,...details}),requests:new Set(),gate:Promise.withResolvers(),target:uid?label(rule.input):rule.remote?providerName(rule):this.target,
         deadline:Date.now()+ms,until:performance.now()+ms,
         timer:setTimeout(()=>this.retire(p,'Request expired'),ms).unref()}
       this.pending=p
       this.grants.set(key,p)
       this.state='Needs approval'
-      note('Waiting for approval')
-      return await p.gate.promise?p:null
+      p.note('Waiting for approval')
+      await p.gate.promise
+      return p
     }
   }
   current(rule){
@@ -455,13 +472,16 @@ export class Gateway {
     const call=randomUUID()
     const discover=this.cfg.dynamic && name==='discover_workloads'
     const rule=this.route(name,args)
-    const tool=rule?.tool||(/^[-.\w]{1,128}$/.test(name)?name:'Unrecognized tool')
+    // A name that nobody offers is text of the worker.
+    const tool=rule?.tool||this.remote.get(name)?.tool||
+      (discover||name===this.cfg.tool||Object.hasOwn(checks,name)?name:'Unrecognized tool')
     const started=performance.now()
     const signal=AbortSignal.any([this.stop.signal,extra.signal])
     const target=rule?.kubernetes?{target:label(rule.input),uid:rule.input.uid,resource:rule.input.kind,
       provider:rule.provider,connection:rule.source,connectionName:rule.connection}:
       (rule?.remote||rule?.fixed)?{target:rule.connection,connection:rule.source,provider:providerName(rule)}:{}
-    const note=(op,details)=>this.emit(op,{tool,call,...target,...details})
+    let grant,admitted=false,settled=false,outcome='Blocked',result,sample
+    const note=(op,details)=>this.emit(op,{tool,call,request:grant?.call,assignment:grant?.assignment,...target,...details})
     const blocked=(!rule&&!discover)||task||!this.live(signal)||this.inFlight>=4||rule&&!this.current(rule)
     this.calls++
     if(!blocked) this.inFlight++
@@ -479,7 +499,6 @@ export class Gateway {
       else note('Discovery complete',{resource:args.kind,count:result.structuredContent.workloads.length})
       return result
     }
-    let grant,admitted=false,settled=false,outcome='Blocked',result,sample
     try{
       grant=await this.access(rule,call,note,signal)
       // The clock of the authority can stop while the machine sleeps, so the deadline is checked on this one too.
@@ -498,6 +517,7 @@ export class Gateway {
       grant.requests.add(request)
       const reply=await client.callTool({name:tool,arguments:input},undefined,
         {signal:AbortSignal.any([signal,request.signal]),timeout:20000}).finally(()=>grant.requests.delete(request))
+      note('Provider answered',{result:reply.isError?'Error':'OK'})
       result=project(grant.rule,reply)
       if(rule.kubernetes) sample=measurement(tool,result)
       if(!allowed()) return deny()

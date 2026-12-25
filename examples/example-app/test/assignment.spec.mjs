@@ -1,5 +1,6 @@
 import {test,expect} from '@playwright/test'
 import {execFileSync,spawn} from 'node:child_process'
+import {createHash,randomUUID} from 'node:crypto'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
@@ -202,6 +203,72 @@ test('an end is not confirmed until the authority answers, and a lost reply is n
     })
   }finally{
     try{process.kill(authority,'SIGCONT')}catch{} // Else it never sees the signal that stops it.
+    if(host.exitCode===null){host.kill();await once(host,'exit')}
+    rmSync(dir,{recursive:true})
+  }
+})
+
+test('the page hides the task text, shows the gap and exports the record of the view',async({page})=>{
+  test.setTimeout(90000)
+  const dir=mkdtempSync(join(tmpdir(),'ea-record-ui-')),stop=join(dir,'stop')
+  // A made-up model that never loads, so the local agent keeps its real task and reads nothing.
+  const weights='no model',modelId=createHash('sha256').update(weights).digest('hex')
+  writeFileSync(join(dir,'made-up.gguf'),weights)
+  writeFileSync(join(dir,'llama-server'),`#!/bin/sh\nwhile [ ! -e "${stop}" ]; do sleep 0.2; done\nexit 1\n`,{mode:0o700})
+  writeFileSync(join(dir,'models.json'),JSON.stringify([{name:'Made up',path:join(dir,'made-up.gguf'),sha256:modelId}]))
+  const host=spawn(process.execPath,['server.mjs'],{env:{...process.env,PORT:'3123',PATH:dir+delimiter+process.env.PATH,
+    EA_GATEWAY_MODELS:join(dir,'models.json')},stdio:['ignore','pipe','inherit']})
+  try{
+    for await(const line of host.stdout) if(line.toString().includes('Operations running at')) break
+    await investigate(page,'http://127.0.0.1:3123',['alpha'],async({calls,card,read})=>{
+      const save=async()=>{
+        const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export JSON'}).click()])
+        expect(file.suggestedFilename()).toMatch(/^live-graph-.*\.json$/)
+        return readFileSync(await file.path(),'utf8')
+      }
+      const task='Check task-'+randomUUID(),body=page.locator('body')
+      await page.evaluate(async config=>fetch('/ops/feeds',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({action:'add',config})}),{name:'Local',type:'gateway',route:{local:true,modelId,task}})
+      const local=page.getByRole('article',{name:'Local gateway'})
+      await expect(local).toContainText('Loading model')
+      await expect(body).not.toContainText(task)
+      await local.getByRole('button',{name:'Show task and input values'}).click()
+      await expect(local).toContainText(task)
+      expect(await save()).not.toContain(task) // Also while the owner reads it
+      await local.getByRole('button',{name:'Hide task and input values'}).click()
+      await expect(body).not.toContainText(task)
+      await expect(page.getByText('Gap · ')).toHaveCount(0)
+
+      // 19 more reads are allowed, and every other call is refused.
+      for(let n=0;n<140;n++) await read('alpha')
+      expect(calls).toEqual({alpha:20})
+      await expect(card).toContainText('20 invoked · 20 released')
+      await expect(page.getByText('Gap · ')).toContainText(/Reader · \d+ events/)
+      await page.getByText('Last confirmed by the engine and live state').click()
+      await expect(page.getByLabel('Gateway access')).toContainText(/Last confirmed approve at .* · Live state Allowed/)
+      const text=await save(),file=JSON.parse(text)
+      expect(text).not.toContain(task)
+      const reader=file.sources.find(s=>s.name==='Reader')
+      expect(reader.dropped.events).toBeGreaterThan(0)
+      expect(reader.dropped.decisions).toBe(0)
+      expect([file.stream,file.paused,file.filtered]).toEqual(['Connected',false,false])
+      expect(file.assignments.map(a=>[a.confirmed.phase,a.live])).toEqual([['approve','Allowed']])
+      // The feed lost the oldest rows of the gateway, and the history of the engine still has all 20 releases.
+      const releases=file.calls.filter(c=>c.phases.some(p=>p.kind==='Engine'&&p.operation==='release'))
+      expect(releases).toHaveLength(20)
+      expect(releases[0]).toMatchObject({outcome:'unknown',incomplete:true})
+      expect(releases[0].receipt).toBeUndefined()
+
+      // The export is the record of the view.
+      await page.getByLabel('Evidence type').selectOption('Engine')
+      const part=JSON.parse(await save())
+      expect(part.filtered).toBe(true)
+      expect([...new Set(part.rows.map(row=>row.kind))]).toEqual(['Engine'])
+      writeFileSync(stop,'')
+      await expect(page.locator('.netSources').getByRole('button',{name:'Local'})).toContainText('Unavailable')
+    })
+  }finally{
+    writeFileSync(stop,'')
     if(host.exitCode===null){host.kill();await once(host,'exit')}
     rmSync(dir,{recursive:true})
   }

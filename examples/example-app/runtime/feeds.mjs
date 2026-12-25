@@ -42,6 +42,8 @@ async function contexts(){
   return JSON.parse(stdout)
 }
 const capacity=300
+// The engine's records of all executions of one owner. One execution can use 24 grants of 20 calls and stay below.
+const history=1200
 const managed=new Set(['mcp','a2a','aws'])
 const access=cfg=>cfg.address?cfg.address:cfg.type==='k8s'?cfg.namespace+'/'+cfg.kind:
   cfg.type==='aws'?cfg.region:managed.has(cfg.type)?new URL(cfg.url).host:'OTLP / HTTP'
@@ -56,28 +58,48 @@ export function feeds(file=':memory:',origin){
     CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, owner TEXT, cfg TEXT, token TEXT UNIQUE);
     CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, owner TEXT, source TEXT, dedup TEXT, row TEXT,
       UNIQUE(source,dedup));
-    CREATE INDEX IF NOT EXISTS recent ON events(owner,seq)`)
+    CREATE INDEX IF NOT EXISTS recent ON events(owner,seq);
+    CREATE TABLE IF NOT EXISTS gaps(source TEXT PRIMARY KEY, dropped INTEGER)`)
   const sources=new Map()
   const listeners=new Map()
-  const insert=db.prepare('INSERT OR IGNORE INTO events(owner,source,dedup,row) VALUES(?,?,?,?)')
-  const trim=db.prepare('DELETE FROM events WHERE owner=? AND seq < (SELECT seq FROM events WHERE owner=? ORDER BY seq DESC LIMIT 1 OFFSET ?)')
+  const insert=db.prepare('INSERT OR IGNORE INTO events(seq,owner,source,dedup,row) VALUES(?,?,?,?,?)')
+  const trim=db.prepare('DELETE FROM events WHERE owner=? AND seq < (SELECT seq FROM events WHERE owner=? ORDER BY seq DESC LIMIT 1 OFFSET ?) RETURNING source')
+  const gap=db.prepare('INSERT INTO gaps VALUES(?,1) ON CONFLICT(source) DO UPDATE SET dropped=dropped+1')
+  // One number for each row, also for the engine's records. SQLite would give the number of a removed last row again.
+  let last=db.prepare('SELECT max(seq) AS seq FROM events').get().seq||0
   const recent=db.prepare('SELECT seq,row FROM events WHERE owner=? ORDER BY seq DESC LIMIT ?')
   const forOwner=owner=>[...sources.values()].filter(s=>s.owner===owner)
   function view(owner){
-    return forOwner(owner).map(({id,cfg,state,updated,lastTrace,records,problem,gateway})=>({
+    return forOwner(owner).map(({id,cfg,state,updated,lastTrace,records,problem,gateway,dropped,decisions})=>({
       id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,
-      state:gateway?.state||state,updated,lastTrace,records,problem,
+      state:gateway?.state||state,updated,lastTrace,records,problem,dropped,
+      // Without a gateway the host does not hold these records any more.
+      decisions:gateway&&{dropped:decisions.dropped,since:decisions.rows[0]?.seq??0},
       ...(cfg.type==='gateway'?{gateway:gateway?.view()||{closed:true,model:cfg.model,target:cfg.target?cfg.target.namespace+'/'+cfg.target.name:cfg.tool||(cfg.dynamic?'Connected sources':'Kubernetes'),scope:[]}}:{}),
     }))
   }
   function snapshot(owner){
-    return {sources:view(owner),events:recent.all(owner,capacity).map(({seq,row})=>({...JSON.parse(row),seq}))}
+    return {sources:view(owner),events:recent.all(owner,capacity).map(({seq,row})=>({...JSON.parse(row),seq})),
+      decisions:forOwner(owner).flatMap(s=>s.decisions.rows).sort((a,b)=>b.seq-a.seq)}
   }
   function send(res,data){
     if(!res.write('data: '+JSON.stringify(data)+'\n\n')) {
       // Slow tabs reconnect to a bounded snapshot instead of queuing events.
       if(res.writableLength>2*1024*1024) res.destroy()
     }
+  }
+  // The records of the engine stay in memory with their execution, so no other row can push them out of the feed.
+  function decided(owner,s,row){
+    row={...row,source:s.id,received:Date.now(),seq:++last}
+    s.decisions.rows.push(row)
+    const all=forOwner(owner).map(s=>s.decisions)
+    if(all.reduce((n,d)=>n+d.rows.length,0)>history){
+      // The longest history pays, so a busy execution takes nothing from the others.
+      const most=all.reduce((a,b)=>b.rows.length>a.rows.length?b:a)
+      most.rows.shift()
+      most.dropped++
+    }
+    for(const res of listeners.get(owner)||[]) send(res,{sources:view(owner),delta:[],decisions:[row]})
   }
   function publish(owner,source,rows=[]){
     const delta=[]
@@ -88,14 +110,16 @@ export function feeds(file=':memory:',origin){
         for(const row of rows){
           const event={...row,source,received}
           const dedup=row.spanId?row.trace+'/'+row.spanId:null
-          const result=insert.run(owner,source,dedup,JSON.stringify(event))
-          if(result.changes) delta.push({...event,seq:Number(result.lastInsertRowid)})
+          const seq=++last
+          if(insert.run(seq,owner,source,dedup,JSON.stringify(event)).changes) delta.push({...event,seq})
         }
-        trim.run(owner,owner,capacity-1)
+        const old=trim.all(owner,owner,capacity-1)
+        for(const row of old) gap.run(row.source)
         db.exec('COMMIT')
+        for(const row of old) if(sources.has(row.source)) sources.get(row.source).dropped++
       } catch(e){db.exec('ROLLBACK');throw e}
     }
-    for(const res of listeners.get(owner)||[]) send(res,{sources:view(owner),delta:delta.slice(-capacity)})
+    for(const res of listeners.get(owner)||[]) send(res,{sources:view(owner),delta:delta.slice(-capacity),decisions:[]})
   }
   function stream(owner,res){
     const set=listeners.get(owner)||new Set()
@@ -216,7 +240,8 @@ export function feeds(file=':memory:',origin){
     }catch{fail(s)}
   }
   function attach(owner,id,cfg,entry){
-    const s={owner,id,cfg,controller:new AbortController(),state:managed.has(cfg.type)||cfg.type==='k8s'?'Connecting':'Awaiting traces'}
+    const s={owner,id,cfg,controller:new AbortController(),state:managed.has(cfg.type)||cfg.type==='k8s'?'Connecting':'Awaiting traces',
+      dropped:db.prepare('SELECT dropped FROM gaps WHERE source=?').get(id)?.dropped||0,decisions:{rows:[],dropped:0}}
     const last=db.prepare("SELECT row FROM events WHERE source=? AND dedup IS NOT NULL ORDER BY seq DESC LIMIT 1").get(id)
     if(last){
       s.lastTrace=JSON.parse(last.row).received
@@ -319,7 +344,7 @@ export function feeds(file=':memory:',origin){
       }else db.prepare('INSERT INTO sources VALUES(?,?,?,?)').run(id,owner,JSON.stringify(cfg),token?digest(token):null)
       const source=attach(owner,id,cfg,entry)
       if(cfg.type==='gateway'){
-        const gateway=new Gateway(cfg,row=>publish(owner,id,[row]),()=>inventory(owner,local),syncing,shared)
+        const gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),()=>inventory(owner,local),syncing,shared)
         source.gateway=gateway
         const credential=gateway.issue()
         if(launch) gateway.launch(origin,credential,input.config.route.task.trim())
@@ -331,8 +356,9 @@ export function feeds(file=':memory:',origin){
     }
     const s=sources.get(input.id)
     if(!s||s.owner!==owner) return reply(404)
+    if(['decision','reveal'].includes(input.action)&&(!s.gateway||input.execution!==s.gateway.execution)) return reply(409)
+    if(input.action==='reveal') return reply(200,s.gateway.reveal())
     if(input.action==='decision'){
-      if(!s.gateway || input.execution!==s.gateway.execution) return reply(409)
       if(input.decision==='end'){
         const ended=await s.gateway.end(input.assignment)
         return ended?reply(ended.outcome==='unconfirmed'?503:200,ended):reply(409)
@@ -368,7 +394,7 @@ export function feeds(file=':memory:',origin){
       db.exec('BEGIN')
       try{
         db.prepare('DELETE FROM sources WHERE id=?').run(s.id)
-        db.prepare('DELETE FROM events WHERE source=?').run(s.id)
+        for(const table of ['events','gaps']) db.prepare(`DELETE FROM ${table} WHERE source=?`).run(s.id)
         db.exec('COMMIT')
       }catch(e){db.exec('ROLLBACK');throw e}
       if(ended.includes(false)){
