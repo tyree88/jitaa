@@ -168,16 +168,19 @@ class RustAuthority(Authority):
         self._requester(owner, requester)
         return self._host.approve(owner, requester, astuple(request), preapproved, task, effect)[0]
 
-    def allow_delegation(self, owner, *, delegator, recipients, grants, task, effect=None, **fields):
+    def allow_delegation(self, owner, *, delegator, recipients, grants, task, effect=None, under=None, **fields):
         """The owner lets `delegator` ask for up to `grants` grants for these workers, a set, within this action,
         resource, definition, route, duration, read limit and task. Returns the handle that `delegator` names in each
-        request. It permits no use, and ending it stops every grant under it."""
+        request. It permits no use, and ending it stops every grant under it. `under` is the handle of an allowance
+        of the same owner that lists `delegator`: this one must fit in it, counts as one of its grants and ends with
+        it. Nothing goes under an allowance that is itself under another."""
         request = Request(worker=delegator, recipient=delegator, **fields)
-        return self._host.allow_delegation(owner, astuple(request), task, recipients, grants, effect)
+        return self._host.allow_delegation(owner, astuple(request), task, recipients, grants, effect, under)
 
     def delegated(self, owner):
-        """Every grant issued under an allowance of this owner, oldest first. The host gives each worker its handle.
-        `close` with that handle ends one grant alone."""
+        """Everything below an allowance of this owner, oldest first: each grant, and each allowance put `under`
+        another. The host gives each worker its handle. `close` with that handle ends that link alone, and what is
+        below it."""
         return [dict(zip(("handle", "reference", "upstream", "worker"), grant))
                 for grant in self._host.delegated(owner)]
 

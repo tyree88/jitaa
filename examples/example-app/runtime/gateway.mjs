@@ -167,7 +167,9 @@ export class Gateway {
     return key
   }
   matches(key){return this.digest===hash(key)}
-  get closed(){return this.ending || terminal.has(this.state)}
+  get closed(){return this.ending || this.over}
+  // The end is final. Until then it can still turn out that the engine did not confirm it.
+  get over(){return terminal.has(this.state)}
   view(){
     const p=this.pending
     return {execution:this.execution,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
@@ -290,7 +292,7 @@ export class Gateway {
   // The owner removed this source or its listing failed. Ends what waits or is approved on it, and nothing else.
   // Every source has its own client, but all Kubernetes feeds share one and a local server belongs to its source.
   async lose(source){
-    if(this.closed) return true
+    if(this.closed) return this.over||this.closing
     const lost=[...this.grants.values()].filter(g=>g.rule.source===source)
     const ends=lost.map(p=>this.retire(p,'Request ended'))
     this.clients.get(source)?.client.close().catch(()=>{})

@@ -132,6 +132,19 @@ test('the owner sees which reads a disconnect ends, and only those end',async({p
     expect((await read('gamma')).isError).toBe(true)
     expect((await read('alpha')).structuredContent).toEqual({status:'alpha ready'})
     expect([calls,second]).toEqual([{alpha:2,beta:1},{gamma:1,delta:0}])
+    // Only a disconnect may say that a source is gone. The text is checked here, the reply in assignment.test.mjs.
+    await page.route('**/ops/feeds',route=>['add','remove'].includes(route.request().postDataJSON()?.action)?
+      route.fulfill({status:503,json:{}}):route.continue())
+    await page.getByRole('button',{name:'Connect source',exact:true}).click()
+    await dialog.getByLabel('Source type').selectOption('mcp')
+    await dialog.getByLabel('Connection name').fill('Third')
+    await dialog.getByLabel('MCP endpoint URL').fill('http://127.0.0.1:9/mcp')
+    await dialog.getByRole('button',{name:'Connect',exact:true}).click()
+    await expect(dialog.getByRole('alert')).toHaveText('Connection update failed. Check the host and reload to reconnect.')
+    await dialog.getByRole('button',{name:'Cancel'}).click()
+    await rows.filter({hasText:'Provider'}).getByRole('button',{name:'Disconnect'}).click()
+    await dialog.getByRole('button',{name:'Disconnect source'}).click()
+    await expect(dialog.getByRole('alert')).toContainText('The engine did not confirm the end.')
   })
 })
 

@@ -287,6 +287,7 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
       await until(name+' to connect',()=>source(id)?.state==='Connected')
       const {execution}=source(id).gateway
       const view=()=>source(id).gateway
+      let last // The request that was approved before. A late view still shows it.
       return {id,execution,view,names,session,close:client.close,
         // The session that the client uses now, after a listing that the gateway answers on it.
         now:list,
@@ -309,7 +310,9 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
         },
         async approve(route,source){
           const tool=route.split('/').at(-1)
-          const read=this.call(route),request=await this.pending(tool)
+          const read=this.call(route)
+          await until('a new request',()=>view().request!==last&&view().request)
+          const request=last=await this.pending(tool)
           const granted=await this.decide('approve',request,scope(source,tool))
           assert.equal(granted.status,200)
           assert.deepEqual(await read,ready(tool))
@@ -617,8 +620,8 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     const {calls,login,tick,hold}=await setup(t)
     // Each reading of the clock is later than the last, so two readings never agree by luck.
     const now=Date.now.bind(Date)
-    let readings=0
-    t.mock.method(Date,'now',()=>now()+readings++)
+    let readings=0,at
+    t.mock.method(Date,'now',()=>at??now()+readings++)
     const owner=await login()
     const server=await owner.connect('Provider')
     const a=await owner.agent('A',first)
@@ -634,6 +637,14 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     tick(1100)
     const beta=await approve('beta')
     assert.ok(beta.deadline>alpha.deadline)
+    // The record that the owner reads at this time. No event comes when an assignment reaches its deadline.
+    const live=time=>{
+      at=time
+      try{return Object.fromEntries(owner.file().assignments.map(row=>[row.assignment,row.live]))}
+      finally{at=undefined}
+    }
+    await settles(live,{[alpha.assignment]:'Allowed',[beta.assignment]:'Allowed'})
+    assert.deepEqual(live(alpha.deadline),{[alpha.assignment]:'Not allowed',[beta.assignment]:'Allowed'})
     // The execution lasts as long as its last assignment.
     await settles(()=>a.view().deadline,beta.deadline)
     tick(1299.999)
@@ -1544,6 +1555,31 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     await settles(()=>b.view().state,'Unavailable')
     assert.deepEqual([calls.alpha,others.alpha],[2,6])
     assert.ok(assignment)
+  })
+
+  // Each later command names something that is already ending, so it can say no more than the engine does.
+  for(const [before,start] of [['End execution',b=>b.decide('revoke')],['the disconnect of the agent',(b,owner)=>owner.command({action:'remove',id:b.id})]]) run('a disconnect waits for the engine after '+before,async t=>{
+    const {login,authorities}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider'),other=await owner.connect('Second','second')
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    await a.approve('Second/alpha',other)
+    await b.approve('alpha',server)
+    const [authority]=authorities()
+    process.kill(authority,'SIGSTOP')
+    t.after(()=>{try{process.kill(authority,'SIGCONT')}catch{}})
+    // Nothing on the page says that a command has arrived. In any other order the replies are the same.
+    const replies=[]
+    for(const send of [()=>start(b,owner),()=>owner.command({action:'remove',id:server}),()=>owner.command({action:'remove',id:b.id})]){
+      replies.push(send())
+      await delay(200)
+    }
+    // It never answers, so nobody may say that the read has ended.
+    process.kill(authority,'SIGKILL')
+    assert.deepEqual((await Promise.all(replies)).map(({status,outcome})=>[status,outcome]),Array(3).fill([503,'unconfirmed']))
+    await settles(()=>[owner.source(b.id),a.view().state],[undefined,'Unavailable'])
+    // An execution that is over has nothing left to confirm.
+    assert.deepEqual(await owner.command({action:'remove',id:a.id}),{status:200})
   })
 
   run('the reads of one local server share its connection, and only its loss ends them all',async t=>{

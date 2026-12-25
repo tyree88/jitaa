@@ -80,6 +80,9 @@ export function merge(previous,{sources,events,delta,decisions}){
     decisions:kept(previous.decisions,decisions).filter(row=>row.seq>=known.get(row.source).decisions?.since)}
 }
 
+// What the gateway allows now. The stream says nothing when an assignment reaches its deadline, so the clock decides.
+export const standing=(g,now=Date.now())=>g.ending?'End not confirmed':g.deadline>now?'Allowed':'Not allowed'
+
 // What the engine last confirmed of each assignment, beside what the gateway allows now. The two can differ.
 export function assignments({sources,decisions,state}){
   const all=new Map()
@@ -90,7 +93,7 @@ export function assignments({sources,decisions,state}){
   }
   for(const {id,gateway} of sources) for(const g of gateway?.grants||[]){
     all.set(g.assignment,{source:id,execution:gateway.execution,confirmed:'unknown',...all.get(g.assignment),
-      assignment:g.assignment,request:g.request,tool:g.tool,live:g.ending?'End not confirmed':'Allowed'})
+      assignment:g.assignment,request:g.request,tool:g.tool,live:standing(g)})
   }
   return [...all.values()].map(row=>({...row,live:state==='Connected'?row.live||'Not allowed':'unknown'}))
 }
