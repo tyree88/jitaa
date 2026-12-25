@@ -288,7 +288,7 @@ function Activity({model,roles,selected,select,filter,setFilter,query,search}) {
   </section>
 }
 
-export function Run({panel,session,start,download,roles:roleNames,connections}) {
+export function Run({panel,session,start,download,roles:roleNames,connections,selection,select:choose}) {
   const {latest,events:journal} = session
   const [cursor,seek] = useState(null)
   const view = panel.name
@@ -297,10 +297,12 @@ export function Run({panel,session,start,download,roles:roleNames,connections}) 
   const replay = playing && latest.phase==='finished' && cursor && cursor<journal.length
   const events = replay ? journal.slice(0,cursor) : journal
   const [selected,setSelected] = useState('')
-  const [filter,applyFilter] = useState({agent:''})
+  const [scope,focusScope] = useState(null)
+  const filter = {agent:selection.source==='run' && selection.agent || '',scope}
   const [query,search] = useState('')
   function setFilter(next) {
-    applyFilter(previous=>({...previous,...next}))
+    if ('scope' in next) focusScope(next.scope)
+    if ('agent' in next) choose(next.agent ? {source:'run',agent:next.agent} : {})
   }
   const model = investigation(events)
   const roles = {a:roleNames[0],b:roleNames[1]}
