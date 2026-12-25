@@ -32,6 +32,7 @@ from rust_commission_suite import RustApprovalTests, RustCommissionTests, RustLa
 from rust_disclosure_cases import (  # noqa: F401 (collected here)
     RustCollaborationTests, RustDeclassificationTests, RustDisclosureTests)
 from rust_publication_suite import RustPublicationTests  # noqa: F401 (collected here)
+from rust_kube_cases import RustKubeTests  # noqa: F401 (collected here)
 from rust_requests_suite import RustRequestTests  # noqa: F401 (collected here)
 from scenario import LocalWorker, Scenario
 from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases, RefusingLog
