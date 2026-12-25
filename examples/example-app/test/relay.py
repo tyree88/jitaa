@@ -150,6 +150,27 @@ class RelayTests(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     host.publish("b", "first", False, token)
 
+    def test_a_changed_stock_changes_the_finding(self):
+        # One order of 3 units and one worker. Only the units in the host's own store change, not the order.
+        with ExitStack() as cleanup:
+            host = Host(None, cleanup, example="order")
+            host.channels["a"] = self.host.channels["a"]
+            for units, finding in [(2, False), (3, True), (2, False)]:
+                host.tasks["a"] = ("stock", units)
+                key = f"check-{len(host.reads)}"
+                host.approve("a", "stock", key)
+                self.client.sendall(b'{"resource":"stock"}\n')
+                effects = host.read("a", key)
+                self.assertEqual(host.receive(self.client), {"status": units})
+                self.assertEqual((effects["reads"], effects["released"]), (1, True))
+                self.assertIs(host.finding("a"), finding)
+                self.assertTrue(host.publish("a", key, finding, effects["request"])["published"])
+                with self.assertRaises(PermissionError):  # One read supports one publication.
+                    host.publish("a", key, finding, effects["request"])
+            # Each lookup, each release and each publication was allowed by the selected engine.
+            self.assertEqual(host.command("engine"), {
+                "engine": ENGINE, "allowed": 9, "by_rust": 9 if ENGINE == "rust" else 0})
+
     def test_status_inference_failures_preserve_effects(self):
         for example, resource, value in [("order", "stock", 2), ("release", "build", "passed")]:
             for error in ("timeout", "invalid_reply", "disconnected"):

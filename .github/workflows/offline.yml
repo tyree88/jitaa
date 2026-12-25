@@ -50,6 +50,9 @@ jobs:
       - run: cargo test --manifest-path service/Cargo.toml --locked
       - run: cargo build --manifest-path service/Cargo.toml --locked
       - run: python3 -B -m unittest discover -s ../tests -p rust_service_suite.py -v
+      # The runner compares every guard in its list with the code before the first one, and stops on a stale entry (PFL-244).
+      - run: |
+          python3 -B guards.py "$RUNNER_TEMP/guards" --unit "task: any owner stops it"
       # The client suite also runs the JavaScript client, on the Node that the Playground job uses.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -92,10 +95,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: examples/postgres/run.sh
+      # Again with the compiled host deciding. tests/engine.py fails a case if any record came from another engine.
+      - run: python3 -m pip install --no-deps ./rust/python
+      - run: examples/postgres/run.sh
+        env:
+          EPHEMERAL_ENGINE: rust
 
   playground:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25  # Both engines took 14 minutes on a slow runner.
     defaults:
       run:
         working-directory: examples/example-app
@@ -120,3 +128,11 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run browser
+      # Both again with the compiled host deciding. test/engine.test.mjs and the browser suite fail if it did not.
+      - run: python3 -m pip install --no-deps ../../rust/python
+      - run: npm test
+        env:
+          EPHEMERAL_ENGINE: rust
+      - run: npm run browser
+        env:
+          EPHEMERAL_ENGINE: rust
