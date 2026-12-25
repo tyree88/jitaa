@@ -71,6 +71,8 @@ class Eligibility(unittest.TestCase):
                 if isinstance(live[0], Exception):
                     raise live[0]
                 return {"object": {"sha": live[0]}}
+            if path.endswith("/compare/def...abc"):
+                return {"status": "ahead", "base_commit": {"sha": "def"}, "merge_base_commit": {"sha": "def"}}
             if "/contents/" in path:
                 return {"encoding": "base64", "content": base64.b64encode(workflow).decode()}
             raise AssertionError(path)

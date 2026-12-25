@@ -88,6 +88,12 @@ def authorize(run, job):
         dev_sha = api(repo_path("git/ref/heads/dev"))["object"]["sha"]
     if not eligible(run, job, pr, dev_sha):
         return None
+    if pr:
+        comparison = api(repo_path(f"compare/{dev_sha}...{run['head_sha']}"))
+        if (comparison.get("status") not in ("ahead", "identical")
+                or (comparison.get("base_commit") or {}).get("sha") != dev_sha
+                or (comparison.get("merge_base_commit") or {}).get("sha") != dev_sha):
+            return None
     checkout = pr["merge_commit_sha"] if pr else dev_sha
     if not checkout:
         return None
