@@ -999,7 +999,8 @@ impl Host {
             .map_err(|refusal| refused(refusal, "Task ending denied"))
     }
 
-    /// The owner lets the worker of this request ask for grants under it. Returns the handle that names the allowance.
+    /// The owner lets the worker of this request ask for grants under it. `under` is the handle of the allowance above
+    /// it, if any. Returns the handle that names the allowance.
     #[allow(clippy::too_many_arguments)] // The positional call Python makes.
     fn allow_delegation(
         &self,
@@ -1010,11 +1011,12 @@ impl Host {
         recipients: BTreeSet<String>,
         grants: Bound<'_, PyAny>,
         effect: Option<String>,
+        under: Option<&str>,
     ) -> PyResult<String> {
         let request = requested(request, effect)?;
         let (task, grants) = (task.0.clone(), count(&grants)?);
         self.timed(py, "Approval denied", |host, now| {
-            host.allow_delegation(owner, request, task, recipients, grants, now)
+            host.allow_delegation(owner, under, request, task, recipients, grants, now)
         })
         .map(|receipt| receipt.handle)
     }

@@ -300,7 +300,7 @@ An owner can let one worker ask for grants for others ([#262](https://github.com
 ```python
 task = authority.task("ann")
 allowance = authority.allow_delegation(
-    "ann", delegator="lead", recipients={"stock", "audit"}, grants=2, task=task, resource="order-1",
+    "ann", delegator="lead", recipients={"stock", "audit"}, grants=3, task=task, resource="order-1",
     action="metadata.read", capability=ORDER.reference, duration=60, reads=4, request_key="review")
 # The worker `lead` sends this through its own channel and gets {"reference": ...}.
 tool.delegate(channel, {"handle": allowance, "worker": "stock", "resource": "order-1", "action": "metadata.read",
@@ -317,9 +317,29 @@ authority.delegated("ann")  # The host finds the handle for `stock` here.
 - **An ending that a failed clock refused leaves the branch stopped**, as `end_task` does. The stored states still say `active` until the owner ends the allowance again, and each use, `status` and `resume` already answers that it is over. Unlike `end_task`, the stop needs the host's lock to find the allowance, so it waits for a decision that is being recorded.
 - **A suspension does not end the allowance.** It suspends the allowance and the grants on its resource, and the owner resumes each.
 - **Records.** `allow` is the owner's approval of the allowance, `delegate` is the delegator's request, and `approve` is the grant with the delegator as `requester`. Each record of a grant names the reference of its allowance as `upstream`. The `allow` record does not list the recipients or the number of grants.
-- **Limits.** One level: a recipient cannot delegate, and no call puts one allowance under another. The allowance lives in the memory of one host process for at most 300 seconds. The delegator's keys for `request` and `delegate` are one set per owner, so a key used for one is refused for the other. Messages and recorded evidence follow the task and not the allowance: end the task to stop them. What was delivered is not recalled. The Python engine denies `delegate`, and the [service](#the-rust-host-as-a-process) has no such call.
+- **Limits.** The longest chain is an allowance, [one under it](#a-second-allowance-under-the-first) and a grant. The allowance lives in the memory of one host process for at most 300 seconds. The delegator's keys for `request` and `delegate` are one set per owner, so a key used for one is refused for the other. Messages and recorded evidence follow the task and not the allowance: end the task to stop them. What was delivered is not recalled. The Python engine denies `delegate`, and the [service](#the-rust-host-as-a-process) has no such call.
 
-[Delegation cases](../tests/rust_delegation_cases.py) run it with worker processes and a separate SQLite provider process.
+### A second allowance under the first
+
+A recipient cannot delegate further unless the owner approves an allowance for it as well. `under` puts that one below the first:
+
+```python
+lower = authority.allow_delegation(
+    "ann", under=allowance, delegator="stock", recipients={"audit"}, grants=1, task=task, resource="order-1",
+    action="metadata.read", capability=ORDER.reference, duration=30, reads=2, request_key="review-stock")
+# The worker `stock` names this handle in its own `tool.delegate`.
+```
+
+- **Only the owner makes one, and a chain has at most two.** No message of a worker creates an allowance. An allowance that is under another cannot have one under it. What is above was approved earlier, so no cycle can be built.
+- **It must fit in the upper one.** The owner, task, action, resource, definition and name of the effect are the same, and it takes the route of the upper one. Its delegator and all its recipients are recipients of the upper one. The upper delegator is never its own recipient, so it cannot get access further down either. It ends no later, and its `grants` is no larger. A call that does not fit raises `PermissionError`. One that is malformed, for example with its delegator among its recipients, raises `ValueError`.
+- **Its reads are held in the upper one.** It takes its whole read limit there, and the grants below it draw on that. When it ends, the upper one gets back only what nobody below it spent. The pools still count the first allowance once.
+- **Its grants count at both levels.** It is one of the `grants` of the upper one, and so is every grant below it, ended ones too. So the number that the owner gave the first allowance bounds the whole chain. Nothing is set aside: the grants that `lead` asks for can leave `stock` fewer than its own number.
+- **Ending a link ends what is below it and nothing beside it.** The end of the first allowance stops the second and every grant before it waits. The end of the second stops its grants and leaves the other grants of the first usable. Each open link gets one record. An uncertain write at any level below is waited for and reported.
+- **A failure to review stops new grants of the whole chain**, at both levels and for every worker, until the owner has reviewed it. Grants already issued stay usable. The owner may add another allowance under the first meanwhile, and it issues nothing before the review. If the failed grant ends unreviewed, the chain issues nothing more, also when only the second allowance ended.
+- **The first allowance must be active.** After a suspension the owner resumes each link alone. While the first allowance is suspended, no new grant is issued at either level.
+- **The chain can be read back.** Each record names the reference directly above it as `upstream`. `delegated` does too, and it lists the second allowance, because the host gives `stock` its handle. Neither delegator can use, ask about or end a link below its own.
+
+[Delegation cases](../tests/rust_delegation_cases.py) run both levels with worker processes and a separate SQLite provider process.
 
 ## Policy in the Rust host
 
