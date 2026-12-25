@@ -328,7 +328,7 @@ test('the page hides the task text, shows the gap and exports the record of the 
       await expect(page.getByText('Gap · ')).toContainText(/Reader · \d+ events/)
       await page.getByText('Last confirmed by the engine and live state').click()
       await expect(page.getByLabel('Gateway access')).toContainText(/Last confirmed approve at .* · Live state No calls left/)
-      await expect(card.locator('.gwGrant summary')).toContainText('No calls left · Provider · alpha')
+      await expect(card.locator('.gwGrant summary').filter({hasText:'Provider · alpha'})).toContainText('No calls left')
       const text=await save(),file=JSON.parse(text)
       expect(text).not.toContain(task)
       const reader=file.sources.find(s=>s.name==='Reader')
