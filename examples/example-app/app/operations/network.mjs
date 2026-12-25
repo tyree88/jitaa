@@ -28,6 +28,33 @@ export function localRows(events,roles,inventory){
   return rows
 }
 
+export const stamp=at=>new Date(at).toISOString().slice(11,23)+' UTC'
+
+export const direct='A direct call with the agent’s own access is not affected.'
+const routed='A supported read that an agent sends through the gateway can be approved and ended. '+direct
+const nothing='Nothing to approve or end. No call goes through the gateway on this connection.'
+const reports=' An exporter with the trace key can add reports of activity.'
+// What the owner can see on a connection and what can be stopped there. The type alone decides that: not the name, the
+// listing or a report.
+export const reach={
+  gateway:{label:'Mediated',observe:'Each call that this agent sends through the gateway, with its decision and outcome. Its other calls are not seen.',
+    control:'Each read can be approved, denied and ended, and so can the execution. '+direct},
+  k8s:{label:'Mediated reads',observe:'Object metadata from a list and watch. It does not show who changed an object.',control:routed},
+  mcp:{label:'Mediated reads',observe:'The tool listing, and calls through the gateway.'+reports,control:routed},
+  a2a:{label:'Directory only',observe:'The skills on the agent card. A listed skill is offered, not used.'+reports,control:nothing},
+  aws:{label:'Directory only · Proved with a fixture only',observe:'The runtime listing. A listed runtime is available, not used. No real AWS account has tested this listing.'+reports,control:nothing},
+  agent:{label:'Reported only',observe:'Traces as the exporter reports them. They can be late, incomplete or wrong.',control:nothing},
+  platform:{label:'Reported only',observe:'Traces as the exporter reports them. They can be late, incomplete or wrong.',control:nothing},
+}
+
+// How recent the evidence of a connection is. What nobody listed or reported stays unknown and is not a zero.
+export function evidence({type,state,updated,lastTrace}){
+  const listed=['Synced','Listed','Watching'].includes(state)?'Last data '+stamp(updated):updated?'Stale listing, last read '+stamp(updated):
+    state==='Failed'?'Listing failed':'No current listing'
+  const reported=lastTrace?'Last report '+stamp(lastTrace):'No reports received, activity unknown'
+  return [...(['k8s','mcp','a2a','aws'].includes(type)?[listed]:[]),...(['k8s','gateway'].includes(type)?[]:[reported])]
+}
+
 export function paths(rows){
   const actors=new Map()
   for(const row of rows){

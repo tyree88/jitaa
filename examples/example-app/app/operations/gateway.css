@@ -48,3 +48,5 @@
 .gwReview input:not([type=checkbox]) { width:100%; padding:9px; color:var(--ink); background:#0f1114; border:var(--line); border-radius:6px }
 .gwReview .gwTrust { display:flex; gap:8px; align-items:center }
 .gwReview button { justify-self:start; padding:10px 14px; border-radius:6px }
+.gwGrant small { flex:1 0 100%; color:var(--ink-dim) }
+.gwAside { margin:10px 0 0; font-size:14px; color:var(--ink-dim) }

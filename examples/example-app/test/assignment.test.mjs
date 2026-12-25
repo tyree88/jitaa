@@ -22,7 +22,7 @@ import {CallToolRequestSchema,CancelledNotificationSchema,ListToolsRequestSchema
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {playground} from '../runtime/api.mjs'
-import {merge,record} from '../app/operations/network.mjs'
+import {evidence,merge,paths,record} from '../app/operations/network.mjs'
 
 const sdk=fileURLToPath(new URL('../../../sdk/python',import.meta.url))
 const root=fileURLToPath(new URL('../../..',import.meta.url))
@@ -86,6 +86,29 @@ with Agent() as agent:
         calls[-1].start()
     for call in calls:
         call.join()
+`
+
+// A client that does not use the gateway. It calls the tool with its own access, or reports a span to a source, or both.
+const outside=`
+import {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+const {url,reports,key,span}=JSON.parse(process.env.OUTSIDE)
+const now=()=>Date.now()+'000000'
+const start=now(),said={}
+if(url){
+  const client=new Client({name:'outside',version:'1'})
+  await client.connect(new StreamableHTTPClientTransport(new URL(url)))
+  said.answer=(await client.callTool({name:'alpha',arguments:{}})).structuredContent.status
+  await client.close()
+}
+if(key){
+  const {attributes,...rest}=span
+  const body={resourceSpans:[{scopeSpans:[{spans:[{startTimeUnixNano:start,endTimeUnixNano:now(),...rest,
+    attributes:Object.entries(attributes).map(([key,stringValue])=>({key,value:{stringValue}}))}]}]}]}
+  said.status=(await fetch(reports,{method:'POST',body:JSON.stringify(body),
+    headers:{'content-type':'application/json',authorization:'Bearer '+key}})).status
+}
+console.log(JSON.stringify(said))
 `
 
 async function until(what,fn,ms=20000){
@@ -308,7 +331,17 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
     const file=(from=feeds)=>record({feeds:from,rows:[...from.events,...from.decisions]})
     return {command,connect,agent,source,reload,file,heard:()=>heard,feeds:()=>feeds}
   }
-  return {calls,others,login,tick,authorities,trace,cancelled:()=>cancelled,
+  // One process for each use. It knows the address of the first server, or an exporter key, or both.
+  async function direct({call=false,key,span}){
+    const child=spawn(process.execPath,['--input-type=module','-e',outside],{cwd:fileURLToPath(new URL('..',import.meta.url)),
+      stdio:['ignore','pipe','inherit'],env:{...process.env,OUTSIDE:JSON.stringify({url:call?servers.first+'/mcp':undefined,
+        reports:origin+'/ops/v1/traces',key,span})}})
+    let text=''
+    child.stdout.on('data',chunk=>{text+=chunk})
+    await once(child,'close')
+    return JSON.parse(text)
+  }
+  return {calls,others,direct,login,tick,authorities,trace,cancelled:()=>cancelled,
     fail(value){broken=value}, // The first server answers no listing.
     fault(value){fault=value}, // The servers answer each call with this error.
     deafen(){deaf=true;return ()=>{deaf=false}},
@@ -444,6 +477,100 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual(await a.call('alpha'),ready('alpha'))
     assert.equal(calls.alpha,5)
     assert.equal(authorities().length,1) // For three executions and five assignments
+  })
+
+  run('a direct call is known only from a report, and no report changes what the gateway recorded',async t=>{
+    const {calls,direct,login}=await setup(t)
+    const owner=await login(),server=await owner.connect('Provider'),a=await owner.agent('A',first)
+    const {assignment}=await a.approve('alpha',server)
+    await until('the release',()=>a.seen().includes('Released'))
+    assert.equal(calls.alpha,1)
+    // Everything that the gateway and the engine recorded, as the page and the export have it after a reload.
+    const recorded=async()=>{
+      const page=await owner.reload(),{events,decisions}=page,{assignments,calls}=owner.file(page)
+      return {rows:events.filter(e=>e.kind==='Gateway'),decisions,assignments,calls,view:a.view()}
+    }
+    const reported=()=>owner.feeds().events.filter(e=>e.kind==='Trace').map(e=>[e.source,e.spanId]).sort()
+    const unknown='No reports received, activity unknown'
+    let before=await recorded()
+    assert.ok(evidence(owner.source(server)).includes(unknown))
+
+    // The span uses each name that the gateway used: the call as its trace, the agent, the tool and the outcome.
+    const [released]=before.calls,spanId='1'.repeat(16)
+    const span={traceId:released.call.replaceAll('-',''),spanId,
+      attributes:{'gen_ai.agent.name':'A','gen_ai.tool.name':'alpha','gen_ai.operation.name':'Released'}}
+    const {token}=await owner.command({action:'rotate',id:server})
+    assert.deepEqual(await direct({call:true,key:token,span}),{answer:'alpha ready',status:200})
+    await settles(reported,[[server,spanId]])
+    // The server counts 2: one call that the gateway mediated, and one that somebody reported.
+    assert.equal(calls.alpha,2)
+    assert.deepEqual([before.calls.length,a.view().invoked],[1,1])
+    assert.deepEqual(await recorded(),before)
+    const beside=paths(owner.feeds().events.filter(e=>e.operation==='Released'))
+    assert.deepEqual(beside.map(p=>[p.row.kind,p.row.source,...[...p.edges.values()].map(e=>e.count)]).sort(),
+      [['Gateway',a.id,1],['Trace',server,1]])
+
+    // Nobody reports the next one, so the server alone knows it. Nothing on the page counts it or says zero.
+    const page=owner.feeds()
+    assert.deepEqual(await direct({call:true}),{answer:'alpha ready'})
+    assert.equal(calls.alpha,3)
+    assert.deepEqual((await owner.reload()).events.filter(e=>['Gateway','Trace'].includes(e.kind)),
+      page.events.filter(e=>['Gateway','Trace'].includes(e.kind)))
+    assert.deepEqual(await recorded(),before)
+
+    // Another exporter reports the same trace, span and name. Each source keeps its own row, and a retry adds none.
+    const other=await owner.command({action:'add',config:{name:'Exporter',type:'agent'}})
+    assert.deepEqual(evidence(await until('the exporter',()=>owner.source(other.id))),[unknown])
+    const both=[[server,spanId],[other.id,spanId]].sort()
+    for(let n=0;n<2;n++){
+      const sent=await Promise.all([direct({key:token,span}),direct({key:other.token,span})])
+      assert.deepEqual(sent,[{status:200},{status:200}])
+      await settles(reported,both)
+    }
+    assert.deepEqual(await recorded(),before)
+    // A late report, a replaced key and a disconnected exporter leave the records of the gateway as they were.
+    const late={...span,spanId:'2'.repeat(16),startTimeUnixNano:'1000000000',endTimeUnixNano:'2000000000'}
+    assert.deepEqual(await direct({key:other.token,span:late}),{status:200})
+    await settles(reported,[...both,[other.id,late.spanId]].sort())
+    const next=await owner.command({action:'rotate',id:other.id})
+    assert.deepEqual(await direct({key:other.token,span:{...late,spanId:'3'.repeat(16)}}),{status:403})
+    assert.deepEqual(await direct({key:next.token,span:late}),{status:200})
+    await settles(reported,[...both,[other.id,late.spanId]].sort())
+    assert.equal((await owner.command({action:'remove',id:other.id})).status,200)
+    await settles(reported,[[server,spanId]])
+    assert.deepEqual(await direct({key:next.token,span}),{status:403})
+    assert.deepEqual(await recorded(),before)
+
+    // A card and a report offer no tool, no grant and nothing to end, also when the skill has the words of a readable tool.
+    const offered=await listen(t,(_,res)=>res.end(JSON.stringify({name:'Provider',version:'1',supportedInterfaces:[{}],
+      skills:[{name:'alpha',id:'Read-only hint'}]})))
+    const card=await owner.command({action:'add',config:{name:'Card',type:'a2a',url:offered+'/card'}})
+    const agent=await owner.command({action:'add',config:{name:'Reports',type:'agent'}})
+    await until('the card',()=>owner.source(card.id)?.state==='Synced')
+    for(const {id} of [card,agent]){
+      const {token}=await owner.command({action:'rotate',id})
+      assert.deepEqual(await direct({key:token,span}),{status:200})
+      await until('the report',()=>owner.source(id).lastTrace)
+      assert.equal(owner.source(id).gateway,undefined)
+      for(const command of [{decision:'approve',request:released.request},{decision:'end',assignment},{decision:'revoke'}]){
+        assert.equal((await owner.command({action:'decision',id,execution:a.execution,...command})).status,409)
+      }
+    }
+    assert.deepEqual(await recorded(),before)
+    await a.now()
+    assert.deepEqual([...a.names.keys()].filter(name=>!name.startsWith('Provider/')&&!name.startsWith('/')),[])
+    assert.equal(calls.alpha,3)
+
+    // The end stops the route through the gateway and not the client's own access. A report does not open it again.
+    assert.equal((await a.end(assignment)).status,200)
+    await settles(()=>a.view().grants,[])
+    before=await recorded()
+    assert.deepEqual(await direct({call:true,key:token,span:{...span,spanId:'4'.repeat(16)}}),{answer:'alpha ready',status:200})
+    await until('its report',()=>reported().some(([source,id])=>source===server&&id==='4'.repeat(16)))
+    assert.deepEqual(await recorded(),before)
+    assert.equal(calls.alpha,4)
+    assert.equal(await a.call('alpha'),null)
+    assert.equal(calls.alpha,4)
   })
 
   run('a denied request ends alone',async t=>{
