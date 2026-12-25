@@ -455,9 +455,7 @@ impl Turn<'_> {
             gate.leave(turns);
             gate.block(&|| {
                 let waiting = |turns: &mut Turns| turns.over == seen;
-                let woken = gate
-                    .changed
-                    .wait_timeout_while(gate.turns(), left, waiting);
+                let woken = gate.changed.wait_timeout_while(gate.turns(), left, waiting);
                 gate.take(woken.unwrap_or_else(PoisonError::into_inner).0);
             });
             // An ending still applies after another decision was cut short.

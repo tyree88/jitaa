@@ -343,39 +343,48 @@ Rust divided by Python:
 
 ### The five pairs of the M4 budget
 
-The complete [M4 recipe](rust-m4-results.md#reproduce) ran twice with no other build or test on the machine: on `dev` at `0d14475`, then on `c55f45c`, which repairs what the first run found. That is macOS 26.6.2 on arm64, 10 cores, Python 3.12.3 and Rust 1.97.0. The one-minute load was 4.3 and 3.9 at the start, and the trials themselves raised it to 11 and 15. Every trial passed the benchmark's own checks, with equal work on both engines. Median of five paired ratios, Rust divided by Python, with the pairs that missed in parentheses:
+The complete [M4 recipe](rust-m4-results.md#reproduce) ran twice with no other build or test on the machine: on `dev` at `0d14475`, then on `68ccebb`, which repairs what the first run found. That is macOS 26.6.2 on arm64, 10 cores, Python 3.12.3 and Rust 1.97.0. The one-minute load was 4.3 and 3.4 at the start, and the trials themselves raised it to 11 and 15. Every trial passed the benchmark's own checks, with equal work on both engines. Median of five paired ratios, Rust divided by Python, with the pairs that missed in parentheses:
 
-| Threads | Metric | Limit | `0d14475` | `c55f45c`, repaired |
+| Threads | Metric | Limit | `0d14475` | `68ccebb`, repaired |
 | ---: | --- | ---: | --- | --- |
-| 1 | Read p95 | ≤ 1.10 | 0.95 · pass | 0.99 · pass (2) |
-| 1 | Cancel p99 | ≤ 1.10 | 0.99 · pass (5) | 1.06 · **inconclusive** (2, 5) |
+| 1 | Read p95 | ≤ 1.10 | 0.95 · pass | 0.97 · pass |
+| 1 | Cancel p99 | ≤ 1.10 | 0.99 · pass (5) | 1.08 · **inconclusive** (1, 3) |
 | 1 | Attempts/s | ≥ 0.90 | 1.04 · pass | 1.03 · pass |
-| 1 | Peak RSS | ≤ 1.20 | 1.35 · **miss** (all) | 1.38 · **miss** (all) |
-| 10 | Read p95 | ≤ 1.10 | 2.57 · **miss** (all) | 0.94 · pass (5) |
-| 10 | Cancel p99 | ≤ 1.10 | 1.70 · **miss** (all) | 0.39 · pass (1) |
-| 10 | Attempts/s | ≥ 0.90 | 0.37 · **miss** (all) | 1.13 · pass (5) |
+| 1 | Peak RSS | ≤ 1.20 | 1.35 · **miss** (all) | 1.36 · **miss** (all) |
+| 10 | Read p95 | ≤ 1.10 | 2.57 · **miss** (all) | 0.96 · pass |
+| 10 | Cancel p99 | ≤ 1.10 | 1.70 · **miss** (all) | 0.39 · pass |
+| 10 | Attempts/s | ≥ 0.90 | 0.37 · **miss** (all) | 1.10 · pass |
 | 10 | Peak RSS | ≤ 1.20 | 1.35 · **miss** (all) | 1.35 · **miss** (all) |
-| 100 | Read p95 | ≤ 1.10 | 17.42 · **miss** (all) | 1.49 · **miss** (all) |
-| 100 | Cancel p99 | ≤ 1.10 | 13.94 · **miss** (all) | 0.27 · pass |
-| 100 | Attempts/s | ≥ 0.90 | 0.05 · **miss** (all) | 0.99 · pass (2) |
-| 100 | Peak RSS | ≤ 1.20 | 1.36 · **miss** (all) | 1.37 · **miss** (all) |
+| 100 | Read p95 | ≤ 1.10 | 17.42 · **miss** (all) | 1.44 · **miss** (all) |
+| 100 | Cancel p99 | ≤ 1.10 | 13.94 · **miss** (all) | 0.29 · pass |
+| 100 | Attempts/s | ≥ 0.90 | 0.05 · **miss** (all) | 1.00 · pass |
+| 100 | Peak RSS | ≤ 1.20 | 1.36 · **miss** (all) | 1.34 · **miss** (all) |
 
 **Verdict: the budget is missed, so nothing here supports the switch of the default ([#143](https://github.com/tyree88/ephemeral-agents/issues/143)).** Two misses remain after the repair:
 
 - **Memory**, at every load. The bullet above says where it is.
-- **Read p95 with 100 threads**: 16.3 ms against 12.5 ms. In the same trials an ending took 0.02 ms at the median against 61 ms, and p95 over all attempts was 16.2 ms against 17.7 ms. So the time is divided differently between reads and endings. Why was not examined.
+- **Read p95 with 100 threads**: 15.4 ms against 10.4 ms. In the same trials an ending took 0.01 ms at the median against 56 ms, and p95 over all attempts was 15.5 ms against 17.4 ms. So the time is divided differently between reads and endings. Why was not examined.
 
-**What the repair changed.** The binding let go of Python's interpreter lock for every call into the host. A thread then took it again for its clock and its log while it held the host, and every other thread waited for both. Now a call lets go only while it waits for another thread ([PFL-207](../PITFALLS.md#rust-authorization-core)). The standalone service has no interpreter and was not measured here.
+**What the repair changed.** The binding let go of Python's interpreter lock for every call into the host. A thread then took it again for its clock and its log while it held the host, and every other thread waited for both. Now a call lets go only while it waits for its turn on the host or for a commit, and it has its turn before it asks for the interpreter lock again ([PFL-207](../PITFALLS.md#rust-authorization-core)). The standalone service has no interpreter and was not measured here.
 
-**Closes under contention, through client processes.** [`revocation.py`](../rust/bench/revocation.py), the run of [#130](rust-m6-races.md#revocation-latency), was repeated on both commits, minutes later at a load of 9 to 18. Close p99, Rust divided by Python, median of five pairs:
+**Closes under contention, through client processes.** [`revocation.py`](../rust/bench/revocation.py), the run of [#130](rust-m6-races.md#revocation-latency), was repeated on both commits, minutes later at a load of 9 to 18 ([before](../rust/bench/m10-revocation-0d14475.jsonl), [after](../rust/bench/m10-revocation-68ccebb.jsonl), printed by `revocation.py --table`). Close p99, Rust divided by Python, median of five pairs:
 
-| Workers | `0d14475` | `c55f45c`, repaired |
+| Workers | `0d14475` | `68ccebb`, repaired |
 | ---: | --- | --- |
-| 1 | 0.85 · pass (3) | 1.01 · pass |
+| 1 | 0.85 · pass (3) | 0.87 · pass |
 | 10 | 1.84 · **miss** (all) | 0.41 · pass |
-| 100 | 12.81 · **miss** (all) | 0.37 · pass |
+| 100 | 12.81 · **miss** (all) | 0.30 · pass |
 
-`python3 -B rust/bench/report.py < rust/bench/m10-0d14475.jsonl` and the same with `m10-c55f45c.jsonl` print the complete tables.
+**An ending by a thread of its own.** In the trials above the threads end their own assignments and pause at pipes. In a probe that is not in the repository, 100 threads called `authorize` without a pause for three seconds while an owner's thread ended other assignments. Single runs, so read them as sizes only:
+
+| Log | `0d14475` | `68ccebb`, repaired | Python engine |
+| --- | --- | --- | --- |
+| In memory | median 0.6 ms, longest 5 ms | median 0.9 ms, longest 7 ms | median 4 ms, longest 100 ms |
+| One flushed line for each record | median 0.6 ms, longest 5 ms | median 0.9 ms, longest 8 ms | median 294 ms, longest 998 ms |
+
+With the log in memory, the busy threads made 133,000 calls on `0d14475`, 156,000 on `68ccebb` and 943,000 on the Python engine. So with threads that do nothing but decide, the Rust engine is still much slower.
+
+`python3 -B rust/bench/report.py < rust/bench/m10-0d14475.jsonl` and the same with `m10-68ccebb.jsonl` print the complete tables.
 
 ### Between two installed builds
 
