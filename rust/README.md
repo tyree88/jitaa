@@ -97,7 +97,7 @@ What Python still runs on the Rust path. None of it can allow a call: each step 
 
 For `tool.invoke`, `tool.write`, `tool.status`, `tool.surrender`, `tool.discover`, `tool.request`, `tool.escalate` and `tool.take`, Rust reads the worker's message, asks the verifier and decides. The tool's Python checks do not run for them.
 
-The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Docker, SPIRE, PostgreSQL, the Playground and the delegation walkthrough use Python unless you [select Rust](#run-the-integration-suites-on-rust).
+The SQLite store has no Rust engine. `Conversations` has [its own](#messages-between-agents-in-the-rust-host), and so has [`Declassifier`](#disclosure-in-the-rust-host). Docker, SPIRE, PostgreSQL, the Playground and the delegation walkthrough use Python unless you [select Rust](#run-the-integration-suites-on-rust). The [compatibility record](../docs/rust-m9-compatibility.md) gives the result of each route on Rust.
 
 ## Run the integration suites on Rust
 

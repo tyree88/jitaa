@@ -265,7 +265,7 @@ None is left. `preapproved`, `request`, `escalate`, `escalations`, `offer`, `dec
 
 ### Python checks that remain on the Rust path
 
-The count found these. None can allow a call, and Rust repeats the checks of an approval and of a policy. [Why they stay, and which tests ask the compiled host without them](rust-m6-rules.md#the-python-shape-checks-stay).
+The count found these in the shared cases. The Playground, the gateway and the Kubernetes routes also [decide outside Rust which worker is asking](rust-m9-compatibility.md#what-still-runs-on-python-only). None of the checks below can allow a call, and Rust repeats the checks of an approval and of a policy. [Why they stay, and which tests ask the compiled host without them](rust-m6-rules.md#the-python-shape-checks-stay).
 
 - The shape of an approval request (`Request`) and the requester's name. Python checks first. Rust checks again. `settle` checks in Python that the owner is text.
 - The shape of every policy: stewards, recovery, narrower, discoverable, capabilities, adapters, pools, projection, preapprovals and the endings a worker may be told. Python validates first. Rust checks again, and can refuse a pool or a redefinition that Python cannot judge.
