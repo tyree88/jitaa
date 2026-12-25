@@ -17,7 +17,9 @@ const observer=fileURLToPath(new URL('./observe.py',import.meta.url))
 const digest=value=>createHash('sha256').update(value).digest('hex')
 const key=()=>randomBytes(32).toString('hex')
 const name=z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N} ._:@/-]+$/u)
-const selection=z.strictObject({name,id:z.string().length(64),version:z.string().length(64),confirmed:z.literal(true)})
+// The owner lets only executions read here whose process the host started itself.
+const verified=z.boolean().optional()
+const selection=z.strictObject({name,id:z.string().length(64),version:z.string().length(64),confirmed:z.literal(true),verified})
 const url=z.string().trim().min(1).max(512).refine(value=>{
   try {dashboardURL(value);return true} catch{return false}
 })
@@ -25,15 +27,18 @@ const property=z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/).refine(v=>!Obj
 const external=z.strictObject({server:z.uuid(),tool:z.string().regex(/^[\w.-]{1,128}$/),
   fields:z.array(property).min(1).max(12),trusted:z.literal(true),
   input:z.record(property,z.union([z.string().max(256),z.number(),z.boolean()]))})
+// The engine sets the limits. This is only their shape.
+const amount=z.int().min(1).max(1000)
+const terms=z.strictObject({recipients:z.array(z.uuid()).min(1).max(255),grants:amount,reads:amount,seconds:amount})
 const config=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('gateway'),name,route:z.union([external,
     z.strictObject({local:z.literal(false)}),
     z.strictObject({task:z.string().trim().min(1).max(500),local:z.literal(true),modelId:z.string().regex(/^[0-9a-f]{64}$/)})])}),
-  z.strictObject({type:z.literal('k8s'),name,context:z.string().max(512),kind:z.string(),
+  z.strictObject({type:z.literal('k8s'),name,verified,context:z.string().max(512),kind:z.string(),
     namespace:z.string().max(63).regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)}),
   z.strictObject({type:z.literal('aws'),name,profile:z.string().regex(/^[\w@.+-]{1,128}$/),
     region:z.string().regex(/^[a-z]{2}(-[a-z]+){1,3}-\d+$/)}),
-  z.strictObject({type:z.literal('mcp'),name,url}),
+  z.strictObject({type:z.literal('mcp'),name,verified,url}),
   z.strictObject({type:z.literal('a2a'),name,url}),
   z.strictObject({type:z.enum(['agent','platform']),name}),
 ])
@@ -71,7 +76,7 @@ export function feeds(file=':memory:',origin){
   const forOwner=owner=>[...sources.values()].filter(s=>s.owner===owner)
   function view(owner){
     return forOwner(owner).map(({id,cfg,state,updated,lastTrace,records,problem,gateway,dropped,decisions})=>({
-      id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,
+      id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,verified:cfg.verified,
       state:gateway?.state||state,updated,lastTrace,records,problem,dropped,
       // Without a gateway the host does not hold these records any more.
       decisions:gateway&&{dropped:decisions.dropped,since:decisions.rows[0]?.seq??0},
@@ -260,13 +265,13 @@ export function feeds(file=':memory:',origin){
     const current=[]
     for(const s of forOwner(owner)){
       if(!active(s)||s.problem||!s.records) continue
-      const {type,name,kind,namespace,context,url}=s.cfg
+      const {type,name,kind,namespace,context,url,verified}=s.cfg
       if(type==='k8s'&&['Listed','Watching'].includes(s.state)&&Date.now()-s.seen<15000){
-        current.push({id:s.id,type,name,cluster:s.cluster,context,items:s.records.map(
+        current.push({id:s.id,type,name,verified,cluster:s.cluster,context,items:s.records.map(
           ({name,uid})=>({name,uid,kind,namespace}))})
       }
       if(type==='mcp'&&s.state==='Synced'&&Date.now()-s.updated<90000){
-        current.push({id:s.id,type,name,url:s.provider||url,address:s.cfg.address,client:s.client,items:s.records})
+        current.push({id:s.id,type,name,verified,url:s.provider||url,address:s.cfg.address,client:s.client,items:s.records})
       }
     }
     const catalog=local?.()
@@ -299,7 +304,7 @@ export function feeds(file=':memory:',origin){
         try{entry=(await machine(owner)).select(cfg.id,cfg.version)}catch{return reply(503)}
         if(!entry) return reply(422)
         const {app,transport,address}=entry.review
-        cfg={type:'mcp',name:cfg.name,machine:cfg.id,address:[app,transport,address].join(' · ')}
+        cfg={type:'mcp',name:cfg.name,verified:cfg.verified,machine:cfg.id,address:[app,transport,address].join(' · ')}
       }
       let launch=false
       if(cfg.type==='gateway'){
@@ -317,7 +322,7 @@ export function feeds(file=':memory:',origin){
           }
         }else{
           const src=sources.get(route.server)
-          if(!src || src.owner!==owner || src.cfg.type!=='mcp'||src.state!=='Synced'||
+          if(!src || src.owner!==owner || src.cfg.type!=='mcp'||src.state!=='Synced'||src.cfg.verified||
             !src.records.some(r=>r.name===route.tool && r.detail==='Read-only hint')) return reply(400)
           Object.assign(cfg,{url:src.provider||src.cfg.url,address:src.cfg.address,server:src.id,connection:src.cfg.name,
             fields:route.fields,tool:route.tool,input:route.input,
@@ -346,10 +351,10 @@ export function feeds(file=':memory:',origin){
       if(cfg.type==='gateway'){
         const gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),()=>inventory(owner,local),syncing,shared)
         source.gateway=gateway
-        const credential=gateway.issue()
-        if(launch) gateway.launch(origin,credential,input.config.route.task.trim())
+        const credential=launch?undefined:gateway.issue()
+        if(launch) gateway.launch(input.config.route.task.trim())
         else gateway.emit('Registered')
-        return reply(201,{id,credential:launch?undefined:credential})
+        return reply(201,{id,credential})
       }
       publish(owner,id)
       return reply(201,{id,token})
@@ -362,6 +367,12 @@ export function feeds(file=':memory:',origin){
       if(input.decision==='end'){
         const ended=await s.gateway.end(input.assignment)
         return ended?reply(ended.outcome==='unconfirmed'?503:200,ended):reply(409)
+      }
+      if(input.decision==='delegate'){
+        const {recipients,grants,reads,seconds}=input,asked=terms.safeParse({recipients,grants,reads,seconds})
+        if(!asked.success) return reply(400)
+        const allowed=await s.gateway.delegate(input.assignment,asked.data)
+        return allowed?reply(200,allowed):reply(409)
       }
       let scope
       if(input.decision==='approve' && s.gateway.requested(input.request)?.rule.remote){

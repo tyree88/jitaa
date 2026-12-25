@@ -157,9 +157,16 @@ fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
     Ok(entry)
 }
 
-/// Run one call on the host without the interpreter lock, because the host may wait for a thread that needs it.
-fn run<T: Send>(py: Python<'_>, call: impl FnOnce() -> T + Send) -> PyResult<T> {
-    let answer = py.detach(call);
+/// The host may wait for a thread that needs the interpreter lock, so it lets go of the lock while it waits, and only
+/// then: a thread that had to take the lock again while it holds the host would make every other one wait.
+fn gate<T: Send>(decides: T, clock: Py<PyAny>) -> Gate<T> {
+    let idle = |step: &(dyn Fn() + Sync)| Python::attach(|py| py.detach(step));
+    Gate::new(decides, readings(clock)).blocking_in(idle)
+}
+
+/// Run one call on the host.
+fn run<T>(_py: Python<'_>, call: impl FnOnce() -> T) -> PyResult<T> {
+    let answer = call();
     INTERRUPT.take().map_or(Ok(answer), Err)
 }
 
@@ -375,7 +382,7 @@ impl Host {
         let log =
             Box::new(move |event: &Event| ask(|py| log.call1(py, (entry(py, event)?,))).is_some());
         let host = ephemeral_host::Host::new(permissions, log);
-        let gate = Gate::new(host, readings(clock));
+        let gate = gate(host, clock);
         Host { gate }
     }
 

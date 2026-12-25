@@ -1,5 +1,5 @@
-import {Machine,ReviewServer,connectionName} from './machine'
-import {merge,standing} from './network.mjs'
+import {Machine,ReviewServer,Verified,connectionName} from './machine'
+import {called,cut,direct,ending,evidence,label,merge,reach,stamp} from './network.mjs'
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState,useEffect,useRef} from 'react'
 import './network.css'
@@ -12,7 +12,6 @@ export const types={
   aws:['AWS AgentCore','List runtimes every minute using the host’s AWS profile. AWS API usage may incur charges. Traces require an exporter.'],
   platform:['Managed platform','Receive OpenTelemetry traces from your platform or a local collector.'],
 }
-export const stamp=at=>new Date(at).toISOString().slice(11,23)+' UTC'
 
 export function useFeeds(ready){
   const [data,setData]=useState({sources:[],events:[],decisions:[],state:'Connecting'})
@@ -22,12 +21,19 @@ export function useFeeds(ready){
     const stream=new EventSource('/ops/feeds')
     stream.onmessage=({data})=>{
       const message=JSON.parse(data)
-      setData(previous=>({...merge(previous,message),state:'Connected'}))
+      setData(previous=>({...merge(previous,message),state:'Connected',at:Date.now()}))
     }
-    stream.onerror=()=>setData(previous=>({...previous,state:'Disconnected'}))
+    // The browser tries again by itself, but not after a refusal: a new host does not know this session.
+    stream.onerror=()=>setData(previous=>({...previous,state:'Disconnected',closed:stream.readyState===EventSource.CLOSED}))
     return ()=>stream.close()
   },[ready])
   return data
+}
+
+export function Reach({source:{type,gateway}}){
+  const {observe,control}=reach[type]
+  return <div className="netReach"><p><b>Observe</b> {observe}</p>
+    <p><b>Control</b> {gateway?.closed?'Nothing to approve or end. This execution is over.':control}</p></div>
 }
 
 function Setup({token,close}){
@@ -52,18 +58,18 @@ function Setup({token,close}){
   </>
 }
 
-// What a disconnect would end now: the approved and waiting reads on this source, or all reads of this execution.
+// What a disconnect would end now
 function Affected({source,feeds}){
-  const reads=feeds.sources.filter(s=>s.gateway&&!s.gateway.closed).flatMap(({id,name,gateway:g})=>
-    [...g.grants.map(r=>({...r,label:standing(r)})).filter(r=>r.label!=='Not allowed'),
-      ...(g.request?[{request:g.request,source:g.requestedSource,connection:g.connection,tool:g.requestedTool,target:g.target,label:'Waiting for approval'}]:[])]
-      .filter(r=>id===source.id||r.source===source.id).map(r=>({...r,id,name})))
-  const agents=new Set(reads.map(r=>r.id)).size,count=reads.length+(reads.length===1?' read':' reads')
+  const rows=ending(feeds,source),allowances=rows.filter(r=>r.delegation).length,reads=rows.length-allowances
+  const agents=new Set(rows.map(r=>r.agent)).size
+  const count=[(reads||!allowances)&&reads+(reads===1?' read':' reads'),allowances&&allowances+(allowances===1?' allowance':' allowances')].filter(Boolean).join(' and ')
+  const unknown=cut(feeds)
+  const others=rows.some(r=>r.agent!==source.id)?'Other executions go on without the reads listed here.':'Other executions go on.'
   return <>
-    <p>{source.gateway?(source.gateway.closed?'This execution has already ended.':'Ends this execution with '+count+'. Other executions go on.'):
-      reads.length?'Ends '+count+' in '+agents+(agents===1?' execution':' executions')+'. Each execution keeps its session and its reads on other sources.':
-      'No execution has an approved or waiting read on this source.'}</p>
-    {reads.length>0&&<ul>{reads.map(r=><li key={r.id+r.request}>{r.name} · {r.connection} · {r.tool} · {r.target} · {r.label}</li>)}</ul>}
+    <p>{!reach[source.type].label.startsWith('Mediated')?reach[source.type].control:source.gateway?(source.gateway.closed?'This execution has already ended.':unknown?'Ends this execution with what is open then. That is not known now.':'Ends this execution with '+count+'. '+others):
+      unknown?'Ends what is open then. That is not known now.':rows.length?'Ends '+count+' in '+agents+(agents===1?' execution':' executions')+'. Each execution keeps its session and its reads on other sources.':
+      'No execution has an approved or waiting read on this source.'}{rows.length>0&&' '+direct}</p>
+    {rows.length>0&&<ul>{rows.map(r=><li key={r.assignment??r.request}>{called(feeds,r.execution)} · {r.connection} · {r.tool} · {r.target}{r.delegation&&' · Allowance to delegate'} · {unknown??r.label}</li>)}</ul>}
   </>
 }
 
@@ -86,6 +92,7 @@ function Dialog({intent,session,feeds,close}){
     fail('')
     try{
       const config=action==='add'?Object.fromEntries(new FormData(e.currentTarget)):undefined
+      if(config?.verified) config.verified=true
       const result=await session.send('feeds',{action,id:source?.id,config})
       if(result.token) show(result.token)
       else close()
@@ -128,6 +135,7 @@ function Dialog({intent,session,feeds,close}){
           <label>Region<input name="region" required autoComplete="off"/></label>
           <p>Grant the named profile bedrock-agentcore:ListAgentRuntimes. Credentials stay on the host.</p>
         </>}
+        {['k8s','mcp'].includes(type)&&<Verified/>}
         <p>Saved locally for this browser. Collection continues while the host runs, including when this tab is closed.</p>
       </>:<>
         <h2>{action==='remove'?'Disconnect ':action==='retry'?'Retry ':'Issue a trace key for '}{source.name}?</h2>
@@ -160,15 +168,17 @@ export function Registry({session,feeds,focus,inventory}){
     <GatewayAccess {...{session,feeds}}/>
     {feeds.sources.map(s=><article className="netSource" key={s.id} data-type={s.type}>
       <div className="opRow">
-        <div><strong>{s.name}</strong><small>{s.gateway?'MCP gateway · '+s.gateway.target+(s.gateway.model?' · '+s.gateway.model:''):types[s.type][0]+' · '+(s.context?s.context+' / ':'')+s.address}</small></div>
+        <div><strong>{s.name}</strong> <code>{label(s)}</code><small>{s.gateway?'MCP gateway · '+s.gateway.target+(s.gateway.model?' · '+s.gateway.model:''):types[s.type][0]+' · '+(s.context?s.context+' / ':'')+s.address}</small></div>
         <div><b data-failed={!!s.problem}>{s.state}</b>
-          <small>{s.gateway?s.gateway.execution?.slice(0,8):s.updated && 'Last data '+stamp(s.updated)}{s.lastTrace?' · Trace '+stamp(s.lastTrace):!s.gateway&&s.type!=='k8s'?' · No traces yet':''}</small></div>
+          <small>{s.gateway?s.gateway.execution?.slice(0,8):evidence(s).join(' · ')}</small></div>
         <div className="opButtons">
           {s.problem && !s.machine && <button onClick={()=>open({source:s,action:'retry'})}>Retry</button>}
           {!s.gateway && s.type!=='k8s' && <button onClick={()=>open({source:s,action:'rotate'})}>Trace key</button>}
           <button onClick={()=>open({source:s,action:'remove'})}>Disconnect</button>
         </div>
       </div>
+      <Reach source={s}/>
+      {s.verified&&<p>Only a supervised execution can read here.</p>}
       {s.state==='Paused'&&<p>Review this server under On this machine to reconnect after a restart.</p>}
       {s.problem&&<p role="alert">{s.problem}</p>}
       {s.records && <details><summary>{s.records.length} {({mcp:'tools',a2a:'skills',aws:'runtimes',k8s:'objects'})[s.type]} · Inspect inventory</summary>
