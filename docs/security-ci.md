@@ -61,6 +61,12 @@ LGPL engine and local operation do not remove the obligation to review rule
 licenses or keep source isolated. Do not enable autofix. The 2.2.0 asset fixes
 [GHSA-6m8v-5hp8-q8qm](https://github.com/opengrep/opengrep/security/advisories/GHSA-6m8v-5hp8-q8qm).
 
+The final Linux x86 workflow command (run under Docker on the Mac) scanned
+231 candidate files with one TLS finding, zero scan errors and exit 1. Offline
+zizmor also returned zero findings on the three workflows. The failing
+security result is intentional until triage, not a passed release gate. GitHub
+runner execution and independent exact-head review are still required.
+
 ## Earlier baseline at 7440a29dc9df0b08e5a88d152063eb58bb372b26
 
 Real, read-only runs on an isolated checkout (December 25, 2026):
