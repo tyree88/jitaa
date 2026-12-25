@@ -1,4 +1,4 @@
-"""Repeat the fresh-environment measurement from the repository root."""
+"""Repeat the fresh-environment measurement from the repository root. Wheels named after NEW_DIRECTORY replace the build."""
 import json
 import os
 from pathlib import Path
@@ -14,7 +14,7 @@ def size(directory):
                if p.is_file() and not p.is_symlink())
 
 
-def measure(root):
+def measure(root, packages):
     env = root / "venv"
     target = Path(os.environ["CARGO_TARGET_DIR"])
     require(not env.exists() and not target.exists(), "use a fresh environment and build directory")
@@ -27,11 +27,11 @@ def measure(root):
     before = size(env)
     start = perf_counter()
     subprocess.run([exe, "-m", "pip", "install", "--disable-pip-version-check",
-                    "--no-deps", "./rust/python"], check=True, stdout=sys.stderr)
+                    "--no-deps", *packages], check=True, stdout=sys.stderr)
     installed = perf_counter() - start
     return dict(venv_seconds=round(setup, 4), venv_bytes=before,
                 install_seconds=round(installed, 4), extension_env_added_bytes=size(env) - before)
 
 
 if __name__ == "__main__":
-    print(json.dumps(measure(Path(sys.argv[1]))))
+    print(json.dumps(measure(Path(sys.argv[1]), sys.argv[2:] or ["./rust/python"])))

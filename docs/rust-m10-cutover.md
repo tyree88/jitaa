@@ -40,18 +40,17 @@ The steps are the same in both directions. Only the engine names change.
 
 1. **Install the candidate: both packages from one build, in a new environment.**
 
-   <!-- PACKAGING (#141) API REQUIRED: `rust/package.sh` is on branch `claude/rust-package-141` (PR 238) until that work and this branch share a base. -->
-
-   **Packaging (#141) required.** The clean install comes from [#141](https://github.com/tyree88/ephemeral-agents/issues/141). Its script, `rust/package.sh`, is on branch `claude/rust-package-141` ([PR 238](https://github.com/tyree88/ephemeral-agents/pull/238), head `89d7a89` or later) and not on this branch, so no revision has both the script and `retire` yet. The reviewer of PR 238 ran the commands below on macOS arm64 with CPython 3.12.3, rustc 1.97.0 and maturin 1.16.0. **This rehearsal did not run them.** `D` is a new directory, and `<sha>` is a revision that has the script:
+   [`rust/package.sh`](../rust/package.sh) builds the [package](../rust/README.md#build-and-rehearse-both-packages) from the current commit and rehearses it in new environments ([#141](https://github.com/tyree88/ephemeral-agents/issues/141)). `D` is a new directory, and `<sha>` is the revision that you install:
 
    ```sh
    git clone https://github.com/tyree88/ephemeral-agents.git D/fresh && cd D/fresh && git checkout <sha>
-   CARGO_BUILD_JOBS=2 rust/package.sh D/pk     # Needs pypi.org and files.pythonhosted.org. It took 97 s there.
-   python3 -m venv D/env && D/env/bin/python -m pip install --no-index D/pk/wheels/*.whl
+   rust/package.sh D/pk     # Needs pypi.org, files.pythonhosted.org and crates.io once.
+   python3 -m venv D/env
+   D/env/bin/python -m pip install --no-index D/pk/package/ephemeral_agents-*.whl D/pk/package/ephemeral_authorization_python-*.whl
    ```
 
-   - **Install both packages from one build.** `D/pk/wheels` holds the Python package and the compiled extension of one revision. Install the whole directory, never one wheel. Nothing checks today that an installed pair comes from one build, so a mixed pair is a risk of the cutover and this step is its only guard. #141 is adding a version check.
-   - **Use a new environment, and keep the wheels of the build you leave.** A plain `pip install` of another pair over an installed one exits 0 and changes nothing, for both packages.
+   - **Install both wheels from one build.** No Rust class starts on a pair from two builds that `rust/package.sh` made ([PFL-198](../PITFALLS.md)). Two builds from a checkout have no commit to compare.
+   - **Use a new environment, and keep the package of the build you leave.** A plain `pip install` of another pair over an installed one exits 0 and changes nothing, for both wheels.
 
    The rehearsal on this page used a build from the checkout instead, as the [Rust guide](../rust/README.md#run-the-protected-tool-with-rust) does:
 
@@ -132,10 +131,10 @@ Anything else that the host set on the retired authority while it ran is the hos
 
 ### Going back to the previous build
 
-The rollback to the Python engine needs no install: steps 2 to 6 with `engine="python"` run on the pair that is installed, and that is what the rehearsal does. Going back to the previous build is a separate step. Do it after step 2 confirmed and with the host process stopped, because a running process keeps the modules it loaded. The reviewer of PR 238 tried both ways below, and both worked there. This rehearsal ran neither. `OLD` is the wheel directory of the previous build:
+The rollback to the Python engine needs no install: steps 2 to 6 with `engine="python"` run on the pair that is installed, and that is what the rehearsal does. Going back to the previous build is a separate step. Do it after step 2 confirmed and with the host process stopped, because a running process keeps the modules it loaded. `rust/package.sh` runs both ways below: from a mixed pair back to the pair of its own commit, and then to Python alone. The rehearsal on this page ran neither. `OLD` is the `package` directory of the previous build:
 
 ```sh
-D/env/bin/python -m pip install --no-index --force-reinstall OLD/*.whl    # Without --force-reinstall, pip exits 0 and changes nothing.
+D/env/bin/python -m pip install --no-index --force-reinstall OLD/ephemeral_agents-*.whl OLD/ephemeral_authorization_python-*.whl    # Without --force-reinstall, pip exits 0 and changes nothing.
 D/env/bin/python -m pip uninstall -y ephemeral-authorization-python       # Or remove the extension only.
 ```
 
@@ -317,8 +316,8 @@ Rust divided by Python:
 ## What is not covered
 
 - **Persistence.** The SQLite authority refuses `retire` with `NotImplementedError("SQLite retirement API required")` and ends nothing, because a retirement there must be recorded in the store for every generation that opens it. That is [#139](https://github.com/tyree88/ephemeral-agents/issues/139). The shared retirement cases are skipped on SQLite, and one SQLite test checks the refusal.
-- **Clean install and build rollback.** The commands of step 1 and of [the build rollback](#going-back-to-the-previous-build) come from [#141](https://github.com/tyree88/ephemeral-agents/issues/141) and were run by the reviewer of PR 238, not here: `rust/package.sh` is not on this branch. The rehearsal used one build from the checkout, with both engines, and switched engines inside one process. A switch across two installed builds, with a process stop between them, was not rehearsed.
-- **A mixed pair.** Nothing checks that the Python package and the extension come from one build, until the version check of #141 lands.
+- **A switch across two installed builds.** The rehearsal used one build from the checkout, with both engines, and switched engines inside one process. `rust/package.sh` runs its held read and commit and its M7 case again on the installed pair, and goes back to a pair and to Python alone. A switch from one commit's installed build to another's, with a process stop between them, was not rehearsed.
+- **The build of a service.** An installed pair of wheels compares its commits. The standalone service and its clients compare only the version of their protocol, so a service of another commit starts and nobody is told. It decides everything itself, by the rules of its own commit. [What was tried](../rust/README.md#build-and-rehearse-both-packages).
 - **One live writer is a procedure, not a lock.** Two in-memory authorities do not know each other. The rule holds because the switch calls `retire` first and builds the next authority only after it returns, as `cutover()` in the rehearsal does. A host that builds a second authority without retiring the first is not stopped, and it sees nothing: in a probe with two live authorities on one store, in all four engine pairs, three writes were all allowed, with no denial and no record of the other authority in either log.
 - **A store that cannot refuse a write.** Two manual steps in the table above have no code and no test: a commit whose call never returns, and a commit whose call failed and that the store applies later.
 - **Nothing that the retired side learned is carried over.** Step 5 applies restrictions and suspensions again by hand, leaves out the preapprovals that issued, reduces the read pools and takes the answered protected sources out of the next gate's policy. Nothing checks that any of it was done, and each skipped part lets the next engine allow what the retired one had ended or refused. Whether `retire` should hand this state to the next authority in code is an open design point of [#142](https://github.com/tyree88/ephemeral-agents/issues/142): it needs a new call on both engines, on the mediator and on the gate.

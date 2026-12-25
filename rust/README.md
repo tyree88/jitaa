@@ -132,15 +132,25 @@ Both engines apply the same rules before the Playground publishes a finding ([PF
 
 ## Build and rehearse both packages
 
-[package.sh](package.sh) builds two wheels from the current commit: the Python package and the Rust extension. Commit first, because it reads nothing else. Give it a directory that does not exist yet.
+[package.sh](package.sh) builds one local package from the current commit. Commit first, because it reads nothing else. Give it a directory that does not exist yet.
 
 ```sh
 rust/package.sh /tmp/ephemeral-packages
 ```
 
-It needs Python 3.12, rustup and Git. [rust-toolchain.toml](../rust-toolchain.toml) names the Rust version, and rustup installs it if it is missing. The wheels stay on your machine. No registry has them, and no source distribution is built.
+The folder `package` in your directory then holds five files:
 
-The script uses the network for three things, and the repository vendors none of them. Its first step downloads setuptools and maturin from PyPI, at the versions that the two `pyproject.toml` files pin, into `tools` in your directory. Every build then takes them from there, with no package index. Cargo downloads the locked crates that its cache lacks, and rustup the Rust version. With no network and no tools the script stops at that first step:
+| File | Who needs it |
+| --- | --- |
+| `ephemeral_agents-*.whl` | A trusted Python host: the Python package |
+| `ephemeral_authorization_python-*.whl` | The same host: the Rust extension |
+| `ephemeral-service` | A supervisor that runs the [Rust host as a process](#the-rust-host-as-a-process) |
+| `ephemeral_agents_local-*.whl` | A Python worker: [its client](../sdk/python/README.md#read-through-the-rust-host) for the service |
+| `client.mjs` | A JavaScript worker: the same client as one plain file, with no npm package |
+
+It needs Python 3.12, rustup, Git and Node. CI tests the JavaScript client on Node 26, and the client suite also passed on 24.24.0. [rust-toolchain.toml](../rust-toolchain.toml) names the Rust version, and rustup installs it if it is missing. The package stays on your machine. No registry has it, and no source distribution is built.
+
+The script uses the network for three things, and the repository vendors none of them. Its first step downloads setuptools and maturin from PyPI, at the versions that `pyproject.toml` and `rust/python/pyproject.toml` pin, into `tools` in your directory. Every build then takes them from there, with no package index. Before the first build Cargo downloads the locked crates that its cache lacks, and rustup the Rust version. The builds themselves run Cargo offline. With no network and no tools the script stops at that first step:
 
 ```text
 The build tools are missing: setuptools==84.2.1 maturin==1.16.0
@@ -151,12 +161,13 @@ To build with no network, prepare while you have one: install the Rust version, 
 
 ```sh
 cargo fetch --locked --manifest-path rust/python/Cargo.toml
+cargo fetch --locked --manifest-path rust/service/Cargo.toml
 PIP_NO_INDEX=1 PIP_FIND_LINKS=/tmp/earlier-packages/tools CARGO_NET_OFFLINE=true rust/package.sh /tmp/ephemeral-packages
 ```
 
 The script stops unless all of this holds:
 
-- Two builds give the same pair of wheels, and no built file holds a path of your machine.
+- Two builds give the same five files, and none of them holds a path of your machine.
 - In a new environment, without a package index, [the installed pair](rehearse.py) reads, withholds a read that is cancelled while it runs, and denies the next one with no provider call.
 - After a restart in a new process, an old handle is denied with no provider call, even once the same request is approved again.
 - The installed pair runs every class that `engine="rust"` returns. The [mediator](#messages-between-agents-in-the-rust-host) delivers a question, and nothing after the owner revokes. The [disclosure gate](#disclosure-in-the-rust-host) releases one answer once. The authority [commissions a specialist](#specialists-in-the-rust-host), which publishes one finding, to its recipient only.
@@ -165,32 +176,56 @@ The script stops unless all of this holds:
 - Without the extension, `Authority`, `Conversations` and `Declassifier` each start on the Python engine, and none starts on Rust.
 - None of the three starts on Rust when one installed file is from another build. The script builds `authorization.py`, `_rust_authority.py` and the extension as another commit, one at a time, installs each with the rest of this build, and checks that only that file differs.
 - Going back to a pair, and then to Python alone, works as [below](#go-back-to-an-earlier-build).
+- The [M3 and M7 outcomes](../docs/rust-m9-compatibility.md#the-m3-and-m7-outcomes) hold on the installed pair. The provider reads are `1,0,1,1`, beside `1,1,1,1` for the control that keeps the old permissions. The broken client gets nothing after a cancellation. The commissioned runs read, release and publish `(0,0,0) (1,0,0) (1,1,0) (1,1,1)`. These are 12 cases of the [replay suite](../tests/rust_replay_suite.py) and the [cutover rehearsal](../tests/cutover_rehearsal.py).
+- The whole [client suite](../tests/rust_client_suite.py) passes for both clients against the packaged service. It includes the M7 outcomes, and a restart after which the old handle is denied without a lookup and a fresh approval works. The environment of the clients has the SDK and no engine, so no Python there could decide.
+- No client starts when the service, the SDK or `client.mjs` is missing, and none when it speaks another version of the protocol than the service.
 
-It ends with the versions it used and a SHA-256 hash of each wheel and each file in them. `SHA256SUMS` in your directory keeps the hashes. Compare them only for the same commit, directory, Rust version and platform: Rust still derives part of the extension's bytes from the build path.
+The tests run from the folder `suite`, outside the checkout. It holds the tests, `workers.py`, the SQLite modules that one test file imports and the examples. They come from the same commit and are not in the package. It holds no engine, SDK or service, and its `client.mjs` is the packaged one.
+
+It ends with the versions it used and a SHA-256 hash of each file of the package and each file in the wheels. `SHA256SUMS` in your directory keeps the hashes. Compare them only for the same commit, directory, Rust version and platform: Rust still derives part of the extension's bytes from the build path. The hash is also the only way to tell which commit a service or a client is from.
 
 The script builds from `git archive`, which writes the commit into `authorization.py`, `_rust_authority.py` and the extension. Those three files hold every rule, limit and compiled class of the Rust engine. Every Rust class loads through `_rust_authority.py`, which compares the three and raises `ImportError` when one differs. An install from a checkout has no commit to compare, so reinstall the extension after each change there. [PFL-198](../PITFALLS.md#reproducibility-and-release) lists what the comparison does not cover.
 
-Run on 2026-12-23 from a clean clone of commit `cb66c46`, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1 and maturin 1.16.0: every check passed, with a network and again without one. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records the run and the hashes at its last commit. The `rust-python-binding` job in CI runs the script on Linux for each pull request.
+Run on 2026-12-25 from a clean clone, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1, maturin 1.16.0 and Node 26.7.0: every check passed, with a network and again without one. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records an earlier run, when the package held the first two wheels only. The `rust-python-binding` job in CI runs the script on Linux for each pull request.
 
-The wheels hold the two packages only: `authorization.py` and `_rust_authority.py` in one, the extension in the other. A host with the wheels alone has the authority with its protected tool, the mediator and the disclosure gate, each on either engine. [Worker processes](../workers.py), the SQLite store, the SDK and the examples are not in them. The extension fits one Python version and platform, and pip refuses another.
+The first two wheels hold `authorization.py` and `_rust_authority.py` in one and the extension in the other. A host with these two alone has the authority with its protected tool, the mediator and the disclosure gate, each on either engine. [Worker processes](../workers.py), the SQLite store and the examples are in no file of the package. The extension fits one Python version and platform, and pip refuses another. The service fits one platform.
+
+**The service and the clients compare the protocol version and not the build.** The version has been 1 since the first service. A service of another commit with the same version therefore starts, and nobody is told. The client decides nothing, so every decision follows the rules of the service that runs, also when they are older. Tried on 2026-12-25:
+
+| Pair | Client suite |
+| --- | --- |
+| Today's clients, services of `4a849ee` and `aba634e` | 60 of 60 passed, so nothing showed the difference |
+| Today's clients, service of `fb9e9f7`, from before tasks | 57 of 60 passed. The service refused every command of a task, so the other three got no grant. |
+| Clients of `fb9e9f7` and `218cb4c` with their own test programs, today's service | Only cases failed that need something that these clients or test programs lack. The host denied a task's grant that was sent without its task. |
+| Today's clients, a service changed to version 2 | It refused a supervisor that offers version 1. Under one that offers 2, neither client started. |
+
+Check the [hashes](#install-and-verify-a-build) before you start a service. The script repeats none of these four pairs.
 
 ### Install and verify a build
 
-Install both wheels into a new environment. It needs no package index.
+Install the two wheels of the host into a new environment. It needs no package index.
 
 ```sh
+cd /tmp/ephemeral-packages/package
 python3.12 -m venv NEW_ENV
-NEW_ENV/bin/python -m pip install --no-index /tmp/ephemeral-packages/wheels/*.whl
+NEW_ENV/bin/python -m pip install --no-index ephemeral_agents-*.whl ephemeral_authorization_python-*.whl
 ```
 
 ```text
-Processing /tmp/ephemeral-packages/wheels/ephemeral_agents-0.1.0.dev0-py3-none-any.whl
-Processing /tmp/ephemeral-packages/wheels/ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl
+Processing ./ephemeral_agents-0.1.0.dev0-py3-none-any.whl
+Processing ./ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl
 Installing collected packages: ephemeral-authorization-python, ephemeral-agents
 Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0
 ```
 
-Check the wheels against the hashes of their build, for example after you copy the directory to another machine. The command prints one line for each wheel and for each file in them, and exits 0 when all match.
+Give a Python worker of the service an environment of its own, with the SDK and no engine. A JavaScript worker imports `client.mjs` from where you put it. The service is one program that the supervisor starts, and it needs no install.
+
+```sh
+python3.12 -m venv WORKER_ENV
+WORKER_ENV/bin/python -m pip install --no-index ephemeral_agents_local-*.whl
+```
+
+Check the package against the hashes of their build, for example after you copy the directory to another machine. The command prints one line for each file of the package and for each file in the wheels, and exits 0 when all match.
 
 ```sh
 (cd /tmp/ephemeral-packages && shasum -a 256 -c SHA256SUMS)
@@ -202,8 +237,11 @@ files/_ephemeral_authorization/_ephemeral_authorization.cpython-312-darwin.so: O
 files/_rust_authority.py: OK
 files/authorization.py: OK
 ...
-wheels/ephemeral_agents-0.1.0.dev0-py3-none-any.whl: OK
-wheels/ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl: OK
+package/client.mjs: OK
+package/ephemeral-service: OK
+package/ephemeral_agents-0.1.0.dev0-py3-none-any.whl: OK
+package/ephemeral_agents_local-0.1.0-py3-none-any.whl: OK
+package/ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl: OK
 ```
 
 Ask the environment which build it holds. The import works only when its three files are from one build, and then the command prints that commit.
@@ -230,12 +268,45 @@ Ran 6 tests in 0.298s
 OK
 ```
 
+### Installation and execution beside M4
+
+Measured on 2026-12-25 on an Apple M5 with 10 cores, macOS 26.6.2, CPython 3.12.3 and rustc 1.97.0, while other builds ran on the machine. **This is no verdict on the M4 budget**, which needs five pairs at 1, 10 and 100 workers. M4 timed a host that decided in Python beside Rust.
+
+| Install into a new environment, three times | [M4](../docs/rust-m4-decision.md#installation-and-operational-cost) | This package |
+| --- | ---: | ---: |
+| Build and install the extension from source, warm caches | 7.49 s and 7.99 s | 9.84, 9.49 and 9.51 s |
+| Bytes that the extension adds | 505,756 and 505,752 | 1,724,317 |
+| Install the two built wheels of a host, no build | Not measured | 0.29, 0.33 and 0.32 s |
+| Bytes that the two wheels add | Not measured | 2,098,038 |
+
+The load average was 6.9, 8.9 and 9.8 before the three rounds. The service has 804,960 bytes and `client.mjs` 5,072.
+
+```sh
+cd /tmp/ephemeral-packages/source
+CARGO_TARGET_DIR=NEW_TARGET python3 -B rust/bench/install.py NEW_DIRECTORY                   # From source
+CARGO_TARGET_DIR=NEW_TARGET python3 -B rust/bench/install.py NEW_DIRECTORY \
+  "$PWD"/../package/ephemeral_agents-*.whl "$PWD"/../package/ephemeral_authorization_python-*.whl  # Built wheels
+```
+
+The M4 trials then ran on the installed wheels, two pairs at one worker, at a load average of 5.2 to 5.5. For this `source/rust/bench` was copied to `rust/bench` in a copy of `suite`, which holds no engine. Every trial passed the benchmark's own checks: 6,500 reads with 6,000 delivered in the mixed run, 10,000 reads with none delivered in the cancellation run.
+
+| Rust divided by Python, one worker | M4 budget | M4, archived and later run | Pair 1 | Pair 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Read p95 | ≤ 1.10 | 1.1357 and 0.9571 | 0.81 | 0.62 |
+| Cancel p99, cancellation run | ≤ 1.10 | 0.9628 and 1.0821 | **9.43** | **9.86** |
+| Attempts/s, mixed run | ≥ 0.90 | 0.9631 and 0.9870 | 0.88 | 0.89 |
+| Peak memory, mixed run | ≤ 1.20 | 1.0230 and 1.0084 | **1.98** | **1.97** |
+
+**A cancellation is slow, and packaging is not the cause.** Every ending looks through all approvals for grants below it since commit `812a051`, so its time grows with the approvals that the host holds ([PFL-263](../PITFALLS.md#rust-authorization-core)). The memory is [known](../docs/rust-m10-cutover.md) and part of [#142](https://github.com/tyree88/ephemeral-agents/issues/142).
+
+M4 measured no service. A read through the packaged service took 71 µs at the median and 94 µs at p95 from the Python client, and 72 and 153 µs from the JavaScript one. That is one run of 3,000 reads for each client, with the time to steer the client's process in it.
+
 ### Go back to an earlier build
 
 Both packages keep one version number until a release. A plain `pip install` of another pair therefore exits 0 and changes nothing. For each wheel it prints that the package `is already installed with the same version as the provided wheel`. Use a new environment, or name both old wheels with `--force-reinstall`:
 
 ```sh
-python -m pip install --no-index --force-reinstall OLD/wheels/*.whl
+python -m pip install --no-index --force-reinstall OLD/package/ephemeral_agents-*.whl OLD/package/ephemeral_authorization_python-*.whl
 ```
 
 It uninstalls both packages and ends with `Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0`. Ask [which build is installed](#install-and-verify-a-build) again: it prints the commit of the old pair.
