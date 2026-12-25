@@ -1,22 +1,24 @@
-//! An allowance to delegate, one level deep. An owner lets one worker ask for grants for others within fixed bounds,
-//! and its holder can never use it. Every grant under it is an ordinary approval that the host decides afresh. It
-//! draws on the reads of the allowance and stops with it.
+//! An allowance to delegate. An owner lets one worker ask for grants for others within fixed bounds, and its holder can
+//! never use it. Every grant under it is an ordinary approval that the host decides afresh. It draws on the reads of
+//! the allowance and stops with it. The owner may put one allowance under another, and that is the longest chain.
 
 use super::*;
 
 /// How an approval takes part in a delegation, fixed when it was approved.
 #[derive(Clone, PartialEq)]
 pub(crate) enum Link {
-    /// Its worker may ask for this many grants for these workers.
+    /// Its worker may ask for this many grants for these workers. The owner may have approved it under another
+    /// allowance, with this number and public reference.
     Allows {
         recipients: BTreeSet<String>,
         grants: i64,
+        under: Option<(u64, String)>,
     },
     /// It was issued under the approval with this number and public reference.
     Under { above: u64, reference: String },
 }
 
-/// One grant under an allowance, as the trusted host sees it.
+/// One grant or allowance under another allowance, as the trusted host sees it.
 pub struct Delegated {
     pub handle: String,
     pub reference: String,
@@ -25,18 +27,25 @@ pub struct Delegated {
     pub worker: String,
 }
 
+impl Link {
+    /// The number of the allowance above it. That one was there first, so no cycle can be built.
+    pub(crate) fn above(&self) -> Option<u64> {
+        match self {
+            Link::Under { above, .. } => Some(*above),
+            Link::Allows { under, .. } => under.as_ref().map(|(above, _)| *above),
+        }
+    }
+}
+
 impl Approval {
     pub(crate) fn above(&self) -> Option<u64> {
-        match self.link {
-            Some(Link::Under { above, .. }) => Some(above),
-            _ => None,
-        }
+        self.link.as_ref()?.above()
     }
 
     pub(crate) fn upstream(&self) -> Option<&String> {
-        match &self.link {
-            Some(Link::Under { reference, .. }) => Some(reference),
-            _ => None,
+        match self.link.as_ref()? {
+            Link::Under { reference, .. } => Some(reference),
+            Link::Allows { under, .. } => under.as_ref().map(|(_, reference)| reference),
         }
     }
 
@@ -48,10 +57,13 @@ impl Approval {
 impl Host {
     /// The owner lets `request.worker` ask for grants of this action on this resource, for these recipients only. Its
     /// reads, duration and task bound them all together. The owner may allow only what it could approve itself.
+    /// `under` is the handle of an allowance that this one must fit in and ends with.
+    #[allow(clippy::too_many_arguments)] // Each fact comes from a different party.
     pub fn allow_delegation(
         &mut self,
         owner: &str,
-        request: Request,
+        under: Option<&str>,
+        mut request: Request,
         task: Task,
         recipients: BTreeSet<String>,
         grants: i64,
@@ -65,8 +77,57 @@ impl Host {
         if !apart || !bounded || recipients.is_empty() {
             return Err(Refusal::Malformed);
         }
-        let link = Link::Allows { recipients, grants };
+        let under = match under {
+            None => None,
+            Some(handle) => {
+                let above = self.nested(owner, handle, &request, &task, &recipients, grants, now);
+                let above = above.ok_or(Refusal::NotPermitted)?;
+                let held = self.approvals.get(&above).ok_or(Refusal::NotPermitted)?;
+                request.adapter = held.receipt.adapter.clone();
+                Some((above, held.receipt.reference.clone()))
+            }
+        };
+        let link = Link::Allows {
+            recipients,
+            grants,
+            under,
+        };
         self.grant(owner, None, false, request, Some(task), Some(link), || now)
+    }
+
+    /// The number of the owner's live allowance that covers another one below it.
+    #[allow(clippy::too_many_arguments)] // Each fact comes from a different party.
+    fn nested(
+        &mut self,
+        owner: &str,
+        handle: &str,
+        asked: &Request,
+        task: &Task,
+        recipients: &BTreeSet<String>,
+        grants: i64,
+        now: Option<f64>,
+    ) -> Option<u64> {
+        let held = self.held(handle).filter(|held| held.owner == owner)?;
+        let Some(Link::Allows {
+            recipients: listed,
+            grants: most,
+            under: None, // A third level would need every rule here to follow a longer chain.
+        }) = &held.link
+        else {
+            return None;
+        };
+        let covers = recipients.is_subset(listed)
+            && grants <= *most
+            && held.task.as_ref() == Some(task)
+            && held.request.effect == asked.effect;
+        let (holder, serial) = (held.request.worker.clone(), *self.handles.get(handle)?);
+        covers.then_some(())?;
+        if let Some(now) = finite(now) {
+            self.lapse(serial, now);
+            self.audit.settled();
+        }
+        // Its new holder is one of its recipients, so what the old one may ask for bounds what the owner may add.
+        self.delegable(&holder, handle, asked, now).ok()
     }
 
     /// The holder of an allowance asks for one grant for `asked.worker`. It gets only the public reference, and one
@@ -117,6 +178,7 @@ impl Host {
     ) -> Result<u64, &'static str> {
         const UNKNOWN: &str = "unknown_assignment";
         let serial = *self.handles.get(handle).ok_or(UNKNOWN)?;
+        let top = self.approvals.get(&self.top(serial)).ok_or(UNKNOWN)?.state;
         let held = self.approvals.get_mut(&serial).ok_or(UNKNOWN)?;
         if held.request.worker != worker {
             return Err("wrong_worker");
@@ -128,8 +190,11 @@ impl Host {
         if open(held.state) && now >= held.receipt.deadline {
             held.state = State::Expired;
         }
-        if held.state != State::Active {
-            return Err(name(held.state));
+        // The owner resumes each link alone, so the one above may still be suspended.
+        for state in [held.state, top] {
+            if state != State::Active {
+                return Err(name(state));
+            }
         }
         if held.stopped() {
             return Err(name(State::Cancelled));
@@ -181,9 +246,35 @@ impl Host {
         Ok(receipt)
     }
 
-    /// Refuse a grant that outlives its allowance, exceeds its number of grants or does not fit what is left of its
-    /// reads. An open grant holds its whole limit and an ended one what it spent. As for a pool, a due expiry becomes
-    /// final first.
+    /// A due expiry becomes final and ends everything below it.
+    fn lapse(&mut self, serial: u64, now: f64) {
+        let held = self.approvals.get_mut(&serial);
+        let Some(held) = held.filter(|h| open(h.state) && now >= h.receipt.deadline) else {
+            return;
+        };
+        held.state = State::Expired;
+        let owner = held.owner.clone();
+        let expired = event(Some(held), &owner, "expired", APPROVED, Some(now));
+        self.audit.owe(expired);
+        self.fell(serial, &owner, now);
+    }
+
+    /// The first allowance of the chain that this one is in. A chain has at most two, so one step reaches it.
+    pub(crate) fn top(&self, serial: u64) -> u64 {
+        let held = self.approvals.get(&serial);
+        held.and_then(Approval::above).unwrap_or(serial)
+    }
+
+    /// Whether the allowance may have one more grant. Everything ever issued below it counts.
+    fn roomy(&self, serial: u64) -> bool {
+        let link = self.approvals.get(&serial).and_then(|h| h.link.as_ref());
+        // The branch holds the allowance itself, which stands here for the new grant.
+        matches!(link, Some(Link::Allows { grants, .. }) if self.branch(serial).len() as i64 <= *grants)
+    }
+
+    /// Refuse a grant that outlives its allowance, exceeds the number of grants of one above it or does not fit what is
+    /// left of its reads. An open grant holds its whole limit and an ended one what was spent in its branch. As for a
+    /// pool, a due expiry becomes final first.
     pub(crate) fn allot(
         &mut self,
         above: u64,
@@ -191,51 +282,48 @@ impl Host {
         deadline: f64,
         now: f64,
     ) -> Result<(), Refusal> {
-        let (mut drawn, mut issued) = (reads.ok_or(Refusal::Malformed)?, 1);
-        for held in self.approvals.values_mut() {
-            if held.above() != Some(above) {
-                continue;
-            }
-            if open(held.state) && now >= held.receipt.deadline {
-                held.state = State::Expired;
-                let expired = event(Some(held), &held.owner, "expired", APPROVED, Some(now));
-                self.audit.owe(expired);
-            }
-            issued += 1;
-            drawn += match held.request.reads {
-                Some(limit) if open(held.state) => limit,
-                _ => held.charges,
-            };
+        let mut drawn = reads.ok_or(Refusal::Malformed)?;
+        let direct = self.approvals.iter();
+        let direct = direct.filter(|(_, held)| held.above() == Some(above));
+        let direct: Vec<u64> = direct.map(|(serial, _)| *serial).collect();
+        for serial in direct {
+            self.lapse(serial, now);
+            let held = self.approvals.get(&serial).filter(|h| open(h.state));
+            let limit = held.and_then(|held| held.request.reads);
+            drawn += limit.unwrap_or_else(|| self.spent(serial));
         }
         self.audit.settled();
         let held = self.approvals.get(&above).ok_or(Refusal::NotPermitted)?;
-        let Some(Link::Allows { grants, .. }) = held.link else {
-            return Err(Refusal::NotPermitted);
-        };
         let within = deadline <= held.receipt.deadline;
         let fits = held.request.reads.is_some_and(|reads| drawn <= reads);
-        (within && fits && issued <= grants)
+        (within && fits && self.roomy(above) && self.roomy(self.top(above)))
             .then_some(())
             .ok_or(Refusal::NotPermitted)
     }
 
-    /// The live flag of a new approval in a delegation. An allowance has its own below its task, and each grant under
-    /// it shares that one.
+    /// The reads charged in this branch. An allowance itself spends none.
+    fn spent(&self, serial: u64) -> i64 {
+        let branch = self.branch(serial);
+        let held = branch.iter().filter_map(|own| self.approvals.get(own));
+        held.map(|held| held.charges).sum()
+    }
+
+    /// The live flag of a new approval in a delegation. An allowance has its own, below that of its task or of the
+    /// allowance above it, and each grant under it shares that one.
     pub(crate) fn flag(
         &self,
         owner: &str,
         task: Option<&Task>,
         link: Option<&Link>,
     ) -> Result<Option<Task>, Refusal> {
+        let above = link.and_then(Link::above);
+        let above = above.and_then(|above| self.approvals.get(&above)?.branch.as_ref());
         match link {
             None => Ok(None),
-            Some(Link::Allows { .. }) => {
-                let task = task.ok_or(Refusal::Malformed)?;
-                Task::under(owner.into(), task).map(Some)
-            }
-            Some(Link::Under { above, .. }) => {
-                let held = self.approvals.get(above);
-                Ok(held.and_then(|held| held.branch.clone()))
+            Some(Link::Under { .. }) => Ok(above.cloned()),
+            Some(Link::Allows { under, .. }) => {
+                let parent = if under.is_some() { above } else { task };
+                Task::under(owner.into(), parent.ok_or(Refusal::Malformed)?).map(Some)
             }
         }
     }
@@ -249,17 +337,23 @@ impl Host {
         }
     }
 
-    /// An approval and every grant under it.
+    /// An approval and everything below it, at every level.
     pub(crate) fn branch(&self, serial: u64) -> HashSet<u64> {
-        let held = self.approvals.iter();
-        let under = held.filter(|(_, held)| held.above() == Some(serial));
-        under.map(|(own, _)| *own).chain([serial]).collect()
+        let mut branch = HashSet::from([serial]);
+        // What is above another has the lower number, so one pass in that order finds all of it.
+        for (own, held) in &self.approvals {
+            if held.above().is_some_and(|above| branch.contains(&above)) {
+                branch.insert(*own);
+            }
+        }
+        branch
     }
 
-    /// The allowance has ended, so every open grant under it ends too, each with a record of its own.
+    /// The allowance has ended, so everything open below it ends too, each with a record of its own.
     pub(crate) fn fell(&mut self, serial: u64, principal: &str, now: f64) {
-        for held in self.approvals.values_mut() {
-            if held.above() == Some(serial) && open(held.state) {
+        let branch = self.branch(serial);
+        for (own, held) in &mut self.approvals {
+            if branch.contains(own) && open(held.state) {
                 held.state = if now >= held.receipt.deadline {
                     State::Expired
                 } else {
@@ -271,8 +365,8 @@ impl Host {
         }
     }
 
-    /// Every grant issued under an allowance of this owner, oldest first. The trusted host gives each worker its
-    /// handle, and the owner ends one alone with it.
+    /// Everything below an allowance of this owner, oldest first: each grant, and each allowance that the owner put
+    /// under another. The trusted host gives each worker its handle, and the owner ends one link with it.
     pub fn delegated(&self, owner: &str) -> Vec<Delegated> {
         let held = self.approvals.values().filter(|held| held.owner == owner);
         held.filter_map(|held| {
