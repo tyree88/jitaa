@@ -8,7 +8,7 @@ function Key({credential,dynamic,done}){
   const env='export EA_MCP_GATEWAY='+endpoint+'\nexport EA_MCP_KEY='+credential
   return <>
     <h2>Connect your agent</h2>
-    <p>Use the Python SDK or any MCP client with Streamable HTTP and a Bearer header. This key opens one session. Connect within 5 minutes. Each new access request waits up to 45 seconds for your approval. Denial or timeout ends the session.</p>
+    <p>Use the Python SDK or any MCP client with Streamable HTTP and a Bearer header. This key opens one session. Connect within 5 minutes. Each new access request waits up to 45 seconds for your approval. A denial refuses that read for the rest of the session. A timeout ends the session.</p>
     <code>{endpoint}</code>
     <details><summary>Show one-time connection key</summary><pre>{credential}</pre></details>
     <p>Install from the repository root and provide the environment to your agent process only. Keep the key out of code, prompts and shell history.</p>
@@ -140,7 +140,21 @@ function Countdown({deadline}){
     return ()=>clearInterval(timer)
   },[])
   const remaining=Math.max(0,Math.ceil((deadline-now)/1000))
-  return <code>{Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')} left</code>
+  return <code>{remaining?Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0')+' left':'Time is over'}</code>
+}
+
+// One approved request. It has its own limit, deadline and reference.
+function Grant({grant:r,recipient,execution}){
+  return <details className="gwGrant">
+    <summary>Allowed · {r.connection} · {r.tool} · {r.target} <Countdown deadline={r.deadline}/></summary>
+    {r.uid&&<code>Workload {r.uid}</code>}
+    <code>Source {r.source}</code>
+    <code>Read {r.tool} {JSON.stringify(r.input)} → {r.fields.join(', ')}</code>
+    <code>Results go to {recipient} · Up to {r.reads} calls</code>
+    <code>Execution {execution}</code>
+    <code>Request {r.request}</code>
+    <code>Assignment {r.assignment}</code>
+  </details>
 }
 
 function Access({session,source,connected}){
@@ -169,7 +183,7 @@ function Access({session,source,connected}){
         <code>{g.calls} {g.calls===1?'call':'calls'} · {g.inFlight} {pending?'waiting':'in flight'}</code>
         {pending && <>
           {!g.remote&&<button className="opPrimary" onClick={()=>decide('approve')} disabled={!connected||!!busy}>Approve access</button>}
-          <button onClick={()=>decide('deny')} disabled={!!busy}>Deny &amp; end</button>
+          <button onClick={()=>decide('deny')} disabled={!!busy}>Deny request</button>
         </>}
         {!g.closed && <button className="gwRevoke" disabled={busy==='revoke'} onClick={()=>decide('revoke')}>
           {busy==='revoke'?'Revoking…':'Revoke access'}</button>}
@@ -179,11 +193,12 @@ function Access({session,source,connected}){
     <div className="gwTarget"><strong>{g.connection&&!g.uid&&!g.remote&&g.connection+' · '}{g.target}</strong>{g.sample&&<span>
       Last read · {g.sampleTarget} · {g.sample} · {new Date(g.sampleAt).toISOString().slice(11,19)} UTC
     </span>}
-      {g.grants?.map(r=><code key={[r.source,r.tool,r.uid].join(':')}>Allowed · {r.connection} · {r.tool} · {r.target}</code>)}
       {state==='Active' && <code>{g.invoked} invoked · {g.released} released</code>}</div>
+    {g.grants?.map(r=><Grant key={r.request} grant={r} recipient={name} execution={g.execution}/>)}
     {(pending||state==='Approving') && <div className="gwScope">
       <b>Requested {g.requestedTool}</b>
-      <span>Only this tool and target · Up to 20 calls · 5 minutes from first approval</span>
+      <span>Only this tool and target · Up to 20 calls · 5 minutes from this approval</span>
+      <code>Results go to {name} · Execution {g.execution} · Request {g.request}</code>
       {g.uid&&<code>{g.connection!==g.context&&g.connection+' · '}{g.context} · {g.target} · UID {g.uid}</code>}
       {g.remote&&pending?<form className="gwReview" key={g.request} onSubmit={e=>{e.preventDefault();decide('approve',new FormData(e.currentTarget))}}>
         <strong>{g.connection} · {g.target}</strong>

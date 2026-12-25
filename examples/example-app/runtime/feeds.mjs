@@ -309,6 +309,9 @@ export function feeds(file=':memory:',origin){
       const prior=entry&&owned.find(s=>s.cfg.machine===cfg.machine)
       if(prior?!['Paused','Failed','Stale'].includes(prior.state):owned.length>=16||sources.size>=64) return reply(409)
       if(owned.some(s=>s!==prior&&s.cfg.name===cfg.name)) return reply(409)
+      // The open executions of an owner are one investigation and share one authority.
+      const shared=owned.map(s=>s.gateway?.authority).find(a=>a&&!a.ended)
+      if(cfg.type==='gateway'&&shared?.full) return reply(409)
       const id=prior?.id||crypto.randomUUID()
       const token=['platform','agent'].includes(cfg.type)?key():null
       if(prior){
@@ -317,7 +320,7 @@ export function feeds(file=':memory:',origin){
       }else db.prepare('INSERT INTO sources VALUES(?,?,?,?)').run(id,owner,JSON.stringify(cfg),token?digest(token):null)
       const source=attach(owner,id,cfg,entry)
       if(cfg.type==='gateway'){
-        const gateway=new Gateway(cfg,row=>publish(owner,id,[row]),()=>inventory(owner,local),syncing)
+        const gateway=new Gateway(cfg,row=>publish(owner,id,[row]),()=>inventory(owner,local),syncing,shared)
         source.gateway=gateway
         const credential=gateway.issue()
         if(launch) gateway.launch(origin,credential,input.config.route.task.trim())
@@ -332,13 +335,14 @@ export function feeds(file=':memory:',origin){
     if(input.action==='decision'){
       if(!s.gateway || input.execution!==s.gateway.execution) return reply(409)
       let scope
-      if(input.decision==='approve' && s.gateway.pending?.rule.remote){
+      if(input.decision==='approve' && s.gateway.requested(input.request)?.rule.remote){
         const parsed=external.safeParse(input.scope)
         if(!parsed.success) return reply(400)
         scope=parsed.data
       }
-      if(!await s.gateway.decide(input.decision,input.request,scope)) return reply(409)
-      return reply(200,{})
+      const done=await s.gateway.decide(input.decision,input.request,scope)
+      if(!done) return reply(409)
+      return reply(200,done===true?{}:done)
     }
     if(input.action==='rotate' && !['k8s','gateway'].includes(s.cfg.type)){
       const token=key()
