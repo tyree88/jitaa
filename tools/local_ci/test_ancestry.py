@@ -22,6 +22,8 @@ class Ancestry(unittest.TestCase):
                 if isinstance(comparison[0], Exception):
                     raise comparison[0]
                 return comparison[0]
+            if path.endswith("/git/commits/merge"):
+                return {"sha": "merge", "parents": [{"sha": "def"}, {"sha": "abc"}]}
             if "/contents/" in path:
                 return {"encoding": "base64", "content": base64.b64encode(workflow).decode()}
             raise AssertionError(path)

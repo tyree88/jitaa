@@ -20,7 +20,8 @@ Run the controller policy tests: `python3 -m unittest discover -s tools/local_ci
 
 For PR jobs, the run association and PR API base SHAs must match the freshly fetched
 dev ref. The GitHub compare response for the exact dev and head SHAs must show
-dev as the merge base with an ahead or identical status. Missing or unavailable
+dev as the merge base with an ahead or identical status. The checkout commit
+must also have exactly those dev and head SHAs as ordered parents. Missing or unavailable
 evidence does not authorize the job. Authorization is repeated before registration
 and before the runner listens. This is routing protection, not a merge gate: dev
 can advance after the last read. Merge-time freshness still needs independent enforcement.

@@ -97,6 +97,11 @@ def authorize(run, job):
     checkout = pr["merge_commit_sha"] if pr else dev_sha
     if not checkout:
         return None
+    if pr:
+        commit = api(repo_path(f"git/commits/{checkout}"))
+        if (commit.get("sha") != checkout
+                or [parent.get("sha") for parent in commit.get("parents", [])] != [dev_sha, run["head_sha"]]):
+            return None
     workflow = (HERE.parent.parent / ".github/workflows/offline.yml").read_bytes()
     for ref in {run["head_sha"], checkout}:
         actual = api(repo_path(f"contents/.github/workflows/offline.yml?ref={ref}"))
