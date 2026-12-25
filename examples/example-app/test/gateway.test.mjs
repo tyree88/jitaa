@@ -199,7 +199,7 @@ test('registration rejects unknown models and external clients cannot claim loca
   assert.equal(await add({task,local:true,modelId:'/a/file.gguf'}),400)
   assert.equal(await add({local:false,modelId:'0'.repeat(64)}),400)
   assert.equal(await add({local:false,uid:'untrusted'}),400)
-  assert.deepEqual(hub.snapshot('owner'),{sources:[],events:[]})
+  assert.deepEqual(hub.snapshot('owner'),{sources:[],events:[],decisions:[]})
   assert.equal(await add({local:false}),201)
   assert.deepEqual(hub.snapshot('owner').sources[0].gateway.scope,[])
 })

@@ -40,3 +40,63 @@ export function paths(rows){
   }
   return Array.from(actors.values())
 }
+
+// One row for each seq, newest first. The host numbers its feed and the engine's records with one counter, so a row that
+// arrives twice counts once and a late one takes its own place.
+const newest=rows=>[...new Map(rows.map(row=>[row.seq,row])).values()].sort((a,b)=>b.seq-a.seq)
+
+// One message of the owner's stream: a snapshot with events, or a delta.
+export function merge(previous,{sources,events,delta,decisions}){
+  const known=new Map(sources.map(s=>[s.id,s]))
+  const kept=(before,rows)=>newest(events?rows:[...before,...rows]).filter(row=>known.has(row.source))
+  return {sources,events:kept(previous.events,events||delta).slice(0,300),
+    decisions:kept(previous.decisions,decisions).filter(row=>row.seq>=known.get(row.source).decisions?.since)}
+}
+
+// What the engine last confirmed of each assignment, beside what the gateway allows now. The two can differ.
+export function assignments({sources,decisions,state}){
+  const all=new Map()
+  for(const row of newest(decisions).reverse()){
+    // A record of a use names a call and leaves the assignment as it was.
+    if(row.assignment&&!row.call) all.set(row.assignment,{source:row.source,execution:row.execution,
+      assignment:row.assignment,confirmed:{phase:row.operation,at:row.at}})
+  }
+  for(const {id,gateway} of sources) for(const g of gateway?.grants||[]){
+    all.set(g.assignment,{source:id,execution:gateway.execution,confirmed:'unknown',...all.get(g.assignment),
+      assignment:g.assignment,request:g.request,tool:g.tool,live:g.ending?'End not confirmed':'Allowed'})
+  }
+  return [...all.values()].map(row=>({...row,live:state==='Connected'?row.live||'Not allowed':'unknown'}))
+}
+
+const outcomes=new Set(['Released','Withheld','Blocked','Failed','Discovery complete'])
+// The phases of each gateway call that somebody recorded, oldest first, and nothing for the others. No row can say that
+// a worker received a result, because the gateway does not see that. An ID belongs to one execution of one source.
+export function calls(rows){
+  const all=new Map()
+  for(const row of newest(rows.filter(r=>r.call&&['Gateway','Engine'].includes(r.kind))).reverse()){
+    const {source,execution,call,request,assignment,tool,target,kind,operation,result,at,seq}=row
+    const key=JSON.stringify([source,execution,call])
+    if(!all.has(key)) all.set(key,{source,execution,call,outcome:'unknown',phases:[]})
+    const entry=all.get(key)
+    entry.phases.push({kind,operation,result,at,seq})
+    if(kind==='Engine') continue
+    Object.assign(entry,{tool,target},request&&{request},assignment&&{assignment})
+    if(outcomes.has(operation)) entry.outcome=operation
+    if(operation==='Released') entry.receipt='unknown'
+  }
+  // Every call starts with this row, so without it older ones are gone.
+  for(const entry of all.values()) entry.incomplete=!entry.phases.some(p=>p.operation==='Requested')
+  return [...all.values()]
+}
+
+// The record that the owner downloads: the rows on the page, and the whole history of the calls in them.
+export function record({feeds,rows,visible=rows,paused=false}){
+  const shown=new Set(visible.map(r=>JSON.stringify([r.source,r.execution,r.call])))
+  return {exportedAt:new Date().toISOString(),stream:feeds.state,paused,filtered:visible.length<rows.length,
+    sources:feeds.sources.map(({id,name,type,state,dropped,decisions,gateway})=>({id,name,type,execution:gateway?.execution,
+      state:{live:feeds.state==='Connected'?state:'unknown',lastReceived:state},
+      dropped:{events:dropped,...(type==='gateway'?{decisions:decisions?.dropped??'unknown'}:{})}})),
+    assignments:assignments(feeds),
+    calls:calls(rows).filter(c=>shown.has(JSON.stringify([c.source,c.execution,c.call]))),
+    rows:visible.map(({id,ticket,...row})=>row)} // The ticket is what decides a request of the current task.
+}

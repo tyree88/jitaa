@@ -31,6 +31,16 @@ def serve(lines):
         reference = next(name for name, (_, held) in grants.items() if held == handle)
         return {"assignment": reference, "reads": READS, "seconds": SECONDS}
 
+    def written():
+        """The engine's own records since the last reply, oldest first. They go out as they are and never with a handle."""
+        nonlocal sent
+        first, sent = sent, len(auth.events)
+        return [{"number": number, "worker": event["worker"] or event["principal"], "request": event["request_id"],
+                 **{name: event[name] for name in ("phase", "decision", "reason", "assignment")},
+                 **({"task": event["task"]} if event.get("task") else {})}
+                for number, event in enumerate(auth.events[first:sent], first)]
+
+    sent = 0
     for line in lines:
         cmd = json.loads(line)
         phase, result = cmd["phase"], {}
@@ -58,7 +68,7 @@ def serve(lines):
             ok = True
         except (PermissionError, ValueError):
             ok = False
-        print(json.dumps({"id": cmd["id"], "ok": ok, **result}), flush=True)
+        print(json.dumps({"id": cmd["id"], "ok": ok, "records": written(), **result}), flush=True)
 
 
 if __name__ == "__main__":

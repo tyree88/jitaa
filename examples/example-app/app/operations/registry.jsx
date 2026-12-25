@@ -1,4 +1,5 @@
 import {Machine,ReviewServer,connectionName} from './machine'
+import {merge} from './network.mjs'
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState,useEffect,useRef} from 'react'
 import './network.css'
@@ -14,15 +15,14 @@ export const types={
 export const stamp=at=>new Date(at).toISOString().slice(11,23)+' UTC'
 
 export function useFeeds(ready){
-  const [data,setData]=useState({sources:[],events:[],state:'Connecting'})
+  const [data,setData]=useState({sources:[],events:[],decisions:[],state:'Connecting'})
   useEffect(()=>{
     if(!ready) return
     setData(prev=>({...prev,state:'Connecting'}))
     const stream=new EventSource('/ops/feeds')
     stream.onmessage=({data})=>{
-      const {sources,events,delta}=JSON.parse(data)
-      setData(previous=>({state:'Connected',sources,events:events||
-        [...delta.reverse(),...previous.events].filter(e=>sources.some(s=>s.id===e.source)).slice(0,300)}))
+      const message=JSON.parse(data)
+      setData(previous=>({...merge(previous,message),state:'Connected'}))
     }
     stream.onerror=()=>setData(previous=>({...previous,state:'Disconnected'}))
     return ()=>stream.close()
