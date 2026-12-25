@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from engine import EngineProof
 import research
+from workers import ENGINE
 
 
 class ResearchTest(EngineProof, unittest.TestCase):
@@ -58,6 +59,36 @@ class ResearchTest(EngineProof, unittest.TestCase):
         self.assertEqual(self.agent.channel.stdin.getvalue(), "")
         with self.assertRaises(research.Stopped):
             self.agent.publish("late answer")
+
+    @unittest.skipIf(ENGINE != "rust", "Python publishes by closing the assignment here (PFL-191)")
+    def test_the_compiled_host_decides_the_publication(self):
+        def withdraw(agent):
+            agent.auth.adapters = {}
+
+        def suspend(agent):
+            steward = ("steward", "owner", agent.resource)
+            agent.auth.stewards = {steward}
+            agent.auth.suspend(*steward)
+            agent.auth.lift(*steward)
+            agent.auth.resume("owner", agent.handle)
+
+        def leave(agent):
+            agent.channel.poll = lambda: 0
+
+        for change, reason in ((withdraw, "adapter_unapproved"), (suspend, "suspended"), (leave, "wrong_worker"),
+                               (None, "approved")):
+            with self.subTest(reason=reason):
+                self.setUp()
+                a = self.agent
+                a.read("search", 0)
+                if change:
+                    change(a)
+                a.publish("answer", [])
+                ended = "completed" if reason == "approved" else "cancelled"
+                self.assertEqual([(e["phase"], e["reason"]) for e in a.auth.events[-2:]],
+                                 [("publish", reason), (ended, "approved")])
+                self.assertEqual(self.events[-1][0], "published" if reason == "approved" else "withheld")
+                self.assertEqual(sum(kind == "published" for kind, _ in self.events), reason == "approved")
 
     def test_scope_and_content_are_bound(self):
         a = self.agent

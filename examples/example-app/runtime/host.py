@@ -56,7 +56,7 @@ if ENGINE == "rust":
         def _write(self, event):
             """Only the compiled host calls this, with each record it makes."""
             super()._write(event)
-            self.by_rust += event["phase"] in ("invoke", "release") and event["decision"] == "allow"
+            self.by_rust += event["phase"] in ("invoke", "release", "publish") and event["decision"] == "allow"
 
         def mediate_read(self, tool, channel, message):
             """Rust runs a whole read and never calls `authorize`, so an injected outage starts here."""
@@ -340,26 +340,37 @@ class Host:
 
     def publish(self, alias, key, claim, request):
         evidence = self.evidence.pop((alias, key), None)
-        if (type(claim) is not bool or evidence != (request, claim)
-                or self.verify(self.channels[alias]) != alias or getattr(self.authority, "unavailable", False)):
+        if getattr(self.authority, "unavailable", False):
+            raise PermissionError
+        if ENGINE == "rust":
+            return self.decided(alias, self.handles.get(key, ""), claim, request, evidence)
+        if type(claim) is not bool or evidence != (request, claim) or self.verify(self.channels[alias]) != alias:
             raise PermissionError
         # The control loop runs one command at a time, so nothing can narrow access between this decision and the close.
-        state = reason = self.publishable(alias, self.handles[key], request)
+        state = reason = self.publishable(alias, self.handles[key])
         if reason in ("approved", *TERMINAL):
             state = self.authority.close("owner", self.handles[key], "completed")
         return {"published": reason == "approved" and state == "completed", "state": state}
 
-    def publishable(self, alias, handle, request):
+    def decided(self, alias, handle, claim, request, evidence):
+        """The compiled host holds its own evidence of the read. It decides the finding, records why and completes the
+        assignment. This adapter only names the claim that its read supports, or none (PFL-199)."""
+        computed = json.dumps(evidence[1]) if evidence and evidence[0] == request else ""  # No claim is empty.
+        channel = self.channels.get(alias)
+        try:
+            self.authority.publish(handle, self.verify(channel) if channel else None, alias, request, json.dumps(claim),
+                                   computed)
+            return {"published": True, "state": "completed"}
+        except PermissionError:
+            reason = next((e["reason"] for e in reversed(self.authority.events)
+                           if e["phase"] == "publish" and e["request_id"] == request), "authority_unavailable")
+        if not computed or reason in ("wrong_worker", "wrong_recipient", "unverified_evidence", "unsupported_finding"):
+            raise PermissionError  # A false report gets the reply that the Python engine gives. Lost access does not.
+        return {"published": False, "state": reason}
+
+    def publishable(self, alias, handle):
         """Every rule of a release applies again before a finding is published (PFL-199). Returns the reason."""
         authority, resource = self.authority, self.tasks[alias][0] if self.tasks else "alpha"
-        if ENGINE == "rust":
-            # The compiled host publishes commissioned runs only, so it decides a second release of the same request.
-            try:
-                authority.authorize(alias, handle, "metadata.read", resource, request, "release")
-                return "approved"
-            except PermissionError:
-                return next((e["reason"] for e in reversed(authority.events)
-                             if e["request_id"] == request and e["decision"] == "deny"), "authority_unavailable")
         # The delegation example's decision, on a copy: `close` makes the change, in the journal where there is one.
         # shortcut: any suspension at all stops the finding, count them before the read once a steward exists here
         with authority._lock:

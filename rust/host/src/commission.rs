@@ -25,8 +25,8 @@ pub struct Commission {
     pub receipt: Receipt,
 }
 
-/// What a commissioned worker reports. The trusted adapter names the one claim that the released result supports, so
-/// no domain rule is needed here. Neither claim is ever recorded.
+/// What a worker reports from its own read. The trusted adapter names the one claim that the released result supports,
+/// so no domain rule is needed here. Neither claim is ever recorded.
 #[derive(Clone, Copy)]
 pub struct Finding<'a> {
     /// The alias the worker's channel proves now, or an empty name when it proves none.
@@ -64,8 +64,8 @@ pub(crate) struct Commissions {
     routes: HashMap<String, (String, String)>,
     /// Who each run's finding is for.
     recipients: HashMap<u64, String>,
-    /// The last read whose result a run's worker got, and how often its assignment was suspended by then. One
-    /// finding spends it.
+    /// The last read whose result a worker got, and how often its assignment was suspended by then. One finding
+    /// spends it.
     evidence: HashMap<u64, (String, u32)>,
     /// Every private channel a run has claimed. The host names each one once.
     channels: HashSet<String>,
@@ -210,8 +210,9 @@ impl Host {
         bound
     }
 
-    /// Release one finding to the reviewer it is for and complete the assignment, as one decision. Every rule for a
-    /// release applies again now, so whatever ended or narrowed the access since then stops the finding.
+    /// Release one finding to the recipient it is for and complete the assignment, as one decision. Every rule for a
+    /// release applies again now, so whatever ended or narrowed the access since then stops the finding. A
+    /// commissioned run and an ordinary approved read are decided alike.
     pub fn publish(
         &mut self,
         handle: &str,
@@ -262,11 +263,14 @@ impl Host {
         meant.map_err(|refused| self.stopped(handle, "", "publish", refused.reason(), now))
     }
 
-    /// The run's number, if its finding is for this recipient.
+    /// The approval's number, if its finding is for this recipient. The finding of an ordinary read is for the
+    /// recipient that its owner approved. A write supports none.
     fn meant(&self, handle: &str, recipient: &str) -> Result<u64, Denied> {
         let unknown = Denied::Decision(Denial::UnknownAssignment);
         let serial = *self.handles.get(handle).ok_or(unknown)?;
+        let request = &self.held(handle).ok_or(unknown)?.request;
         let named = self.commissions.recipients.get(&serial);
+        let named = named.or((request.action == "metadata.read").then_some(&request.recipient));
         if named.ok_or(Denied::Refused("not_commissioned"))? != recipient {
             return Err(Denied::Decision(Denial::WrongRecipient));
         }
@@ -275,7 +279,8 @@ impl Host {
 
     fn supported(&mut self, handle: &str, finding: Finding<'_>, now: f64) -> Result<(), Denied> {
         let unknown = Denied::Decision(Denial::UnknownAssignment);
-        let request = self.held(handle).ok_or(unknown)?.request.clone();
+        let held = self.held(handle).ok_or(unknown)?;
+        let (request, task) = (held.request.clone(), held.task.clone());
         let serial = self.meant(handle, finding.recipient)?;
         if finding.worker != request.worker {
             return Err(Denied::Decision(Denial::WrongWorker));
@@ -288,7 +293,8 @@ impl Host {
             resource: &request.resource,
             request_id: finding.request_id,
             adapter: finding.adapter,
-            task: None,
+            // The trusted host names the assignment itself. Whether its task still runs is decided below.
+            task: task.as_ref().and_then(Task::reference),
         };
         let since = evidence.as_ref().map(|(_, suspended)| (serial, *suspended));
         self.decide(handle, ask, now, since)?;
@@ -305,14 +311,12 @@ impl Host {
         Ok(())
     }
 
-    /// Keep an approved release as the evidence for one finding, if this run invoked it.
+    /// Keep an approved release as the evidence for one finding, if this assignment invoked it.
     pub(crate) fn witness(&mut self, handle: &str, request_id: &str, invoked: Option<(u64, u32)>) {
-        let run = self.handles.get(handle);
-        if let Some((serial, suspended)) = invoked.filter(|(serial, _)| run == Some(serial)) {
-            if self.commissions.stages.contains_key(&serial) {
-                let evidence = (request_id.into(), suspended);
-                self.commissions.evidence.insert(serial, evidence);
-            }
+        let asked = self.handles.get(handle);
+        if let Some((serial, suspended)) = invoked.filter(|(serial, _)| asked == Some(serial)) {
+            let evidence = (request_id.into(), suspended);
+            self.commissions.evidence.insert(serial, evidence);
         }
     }
 

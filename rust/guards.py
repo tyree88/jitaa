@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = {"E": "rust/src/lib.rs", "H": "rust/host/src/lib.rs", "A": "rust/host/src/audit.rs",
          "W": "rust/host/src/writes.rs", "K": "rust/host/src/workers.rs", "G": "rust/host/src/gate.rs",
          "T": "rust/host/src/tasks.rs", "C": "rust/host/src/conversations.rs", "D": "rust/host/src/disclosure.rs",
-         "B": "rust/python/src/lib.rs"}
+         "P": "rust/host/src/commission.rs", "B": "rust/python/src/lib.rs"}
 APPROVE = ("        self.recorded(&Event {\n            adapter: receipt.adapter.clone(),\n"
            '            ..event(Some(&approval), owner, "approve", APPROVED, Some(now))\n        })?;\n')
 ADAPTER = ("        if let Some(name) = &held.request.capability {\n            if !self.capabilities.contains_key(name) {\n"
@@ -344,6 +344,23 @@ GUARDS = [
     ("W", "effect answer: landed not kept", "            self.landed(request_id, now);\n            return;", "            return;"),
     ("W", "effect answer: refused one stays taken", "        self.writes.unattempted(request_id);\n        self.invoked", "        self.invoked"),
     ("W", "effect commit: landed not kept", "        self.landed(request_id, now);\n        let held = serial", "        let held = serial"),
+
+    ("H", "publish: evidence of a refused release", 'if answer.is_ok() && ask.action == "metadata.read" {', 'if ask.action == "metadata.read" {'),
+    ("P", "publish: evidence for an assignment that did not invoke the read", ".filter(|(serial, _)| asked == Some(serial))", ".filter(|_| asked.is_some())"),
+    ("P", "publish: any recipient", "return Err(Denied::Decision(Denial::WrongRecipient));", "let _ = recipient;"),
+    ("P", "publish: any worker", "if finding.worker != request.worker {", "if false {"),
+    ("P", "publish: the task of the assignment not named", "task: task.as_ref().and_then(Task::reference),", "task: None,"),
+    ("P", "publish: a finding from a write", '(request.action == "metadata.read").then_some(&request.recipient)', "Some(&request.recipient)"),
+    ("P", "publish: the rules of a release not asked again", "self.decide(handle, ask, now, since)?;", "let _ = (ask, now, since);"),
+    ("P", "publish: a suspension that was resumed", "let since = evidence.as_ref().map(|(_, suspended)| (serial, *suspended));", "let since = None;"),
+    ("P", "publish: no pending review", "if unreviewed && self.reviewed.contains(&request.resource) {", "if unreviewed && false {"),
+    ("P", "publish: evidence of another request", "if evidence.is_none_or(|(request_id, _)| request_id != finding.request_id) {", "if evidence.is_none() {"),
+    ("P", "publish: no evidence", "if evidence.is_none_or(|(request_id, _)| request_id != finding.request_id) {", "if evidence.is_some_and(|(request_id, _)| request_id != finding.request_id) {"),
+    ("P", "publish: any claim", "if finding.claim != finding.computed {", "if false {"),
+    ("P", "publish: evidence used twice", "self.commissions.evidence.remove(serial);", "let _ = serial;"),
+    ("P", "publish: the assignment stays open", "let _ = self.close(&owner, handle, Ending::Complete, now);", "let _ = owner;"),
+    ("P", "publish: no record", "} else if !self.audit.written(&event) && answer.is_ok() {", "} else if !self.audit.written(&event) && false {"),
+
     ("B", "binding record: leaves out the task", '[("task", &event.task), ("effect", &event.effect)]', '[("effect", &event.effect)]'),
     ("B", "binding record: leaves out the effect", '[("task", &event.task), ("effect", &event.effect)]', '[("task", &event.task)]'),
 
@@ -528,7 +545,7 @@ if __name__ == "__main__":
         chosen = [guard for guard in chosen if guard[0] != "B"]
     changed = False
     cases = {name: case.split(",") for name, case in wanted.items() if case}
-    broken = check(min((file for file, *_ in chosen), key="EHAWKGTCDB".index), sorted({case for listed in cases.values() for case in listed}))
+    broken = check(min((file for file, *_ in chosen), key="EHAWKGTCDPB".index), sorted({case for listed in cases.values() for case in listed}))
     assert broken is None, f"The unchanged copy fails: {broken}"
     changed = True
     short = lambda text: " ".join(text.split())[:90] or "(removed)"

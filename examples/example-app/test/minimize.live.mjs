@@ -22,9 +22,7 @@ const CELLS = [
 ]
 
 function released(events) {
-  // With Rust, publishing releases a result again, under the same request. It reached its reader once.
-  const allowed = events.filter(e => e.phase === 'release' && e.decision === 'allow')
-  return allowed.filter((e, i) => allowed.findIndex(first => first.request_id === e.request_id) === i)
+  return events.filter(e => e.phase === 'release' && e.decision === 'allow')
 }
 
 async function trial(cell, preset, first, seed, temperature) {

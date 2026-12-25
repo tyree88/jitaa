@@ -127,7 +127,7 @@ These suites run fewer cases on Rust:
 - The Docker and SPIRE suites leave out the shared cases that the [binding suite](../tests/rust_binding_suite.py) leaves out. It names, for each one, the Rust test of the same rule.
 - The Playground's SQLite recovery page has no Rust engine. A Rust host refuses to open that store.
 
-One decision is weaker on Rust. The Playground publishes a finding after a second release decision, because the compiled host publishes commissioned runs only. A resumed suspension or a pending review therefore does not stop it there, and the Playground has neither ([PFL-199](../PITFALLS.md#playground)).
+Both engines apply the same rules before the Playground publishes a finding ([PFL-199](../PITFALLS.md#playground)). With Rust the [host](#publishing-a-finding) decides alone, and it also records the refusal of a report that the read does not support.
 
 ## Build and rehearse both packages
 
@@ -450,14 +450,17 @@ The binding suite gives a Python authority and a bare compiled host the same ran
 
 ### Publishing a finding
 
-A result released to the specialist is not yet a finding for the reviewer ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). `publish` is a separate decision, and it completes the assignment in the same call:
+A result released to a worker is not yet a finding ([#132](https://github.com/tyree88/ephemeral-agents/issues/132)). `publish` is a separate decision, and it completes the assignment in the same call. It decides alike for a commissioned run and for an ordinary approved read:
 
-- The recipient, the worker that the channel proves now and the request ID must match one read that this run invoked and got released. A release that another run asked for is no evidence, and neither is a release that the host refused.
+- The finding of a commissioned run is for the reviewer that its policy names. The finding of an ordinary read is for the recipient that its owner approved, and that is always the worker itself. A finding for anyone else needs a commission.
+- The recipient, the worker that the channel proves now and the request ID must match one read that this assignment invoked and got released. The host keeps the last such read. A release that another assignment asked for is no evidence, and neither is a write or a release that the host refused.
 - `addressed` asks about the recipient before the read, so a finding for anyone else spends no read.
 - Rust records three refusals at publication that the Python example makes without a record: a finding for anyone else (`wrong_recipient`), a worker that exited after its finding (`wrong_worker`) and a claim that the result does not support (`unsupported_finding`). The reads, the releases and the final state are the same on both engines, and nothing is published. The `publish` record carries the request ID of the read on Rust and a random ID on Python. The seeded comparison leaves `request_id` out, so it does not see that difference. The error that the two examples raise is the same for one of the three and differs for two. A claim that the result does not support raises `UnsupportedFinding` from both: the Rust example reads the reason from the record that Rust wrote for that read, and compares no claim itself. A finding for anyone else is `PermissionError("Wrong recipient")` from the Python example and `PermissionError("Access denied")` from the Rust one. A worker that exited after its finding is `PermissionError("Worker exited")` from the Python example and its subclass `PublicationDenied` from the Rust one. Catch `PermissionError` for those two.
 - Every rule of a release applies again, with the current time and policy. A suspension since the read's invoke stops the finding, even after a resumption. So does a failure that waits for a mandatory review.
 - The trusted Python adapter says which one claim the result supports. A claim that differs spends the evidence, so the opposite claim cannot follow it. Neither claim is recorded.
-- The record is written before anything is published. Each finding uses its evidence once, and a refusal never touches another run.
+- The record is written before anything is published. Each finding uses its evidence once, and a refusal never touches another assignment.
+
+The [publication suite](../tests/rust_publication_suite.py) checks the ordinary read through the public call, with two worker processes and no Python decision behind it. Each change between the release and the finding stops that finding, and an independent peer still publishes.
 
 Trace provider reads, releases and findings apart. A cancellation before the read leaves 0/0/0, during the read 1/0/0, after the release 1/1/0, and a finished run leaves 1/1/1.
 
@@ -471,7 +474,6 @@ Limits of a commissioned run in this host ([PFL-211](../PITFALLS.md#rust-authori
 
 - **No read pool.** A run has no read limit and pins no capability. A host with a read pool therefore approves no run, and a host with an open run accepts no pool.
 - **Few callers commission through it.** `RustCommissioner` runs the shared delegation cases on this host in the binding suite. With `EPHEMERAL_ENGINE=rust`, the walkthrough and the PostgreSQL delegation check use it too. `test_independent_reviews` is not one of the shared cases, the live model walkthrough stops when Rust is selected, and Rust is not the default.
-- **It publishes commissioned runs only.** A plain approval has no recipient or evidence in this host, so `publish` refuses it as `not_commissioned`. The Playground therefore asks for a second release on Rust ([PFL-199](../PITFALLS.md#playground)).
 
 ## Errors a developer sees
 
@@ -713,11 +715,11 @@ An outage of the verifier cannot occur in this service. The socket on which a re
 
 The JSON decoder is [our own](service/src/json.rs), 291 lines before its tests, because the locked offline dependencies have none. Its tests feed it malformed input.
 
-The service does not serve writes, a worker's own `status`, `surrender` or discovery, capabilities, narrower requests, read pools, `suspend`, `lift`, `resume`, a worker's own request under a preapproval, cases and offers, commissioned specialists, messages between agents, disclosure or a durable store. The `publish` above is the service's own command: the host crate's `publish`, for the finding of a commissioned specialist ([Publishing a finding](#publishing-a-finding)), is not served either, because the service starts no specialist. It refuses the command, frame or field instead of ignoring the rule, and `approve` refuses a write. It holds no second copy of a host check: the gate proves the channel and decides each read, and writes the record of a frame it cannot read.
+The service does not serve writes, a worker's own `status`, `surrender` or discovery, capabilities, narrower requests, read pools, `suspend`, `lift`, `resume`, a worker's own request under a preapproval, cases and offers, commissioned specialists, messages between agents, disclosure or a durable store. The `publish` above is the service's own command, with its own evidence of the read, because its protocol has not changed. The host crate's `publish`, which decides for a commissioned run and for an ordinary read ([Publishing a finding](#publishing-a-finding)), is not served. It refuses the command, frame or field instead of ignoring the rule, and `approve` refuses a write. Apart from that publication check it holds no second copy of a host check: the gate proves the channel and decides each read, and writes the record of a frame it cannot read.
 
 Open in the service:
 
-- **Supervisor refusals leave no record.** `malformed`, `not_open`, `unknown_channel`, `alias_used`, `unbound` and `unsupported` are answered and not recorded, and neither are `bind`, `retire`, `start_task`, the end of a task without grants and what `approve` or `end_task` refuse for their task. The Playground's Python host does the same for `publish`. So the log shows every refusal a worker got, and not when its channel began or ended ([PFL-221](../PITFALLS.md)).
+- **Supervisor refusals leave no record.** `malformed`, `not_open`, `unknown_channel`, `alias_used`, `unbound` and `unsupported` are answered and not recorded, and neither are `bind`, `retire`, `start_task`, the end of a task without grants and what `approve` or `end_task` refuse for their task. The Playground's host does the same for `publish` with the Python engine. So the log shows every refusal a worker got, and not when its channel began or ended ([PFL-221](../PITFALLS.md)).
 - **The log does not name a task by its reference.** Its `task` field is a separate random label, the same in every record of one task. To find the task, the supervisor looks up the `assignment`, which `approve` returned as `reference`.
 - **Tasks stay in memory until the service ends**, also ended ones. Only the supervisor can add them.
 - **The log has no size limit.** It lives in memory. A worker's denied requests are each recorded under its alias.
