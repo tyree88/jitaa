@@ -159,13 +159,34 @@ The stream and the export leave out the task text, credentials, handles, tool ar
 
 This is a single-host prototype. Bearer possession plus the MCP session identifies a connection and does not attest the process. An agent with another provider route or credentials can bypass it. Run the agent without those routes for mandatory mediation. Do not expose the local listener as an enterprise identity service. The graph and its export are operational history. The copy of the engine's records in them is not a signed or durable audit.
 
+### After a restart of the host
+
+A restart ends all access, also after a crash. No approval, key or session comes back, and the new host does not repeat a call or a decision.
+
+| Kept in the stored file on port 3100 | Gone with the host |
+| --- | --- |
+| Connections. An endpoint is listed again, which calls no tool. An imported command stays **Paused** until you review it again. | Every execution, approval, allowance and waiting request, with the private process that decided them |
+| The latest 300 rows of your browser workspace and a count of the rows that were lost, shown as a **Gap** | The engine's records. The graph says that they are gone, and **Assignments** is empty. |
+| Exporter keys, which can only send reports | Agent keys and MCP sessions. A worker is refused and needs a new key. |
+
+On another port nothing is stored. The kept rows are for reading only: no command acts on an execution that has ended, and only **Disconnect** removes its rows. Another browser workspace does not see them. An open page shows no access while the host is away. The new host does not know that page, so reload it.
+
+Look at the last row of each call under **Calls and decisions** when you do not know what happened:
+
+- **Released**, **Withheld**, **Blocked** or **Failed**: that is the outcome. It does not show whether the agent received a released result.
+- **Invoked** without one of these: the provider may have got the call and finished it. The host cannot know. Check at the provider before you repeat it.
+- **Approving** without **Approved**: the engine may have approved it, but that approval is gone and the call was not sent.
+
+When only the answer to your decision is lost and the host still runs, send the decision again. An approval then returns the first assignment. A new host refuses it. To go on after a restart, connect the agent again and approve each read again.
+
 ### Gateway checks
 
-Run from this directory. The first two commands use MCP servers on loopback, and `npm test` includes them. The second checks each approval as one assignment, and the end of one assignment before the engine admits a call, during the provider call and after the release, with a Python SDK process and a plain MCP client in both roles, on a clock that the test sets. It also applies each of the four controls while four reads are at two providers and a fifth waits for a decision, connects the source again, and prints for each control what it ended and what went on. For the end during a provider call it prints one trace of the engine's records, the provider's log, the owner's events and the receipts of both workers. It compares the export of a denied, a withheld and a released call with the engine's own records, the provider's log and those receipts, one of which is lost on the way, and looks for private marker values in the stream, a reload, the replies to the owner and the export. On Rust it also follows a delegated call of three worker processes from the task to the provider's log, and ends one grant, one allowance and one task alone, before and during a provider call, while an unrelated worker reads on. It calls one tool once through the gateway and once directly, and compares the provider's own count with the one mediated call and the one reported call. The exporters there are test processes that send OTLP over HTTP. Set `EPHEMERAL_ENGINE=rust` to check Rust. The other two commands require the local unready checkout, the two pinned model files and kind. The last command also uses Chrome and kubectl to compare the checkout and CoreDNS Deployments to the Python result and graph before and after a page reload.
+Run from this directory. The first three commands use MCP servers on loopback, and `npm test` includes them. The second checks each approval as one assignment, and the end of one assignment before the engine admits a call, during the provider call and after the release, with a Python SDK process and a plain MCP client in both roles, on a clock that the test sets. It also applies each of the four controls while four reads are at two providers and a fifth waits for a decision, connects the source again, and prints for each control what it ended and what went on. For the end during a provider call it prints one trace of the engine's records, the provider's log, the owner's events and the receipts of both workers. It compares the export of a denied, a withheld and a released call with the engine's own records, the provider's log and those receipts, one of which is lost on the way, and looks for private marker values in the stream, a reload, the replies to the owner and the export. On Rust it also follows a delegated call of three worker processes from the task to the provider's log, and ends one grant, one allowance and one task alone, before and during a provider call, while an unrelated worker reads on. It calls one tool once through the gateway and once directly, and compares the provider's own count with the one mediated call and the one reported call. The exporters there are test processes that send OTLP over HTTP. Set `EPHEMERAL_ENGINE=rust` to check Rust. The third kills the host process before a call, during a held provider reply and after a decision whose answer the owner never got, and starts it again on the same stored file. It runs the host without the Next.js pages. [One browser check](test/restart.spec.mjs) kills the whole application. The other two commands require the local unready checkout, the two pinned model files and kind. The last command also uses Chrome and kubectl to compare the checkout and CoreDNS Deployments to the Python result and graph before and after a page reload.
 
 ```sh
 node --test test/gateway.test.mjs
 node --test test/assignment.test.mjs
+node --test test/restart.test.mjs
 PLAY_GATEWAY=1 node --test test/gateway-live.test.mjs
 npm run build && PLAY_GATEWAY=1 npm run browser:chrome -- gateway.spec.mjs
 ```

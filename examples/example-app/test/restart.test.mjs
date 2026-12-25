@@ -214,7 +214,7 @@ exec "${python}" "$@"\n`,{mode:0o700})
       req.end(text)
       return {answer:()=>answer,close(){req.destroy();relay.close()}}
     }
-    return {command,stream,enter,page,file,source,server,agent,unheard,heard:()=>heard}
+    return {command,stream,enter,connect,page,file,source,server,agent,unheard,heard:()=>heard}
   }
   return {calls,login,authorities,path,start,kill,
     hold(){held=Promise.withResolvers();return ()=>{const {resolve}=held;held=undefined;resolve()}},
@@ -267,7 +267,8 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     }
     assert.deepEqual([page.decisions,file.assignments],[[],[]])
     const other=await login()
-    assert.deepEqual(await other.page(),{sources:[],events:[],decisions:[],state:'Connected'})
+    // What the host sent, because the page itself drops a row of a source that it does not know.
+    assert.deepEqual(await other.connect(),{sources:[],events:[],decisions:[]})
     for(const {id} of agents) assert.equal((await other.command({action:'remove',id})).status,404)
     assert.deepEqual([calls,authorities().length],[counts,started])
     return file

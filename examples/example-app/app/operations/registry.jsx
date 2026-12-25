@@ -23,7 +23,8 @@ export function useFeeds(ready){
       const message=JSON.parse(data)
       setData(previous=>({...merge(previous,message),state:'Connected',at:Date.now()}))
     }
-    stream.onerror=()=>setData(previous=>({...previous,state:'Disconnected'}))
+    // The browser tries again by itself, but not after a refusal: a new host does not know this session.
+    stream.onerror=()=>setData(previous=>({...previous,state:'Disconnected',closed:stream.readyState===EventSource.CLOSED}))
     return ()=>stream.close()
   },[ready])
   return data
