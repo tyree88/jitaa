@@ -382,6 +382,8 @@ The complete [M4 recipe](rust-m4-results.md#reproduce) ran twice with no other b
 | In memory | median 0.6 ms, longest 5 ms | median 1.0 ms, longest 6 ms | median 4 ms, longest 100 ms |
 | One flushed line for each record | median 0.6 ms, longest 5 ms | median 1.0 ms, longest 16 ms | median 294 ms, longest 998 ms |
 
+The longest ending is the least stable number. On a busier machine a reviewer measured 45 to 131 ms with the log in memory.
+
 With the log in memory, the busy threads made 133,000 calls on `0d14475`, 146,000 on `cb8375c` and 943,000 on the Python engine. So with threads that do nothing but decide, the Rust engine is still much slower. The table uses the `Authority` class. Threads that call the bare binding, with a flushed line for each record, press harder: an ending then took 10 to 31 ms at the median and up to 0.33 s.
 
 `python3 -B rust/bench/report.py < rust/bench/m10-0d14475.jsonl` and the same with `m10-cb8375c.jsonl` print the complete tables.
