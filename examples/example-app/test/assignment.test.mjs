@@ -2036,6 +2036,10 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual([known(grant).live,...ending(owner.feeds(),owner.source(b.id)).map(row=>row.label)],Array(2).fill('No calls left'))
     assert.equal(await b.call('alpha'),null)
     assert.equal(now(b,grant),'No calls left') // The refused call is a record too, and spent nothing.
+    assert.deepEqual([owner.feeds().decisions.some(row=>row.assignment===grant&&row.operation==='invoke'&&row.decision!=='allow'),
+      facts(owner.feeds(),{execution:b.execution,assignment:grant}).left[0]],[true,0])
+    // Who holds nothing is only known while the stream lasts.
+    assert.deepEqual(['Connected','Disconnected'].map(state=>facts({...owner.feeds(),state},{execution:idle.execution}).holds[0]),[[],'unknown'])
     // The use changed the state of no other grant, so only what it touched is refused.
     const touched=new Set(check(owner.feeds(),answer).map(({claim})=>[claim.execution??claim.resource,claim.assignment??'',claim.fact].join('/')))
     assert.deepEqual(touched,new Set([...['now','left','invoked','released'].map(fact=>[b.execution,grant,fact].join('/')),b.execution+'//holds',server+'//holds']))
