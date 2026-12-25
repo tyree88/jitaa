@@ -16,7 +16,7 @@ class Eligibility(unittest.TestCase):
         }
         self.job = {"name": "acceptance", "status": "queued", "run_id": 42,
                     "run_attempt": 1, "head_sha": "abc",
-                    "labels": ["self-hosted", "linux", "ARM64", label_for(self.run, "acceptance")]}
+                    "labels": [label_for(self.run, "acceptance")]}
         self.pr = {"number": 1, "state": "open", "user": {"id": OWNER_ID},
                    "base": {"ref": "dev", "sha": "def", "repo": {"id": REPO_ID}},
                    "head": {"ref": "feature", "sha": "abc", "repo": {"id": REPO_ID}}}

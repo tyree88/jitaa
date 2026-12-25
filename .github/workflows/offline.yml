@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   acceptance:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["self-hosted","linux","ARM64","ea-dev-{0}-{1}-acceptance"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-acceptance"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,6 +20,8 @@ jobs:
       - name: Verify local interpreter under a restricted environment
         if: runner.environment == 'self-hosted'
         run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
           expected="$(python3 -I -c 'import sys; print(sys.version)')"
           actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
           test "$expected" = "$actual"
@@ -35,7 +37,7 @@ jobs:
       - run: python3 -B -m unittest discover -s rust/bench -v
 
   rust-decisions:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["self-hosted","linux","ARM64","ea-dev-{0}-{1}-rust-decisions"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-rust-decisions"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     defaults:
       run:
@@ -50,6 +52,8 @@ jobs:
       - name: Verify local interpreter under a restricted environment
         if: runner.environment == 'self-hosted'
         run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
           expected="$(python3 -I -c 'import sys; print(sys.version)')"
           actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
           test "$expected" = "$actual"
@@ -83,7 +87,7 @@ jobs:
       - run: ./package.sh "$RUNNER_TEMP/packages"
 
   rust-python-binding:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["self-hosted","linux","ARM64","ea-dev-{0}-{1}-rust-python-binding"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-rust-python-binding"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,6 +99,8 @@ jobs:
       - name: Verify local interpreter under a restricted environment
         if: runner.environment == 'self-hosted'
         run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
           expected="$(python3 -I -c 'import sys; print(sys.version)')"
           actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
           test "$expected" = "$actual"
@@ -116,7 +122,7 @@ jobs:
       - run: python3 -B -m unittest discover -s tests -p cutover_rehearsal.py -v
 
   postgres:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["self-hosted","linux","ARM64","ea-dev-{0}-{1}-postgres"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-postgres"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,6 +134,8 @@ jobs:
       - name: Verify local interpreter under a restricted environment
         if: runner.environment == 'self-hosted'
         run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
           expected="$(python3 -I -c 'import sys; print(sys.version)')"
           actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
           test "$expected" = "$actual"
@@ -143,7 +151,7 @@ jobs:
           EPHEMERAL_ENGINE: rust
 
   playground:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["self-hosted","linux","ARM64","ea-dev-{0}-{1}-playground"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-playground"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
     timeout-minutes: 25  # Both engines took 14 minutes on a slow runner.
     defaults:
       run:
@@ -158,6 +166,8 @@ jobs:
       - name: Verify local interpreter under a restricted environment
         if: runner.environment == 'self-hosted'
         run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
           expected="$(python3 -I -c 'import sys; print(sys.version)')"
           actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
           test "$expected" = "$actual"
@@ -178,6 +188,9 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx playwright install --with-deps chromium
+        if: runner.environment == 'github-hosted'
+      - run: npx playwright install chromium
+        if: runner.environment == 'self-hosted'
       - run: npm run browser
       # Both again with the compiled host deciding. test/engine.test.mjs and the browser suite fail if it did not.
       - run: python3 -m pip install --no-deps ../../rust/python

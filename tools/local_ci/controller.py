@@ -4,6 +4,7 @@ Execute this from a reviewed, trusted checkout on the Mac, never from PR code.
 The guest receives a short-lived registration token, never the host's GitHub login.
 """
 import argparse
+import base64
 import fcntl
 import json
 import os
@@ -59,7 +60,7 @@ def eligible(run, job, pr=None, dev_sha=None):
             or job.get("run_attempt") != run.get("run_attempt")
             or job.get("head_sha") != run.get("head_sha")):
         return False
-    if set(job.get("labels", ())) != {"self-hosted", "linux", "ARM64", label_for(run, job["name"])}:
+    if set(job.get("labels", ())) != {label_for(run, job["name"])}:
         return False
     if run.get("event") == "push":
         return run.get("head_branch") == "dev" and run["head_sha"] == dev_sha
@@ -77,14 +78,34 @@ def eligible(run, job, pr=None, dev_sha=None):
     )
 
 
-def verify(run, job):
+def authorize(run, job):
     trusted_repo()
     pr = dev_sha = None
     if run["event"] == "pull_request" and len(run.get("pull_requests", [])) == 1:
         pr = api(repo_path(f"pulls/{run['pull_requests'][0]['number']}"))
     elif run["event"] == "push":
         dev_sha = api(repo_path("git/ref/heads/dev"))["object"]["sha"]
-    return eligible(run, job, pr, dev_sha)
+    if not eligible(run, job, pr, dev_sha):
+        return None
+    checkout = pr["merge_commit_sha"] if pr else dev_sha
+    if not checkout:
+        return None
+    workflow = (HERE.parent.parent / ".github/workflows/offline.yml").read_bytes()
+    for ref in {run["head_sha"], checkout}:
+        actual = api(repo_path(f"contents/.github/workflows/offline.yml?ref={ref}"))
+        if actual["encoding"] != "base64" or base64.b64decode(actual["content"]) != workflow:
+            return None  # The controller operator must explicitly review changed workflow code.
+    return {
+        "GITHUB_REPOSITORY_ID": str(REPO_ID), "GITHUB_ACTOR_ID": str(OWNER_ID),
+        "GITHUB_RUN_ID": str(run["id"]), "GITHUB_RUN_ATTEMPT": str(run["run_attempt"]),
+        "GITHUB_JOB": job["name"], "GITHUB_EVENT_NAME": run["event"],
+        "GITHUB_SHA": checkout, "GITHUB_WORKFLOW_SHA": checkout,
+        "GITHUB_WORKFLOW_REF": REPO + "/.github/workflows/offline.yml@" +
+        (f"refs/pull/{pr['number']}/merge" if pr else "refs/heads/dev"),
+        "GITHUB_REF": f"refs/pull/{pr['number']}/merge" if pr else "refs/heads/dev",
+        "GITHUB_BASE_REF": "dev" if pr else "",
+        "GITHUB_HEAD_REF": run["head_branch"] if pr else "",
+    }
 
 
 def guest(vm, *args, data=None, timeout=120):
@@ -94,35 +115,65 @@ def guest(vm, *args, data=None, timeout=120):
 def lifecycle(vm, run, job, log):
     label = label_for(run, job["name"])
     command("limactl", "start", "--tty=false", "--name", vm, str(HERE / "lima.yaml"), timeout=240)
-    # Re-read eligibility after provisioning the VM, before issuing any credentials.
-    latest = api(repo_path(f"actions/runs/{run['id']}"))
-    current = api(repo_path(f"actions/jobs/{job['id']}"))
-    if not verify(latest, current) or latest["run_attempt"] != run["run_attempt"]:
-        raise RuntimeError("Queued job no longer matches the approved run")
+    # Trusted scripts are installed before untrusted code is accessible. Provision
+    # packages first, without registration credentials in the VM.
     for target, source in (("provision", "provision.sh"), ("job", "guest-job.sh")):
         dest = f"/root/ea-ci-{target}.sh"
         guest(vm, "sudo", "install", "-m", "700", "/dev/null", dest)
         guest(vm, "sudo", "tee", dest, data=(HERE / source).read_bytes())
+    hook = "/usr/local/bin/ea-ci-prejob.sh"
+    guest(vm, "sudo", "install", "-m", "755", "/dev/null", hook)
+    guest(vm, "sudo", "tee", hook, data=(HERE / "prejob.sh").read_bytes())
+    guest(vm, "sudo", "systemd-run", "--wait", "--unit=ea-ci-provision",
+          "--property=RuntimeMaxSec=15min", "/bin/bash", "/root/ea-ci-provision.sh", job["name"], timeout=930)
+    # Re-read eligibility after provisioning, immediately before issuing credentials.
+    latest = api(repo_path(f"actions/runs/{run['id']}"))
+    current = api(repo_path(f"actions/jobs/{job['id']}"))
+    expected = authorize(latest, current)
+    if not expected or latest["run_attempt"] != run["run_attempt"]:
+        raise RuntimeError("Queued job no longer matches the approved run")
+    guest(vm, "sudo", "install", "-m", "644", "/dev/null", "/etc/ea-ci-job.json")
+    guest(vm, "sudo", "tee", "/etc/ea-ci-job.json", data=json.dumps(expected).encode())
+    # Negative control: exercise the installed hook with no GitHub identity.
+    try:
+        guest(vm, "sudo", "-u", "ea-ci", "env", "-i", hook)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1 or b"mismatched GITHUB_REPOSITORY_ID" not in error.stderr:
+            raise
+    else:
+        raise RuntimeError("Pre-job identity hook admitted a missing identity")
     guest(vm, "sudo", "install", "-m", "600", "/dev/null", "/root/ea-ci-token")
     token = command("gh", "api", "--method", "POST", repo_path("actions/runners/registration-token"), "--jq", ".token")
     guest(vm, "sudo", "tee", "/root/ea-ci-token", data=token)
     del token
-    guest(vm, "sudo", "systemd-run", "--unit=ea-ci-job", "--property=RuntimeMaxSec=40min",
-          "--property=TimeoutStopSec=15s", "/bin/bash", "/root/ea-ci-job.sh", job["name"], vm, label)
-    deadline = time.monotonic() + 43 * 60
+    guest(vm, "sudo", "/bin/bash", "/root/ea-ci-job.sh", "register", job["name"], vm, label)
+    registered = [runner for runner in pages(repo_path("actions/runners?per_page=100"), "runners")
+                  if runner["name"] == vm]
+    if (len(registered) != 1 or registered[0]["busy"]
+            or {listed["name"] for listed in registered[0]["labels"]} != {label}):
+        raise RuntimeError("Runner registration did not have exactly the one approved label")
+    runner_id = registered[0]["id"]
+    # Last check before listening; a root-owned pre-job hook also enforces identity
+    # inside the runner before checkout or candidate steps.
+    if authorize(api(repo_path(f"actions/runs/{run['id']}")),
+                 api(repo_path(f"actions/jobs/{job['id']}"))) != expected:
+        raise RuntimeError("Job changed after registration")
+    guest(vm, "sudo", "systemd-run", "--unit=ea-ci-job", "--property=RuntimeMaxSec=30min",
+          "--property=TimeoutStopSec=15s", "/bin/bash", "/root/ea-ci-job.sh", "run", job["name"], vm, label)
+    deadline = time.monotonic() + 33 * 60
     while time.monotonic() < deadline:
         current = api(repo_path(f"actions/jobs/{job['id']}"))
         if current["status"] == "completed":
-            if current.get("runner_name") != vm:
+            if current.get("runner_name") != vm or current.get("runner_id") != runner_id:
                 raise RuntimeError("Job completed on an unexpected runner")
-            return current.get("conclusion")
+            return current.get("conclusion"), runner_id
         unit = guest(vm, "sudo", "systemctl", "show", "ea-ci-job", "-p", "ActiveState", "--value").strip()
         if unit not in (b"active", b"activating"):
             # GitHub may finish recording a job just after the runner exits.
             time.sleep(10)
             current = api(repo_path(f"actions/jobs/{job['id']}"))
-            if current["status"] == "completed" and current.get("runner_name") == vm:
-                return current.get("conclusion")
+            if current["status"] == "completed" and current.get("runner_name") == vm and current.get("runner_id") == runner_id:
+                return current.get("conclusion"), runner_id
             raise RuntimeError(f"Runner stopped before GitHub recorded completion: {unit.decode()}")
         time.sleep(15)
     raise TimeoutError("Runner exceeded its bounded lifetime")
@@ -131,7 +182,7 @@ def lifecycle(vm, run, job, log):
 def cleanup(vm, log):
     # Capture runner service logs privately, then delete only this controller's VM.
     try:
-        log.write_bytes(guest(vm, "sudo", "journalctl", "-u", "ea-ci-job", "--no-pager"))
+        log.write_bytes(guest(vm, "sudo", "journalctl", "-u", "ea-ci-job", "-u", "ea-ci-provision", "--no-pager"))
     except (subprocess.SubprocessError, OSError):
         pass
     names = command("limactl", "list", "-q").decode().split()
@@ -157,7 +208,7 @@ def run_job(run, job):
         json.dump(state, f)
     print(f"Starting {job['name']} on {vm} at {run['head_sha']}", flush=True)
     try:
-        state["state"] = lifecycle(vm, run, job, record.with_suffix(".log"))
+        state["state"], state["runner_id"] = lifecycle(vm, run, job, record.with_suffix(".log"))
     except BaseException:
         state["state"] = "controller-error"
         raise
@@ -183,7 +234,7 @@ def candidates(run_id=None):
         if run["status"] == "completed":
             continue
         for job in pages(repo_path(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"), "jobs"):
-            if verify(run, job):
+            if authorize(run, job):
                 yield run, job
 
 
