@@ -92,7 +92,7 @@ for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do
   sed -i.this "s/$commit/0000000000000000000000000000000000000000/" "source/$file"
 done
 build/bin/python -m pip wheel -q --no-deps --wheel-dir restamped "$out/source" "$out/source/rust/python"
-for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do mv "source/$file.this" "source/$file"; done
+for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do mv "source/$file.this" "source/$file" && touch "source/$file"; done
 # Go back to an earlier pair, then to Python alone.
 other/bin/python -m pip install -q --no-index --force-reinstall package/*.whl
 other/bin/python -I source/rust/rehearse.py
