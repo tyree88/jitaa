@@ -14,7 +14,7 @@ runner minutes still count toward the private repository's plan.
 
 | Check | Purpose | Execution |
 | --- | --- | --- |
-| security-semgrep | First-party security patterns | CE 1.183.0, pinned OCI image digest; public security-audit rules downloaded, rule digest logged, execution without networking, source mount read-only, metadata-only findings |
+| security-opengrep | First-party security patterns | OpenGrep 2.2.0, verified release asset and pinned Ubuntu image; public security-audit rules downloaded, digest logged, tracked candidate read-only, no networking or credentials, metadata-only findings |
 | security-secrets | Credentials and tokens | Gitleaks 8.30.1; exact SHA-256 asset, redacted candidate tree and introduced commit history |
 | security-dependencies | Known dependency vulnerabilities | OSV-Scanner 2.8.1, verified asset; all tracked supported lockfiles, offline matching with current public advisory databases |
 | security-workflows | CI and supply-chain unsafe patterns | zizmor 1.33.1, verified asset, offline GitHub workflow audit |
@@ -35,7 +35,33 @@ would create another private-code boundary. Revisit only to close a concrete gap
 GitHub Advanced Security code-scanning features for private repositories may
 require paid licensing; these standalone jobs do not depend on it.
 
-## Baseline at 7440a29dc9df0b08e5a88d152063eb58bb372b26
+## Scanner selection at 4c6fffff973891d26ab9493087166f258566c79b
+
+On December 25, both scanners ran three times against the same archived dev
+commit, public rule-pack SHA-256
+`ad8026f1e25f3150466cd2c1c0097dac8e0c099c5118d7dcd0eed28cbc0e4bcf`,
+and isolated ARM64 Linux containers with four CPU and 4 GiB limits.
+
+| Metric | OpenGrep 2.2.0 | Semgrep CE 1.183.0 |
+| --- | --- | --- |
+| Median wall time | 1.91 s | 5.64 s |
+| Files reported scanned | 228 | 227 |
+| Findings and errors | 1, 0 | 1, 0 |
+| Cross-file Rust/Python positive controls | 2/2 | 0/2 |
+| Safe controls flagged | 0 | 0 |
+
+Both found the same TLS warning; the extra OpenGrep target was a PNG, not
+additional source coverage. Actual scan returned no cross-file languages with
+this public rule pack. Separate local positive/negative fixtures verified
+cross-file analysis with explicitly enabled Python and Rust taint rules; the
+fixtures demonstrate scanner behavior, not production authorization proof.
+Prefer one primary scanner. Add reviewed project-specific rules for authority
+boundaries only when their real negative controls prove useful. OpenGrep's
+LGPL engine and local operation do not remove the obligation to review rule
+licenses or keep source isolated. Do not enable autofix. The 2.2.0 asset fixes
+[GHSA-6m8v-5hp8-q8qm](https://github.com/opengrep/opengrep/security/advisories/GHSA-6m8v-5hp8-q8qm).
+
+## Earlier baseline at 7440a29dc9df0b08e5a88d152063eb58bb372b26
 
 Real, read-only runs on an isolated checkout (December 25, 2026):
 - Semgrep CE security-audit: 227 tracked files scanned, 1 warning, 0 scan
@@ -61,7 +87,7 @@ Real, read-only runs on an isolated checkout (December 25, 2026):
 
 ## Rollout and acceptance
 
-1. Independent review of this separate feature PR; existing release PR #317
+1. Independent review of this separate feature PR; merged release PR #317
    remains unchanged. Check pinned scanner assets and container digest, safe
    source handling, and truthful result reporting.
 2. Run the four standalone jobs on the feature PR. Finding or scanner error
@@ -96,7 +122,9 @@ Real, read-only runs on an isolated checkout (December 25, 2026):
 | P2 | Coverage trends and quality metrics | Real line/branch coverage and security-critical mutation tests across Rust/Python/JS; no invented metrics; speed, reliability, defect/rework trends |
 
 Primary references:
-- [Semgrep CE CI](https://docs.semgrep.dev/deployment/oss-deployment)
+- [OpenGrep v2.2.0](https://github.com/opengrep/opengrep/releases/tag/v2.2.0)
+- [OpenGrep rule and interfile guidance](https://github.com/opengrep/opengrep/blob/main/docs/interfile/05-cli-and-tools.md)
+- [Semgrep CE CI comparison](https://docs.semgrep.dev/deployment/oss-deployment)
 - [Gitleaks](https://github.com/gitleaks/gitleaks)
 - [OSV offline scan](https://google.github.io/osv-scanner/usage/offline-mode/)
 - [zizmor](https://docs.zizmor.sh/usage/)

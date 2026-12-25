@@ -13,42 +13,56 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  security-semgrep:
+  security-opengrep:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Scan with Semgrep CE (no account, telemetry or source egress)
+      - name: Scan with OpenGrep (no account or source egress)
         shell: bash
         run: |
           set -euo pipefail
           scan="$(mktemp -d)"
-          # Rules are a fresh public threat-intelligence feed. Log the exact
-          # rule-pack digest; allow no network during analysis.
-          curl -fsSL --max-time 45 https://semgrep.dev/c/p/security-audit -o "$scan/rules.yml"
-          sha256sum "$scan/rules.yml"
+          mkdir "$scan/source" "$scan/output" "$scan/rules"
+          curl -fsSL --max-time 90 https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86 -o "$scan/opengrep"
+          printf 'c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74  %s\n' "$scan/opengrep" | sha256sum -c -
+          chmod 755 "$scan/opengrep"
+          # Rules are public; log their digest. Scan only the tracked candidate,
+          # not repository metadata, runner credentials or untracked files.
+          curl -fsSL --max-time 45 https://semgrep.dev/c/p/security-audit -o "$scan/rules/security-audit.yml"
+          sha256sum "$scan/rules/security-audit.yml"
+          git archive HEAD | tar -xf - -C "$scan/source"
           set +e
-          docker run --rm --network none --env SEMGREP_SEND_METRICS=off \
-            --volume "$PWD:/src:ro" --volume "$scan:/scan" --workdir /src \
-            semgrep/semgrep@sha256:2e45517a85e13a9cca14a2a00df6bb48affd66b8ebfae1b0991cd57578362fb0 \
-            semgrep scan --config /scan/rules.yml --metrics off --disable-version-check \
-            --strict --error --json --output /scan/findings.json . >"$scan/run.log" 2>&1
+          docker run --rm --platform linux/amd64 --network none --cpus 4 --memory 4g \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=512m --env HOME=/tmp \
+            --user "$(id -u):$(id -g)" --entrypoint /opt/opengrep \
+            --volume "$scan/opengrep:/opt/opengrep:ro" \
+            --volume "$scan/source:/src:ro" --volume "$scan/rules:/rules:ro" \
+            --volume "$scan/output:/out" --workdir /src \
+            ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
+            scan --config /rules/security-audit.yml --enable-interfile --no-git-ignore \
+            --jobs 4 --strict --error --json --output /out/findings.json . >"$scan/output/run.log" 2>&1
           code=$?
           set -e
-          python3 - "$scan/findings.json" <<'PY'
+          python3 - "$scan/output/findings.json" <<'PY'
           import json, sys
           d = json.load(open(sys.argv[1]))
           results = d.get("results", [])
           errors = d.get("errors", [])
-          print(f"Semgrep: {len(results)} findings; {len(errors)} errors; {len(d.get('paths', {}).get('scanned', []))} scanned files")
+          paths = d.get("paths", {}).get("scanned", [])
+          print(f"OpenGrep {d.get('version')}: {len(results)} findings; {len(errors)} errors; {len(paths)} scanned files")
+          print("Cross-file languages:", d.get("interfile_languages_used", []))
           for row in results:
               # Do not print matching source text, credentials or snippets.
               print(json.dumps({"rule": row["check_id"], "path": row["path"], "line": row["start"]["line"],
                                 "severity": row["extra"].get("severity")}))
-          if errors or not d.get("paths", {}).get("scanned"):
-              raise SystemExit("Incomplete scan")
+          if d.get("version") != "2.2.0" or errors or not paths:
+              raise SystemExit("Incomplete or unexpected scan")
+          if results:
+              raise SystemExit("Security findings need triage")
           PY
           exit "$code"
 
