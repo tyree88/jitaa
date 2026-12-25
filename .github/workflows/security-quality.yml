@@ -1,0 +1,145 @@
+name: Security and quality
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-semgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan with Semgrep CE (no account, telemetry or source egress)
+        shell: bash
+        run: |
+          set -euo pipefail
+          scan="$(mktemp -d)"
+          # Rules are a fresh public threat-intelligence feed. Log the exact
+          # rule-pack digest; allow no network during analysis.
+          curl -fsSL --max-time 45 https://semgrep.dev/c/p/security-audit -o "$scan/rules.yml"
+          sha256sum "$scan/rules.yml"
+          set +e
+          docker run --rm --network none --env SEMGREP_SEND_METRICS=off \
+            --volume "$PWD:/src:ro" --volume "$scan:/scan" --workdir /src \
+            semgrep/semgrep@sha256:2e45517a85e13a9cca14a2a00df6bb48affd66b8ebfae1b0991cd57578362fb0 \
+            semgrep scan --config /scan/rules.yml --metrics off --disable-version-check \
+            --strict --error --json --output /scan/findings.json . >"$scan/run.log" 2>&1
+          code=$?
+          set -e
+          python3 - "$scan/findings.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          results = d.get("results", [])
+          errors = d.get("errors", [])
+          print(f"Semgrep: {len(results)} findings; {len(errors)} errors; {len(d.get('paths', {}).get('scanned', []))} scanned files")
+          for row in results:
+              # Do not print matching source text, credentials or snippets.
+              print(json.dumps({"rule": row["check_id"], "path": row["path"], "line": row["start"]["line"],
+                                "severity": row["extra"].get("severity")}))
+          if errors or not d.get("paths", {}).get("scanned"):
+              raise SystemExit("Incomplete scan")
+          PY
+          exit "$code"
+
+  security-secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install verified Gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$d"
+          curl -fsSL --max-time 60 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$d/tool.tar.gz"
+          printf '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  %s\n' "$d/tool.tar.gz" | sha256sum -c -
+          tar -xzf "$d/tool.tar.gz" -C "$d" gitleaks
+      - name: Scan candidate and introduced commits with redaction
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/gitleaks"
+          set +e
+          "$d/gitleaks" dir --redact=100 --no-banner --report-format json --report-path "$d/tree.json" . >"$d/tree.log" 2>&1
+          tree=$?
+          "$d/gitleaks" git --log-opts="$BASE_SHA..$HEAD_SHA" --redact=100 --no-banner --report-format json --report-path "$d/history.json" . >"$d/history.log" 2>&1
+          hist=$?
+          set -e
+          python3 - "$d/tree.json" "$d/history.json" <<'PY'
+          import json, sys
+          for path in sys.argv[1:]:
+              rows = json.load(open(path)) or []
+              print(f"{path.rsplit('/', 1)[-1]}: {len(rows)} redacted findings")
+              for row in rows:
+                  print(json.dumps({"rule": row.get("RuleID"), "path": row.get("File"),
+                                    "line": row.get("StartLine")}))
+          PY
+          test "$tree" -eq 0 && test "$hist" -eq 0
+
+  security-dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify OSV-Scanner release asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/osv-scanner"
+          curl -fsSL --max-time 60 https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64 -o "$file"
+          printf '57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  %s\n' "$file" | sha256sum -c -
+          chmod +x "$file"
+      - name: Scan all tracked lockfiles against downloaded advisory databases
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=()
+          while IFS= read -r -d '' path; do
+            case "${path##*/}" in
+              Cargo.lock|package-lock.json|uv.lock|poetry.lock|Pipfile.lock|pnpm-lock.yaml|yarn.lock|requirements*.txt)
+                files+=(-L "$path")
+                printf 'Scanning %s\n' "$path"
+                ;;
+            esac
+          done < <(git ls-files -z)
+          test "${#files[@]}" -ge 2
+          # Download public advisory databases; offline matching sends no lockfile to OSV.
+          "$RUNNER_TEMP/osv-scanner" scan source --offline --download-offline-databases "${files[@]}"
+
+  security-workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify zizmor release asset and audit CI offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/zizmor"
+          mkdir -p "$d"
+          curl -fsSL --max-time 60 https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz -o "$d/tool.tar.gz"
+          printf '3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43  %s\n' "$d/tool.tar.gz" | sha256sum -c -
+          tar -xzf "$d/tool.tar.gz" -C "$d" zizmor
+          "$d/zizmor" --offline .github/workflows
