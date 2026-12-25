@@ -1,7 +1,7 @@
 // The reference investigation (#202): two workers, two protected tools and one owner, on the real gateway.
 // It records what the product does today, as the control for later issues.
 //
-// This file runs in four processes. The test is the owner and uses only the HTTP routes of the dashboard. The
+// This file runs in five processes. The test is the owner and uses only the HTTP routes of the dashboard. The
 // gateway is the application's own request handler. The workers are two Python processes on the real SDK. The
 // provider is a real MCP server on loopback that counts what reaches it. It is a TEST INSTRUMENT with made-up data,
 // not an integration with any provider.
@@ -291,6 +291,8 @@ if(role==='provider'||role==='gateway'){
 
   // Today's control names an execution. It takes no assignment.
   await a.end()
+  // Before A asks again: a request that nobody approves would end the execution too, and hide a read left alive.
+  await until('the end of A',()=>a.view().state==='Revoked')
   for(const route of held){
     const {receipt,outcome}=await step(a,route,'execution ended',{},()=>a.ask(route))
     assert.equal(receipt.fields,null)
