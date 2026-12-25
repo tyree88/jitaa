@@ -12,7 +12,7 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {machine} from './machine.mjs'
 import {dashboardURL,directory,listMcpTools} from './sources.mjs'
 import {receive} from './telemetry.mjs'
-import {supervise} from './questions.mjs'
+import {answer} from './questions.mjs'
 
 const observer=fileURLToPath(new URL('./observe.py',import.meta.url))
 const digest=value=>createHash('sha256').update(value).digest('hex')
@@ -296,7 +296,7 @@ export function feeds(file=':memory:',origin){
       try{
         const selected=await selectModel(parsed.data.modelId)
         if(!selected) return reply(422)
-        return reply(200,await supervise(()=>({...snapshot(owner),state:'Connected'}),parsed.data.question,selected,closing.signal))
+        return reply(200,await answer(()=>({...snapshot(owner),state:'Connected'}),parsed.data.question,selected,closing.signal))
       }catch{return reply(503)}
       finally{answering=false}
     }

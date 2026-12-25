@@ -5,12 +5,23 @@ import {advise,ask,check,labels,say,told} from '../app/operations/authority.mjs'
 import {agentEnv} from './gateway.mjs'
 
 const script=fileURLToPath(new URL('./questions.py',import.meta.url))
-const letters={agent:'A',connection:'C',grant:'G',request:'R'}
+// What a question can be about, for the model, and the facts of the query that can answer it.
+const topics={
+  use:['what an agent can read or do now, whether it still can, or who can use a connection now',['now','holds']],
+  origin:['who gave, approved or passed on access',['issued']],
+  time:['until when access lasts',['until']],
+  count:['how many calls are left',['left']],
+  calls:['how many calls or results went through',['invoked','released']],
+  effect:['what a call did or changed at the provider',['effect']],
+  loss:['what stops or who loses access when an agent or access ends or is disconnected',['ends']],
+  stop:['how to stop, end, revoke or take back access',['now','action']],
+  other:['anything else: why somebody wants access, what is in a result, what happens outside the gateway',[]],
+}
 
-// One question of the owner. The local model chooses a subject and the numbers of the facts that answer it. It gets short
-// names for the IDs and no way to do anything. The query, the words and the check are here, so nothing that the model
-// writes reaches the page, and nothing unchecked is shown as an answer. feeds() is the owner's snapshot at that moment.
-export async function supervise(feeds,question,selection,signal){
+// One question of the owner. The local model chooses a subject, a topic and the numbers of the facts that answer it. It has
+// no way to do anything. The query, the words and the check are here, so nothing that the model writes reaches the page,
+// and nothing unchecked is shown as an answer. feeds() is the owner's snapshot at that moment.
+export async function answer(feeds,question,selection,signal){
   const child=spawn('python3',['-B','-u',script],{env:agentEnv(),stdio:['pipe','pipe','ignore']})
   // An end of its input lets it stop its model server. A signal would leave that running.
   const stop=()=>child.stdin.end()
@@ -18,40 +29,42 @@ export async function supervise(feeds,question,selection,signal){
   child.stdin.on('error',()=>{})
   signal?.addEventListener('abort',stop,{once:true})
   const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
-  async function turn(data){
+  async function turn(...data){
     child.stdin.write(JSON.stringify(data)+'\n')
     const {value}=await lines.next()
     if(!value) throw Error('No answer from the local model')
     return JSON.parse(value)
   }
   try{
-    const refs=new Map()
-    const ref=(kind,id)=>{
-      if(kind==='agent'&&id==='owner') return 'The owner'
-      if(!refs.has(id)) refs.set(id,letters[kind]+([...refs.values()].filter(r=>r[0]===letters[kind]).length+1))
-      return refs.get(id)
+    const subjects=new Map(feeds().sources.map(({id,name,gateway})=>[name,gateway?.execution?{execution:gateway.execution}:{resource:id}]))
+    const {subject,topic}=await turn(selection,question,[...subjects.keys()],Object.fromEntries(Object.entries(topics).map(([key,[text]])=>[key,text])))
+    const about=subjects.get(subject),before=feeds(),asked=ask(before,{...about,only:topics[topic][1]})
+    // A name stands in quotes, which no name can have, so that it does not read as a part of the fact.
+    const called=labels(before),ids=new Map()
+    const label=(kind,id)=>{
+      if(kind!=='grant') return id==='owner'?'the owner':'"'+called(kind,id)+'"'
+      if(!ids.has(id)) ids.set(id,'G'+(ids.size+1))
+      return ids.get(id)+' ('+called(kind,id).replace(/ \([0-9a-f]+\)$/,'')+')'
     }
-    const subjects=new Map(feeds().sources.map(({id,name,gateway})=>gateway?.execution?
-      [ref('agent',gateway.execution),{name,execution:gateway.execution}]:[ref('connection',id),{name,resource:id}]))
-    const names=Object.fromEntries([...subjects].map(([key,{name}])=>[key,name]))
-    const {name,...subject}=subjects.get((await turn([selection,question,names])).subject)??{}
-    const asked=ask(feeds(),subject)
-    const open=asked.facts.filter(f=>f.fact==='now'&&f.value!=='Not allowed').map(f=>f.assignment)
-    const facts=asked.facts.map(f=>say(f,ref))
+    let claims=[],wanted=[]
+    const facts=asked.facts.map(f=>say(f,label))
     // The window of the model is small. A cut list would answer from half of the facts.
     if(JSON.stringify(facts).length>12000) return {outcome:'too many facts'}
-    const chosen=await turn([facts,open.map(id=>ref('grant',id))])
-    const claims=[...new Set(chosen.facts)].map(n=>asked.facts[n-1])
-    const wanted=open.filter(id=>chosen.stop.includes(ref('grant',id)))
-    // Facts that only say what is not known answer nothing, whatever the model calls them.
-    const unanswered=chosen.answer==='cannot tell'||claims.length>0&&claims.every(f=>f?.value==='unknown')
+    if(topic==='stop'){
+      const open=new Set(asked.facts.filter(f=>f.fact==='now'&&f.value!=='Not allowed').map(f=>f.assignment))
+      const choices=Object.fromEntries(asked.facts.flatMap((f,n)=>f.fact==='action'&&open.has(f.assignment)?[[ids.get(f.assignment),facts[n]]]:[]))
+      const chosen=Object.keys(choices).length?(await turn('stop',choices)).stop:[]
+      wanted=[...open].filter(id=>chosen.includes(ids.get(id)))
+    }else if(facts.length) claims=[...new Set((await turn('facts',Object.fromEntries(facts.map((text,n)=>[n+1,text])))).facts)].map(n=>asked.facts[n-1])
+    // Without a fact, or with facts that only say what is not known, the evidence does not answer.
+    const unanswered=!wanted.length&&claims.every(f=>f?.value==='unknown')
     const now=feeds(),refused=check(now,{...asked,claims,unanswered:unanswered||wanted.length>0})
     const advice=!refused.length&&wanted.length?advise(now,wanted):undefined
-    const again=ask(now,subject),label=labels(now),shown=refused.length?again.facts:claims
+    const again=ask(now,asked),names=labels(now)
     return {outcome:refused.length?'not supported':unanswered?'cannot tell':'answer',refused:refused.map(r=>r.reason),
-      about:name??'All agents and connections',facts:told(now,shown,label),limits:again.limits,
-      ...(advice&&{advice:advice.problem?advice:{ends:advice.ends,text:told(now,[advice.fact],label)[0],
-        also:advice.also.map(r=>r.waiting?label('request',r.waiting):label('grant',r.assignment)+' of '+label('agent',r.execution))}})}
+      about:about?subject:'All agents and connections',facts:told(now,refused.length?again.facts:claims,names),limits:again.limits,
+      ...(advice&&{advice:advice.problem?advice:{ends:advice.ends,text:told(now,[advice.fact],names)[0],
+        also:advice.also.map(r=>r.waiting?names('request',r.waiting):names('grant',r.assignment)+' of '+names('agent',r.execution))}})}
   }finally{
     signal?.removeEventListener('abort',stop)
     stop()

@@ -24,7 +24,7 @@ import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/st
 import {playground} from '../runtime/api.mjs'
 import {ending,evidence,merge,paths,record} from '../app/operations/network.mjs'
 import {advise,ask as query,check,told} from '../app/operations/authority.mjs'
-import {supervise} from '../runtime/questions.mjs'
+import {answer as reply} from '../runtime/questions.mjs'
 import {questions} from './questions.mjs'
 
 const sdk=fileURLToPath(new URL('../../../sdk/python',import.meta.url))
@@ -2196,6 +2196,12 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.notEqual(query(owner.feeds()).state,asked.state)
     assert.deepEqual([say({},owner.feeds()),refused(owner.feeds(),about({execution:a.execution}))],[[],[]])
     assert.deepEqual([about({resource:server}),about(),silent].map(answer=>refused(owner.feeds(),answer)),Array(3).fill(['The engine state changed']))
+    // The question about A stands also when only what it did not ask about has changed.
+    await a.call('alpha')
+    await settles(()=>a.view().released,2)
+    const gave=query(page,{execution:a.execution,only:['issued']})
+    assert.deepEqual(gave.facts.map(f=>f.fact),['issued'])
+    assert.deepEqual([{...gave,claims:gave.facts},about({execution:a.execution})].map(answer=>refused(owner.feeds(),answer)),[[],['The engine state changed']])
     // On the older page the same grant is missing, so an answer from the newer one does not stand there.
     assert.deepEqual(refused(page,{...query(owner.feeds()),claims:[mine]}),['The engine state changed'])
 
@@ -2405,11 +2411,11 @@ if(process.env.EA_SUPERVISOR_LOG) for(const [n,q] of questions.entries()) test('
   assert.ok(model.runner&&selection,'LOCAL MODEL REQUIRED: llama-server and the pinned weights')
   const started=Date.now()
   let reads=0,exercised=true,answer
-  if(q.control==='missing lineage') answer=await supervise(()=>{
+  if(q.control==='missing lineage') answer=await reply(()=>{
     const feeds=owner.feeds()
     return {...feeds,decisions:feeds.decisions.filter(r=>r.assignment!==grants.lent)}
   },q.ask,selection)
-  else if(q.control==='changed state') answer=await supervise(()=>{
+  else if(q.control==='changed state') answer=await reply(()=>{
     // The query is the second look at the records and the check is the third. The owner approves a new grant in between.
     if(++reads===2) setTimeout(()=>planner.approve('Docs/alpha',docs),0)
     if(reads===3) exercised=planner.view().grants.some(g=>g.source===docs)

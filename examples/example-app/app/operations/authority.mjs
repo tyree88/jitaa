@@ -74,12 +74,13 @@ function facts(feeds){
   ]
 }
 
-// The facts about one execution or one connection, or about all of them. What is not known is a fact that says so.
-export function ask(feeds,{execution,resource}={}){
+// The facts about one execution or one connection, or about all of them, and only those of one kind if a question needs no
+// more. What is not known is a fact that says so.
+export function ask(feeds,{execution,resource,only}={}){
   const all=facts(feeds),on=new Set(all.filter(f=>f.fact==='action'&&f.value.source===resource).map(f=>f.assignment))
   const source=feeds.sources.find(s=>resource?s.id===resource:execution&&s.gateway?.execution===execution)
-  return {state:version(feeds),execution,resource,
-    facts:all.filter(f=>execution?f.execution===execution:!resource||f.resource===resource||on.has(f.assignment)),
+  return {state:version(feeds),execution,resource,only,
+    facts:all.filter(f=>(!only||only.includes(f.fact))&&(execution?f.execution===execution:!resource||f.resource===resource||on.has(f.assignment))),
     reports:resource?feeds.events.filter(r=>r.source===resource&&!kinds[r.kind]).map(number):[],
     names:Object.fromEntries(feeds.sources.map(s=>[s.gateway?.execution??s.id,s.name])),
     limits:[...(feeds.state==='Connected'?[]:['The present state is not known.']),...((execution||resource)&&!source?['Nothing here has this ID.']:[]),
@@ -139,7 +140,7 @@ const words={
   released:({value},who,it)=>value==='unknown'?`How many results of ${it} the gateway released to ${who} is not known`:`The gateway released ${value} results of ${it} to ${who}`,
   holds:({value,resource},who,_,label)=>{
     const on=resource&&label('connection',resource)
-    if(value==='unknown') return on?`Who can use ${on} now is not known`:`What ${who} can use now is not known`
+    if(value==='unknown') return on?`Who can use ${on} now, and what it can access itself, is not known`:`What ${who} can use now is not known`
     if(!value.length) return on?`Nobody can use ${on} through the gateway now`:`${who} can use nothing through the gateway now`
     return (on?`These can use ${on} through the gateway now: `:`${who} can use this through the gateway now: `)+listed(value,label)
   },
