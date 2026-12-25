@@ -968,7 +968,12 @@ impl Host {
                 } else if phase == "surrender" {
                     held.state = State::Surrendered;
                 }
-                Ok(held.state)
+                // Access ended with the task. The state waits for the owner's ending, which records it.
+                if open(held.state) && held.task.as_ref().is_some_and(|task| !task.live()) {
+                    Ok(State::Cancelled)
+                } else {
+                    Ok(held.state)
+                }
             }
         };
         let changed = self.state(handle) != before;

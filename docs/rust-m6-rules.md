@@ -9,7 +9,7 @@ The replay, the races and the decision counts have their own records: [replay](r
 
 ## Result
 
-A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. [The runner](../rust/guards.py) lists 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
+A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 348 since #279 added [the task guards](#the-task-guards-added-by-279). It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
 
 | First check that failed, on the last tree | Guards |
 | --- | ---: |
@@ -385,6 +385,43 @@ The [review of `638c2ad`](https://github.com/tyree88/ephemeral-agents/pull/246#i
 | `host/src/writes.rs:133`, `committing.remove` in `Host::answered` | A write that its store refused is no longer waited for. | no failing test |
 
 Three of the 28 fail first in the seeded comparison only (`lib.rs:462`, `lib.rs:465`, `writes.rs:146`), so they belong with PFL-231.
+
+## The task guards, added by #279
+
+The list has 348 guards since [#279](https://github.com/tyree88/ephemeral-agents/issues/279): 23 in the evaluator, 259 in the host and 66 in the binding. The 24 added ones are the guards of a task. Three files joined the runner for them: `tasks.rs`, `conversations.rs` and `disclosure.rs`. Only the guards of a task are listed for those files, not every guard in them.
+
+Each of the 24 was removed once at `a7a953d`. A Rust unit test of the host noticed 9, and only the binding suite noticed the other 15. None survived. The other guards were **not** removed again: their results above are those of the runs named there.
+
+The runner had stopped working on `dev`: six binding entries, *a host that cannot decide answers done* for `govern`, `adapt`, `require narrower`, `require review`, `disclose` and `project`, named code that had changed (PFL-244). They name the current code again. Each was removed once in the same run, and `test_the_compiled_host_answers_no_call_while_it_decides` failed each time.
+
+[#281](https://github.com/tyree88/ephemeral-agents/pull/281) then rewrote the code of five host entries: *approve: kept without its record*, *approve: not recorded*, *use: allowed without its record*, *order: narrower operation before the adapter* and *answer: committed taken as refused*. They are repaired too. Each was removed once after `4de3e1a` was merged in, and a Rust unit test of the host noticed each. The guards that #281 added are not in the list.
+
+| Guard | Line at `a7a953d` | First test that fails without it |
+| --- | --- | --- |
+| task: any owner stops it | `host/src/tasks.rs:55` | host tests: a_task_ends_though_its_host_cannot_decide |
+| task: stays live after its ending | `host/src/tasks.rs:58` | host tests: a_task_ending_called_from_the_hosts_own_decision_changes_nothing (+2) |
+| task: takes another owner's work | `host/src/tasks.rs:51` | binding suite: test_a_permitted_owner_cannot_attach_another_owners_task |
+| task: takes work after its ending | `host/src/tasks.rs:51` | binding suite: test_an_ended_task_refuses_a_new_conversation |
+| task: every task is the same | `host/src/tasks.rs:19` | binding suite: test_one_running_worker_loses_an_ended_task_and_keeps_the_other |
+| task approve: ended or another owner's | `host/src/lib.rs:531` | binding suite: test_an_ended_task_refuses_approval |
+| task approve: key reused in another task | `host/src/lib.rs:564` | binding suite: test_a_request_key_cannot_change_tasks |
+| task use: decides after the task stopped | `host/src/lib.rs:691` | binding suite: test_a_failed_clock_leaves_the_task_stopped_before_cleanup |
+| task use: reference not compared | `host/src/lib.rs:725` | host tests: a_grant_answers_only_under_the_task_it_was_approved_in |
+| task status: active after the task stopped | `host/src/lib.rs:936` | binding suite: test_a_worker_learns_that_its_task_stopped_before_cleanup |
+| task end: ends grants outside the task | `host/src/lib.rs:865` | binding suite: test_one_running_worker_loses_an_ended_task_and_keeps_the_other |
+| gate end task: waits for the host before it stops | `host/src/gate.rs:123` | host tests: a_task_ends_though_its_host_cannot_decide (+1) |
+| gate end task: the host's own log or clock stops it | `host/src/gate.rs:123` | host tests: a_task_ending_called_from_the_hosts_own_decision_changes_nothing |
+| gate end task: does not wait for a commit | `host/src/gate.rs:127` | binding suite: test_task_stops_before_waiting_for_an_admitted_commit |
+| gate end task: leaves its grants open | `host/src/gate.rs:128` | binding suite: test_one_running_worker_loses_an_ended_task_and_keeps_the_other |
+| task conversation: open after the task ended | `host/src/conversations.rs:94` | host tests: a_task_ends_though_its_host_cannot_decide (+1) |
+| task conversation: ended or another owner's | `host/src/conversations.rs:246` | binding suite: test_a_permitted_owner_cannot_attach_another_owners_task |
+| task conversation: opened outside its task | `host/src/conversations.rs:261` | host tests: a_task_ends_though_its_host_cannot_decide (+1) |
+| task evidence: recorded after the task ended | `host/src/disclosure.rs:270` | binding suite: test_an_ended_task_cannot_receive_new_evidence |
+| task evidence: kept outside its task | `host/src/disclosure.rs:282` | host tests: a_task_ends_though_its_host_cannot_decide (+1) |
+| task propose: from an ended task | `host/src/disclosure.rs:318` | binding suite: test_task_end_prevents_a_new_proposal_before_any_collection |
+| task collect: the host is asked after the task ended | `host/src/disclosure.rs:428` | host tests: a_task_ends_though_its_host_cannot_decide (+1) |
+| task collect: ended during the host's own check | `host/src/disclosure.rs:526` | binding suite: test_a_task_that_ends_during_the_release_check_withholds_its_answer |
+| task recall: from an ended task | `host/src/disclosure.rs:542` | binding suite: test_task_end_stops_recall_of_a_delivered_finding |
 
 ## Not tried
 

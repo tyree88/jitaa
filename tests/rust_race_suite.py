@@ -28,6 +28,7 @@ USED = [ALLOWED, RELEASED]
 ENDINGS = {
     "cancelled": ("cancelled", ["cancelled"]),
     "completed": ("completed", ["completed"]),
+    "task": ("cancelled", ["cancelled"]),  # Only the held assignment is in the task.
     "surrender": ("surrendered", ["surrender"]),
     "restrict": ("revoked", ["restrict", "revoked"]),
     "suspend": ("suspended", ["suspend", "suspended"]),
@@ -96,6 +97,7 @@ class Races(unittest.TestCase):
             for tap in (client.control, client.channel):
                 tap.got.clear(), tap.sent.clear()
         auth = Authority(self.permissions, lab.clock, engine="rust", stewards=(STEWARD,))
+        self.task = auth.task(self.owner)
         self.assertIs(type(auth._host), _ephemeral_authorization.Host)
         return auth, MetadataTool(auth, host.verify, self.provider, store=lab)
 
@@ -107,14 +109,16 @@ class Races(unittest.TestCase):
             self.resume.wait(WAIT)
         return found
 
-    def approve(self, auth, worker, resource, key, action="metadata.read", duration=300):
+    def approve(self, auth, worker, resource, key, action="metadata.read", duration=300, task=None):
         return auth.approve(self.owner, worker=worker, recipient=worker, action=action, resource=resource,
-                            duration=duration, request_key=key)
+                            duration=duration, request_key=key, task=task)
 
     def end(self, way, auth, tool, client, handle):
         """End the held assignment, which lasts 10. Returns what the ending answered."""
         if way in ("cancelled", "completed"):
             return auth.close(self.owner, handle, way)
+        if way == "task":
+            return auth.end_task(self.owner, self.task)
         if way == "surrender":
             return tool.surrender(client.channel, {"handle": handle})
         if way == "deadline":
@@ -144,7 +148,7 @@ class Races(unittest.TestCase):
                 auth, tool = self.world(host, hold=True)
                 # A restriction ends every assignment on alpha, so there the peer works on beta.
                 other, region = ("beta", "west") if way in ("restrict", "suspend") else ("alpha", "east")
-                held = self.approve(auth, self.a, "alpha", "held", duration=10)
+                held = self.approve(auth, self.a, "alpha", "held", duration=10, task=self.task if way == "task" else None)
                 sibling = self.approve(auth, self.a, "beta", "sibling")
                 peer = self.approve(auth, self.b, other, "peer")
                 start = len(auth.events)
@@ -234,7 +238,8 @@ class Races(unittest.TestCase):
                     finally:
                         asked.set()
 
-                held = self.approve(auth, self.a, "alpha", "held", "metadata.write", 10)
+                held = self.approve(auth, self.a, "alpha", "held", "metadata.write", 10,
+                                    self.task if way == "task" else None)
                 sibling = self.approve(auth, self.a, "beta", "sibling", "metadata.write")
                 peer = self.approve(auth, self.b, "beta", "peer", "metadata.write")
                 start = len(auth.events)
@@ -298,7 +303,8 @@ class Races(unittest.TestCase):
         for way, (reason, _) in ENDINGS.items():
             with self.subTest(ending=way):
                 auth, tool = self.world(host)
-                held = self.approve(auth, self.a, "alpha", "held", duration=10)
+                task = self.task if way == "task" else None
+                held = self.approve(auth, self.a, "alpha", "held", duration=10, task=task)
                 self.assertEqual(a.invoke(tool, read(held)), {"region": "east-1"})  # The handle was live.
                 self.end(way, auth, tool, a, held)
 
@@ -309,17 +315,17 @@ class Races(unittest.TestCase):
 
                 refused(tool, reason)
                 # The owner retries the approval key that ended. It issues nothing new.
-                if way in ("restrict", "suspend"):
+                if way in ("restrict", "suspend", "task"):
                     with self.assertRaises(PermissionError):
-                        self.approve(auth, self.a, "alpha", "held", duration=10)
+                        self.approve(auth, self.a, "alpha", "held", duration=10, task=task)
                 else:
-                    self.assertEqual(self.approve(auth, self.a, "alpha", "held", duration=10), held)
+                    self.assertEqual(self.approve(auth, self.a, "alpha", "held", duration=10, task=task), held)
                 refused(tool, reason)
                 # A new authority generation knows no earlier handle, even once it approves the same key again.
                 again = Authority(self.permissions, self.lab.clock, engine="rust", stewards=(STEWARD,))
                 restarted = MetadataTool(again, host.verify, self.provider)
-                self.lab.now = 0
-                self.assertNotEqual(self.approve(again, self.a, "alpha", "held", duration=10), held)
+                self.lab.now, task = 0, task and again.task(self.owner)
+                self.assertNotEqual(self.approve(again, self.a, "alpha", "held", duration=10, task=task), held)
                 refused(restarted, "unknown_assignment")
                 self.assertEqual(len(self.lab.calls), 1)
                 self.assertEqual(a.control.got, [b'{"region": "east-1"}', b"null", b"null", b"null"])

@@ -116,10 +116,14 @@ impl Gate {
         self.with(|host| host.approve_in(owner, requester, preapproved, request, task, clock))?
     }
 
-    /// Stop new calls before the wait unlocks the host. A failed clock cannot undo this.
+    /// The task stops before the host is asked, because its messages and evidence sit outside the host. So a host
+    /// that is busy, cannot decide or has no clock keeps none of it live. After an error the ending is not
+    /// confirmed: call again. A call from the host's own log or clock is refused and stops nothing.
     pub fn end_task(&self, owner: &str, task: &Task, patience: Duration) -> Result<(), Refusal> {
+        if self.decider() != Some(thread::current().id()) {
+            task.stop(owner)?;
+        }
         let mut host = self.enter()?;
-        task.stop(owner)?;
         host.drain(patience, |host| task.serials(host));
         host.end_task(owner, task, (self.clock)())
     }

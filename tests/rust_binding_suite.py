@@ -409,6 +409,28 @@ class RustHostTests(unittest.TestCase):
         self.assertIs(gate.collect("peer-b", second)["output"], True)
         self.assertEqual(released, ["stock-b"])
 
+    def test_a_task_that_ends_during_the_release_check_withholds_its_answer(self):
+        rules = {(worker, "peer", "order", stock, "at-least", 3) for worker, stock in ((self.a, "a"), (self.b, "b"))}
+        a, b = self.auth.task(self.owner), self.auth.task(self.owner)
+        released = []
+
+        def release(disclosure):
+            # This call returns before the answer leaves, so the ending is confirmed first.
+            self.auth.end_task(self.owner, a)
+            released.append(disclosure.source)
+            return True
+
+        gate = authorization.Declassifier(rules, self.lab.clock, lambda channel: channel, release, engine="rust")
+        ask = dict(transform="at-least", recipient="peer", purpose="order", output="true")
+        first, second = (gate.propose(worker, dict(ask, evidence=gate.record(stock, 5, worker, task=task)))
+                         for worker, stock, task in ((self.a, "a", a), (self.b, "b", b)))
+        for reason in ("unknown_evidence", "withheld"):
+            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                gate.collect("peer", first)
+            self.assertEqual(gate.events[-1]["reason"], reason)
+        self.assertIs(gate.collect("peer", second)["output"], True)
+        self.assertEqual(released, ["a", "b"])
+
     def test_task_end_prevents_a_new_proposal_before_any_collection(self):
         rules = {(self.a, self.b, "order", "stock-a", "at-least", 3)}
         gate = authorization.Declassifier(rules, self.lab.clock, lambda channel: channel, engine="rust")
@@ -541,6 +563,24 @@ class RustHostTests(unittest.TestCase):
         self.assertEqual(self.lab.calls, [])
         self.auth.end_task(self.owner, task)
         self.assertEqual(self.auth._host.state(handle), "cancelled")
+
+    def test_a_worker_learns_that_its_task_stopped_before_cleanup(self):
+        task = self.auth.task(self.owner)
+        ended = self.auth.approve(self.owner, task=task, **EXAMPLE)
+        kept = self.auth.approve(self.owner, **dict(EXAMPLE, request_key="kept"))
+        tool = MetadataTool(self.auth, lambda channel: channel, self.lab.metadata)
+        self.lab.now = None
+        with self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
+            self.auth.end_task(self.owner, task)
+        self.lab.now = 1
+        self.assertEqual(tool.status(self.a, {"handle": ended}), {"active": False})
+        self.assertEqual([self.auth.events[-1][field] for field in ("phase", "reason", "decision")],
+                         ["status", "cancelled", "deny"])
+        self.assertEqual(tool.status(self.a, {"handle": kept}), {"active": True})
+        # The answer stored nothing, so the repeated ending still records the cancellation.
+        self.auth.end_task(self.owner, task)
+        self.assertEqual([self.auth.events[-1][field] for field in ("phase", "principal", "decision")],
+                         ["cancelled", self.owner, "allow"])
 
     def test_task_stops_before_waiting_for_an_admitted_commit(self):
         task = self.auth.task(self.owner)

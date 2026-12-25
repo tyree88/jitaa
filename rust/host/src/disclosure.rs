@@ -518,7 +518,15 @@ impl Declassifier {
         ) {
             return Err("inference_limit");
         }
-        release(held).then_some(observed).ok_or("release_refused")
+        if !release(held) {
+            return Err("release_refused");
+        }
+        // The task that the evidence belongs to can end while the host's own check runs.
+        let ended = |read: &Evidence| read.task.as_ref().is_some_and(|task| !task.live());
+        if self.evidence.get(&held.evidence).is_none_or(ended) {
+            return Err("unknown_evidence");
+        }
+        Ok(observed)
     }
 
     /// Answer from a retained finding, if policy lets this worker reuse it for this purpose. Returns the answer
