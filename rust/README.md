@@ -469,12 +469,13 @@ The host runs the whole protected read ([`Gate::read`](host/src/gate.rs)). It as
 Each decision checks the following from what the host holds, in this order. Each step gives one restricted reason.
 
 1. The [decision contract](#decision-contract): identity, state, time and scope. The asked operation must be the approved one, so a write approval never reads and a read approval never writes.
-2. No suspension since this request's invoke, even if the owner has resumed since. The request ID pairs the two phases.
-3. A pinned definition is still registered, and the named adapter is the one bound at approval and still approved for it.
-4. Policy does not require the narrower operation for this owner's settled commission.
-5. No earlier write of this assignment has an unknown outcome. The host asks its store again each time. For a write with a [named effect](#named-effects), no grant has landed that effect on this resource or may still land it.
-6. At invoke, no provider failure waits for a mandatory review.
-7. At invoke, a read is left. It is charged before the provider call. A failed read, a withheld read and an allowed invoke whose record the log refuses all spend it.
+2. No ending that covers this grant waits for a running commit ([#294](https://github.com/tyree88/ephemeral-agents/issues/294)). Such a grant is refused with `authority_unavailable` until that ending is over.
+3. No suspension since this request's invoke, even if the owner has resumed since. The request ID pairs the two phases.
+4. A pinned definition is still registered, and the named adapter is the one bound at approval and still approved for it.
+5. Policy does not require the narrower operation for this owner's settled commission.
+6. No earlier write of this assignment has an unknown outcome. The host asks its store again each time. For a write with a [named effect](#named-effects), no grant has landed that effect on this resource or may still land it.
+7. At invoke, no provider failure waits for a mandatory review.
+8. At invoke, a read is left. It is charged before the provider call. A failed read, a withheld read and an allowed invoke whose record the log refuses all spend it.
 
 **Writes.** [`Gate::write`](host/src/gate.rs) decides a write in the same order, and a write spends from the same limit. The store stages the value, the host decides again, and only then the store commits. A denied second decision aborts the staged value. An ending waits for a write that was already allowed to commit, for two seconds at most behind the Python API, and asks a store that can refuse it. While it waits, each grant that it covers starts nothing new: a launch, an invoke, a release, a commit and a publication are refused with reason `authority_unavailable`. Only a bind goes on, because it reads nothing and its refusal would end the run. An ending that is then refused, for example because the clock fails, leaves the grant usable again. A grant that is approved during the wait of a restriction or suspension can start a write, and the ending waits for that write too (PFL-254). The worker gets its receipt only when the commit returns to an assignment that is still active before its deadline. Any other commit gets `Access denied` and is kept for review (PFL-152).
 
@@ -532,7 +533,7 @@ A host that hands over to another authority retires this one first ([#142](https
 
 It returns `Ok` only when no admitted call is in flight, every store call that the host allowed has reported, no store that was asked still owes an answer about a write, and no record is owed. `InFlight` means that an admitted call has not returned, `MayLand` that an allowed commit has not reported or its store has not answered, and `Unconfirmed` that a record is owed. A commit that an earlier ending stopped waiting for still counts until its store call returns or fails, also on a store that cannot be asked. Each call asks the store of an unknown write again. The caller names the calls that will never return, and each is kept as a failure. An allowed commit is never given up, because only its store knows whether it landed. `retire` does not wait, so the caller repeats it.
 
-One case is outside what the host can see: a commit whose call failed on a store that cannot be asked is kept as `failed`, or as `commit` / `outcome_unknown` for a named effect, nothing waits for it, and that store may still apply it. The [cutover page](../docs/rust-m10-cutover.md#when-retirement-is-uncertain) has the manual check.
+One case is outside what the host can see: a commit whose call failed on a store that cannot be asked is kept as `failed`, or as `commit` / `outcome_unknown` for a named effect, nothing waits for it, and that store may still apply it. The [cutover page](../docs/rust-m10-cutover.md#when-retirement-is-uncertain) has the manual step: the store finishes or refuses that write before another host starts.
 
 `Authority(..., engine="rust").retire()` and `.unsettled()` pass through to the host, and the Python authority has the same two calls. The [shared cases](../tests/test_authorization.py) run them on both engines and compare answers, states and records: both refuse a `retire` from their own log or clock with `ConnectionError("The host cannot decide")`, and both check `abandon` before anything ends, and refuse one ID as bare text and an ID that is no text, such as a lone surrogate. A repeated `retire` reads the clock once on Rust and not on Python, which changes no answer. The [cutover page](../docs/rust-m10-cutover.md) has the procedure, the recovery steps and the recorded rehearsal in both directions.
 
