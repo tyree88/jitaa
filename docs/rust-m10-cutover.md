@@ -312,7 +312,15 @@ Rust divided by Python:
 **No budget verdict follows from these runs.** The M4 rule needs the median of five paired ratios at 1, 10 and 100 workers. These are two pairs in each order at one worker, on a loaded machine.
 
 - **Timing.** The timing ratios fall on both sides of their budgets, with no direction: read p95 went from 0.57 to 1.52 over the five mixed pairs. In set A the engine that ran first in a mixed pair was the slower one. In set B it was the engine that ran second. The three misses of set A were rerun once, alone, and none missed again. The four misses of set B were not rerun. Treat every timing ratio here as noise.
-- **Memory.** Peak resident memory of the Rust host was 1.67 to 2.00 times Python's in all five mixed pairs, 112 to 115 MB against 56 to 67 MB, above the 1.20 ceiling. It does not come from retirement: the base revision `c85a5b2` with its own extension, without this change, measured 108.3 MB in the same mixed trial. The [M4 decision](rust-m4-decision.md) recorded 1.02 for the earlier binding at one worker. This needs the full five-pair run and a cause before M10 can claim the performance budget.
+- **Memory.** Peak resident memory of the Rust host was 1.67 to 2.00 times Python's in all five mixed pairs, 112 to 115 MB against 56 to 67 MB, above the 1.20 ceiling. It does not come from retirement: the base revision `c85a5b2` with its own extension, without this change, measured 108.3 MB in the same mixed trial. The [M4 decision](rust-m4-decision.md) recorded 1.02 for the earlier binding at one worker. The cause was found later, and part of it is fixed.
+- **Memory after the fix.** The binding built a new Python string for each field name and each fixed value of every record. For 10,000 approvals it held 140,000 name objects against 14 in Python. Records now share them. The same trials ran at one worker on `9d30918` and on that commit with the fix, six pairs each, every trial in a fresh process, with a one-minute load average between 5.0 and 9.6 on 10 cores:
+
+  | Trial | Rust before (MB) | Rust after (MB) | Python (MB) | Ratio before | Ratio after |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Mixed | 119.8–124.7 | 88.4–93.3 | 65.7–68.2 | 1.80–1.86 | 1.32–1.38 |
+  | Cancellation | 145.0–149.9 | 102.8–106.6 | 71.8–75.7 | 1.98–2.07 | 1.42–1.47 |
+
+  **This still misses the 1.20 ceiling, and it is no budget verdict**: that needs five pairs at 1, 10 and 100 workers. What is left is mostly in the compiled host. A host with 11,000 approvals like those of the trial keeps 20.3 MiB, of which 14.3 MiB are the nodes of the tree that holds them: 7.3 MiB of approvals and 7.0 MiB of empty room, because approvals are only added at the end. Their text takes another 3.9 MiB and the lookup tables 2.1 MiB. The Python heap at the end of a trial is 3.9 MiB larger than with the Python engine in the mixed trial and 8.9 MiB in the cancellation trial, because every record still has its own copy of names such as the worker and the resource. Those are not interned like the field names: Python 3.12.3 never frees an interned string.
 
 ## What is not covered
 

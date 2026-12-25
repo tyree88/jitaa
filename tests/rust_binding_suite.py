@@ -1419,6 +1419,31 @@ class RustHostTests(unittest.TestCase):
         for secret in (*handles, *handles.values(), *(str(value) for result in released for value in result.values())):
             self.assertNotIn(secret, text)
 
+    def test_records_share_their_names_and_fixed_values(self):
+        self.permissions.add((self.owner, "third", "alpha"))
+        auth = self.authority(adapters={self.GOOD: {self.REGION.digest}})
+        task = auth.task(self.owner, auth.task(self.owner))
+        for number in range(100):
+            wide = dict(delegator=self.a, resource="alpha", action="metadata.write", duration=5, reads=1, grants=1,
+                        capability=self.REGION.reference, task=task, effect="one")
+            upper = auth.allow_delegation(self.owner, recipients={self.b, "third"}, **wide, request_key=f"u{number}")
+            auth.allow_delegation(self.owner, recipients={"third"}, **{**wide, "delegator": self.b}, under=upper,
+                                  request_key=f"l{number}")
+            with self.assertRaises(PermissionError):
+                auth.authorize(self.b, upper, "metadata.read", "alpha", f"r{number}", "invoke")
+        self.assertEqual(len(auth.events), 300)
+        names = [name for event in auth.events for name in event]
+        self.assertEqual(set(map(type, names)), {str})
+        self.assertEqual((len(set(names)), len(set(map(id, names)))), (18, 18))  # The log keeps each one alive.
+        for field, values in (("phase", 2), ("decision", 2), ("reason", 2)):
+            held = [event[field] for event in auth.events]
+            self.assertEqual((len(set(held)), len(set(map(id, held)))), (values, values), field)
+        # The records stay apart, so a log can change one alone.
+        before = [dict(event) for event in auth.events]
+        auth.events[0].update(phase="changed", note="added")
+        del auth.events[0]["reason"]
+        self.assertEqual(auth.events[1:], before[1:])
+
     def test_two_requests_for_the_last_pool_reads_admit_one(self):
         for _ in range(40):
             auth, start = self.authority(organization_reads=3), Barrier(2)
