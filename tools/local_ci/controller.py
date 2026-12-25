@@ -206,6 +206,10 @@ def cleanup(vm, log):
             if runner["busy"] or runner["status"] != "offline":
                 raise RuntimeError("Temporary runner still appears online or busy; inspect before continuing")
             command("gh", "api", "--method", "DELETE", repo_path(f"actions/runners/{runner['id']}"))
+    if vm in command("limactl", "list", "-q").decode().split():
+        raise RuntimeError("Temporary VM still listed after deletion")
+    if any(runner["name"] == vm for runner in pages(repo_path("actions/runners?per_page=100"), "runners")):
+        raise RuntimeError("Temporary runner still listed after deletion")
 
 
 def run_job(run, job):

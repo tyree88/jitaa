@@ -40,3 +40,13 @@ checks remain outside the retry: a mismatch fails provisioning.
 This does not retry apt, rustup's own downloads, workflow steps, or product
 tests, and does not prove live recovery or cleanup. A failed job attempt is
 still recorded and requires investigation before a new attempt.
+
+## Cleanup postconditions
+
+After deleting the named VM and any matching offline runner, the controller
+re-queries Lima and GitHub for that name. A remaining entry or a failed lookup
+records `cleanup-error` and stops the controller. An online or busy runner is
+not deleted. This is an inventory check, not proof of disk erasure, credential
+revocation, or removal of renamed or untracked resources. Interrupted records
+still require investigation; unattended crash recovery and real-run cleanup
+remain unproven. Review and freeze the controller snapshot before deployment.
