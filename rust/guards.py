@@ -367,8 +367,10 @@ GUARDS = [
     ("P", "publish: the assignment stays open", "let _ = self.close(&owner, handle, Ending::Complete, now);", "let _ = owner;"),
     ("P", "publish: no record", "} else if !self.audit.written(&event) && answer.is_ok() {", "} else if !self.audit.written(&event) && false {"),
 
-    ("B", "binding record: leaves out the task", '        ("task", &event.task),\n', ""),
-    ("B", "binding record: leaves out the effect", '        ("effect", &event.effect),\n', ""),
+    ("B", "binding record: leaves out the task", '        (intern!(py, "task"), &event.task),\n', ""),
+    ("B", "binding record: leaves out the effect", '        (intern!(py, "effect"), &event.effect),\n', ""),
+    ("B", "binding record: copies a field name", 'intern!(py, "time")', 'PyString::new(py, "time")'),
+    ("B", "binding record: copies a fixed value", "PyString::intern(py, event.reason)", "PyString::new(py, event.reason)"),
     ("B", "binding record: leaves out the parents", "if !event.parents.is_empty() {", "if false {"),
     ("B", "binding task: the parent ignored", "Some(parent) => ephemeral_host::Task::under(owner, &parent.0),", "Some(_) => ephemeral_host::Task::new(owner),"),
 
@@ -545,7 +547,7 @@ GUARDS = [
     ("L", "delegation end: not recorded", "                let ended = event(Some(held), principal, name(held.state), APPROVED, Some(now));\n                self.audit.owe(ended);\n", "                let _ = principal;\n"),
     ("L", "delegation list: any owner's grants", "values().filter(|held| held.owner == owner)", "values().filter(|held| held.owner == owner || true)"),
     ("H", "delegation record: leaves out the allowance", "upstream: held.and_then(|held| held.upstream().cloned()),", "upstream: None,"),
-    ("B", "binding record: leaves out the allowance", '        ("upstream", &event.upstream),\n', ""),
+    ("B", "binding record: leaves out the allowance", '        (intern!(py, "upstream"), &event.upstream),\n', ""),
 ]
 
 
