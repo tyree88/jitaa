@@ -259,9 +259,10 @@ export class Gateway {
         return false
       }
       const left=seconds*1000-(performance.now()-started)
-      Object.assign(p,{rule,assignment,reads,active:true,deadline:Date.now()+left,until:performance.now()+left})
-      // Each assignment has its own deadline, which the authority decides. The execution lasts as long as the last one.
+      // Each assignment has its own deadline, which the authority decides. The execution lasts as long as the last one,
+      // so both take it from one reading of the clock.
       this.expire(left)
+      Object.assign(p,{rule,assignment,reads,active:true,deadline:this.deadline,until:this.until})
       this.settle(p,'Active')
       p.note('Approved')
     }
