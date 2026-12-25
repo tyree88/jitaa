@@ -150,6 +150,8 @@ answer = worker.invoke(tool, dict(handle=grant, action="metadata.read", resource
 
 The engine decides twice: at `invoke`, before the provider is asked, and at `release`, before the worker gets the answer. A denied `invoke` never reaches the provider. For each refusal `worker.invoke` raises the same `PermissionError: Access denied` in the host, and sends the worker nothing. The reason is only in the host's record.
 
+**A provider that fails is no refusal.** `worker.invoke` then raises the adapter's own error, for example a timeout, and the engine records `failed deny (retry_permitted)`. An answer without the approved field raises `ValueError: Malformed provider result`, with the same record. The worker gets nothing, and the provider may have served the request. The example stops there. A host that must go on catches `Exception` around `worker.invoke`, logs the error for itself and never sends its text to the worker. The Grant stays valid, so the host decides whether to call again, and each call can be one more request to the provider.
+
 ### End one Task
 
 ```python
@@ -162,22 +164,44 @@ This stops every Grant of Task A for good. Task B goes on. If Task A ends while 
 
 The engine's records are in `authority.events`. The program prints the phase, alias, decision and reason of each new one, next to what the API server logged for the same step. It stops with an error if the reads that the engine admitted are not exactly the requests that the server got. Neither side prints a token, an address, a UID or a handle.
 
-The two records share no ID. The adapter sends no request ID to Kubernetes, and Kubernetes knows no Task. So they agree by step, object and count, while nothing else uses the server.
+These two records share no ID, because this adapter sends none to Kubernetes. So they agree by step, object and count, while nothing else uses the server. Your adapter can do better: put the `request_id` that `read` gets into the URL or a header that your provider logs, and compare it with `event["request_id"]`.
+
+The fields of a record that you need are `request_id`, `worker`, `requested_resource`, `phase`, `decision`, `reason`, and `task`, a label that is the same for all Grants of one Task. The reasons that you can meet here:
+
+| Reason | Meaning |
+| --- | --- |
+| `approved` | Allowed. |
+| `outside_assignment` | The Grant is for another resource or action. |
+| `cancelled` | The Task or the Grant was ended. |
+| `malformed_request` | The request has other keys than `handle`, `action` and `resource`, or a value that is no text. |
+| `unknown_assignment` | No Grant has this handle. |
+| `adapter_unapproved` | The adapter or its configuration is not the approved one. |
+| `retry_permitted` | The provider failed, and the Grant can be used again. |
 
 ## 5. Make it your own tool
 
-Copy the file next to the original and replace these parts. Keep `protect`, the Tasks, the Grants and the order of the calls.
+The export is a temporary directory outside Git, so keep your tool in a project of its own. It needs the two packages and one file of the export, `workers.py`. Set `APP` to the absolute path of your project and run this in the export:
 
-| Part | What yours must do |
-| --- | --- |
-| `Server` and `connect` | Go away. Your host connects to your provider with its own credential. |
-| `TaskStatus` | [69 lines](../examples/example-app/runtime/task_status.py) that you can use as a pattern. Give it `read(resource, request_id)`. It gets the alias, finds the real object in its own configuration, makes one call and returns a dictionary such as `{"status": value}`. It raises an error for anything unexpected and never tries again. |
-| `configuration` of the provider | A plain dictionary of what decides where a call goes: address, objects, options. Put no secret in it. |
-| `DEFINITION` | `Capability("your-name", 1, ("status",))`. The only fields are `status` and `region`. The value can be any JSON value. |
-| `status_tool` and `approve_status` | The same two calls with your adapter name and your definition. `field` in `status_tool` is the field of your definition. |
-| `permissions` | Your owners, workers and aliases. An alias has 1 to 64 lowercase letters, digits, `_` or `-`, and starts with a letter or a digit. |
-| `DockerWorker()` | `DockerWorker(image, command)` with your agent. The host writes one line of JSON to its standard input and reads one line back within 10 seconds, first a greeting, then for each call the request and the answer. The program must send the greeting and each answer back. To the request it replies with the request that it wants to make. After a refusal it gets no line, so send one yourself if your agent must know. |
-| The `API server:` lines | A log that your provider writes. A counter in the tool itself proves nothing about the provider. |
+```sh
+python3.12 -m venv "$APP/.venv"
+"$APP/.venv/bin/python" -m pip install . ./rust/python
+cp workers.py "$APP"
+```
+
+Copy `workers.py` again whenever you install the packages from another commit. Nothing checks that it belongs to them. The same holds for the Kubernetes adapter, if you use it: `task_status.py`, `cluster.py` and `pod.py` from `examples/example-app/runtime`.
+
+Start your program from a copy of `first_tool.py`, without the `ROOT` and `sys.path` lines. Keep `protect`, the Tasks, the Grants and the order of the calls. The parts to replace are in two files:
+
+| Part | Where it is now | What yours must do |
+| --- | --- | --- |
+| `Server` and `connect` | `first_tool.py` | Go away. Your host connects to your provider with its own credential. |
+| `TaskStatus` | [`task_status.py`](../examples/example-app/runtime/task_status.py) | Write your own class with `read(resource, request_id)`. It gets the alias, finds the real object in its own configuration, makes one call and returns a dictionary such as `{"status": value}`. It raises an error for anything unexpected and never tries again. |
+| `configuration` of the provider | `task_status.py` | A plain dictionary of what decides where a call goes: address, objects, options. Put no secret in it. |
+| `DEFINITION` | `task_status.py` | `Capability("your-name", 1, ("status",))`. The only fields are `status` and `region`. The value can be any JSON value. |
+| `status_tool` and `approve_status` | `task_status.py` | Write your own two. The adapter name, the field and the definition are fixed inside these. Make the same two calls, `MetadataTool(...)` and `authority.approve(...)`, with yours, and keep `task` required. |
+| `permissions` | `first_tool.py` | Your owners, workers and aliases. An alias has 1 to 64 lowercase letters, digits, `_` or `-`, and starts with a letter or a digit. |
+| `DockerWorker()` | `first_tool.py` | `DockerWorker(image, command)` with your agent. The host writes one line of JSON to its standard input and reads one line back within 10 seconds, first a greeting, then for each call the request and the answer. The program must send the greeting and each answer back. To the request it replies with the request that it wants to make. After a refusal it gets no line, so send one yourself if your agent must know. |
+| The `API server:` lines | `first_tool.py` | A log that your provider writes. A counter in the tool itself proves nothing about the provider. A log can be late, so "no request" proves nothing until you know that the log is current. Before each count, send the provider one marked request of your own and wait until the log shows it, as `Server.requests` does. |
 
 This tool reads. A write needs more: see [reads and writes in the Rust host](../rust/README.md#reads-in-the-rust-host).
 
