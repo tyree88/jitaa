@@ -19,11 +19,11 @@ The complete code is one file: [examples/task/first_tool.py](../examples/task/fi
 | --- | --- | --- |
 | Python | 3.12 | 3.12.3 |
 | [rustup](https://rustup.rs) | Any. It installs Rust 1.97.0, which [rust-toolchain.toml](../rust-toolchain.toml) names. | 1.29.0 |
-| A C linker, which Rust calls as `cc` | Any. On macOS: `xcode-select --install`. On Debian or Ubuntu: the package `gcc`. | Apple clang 21.0.0 |
+| A C linker, which Rust calls as `cc` | Any. On macOS: `xcode-select --install`. On Debian or Ubuntu: the packages `gcc` and `libc6-dev`. | Apple clang 21.0.0 |
 | Docker, running | Any current version | 29.10.1 |
 | Git | Any | 2.54.0 |
 
-The page was tried on macOS on arm64 only. The first run needs a network for PyPI, crates.io, static.rust-lang.org and Docker Hub. It needs about SIZE of disk space, and the API server uses about 300 MB of memory. You do not need Node, `kubectl` or a cluster.
+The whole page was tried on macOS on arm64. On Linux only the install of step 2 was tried, on Debian on arm64. The first run needs a network for PyPI, crates.io, static.rust-lang.org and Docker Hub. It needs about 1 GB of disk space, most of it for Rust and the image of the API server. That server uses about 300 MB of memory. You do not need Node, `kubectl` or a cluster.
 
 Each of these commands must print a version:
 
@@ -46,7 +46,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install . ./rust/python
 ```
 
-The last line ends with `Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0`. The first package is the Python side, with the import name `authorization`. The second is the Rust engine. You need both, from one commit. This command proves it, because it prints that commit and fails for a mixed pair:
+It takes less than a minute and prints `Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0`. The first package is the Python side, with the import name `authorization`. The second is the Rust engine. You need both, from one commit. This command proves it, because it prints that commit and fails for a mixed pair:
 
 ```sh
 .venv/bin/python -I -c "import _rust_authority; print(_rust_authority.BUILD)"
@@ -190,7 +190,7 @@ This tool reads. A write needs more: see [reads and writes in the Rust host](../
 | `Kubernetes API required: Docker could not get the k3s image.` | Docker does not run, or it cannot reach Docker Hub. The line above it is Docker's own message. | Start Docker, check the network and run again. |
 | `Kubernetes API required: the k3s container did not start.` | Often too little memory for Docker. The container may use up to 1500 MB. | Give Docker more memory and run again. |
 | `No such file or directory: 'docker'` | Docker is not installed, or not on the path. | Install it. |
-| `linker 'cc' not found` during the install | No C linker | See step 1. |
+| ``linker `cc` not found`` during the install | No C linker | See step 1. |
 | `TypeError` that names `task` | `approve_status` was called without a Task. No Grant exists and nothing was asked. | Pass `task=`. |
 | `PermissionError: Approval denied` | The permission is missing, the Task has ended or it belongs to another owner. | Check the three. |
 | `PermissionError: Access denied` | A worker's call was refused. | Read `authority.events[-1]["reason"]` in the host. |
