@@ -38,42 +38,62 @@ export async function selectModel(id){
   if(available.runner) return available.models.find(m=>m.id===id)
 }
 
-// A private process owns the Authority and assignment handles. No provider
-// request blocks its stdin loop, so close can win while a call is outstanding.
-function authority(worker,rules,onLoss){
-  const child=spawn('python3',['-B','-u',script('gateway_authority.py')],{
-    env:{PATH:process.env.PATH,PYTHONPATH:root,EPHEMERAL_ENGINE:process.env.EPHEMERAL_ENGINE,EA_HOST:process.env.EA_HOST},stdio:['pipe','pipe','ignore']})
+// One private process holds every grant of one investigation: the executions of one owner that are open together.
+// It decides and the gateway only asks. No provider request blocks its stdin loop, so close can win while a call is
+// outstanding. When it is lost, all of those executions end.
+function authority(){
+  // Both engines fix the workers when an authority is built, so every execution ID exists before the first approval.
+  // shortcut: 256 executions, then no new one until all have ended. Raise it when an engine can add a worker.
+  const workers=Array.from({length:256},()=>randomUUID())
+  const members=new Set()
   const pending=new Map()
-  let stopped=false
+  let child,joined=0,ended=false
   function stop(){
-    if(stopped) return
-    stopped=true
-    for(const item of pending.values()) item(false)
+    if(ended) return
+    ended=true
+    for(const settle of pending.values()) settle({ok:false})
     pending.clear()
-    child.stdin.end()
-    child.kill()
-    onLoss()
+    child?.stdin.end()
+    child?.kill()
+    for(const gateway of members) gateway.finish('Unavailable')
   }
-  child.on('error',stop)
-  child.on('exit',stop)
-  child.stdin.on('error',stop)
-  createInterface({input:child.stdout}).on('line',line=>{
-    try{
-      const {id,ok}=JSON.parse(line)
-      pending.get(id)(ok===true)
-      pending.delete(id)
-    }catch{stop()}
-  })
-  function send(data,id=randomUUID()){
-    if(stopped) return Promise.resolve(false)
-    return new Promise(resolve=>{
-      const timer=setTimeout(stop,5000)
-      pending.set(id,ok=>{clearTimeout(timer);resolve(ok)})
-      child.stdin.write(JSON.stringify({...data,id})+'\n')
+  function start(){
+    child=spawn('python3',['-B','-u',script('gateway_authority.py')],{
+      env:{PATH:process.env.PATH,PYTHONPATH:root,EPHEMERAL_ENGINE:process.env.EPHEMERAL_ENGINE,EA_HOST:process.env.EA_HOST},stdio:['pipe','pipe','ignore']})
+    child.on('error',stop)
+    child.on('exit',stop)
+    child.stdin.on('error',stop)
+    createInterface({input:child.stdout}).on('line',line=>{
+      try{
+        const {id,...reply}=JSON.parse(line)
+        pending.get(id)(reply)
+        pending.delete(id)
+      }catch{stop()}
     })
+    child.stdin.write(JSON.stringify({workers})+'\n')
   }
-  const ready=send({worker,routes:rules},'ready')
-  return {ready,send,stop}
+  return {
+    get ended(){return ended},
+    get full(){return joined===workers.length},
+    join(gateway){
+      members.add(gateway)
+      return workers[joined++]
+    },
+    leave(gateway){
+      members.delete(gateway)
+      if(!members.size) stop()
+    },
+    send(data){
+      if(ended) return Promise.resolve({ok:false})
+      if(!child) start()
+      return new Promise(resolve=>{
+        const id=randomUUID()
+        const timer=setTimeout(stop,5000)
+        pending.set(id,reply=>{clearTimeout(timer);resolve(reply)})
+        child.stdin.write(JSON.stringify({...data,id})+'\n')
+      })
+    },
+  }
 }
 
 function project(rule,reply){
@@ -96,7 +116,8 @@ function project(rule,reply){
 // A gateway belongs to one owner-created execution. Only the registration
 // credential reaches the client. Never accept caller-supplied routes or handles.
 export class Gateway {
-  constructor(cfg,record,inventory,syncing){
+  constructor(cfg,record,inventory,syncing,shared=authority()){
+    this.authority=shared
     this.syncing=syncing
     this.inventory=inventory
     this.remote=new Map()
@@ -106,7 +127,7 @@ export class Gateway {
     this.catalog=new Map()
     this.discoveries=0
     this.record=record
-    this.execution=randomUUID()
+    this.execution=shared.join(this)
     this.target=cfg.dynamic?'Connected sources':cfg.address||new URL(cfg.url).host
     this.state=cfg.model?'Loading model':'Waiting for agent'
     this.inFlight=0
@@ -127,6 +148,7 @@ export class Gateway {
       if(this.closed&&this.state!=='Ended') return
       if(code===3) this.problem='No supported read matched the task. Check the synced workload kinds and MCP tool names.'
       if(code===4) this.problem='No exact match or too many matches. Check the connected sources or narrow the task.'
+      if(code===2) this.problem='A read was refused, so the task stopped. Check the gateway events.'
       if(code===1 && this.state==='Loading model'){
         this.problem='Model failed to load. Check the configured GGUF file, SHA-256 and llama-server.'
       }else if(code===1) this.problem='Could not complete this task. Check the model and gateway events.'
@@ -149,7 +171,8 @@ export class Gateway {
       sampleTarget:this.sampleTarget,state:this.state,deadline:p?.deadline??this.deadline,calls:this.calls,
       request:p?.call,requestedTool:p?.rule.tool,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
       target:p?.target??this.target,uid:p?.uid,closed:this.closed,
-      grants:this.closed?[]:[...this.grants.values()].filter(g=>g.active).map(g=>({tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source})),
+      grants:this.closed?[]:[...this.grants.values()].filter(g=>g.active).map(g=>({tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source,
+        request:g.call,assignment:g.assignment,input:g.rule.input,fields:g.rule.projection,reads:g.reads,deadline:g.deadline})),
       scope:p?[{tool:p.rule.tool,projection:p.rule.projection,input:this.cfg.dynamic?undefined:p.rule.input}]:[]}
   }
   emit(operation,detail={}){
@@ -177,58 +200,78 @@ export class Gateway {
     this.state=state==='Revoked'?'Revoking':'Closing'
     this.stopCalls()
     this.closing=(async()=>{
-      const outcomes=await Promise.all([...this.grants.values()].map(async g=>{
-        if(!g.auth) return true
-        const ok=await g.auth.send({phase:'close',outcome:state==='Ended'?'completed':'cancelled'})
-        g.auth.stop()
-        return ok
-      }))
-      const ok=outcomes.every(Boolean)
+      const {ok}=this.asked?await this.authority.send({phase:'close',worker:this.execution,
+        outcome:state==='Ended'?'completed':'cancelled'}):{ok:true}
+      this.authority.leave(this)
       this.state=ok?state:'Unavailable'
       this.emit(this.state)
       return ok
     })()
     return this.closing
   }
+  // The request that a decision names. Only an execution with one fixed route may leave the name out.
+  requested(request){
+    if(request===undefined&&!this.cfg.dynamic) return this.pending
+    return [...this.grants.values()].find(p=>p.call===request)
+  }
   async decide(action,request,scope){
     if(this.closed) return false
     if(action==='revoke') return this.finish('Revoked')
-    const p=this.pending
-    if(this.state!=='Needs approval'||!p||performance.now()>=p.until||
-        (this.cfg.dynamic && request!==p.call)) return false
-    if(action==='deny') return this.finish('Denied')
+    const p=this.requested(request)
+    if(!p||p.denied||!p.active&&performance.now()>=p.until) return false
+    if(action==='deny'){
+      if(this.state!=='Needs approval'||p!==this.pending) return false
+      // The denial stands for this execution. The same read is refused without another prompt.
+      p.denied=true
+      this.settle(p,[...this.grants.values()].some(g=>g.active)?'Active':'Connected')
+      p.note('Denied')
+      return true
+    }
     if(action!=='approve') return false
-    if(!this.current(p.rule)){
+    if(!p.active&&!this.current(p.rule)){
       this.problem='The connection or resource changed. Rediscover it in a fresh task.'
       await this.finish('Unavailable')
       return false
     }
-    if(p.rule.remote){
-      if(!scope||scope.server!==p.rule.source||scope.tool!==p.rule.tool||!scope.trusted) return false
-      p.rule.input=scope.input
-      p.rule.projection=scope.fields
+    let rule=p.rule
+    if(rule.remote){
+      if(!scope||scope.server!==rule.source||scope.tool!==rule.tool||!scope.trusted) return false
+      rule={...rule,input:scope.input,projection:scope.fields}
     }
-    this.state='Approving'
-    p.note('Approving')
+    if(this.state==='Needs approval'&&p===this.pending){
+      this.state='Approving'
+      p.note('Approving')
+    }
     const started=performance.now()
-    p.auth=authority(this.execution,[p.rule],()=>{if(!this.closed) this.finish('Unavailable')})
-    if(!await p.auth.ready||this.closed||performance.now()>=p.until) return false
-    if(!this.current(p.rule)){
-      await this.finish('Unavailable')
+    this.asked=true
+    // A repeat goes to the authority too. It returns the first assignment, or refuses a scope that differs.
+    const {ok,assignment,reads,seconds}=await this.authority.send({phase:'approve',worker:this.execution,request:p.call,route:rule})
+    if(this.closed) return false
+    if(!ok){
+      if(p===this.pending) this.state='Needs approval'
+      p.note('Approval refused')
       return false
     }
-    clearTimeout(p.timer)
-    p.active=true
-    this.pending=undefined
-    this.state='Active'
-    // Subsequent approvals never renew the first grant's deadline.
-    if(!this.started){
-      this.started=true
-      this.expire(Math.max(0,300000-(performance.now()-started)))
+    if(!p.active){
+      if(performance.now()>=p.until) return false
+      if(!this.current(rule)){
+        await this.finish('Unavailable')
+        return false
+      }
+      const left=seconds*1000-(performance.now()-started)
+      Object.assign(p,{rule,assignment,reads,active:true,deadline:Date.now()+left,until:performance.now()+left})
+      // Each assignment has its own deadline, which the authority decides. The execution lasts as long as the last one.
+      this.expire(left)
+      this.settle(p,'Active')
+      p.note('Approved')
     }
-    p.note('Approved')
-    p.gate.resolve(true)
-    return true
+    return {assignment:p.assignment,deadline:p.deadline}
+  }
+  settle(p,state){
+    clearTimeout(p.timer)
+    this.pending=undefined
+    this.state=state
+    p.gate.resolve(!p.denied)
   }
   async access(rule,call,note,signal){
     const uid=rule.kubernetes?rule.input.uid:undefined
@@ -242,7 +285,7 @@ export class Gateway {
         return await existing.gate.promise?existing:null
       }
       if(this.pending){
-        if(!await this.pending.gate.promise) return null
+        await this.pending.gate.promise
         continue
       }
       if(this.grants.size>=24) return null
@@ -258,7 +301,7 @@ export class Gateway {
     }
   }
   uses(source){
-    return [...this.grants.values()].some(g=>g.rule.source===source)
+    return [...this.grants.values()].some(g=>g.rule.source===source&&!g.denied)
   }
   current(rule){
     if(!rule.source) return true
@@ -358,6 +401,10 @@ export class Gateway {
     return !this.closed && !['Waiting for agent','Loading model'].includes(this.state)
       && !signal.aborted && performance.now()<this.until
   }
+  // The authority compares the worker and the whole route with the approval, at the call and again at the release.
+  async ask(phase,{assignment,rule},call){
+    return (await this.authority.send({phase,worker:this.execution,assignment,route:rule,call})).ok
+  }
   async call({name,arguments:args={},task},extra){
     const call=randomUUID()
     const discover=this.cfg.dynamic && name==='discover_workloads'
@@ -386,15 +433,15 @@ export class Gateway {
       else note('Discovery complete',{resource:args.kind,count:result.structuredContent.workloads.length})
       return result
     }
-    let auth,grant,admitted=false,settled=false,outcome='Blocked',result,sample
+    let grant,admitted=false,settled=false,outcome='Blocked',result,sample
     try{
       grant=await this.access(rule,call,note,signal)
-      const allowed=()=>this.live(signal)&&this.current(rule)
+      // The clock of the authority can stop while the machine sleeps, so the deadline is checked on this one too.
+      const allowed=()=>this.live(signal)&&performance.now()<grant.until&&this.current(rule)
       if(!grant||!allowed()) return deny()
-      auth=grant.auth
       const client=await this.connect(grant.rule)
       if(!allowed()) return deny()
-      admitted=await auth.send({phase:'invoke',tool,call})
+      admitted=await this.ask('invoke',grant,call)
       if(!admitted||!allowed()) return deny()
       const {input,projection}=grant.rule
       this.invoked++
@@ -404,7 +451,7 @@ export class Gateway {
       result=project(grant.rule,reply)
       if(rule.kubernetes) sample=measurement(tool,result)
       if(!allowed()) return deny()
-      const released=await auth.send({phase:'release',tool,call})
+      const released=await this.ask('release',grant,call)
       settled=true
       if(!released||!allowed()) return deny()
       this.released++
@@ -420,7 +467,7 @@ export class Gateway {
       return deny()
     }finally{
       this.inFlight--
-      if(admitted&&!settled&&!this.closed) auth.send({phase:'fail',tool,call})
+      if(admitted&&!settled&&!this.closed) this.ask('fail',grant,call)
       if(outcome==='Blocked'&&admitted) outcome='Withheld'
       note(outcome,{duration:Math.round(performance.now()-started),
         ...(outcome==='Released'?{fields:grant.rule.projection.join(', '),measurement:sample}:{})})
@@ -453,7 +500,8 @@ export class Gateway {
     this.state='Ended'
     this.record=()=>{}
     this.stopCalls()
-    for(const g of this.grants.values()) g.auth?.stop()
+    if(this.asked) this.authority.send({phase:'close',worker:this.execution,outcome:'cancelled'})
+    this.authority.leave(this)
     this.server?.close().catch(()=>{})
   }
 }
