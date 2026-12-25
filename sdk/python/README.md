@@ -25,6 +25,17 @@ For MCP servers, match the returned tool title and connection label in `annotati
 
 Keep the key out of prompts, logs, source files and command-line arguments. A key initializes one MCP session. Closing the context ends the execution. A new run requires a new registration. Do not retry denials, timeouts or transport failures automatically. The provider may already have read the resource. The SDK does not intercept independent calls your process makes outside the gateway.
 
+## Use an inherited channel
+
+A host that starts the agent itself can give it one end of a socket pair instead of an endpoint and a key. Use `Agent(channel=3)` with the inherited descriptor, or pass the socket object. The [gateway](../../examples/example-app/README.md#who-is-behind-an-execution) does this for the agents that it starts and shows them as **Supervised**. The methods and their limits are the same.
+
+- Make the `Agent` before you start any other process. That keeps the channel from programs started with `exec`. A forked child shares it.
+- Threads that share an `Agent` wait for each other, because the channel carries one request at a time.
+- A request longer than 32 KiB ends the execution.
+- After a timeout, the end of the channel or any answer that is not clear, the client closes the channel for good. The provider may have been asked already. `ConnectionError` means that the gateway ended the channel. A later call raises `RuntimeError`.
+
+The channel is what the host checks. The client has no check of its own, and an agent cannot make itself supervised.
+
 ## Read through the Rust host
 
 `ephemeral_agents.host` connects one worker process to the [Rust host](../../rust/README.md#the-rust-host-as-a-process). The supervisor that starts the worker passes down one connected socket and the handle of an approved assignment. The socket is the worker's identity, so the client has no name, key or provider credential to give.

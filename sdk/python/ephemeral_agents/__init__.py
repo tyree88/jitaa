@@ -1,35 +1,94 @@
-"""Small blocking MCP client for the EA loopback gateway's JSON response mode."""
+"""Small blocking MCP client for the EA gateway: its JSON response mode on loopback, or the channel this process inherited."""
 from http.client import HTTPConnection
 import json
 import os
+import socket
+from threading import Lock
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 
 class Agent:
-    """One execution per instance. No cached decisions, retries or provider credentials."""
+    """One execution per instance. No cached decisions, retries or provider credentials.
 
-    def __init__(self, endpoint=None, token=None, *, timeout=90):
+    `channel` is the connected socket, or its descriptor, that the host gave this process when it started it. The
+    channel is the execution, so it takes no endpoint and no key."""
+
+    def __init__(self, endpoint=None, token=None, *, channel=None, timeout=90):
+        self._timeout = timeout
+        self._session = self._key = self._channel = None
+        self._version = "2025-11-25"
+        if channel is not None:
+            if endpoint is not None or token is not None:
+                raise ValueError("A channel takes no endpoint and no key")
+            self._channel = channel if isinstance(channel, socket.socket) else socket.socket(fileno=channel)
+            self._channel.set_inheritable(False)  # A program that this process starts is not this execution.
+            self._channel.settimeout(timeout)
+            self._replies = self._channel.makefile("rb")
+            self._lock = Lock()
+            return
         url = urlsplit(endpoint or os.environ["EA_MCP_GATEWAY"])
         if (url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port
                 or url.path != "/ops/mcp" or url.username is not None or url.query or url.fragment):
             raise ValueError("Expected the loopback EA gateway")
         self._port = url.port
-        self._timeout = timeout
         self._key = token or os.environ["EA_MCP_KEY"]
-        self._session = None
-        self._version = "2025-11-25"
 
     def _send(self, method, params=None):
-        headers = {"Authorization": "Bearer " + self._key, "Content-Type": "application/json",
-                   "Accept": "application/json, text/event-stream"}
-        if self._session:
-            headers.update({"Mcp-Session-Id": self._session, "MCP-Protocol-Version": self._version})
-        elif method != "initialize":
+        if not self._session and method != "initialize":
             raise RuntimeError("Open the agent with a with statement")
         req = {"jsonrpc": "2.0", "method": method, "params": params or {}}
         if not method.startswith("notifications/"):
             req["id"] = uuid4().hex
+        # A workspace can hold multiple 500-object watches or MCP directories.
+        limit = 16 * 1024 * 1024 if method == "tools/list" or req["params"].get("name") == "discover_workloads" else 1024 * 1024
+        payload = (self._frame if self._channel else self._post)(req, limit)
+        if payload is None:
+            return
+        if "result" not in payload:
+            raise RuntimeError("MCP request failed")
+        if method == "initialize":
+            self._version = payload["result"]["protocolVersion"]
+        return payload["result"]
+
+    @staticmethod
+    def _answer(req, raw, limit):
+        if len(raw) > limit:
+            raise RuntimeError("Gateway response exceeds the client limit")
+        payload = json.loads(raw)
+        if payload.get("id") != req["id"]:
+            raise RuntimeError("MCP request failed")
+        return payload
+
+    def _frame(self, req, limit):
+        """One request on the channel at a time, also between threads."""
+        frame = json.dumps(req).encode() + b"\n"
+        with self._lock:
+            if not self._channel:  # Another thread's request ended it meanwhile.
+                raise ConnectionError("The gateway ended the channel")
+            try:
+                self._channel.sendall(frame)
+                if "id" not in req:
+                    return
+                raw = self._replies.readline(limit + 1)
+                if not raw:
+                    if req["method"] == "close":
+                        return
+                    raise ConnectionError("The gateway ended the channel")
+                payload = self._answer(req, raw, limit)
+            except BaseException:
+                # A late answer must never be read as the next one, so anything but a clear answer is the end.
+                self._end()
+                raise
+            self._session = True
+            return payload
+
+    def _post(self, req, limit):
+        method = req["method"]
+        headers = {"Authorization": "Bearer " + self._key, "Content-Type": "application/json",
+                   "Accept": "application/json, text/event-stream"}
+        if self._session:
+            headers.update({"Mcp-Session-Id": self._session, "MCP-Protocol-Version": self._version})
         conn = HTTPConnection("127.0.0.1", self._port, timeout=self._timeout)
         try:
             conn.request("DELETE" if method == "close" else "POST", "/ops/mcp",
@@ -41,25 +100,17 @@ class Agent:
                 raise RuntimeError(f"Gateway returned HTTP {res.status}")
             if method == "close" or "id" not in req:
                 return
-            # A workspace can hold multiple 500-object watches or MCP directories.
-            limit = 16 * 1024 * 1024 if method == "tools/list" or req["params"].get("name") == "discover_workloads" else 1024 * 1024
-            raw = res.read(limit + 1)
-            if len(raw) > limit:
-                raise RuntimeError("Gateway response exceeds the client limit")
-            payload = json.loads(raw)
-            if payload.get("id") != req["id"] or "result" not in payload:
-                raise RuntimeError("MCP request failed")
-            if method == "initialize":
+            payload = self._answer(req, res.read(limit + 1), limit)
+            if method == "initialize" and "result" in payload:
                 self._session = res.getheader("Mcp-Session-Id")
                 if not self._session:
                     raise RuntimeError("Missing MCP session")
-                self._version = payload["result"]["protocolVersion"]
-            return payload["result"]
+            return payload
         finally:
             conn.close()
 
     def __enter__(self):
-        if self._session or not self._key:
+        if self._session or not (self._key or self._channel):
             raise RuntimeError("Use a fresh execution")
         self._send("initialize", {"protocolVersion": self._version, "capabilities": {},
                                   "clientInfo": {"name": "ea-python", "version": "0.1.0"}})
@@ -84,7 +135,14 @@ class Agent:
             if self._session:
                 self._send("close")
         finally:
-            self._session = self._key = None
+            self._end()
+
+    def _end(self):
+        self._session = self._key = None
+        if self._channel:
+            self._replies.close()
+            self._channel.close()
+            self._channel = None
 
     def __exit__(self, exc_type, *_):
         try:

@@ -72,6 +72,10 @@ export function Machine({session,feeds,open}){
   </section>
 }
 
+export function Verified({chosen}){
+  return <label className="gwTrust"><input type="checkbox" name="verified" defaultChecked={chosen}/>Only a supervised execution can read here. An agent that connects with a key is refused.</label>
+}
+
 export function ReviewServer({session,intent:{row,source},close}){
   const dialog=useRef()
   const [pending,wait]=useState(false)
@@ -83,7 +87,7 @@ export function ReviewServer({session,intent:{row,source},close}){
     const form=new FormData(e.currentTarget)
     wait(true)
     try{
-      await session.send('feeds',{action:'connect',config:{name:form.get('name'),id:row.id,version:row.version,confirmed:form.has('confirmed')}})
+      await session.send('feeds',{action:'connect',config:{name:form.get('name'),id:row.id,version:row.version,confirmed:form.has('confirmed'),verified:form.has('verified')}})
       close()
       document.querySelector('.netRegistry')?.scrollIntoView({block:'start'})
     }catch(err){
@@ -103,6 +107,7 @@ export function ReviewServer({session,intent:{row,source},close}){
       <p>Lists tools now and every minute until disconnect or host restart. Agents share this connection and need separate approval for each new read scope.</p>
       <label>Connection name<input name="name" autoComplete="off" required maxLength={64} defaultValue={source?.name||connectionName(row.app+' / '+row.label)}/></label>
       <label className="gwTrust"><input type="checkbox" name="confirmed" required/>I trust this {local?'command and its configured settings':'endpoint'} and want to connect it.</label>
+      <Verified chosen={source?.verified}/>
       {error&&<p role="alert">{error}</p>}
       <div className="opButtons"><button className="opPrimary" disabled={pending}>{pending?'Connecting…':local?'Start and connect':'Connect server'}</button>
         <button type="button" disabled={pending} onClick={close}>Cancel</button></div>
