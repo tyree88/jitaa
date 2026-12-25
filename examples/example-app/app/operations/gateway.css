@@ -32,6 +32,9 @@
 .gwTask { margin:12px 0 4px; font-size:16px; overflow-wrap:anywhere }
 .gwDialog textarea { resize:vertical; line-height:1.45 }
 .gwScope code,.gwTarget span,.gwTarget strong { overflow-wrap:anywhere }
+.gwGrant { margin-top:8px; font-size:14px; overflow-wrap:anywhere }
+.gwGrant summary { display:flex; flex-wrap:wrap; gap:4px 12px; border:0; padding:4px 0; font-size:14px }
+.gwGrant>code { display:block; margin-top:5px; color:var(--ink-dim) }
 .gwResult { padding:10px 0; color:var(--ink-dim); overflow-wrap:anywhere; font-size:14px }
 .gwResult summary { cursor:pointer; color:var(--ink) }
 .gwResult div { padding:5px 0 }
