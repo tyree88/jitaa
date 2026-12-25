@@ -453,8 +453,8 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.equal(await refused,null)
     assert.equal((await owner.command({action:'remove',id:same})).status,200)
     // Since #210 the end of a source ends the reads on it, and A keeps its session and its other read.
-    await settles(()=>[a,b,c].map(who=>who.view().state),['Active','Active','Connected'])
-    assert.deepEqual(a.view().grants.map(g=>g.source),[server])
+    await settles(()=>a.view().grants.map(g=>g.source),[server])
+    assert.deepEqual([a,b,c].map(who=>who.view().state),['Active','Active','Connected'])
   })
 
   run('each assignment ends at its own deadline, at the call and at the release',async t=>{
@@ -1052,7 +1052,7 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     await again(survived)
     const made=name=>survived.filter(route=>route.endsWith(name)).length
     assert.deepEqual(counts(),[4+made('Provider'),4+made('Second'),beta])
-    assert.deepEqual([a.view().closed,b.view().closed],[control==='ending an execution',false])
+    await settles(()=>[a.view().closed,b.view().closed],[control==='ending an execution',false])
 
     // A source with the same name and address comes back. It is another source, and nothing on the old one works again.
     if(control!=='disconnecting a source') assert.equal((await owner.command({action:'remove',id:source.Provider})).status,200)
@@ -1145,10 +1145,11 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.equal((await a.decide('approve',request,scope(server,'beta'))).status,409)
     for(let n=0;n<3;n++) assert.equal(await a.call('beta'),null)
     assert.equal(clock.count(45000),prompts+1)
-    assert.deepEqual(a.seen(request),['Requested','Waiting for approval','Request expired','Blocked'])
+    await settles(()=>a.seen(request),['Requested','Waiting for approval','Request expired','Blocked'])
     for(const who of [a,b]) assert.deepEqual(await who.call('alpha'),ready('alpha'))
     assert.deepEqual(calls,{alpha:5,beta:0,change:0})
-    assert.deepEqual([a.view().state,b.view().state,await a.now()],['Active','Active',a.session])
+    await settles(()=>[a.view().state,b.view().state],['Active','Active'])
+    assert.equal(await a.now(),a.session)
   })
 
   run('a source whose listing fails loses its reads, and a later listing does not give them back',async t=>{
@@ -1176,7 +1177,7 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual([await a.call('alpha'),await b.call('beta')],[null,null])
     assert.equal((await a.decide('approve',request,scope(server,'alpha'))).status,409)
     assert.equal((await b.decide('approve',asked,scope(server,'beta'))).status,409)
-    assert.deepEqual([a.view().request,b.view().request],[undefined,undefined])
+    await settles(()=>[a.view().request,b.view().request],[undefined,undefined])
     assert.deepEqual([calls,others],[{alpha:2,beta:0,change:0},{alpha:4,beta:0,change:0}])
     // What was never approved can still be asked for.
     await b.approve('alpha',server)
