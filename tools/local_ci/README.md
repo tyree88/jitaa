@@ -27,3 +27,16 @@ and before the runner listens. This is routing protection, not a merge gate: dev
 can advance after the last read. Merge-time freshness still needs independent enforcement.
 
 The local flock serializes cooperating controllers using the same state directory for this user on this host. It does not coordinate other users, hosts, alternative harnesses or merge writers. Do not enable unattended merging until exclusive repository-level authority and fresh merge-time checks are independently verified.
+
+## Provisioning download retries
+
+The explicit curl downloads in provisioning retry only curl's transient
+conditions, including connection refusal, at most three times. Each transfer
+has a 15-second connection timeout and a 180-second attempt timeout; no
+retry starts after 600 seconds. The overall provisioning service also has a
+runtime limit. Curl ignores per-user configuration. Existing integrity
+checks remain outside the retry: a mismatch fails provisioning.
+
+This does not retry apt, rustup's own downloads, workflow steps, or product
+tests, and does not prove live recovery or cleanup. A failed job attempt is
+still recorded and requires investigation before a new attempt.
