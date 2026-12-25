@@ -775,6 +775,8 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual([await a.call('beta'),await b.call('alpha')],[ready('beta'),ready('alpha')])
     assert.deepEqual(calls,{alpha:4,beta:2,change:0})
     assert.deepEqual(trace('provider','answered','alpha',3),[])
+    // The worker has its refusal before the provider answers.
+    await settles(()=>trace('worker A','refused','alpha').length,1)
     open()
     assert.equal(await late,null)
     await until('the late answer',()=>trace('provider','answered','alpha',3).length)
@@ -798,7 +800,8 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
       at('engine','cancelled',undefined,undefined,assignment),at('provider','called','beta',2),at('worker A','received','beta'),
       at('provider','called','alpha',4),at('worker B','received','alpha'),at('provider','answered','alpha',3)]
     assert.deepEqual(order,order.toSorted((x,y)=>x-y))
-    assert.ok(at('worker A','refused','alpha')>order[2])
+    // The gateway gives up the request before it asks the engine, so the refusal and the engine's record have no order.
+    assert.ok(at('worker A','refused','alpha')<order.at(-1))
     // The trace, with names for the random references. The calls are numbered as the engine admits them.
     const names=new Map([[assignment,"A's alpha"],[beta.assignment,"A's beta"],[sibling.assignment,"B's alpha"]])
     for(const [who,,,id] of rows) if(who==='engine'&&!names.has(id)) names.set(id,'call '+(names.size-2))
