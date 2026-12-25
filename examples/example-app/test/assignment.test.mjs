@@ -1897,6 +1897,19 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.equal(await b.now(),b.session)
   })
 
+  if(rust) run('the owner decides how many grants an allowance gives, also to different agents',async t=>{
+    const {calls,trace,server,a,b,c,ask}=await branch(t)
+    const beta=await a.approve('beta',server)
+    const {assignment:allowance}=await a.delegate(beta.assignment,[b.execution,c.execution],{grants:1})
+    await a.now()
+    const {grant}=await ask({allowance})
+    assert.equal(await ask({allowance,worker:c.execution}),null)
+    assert.deepEqual(trace('engine','delegate').map(row=>[row[2],row[4]]),[['approved',grant],['approval_denied',allowance]])
+    assert.deepEqual([b,c].map(who=>who.view().grants.filter(g=>g.upstream).map(g=>g.assignment)),[[grant],[]])
+    assert.deepEqual(await b.call('beta'),ready('beta'))
+    assert.deepEqual(calls,{alpha:2,beta:2,change:0})
+  })
+
   if(rust) run('a grant for an execution that is over, or that asked for the read itself, ends at once',async t=>{
     const {calls,trace,owner,server,a,b,c,ask}=await branch(t,{grants:2})
     await a.now()

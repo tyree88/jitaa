@@ -128,6 +128,17 @@ export function assignments({sources,decisions,state}){
   return [...all.values()].map(row=>({...row,...(related.get(row.assignment)??unknown),live:state==='Connected'?row.live||'Not allowed':'unknown'}))
 }
 
+// What an end takes with it now. Each text that names it uses this, so no two of them can differ: for an execution what it
+// holds or waits for and each grant under its allowances, for a connection all that uses it.
+export function ending({sources},{id,gateway}){
+  const own=new Set(gateway?.allowances?.map(a=>a.assignment))
+  return sources.filter(s=>s.gateway).flatMap(({id:agent,gateway:g})=>
+    [...g.grants||[],...(g.allowances||[]).map(a=>({...a,delegation:true})),
+      ...(g.request?[{request:g.request,source:g.requestedSource,connection:g.connection,tool:g.requestedTool,target:g.target,waiting:true}]:[])]
+      .map(r=>({...r,agent,execution:g.execution,label:r.waiting?'Waiting for approval':standing(r)}))
+      .filter(r=>r.label!=='Not allowed'&&(gateway?agent===id||own.has(r.upstream):r.source===id)))
+}
+
 const outcomes=new Set(['Released','Withheld','Blocked','Failed','Discovery complete','Delegated'])
 // The phases of each gateway call that somebody recorded, oldest first, and nothing for the others. No row can say that
 // a worker received a result, because the gateway does not see that. An ID belongs to one execution of one source.

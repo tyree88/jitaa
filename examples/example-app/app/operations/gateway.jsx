@@ -1,6 +1,6 @@
 import {useLocalModel} from './model'
 import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react'
-import {activity,assignments,called,cut,direct,routedIds,standing} from './network.mjs'
+import {activity,assignments,called,cut,direct,ending,routedIds,standing} from './network.mjs'
 import './gateway.css'
 
 function Key({credential,dynamic,done}){
@@ -206,8 +206,7 @@ function Now({events,source,unknown}){
   </div>
 }
 
-// What an end takes with it, from the records of the engine and what the gateway still holds.
-const listed=(rows,feeds)=>rows.map(a=>(a.delegation?'allowance':a.tool??'read')+' of '+called(feeds,a.execution)).join(', ')
+const listed=(rows,feeds)=>rows.map(a=>(a.delegation?'allowance':a.tool)+' of '+called(feeds,a.execution)+(a.waiting?' (waiting)':'')).join(', ')
 
 // The owner lets this agent ask for grants of one approved read for others. The engine checks each of those requests.
 function Pass({grant:r,name,others,allowance,off,busy,allow}){
@@ -301,9 +300,8 @@ function Access({session,source,feeds,selection={},select,hold}){
   const aside=useId()
   const {name,gateway:g,state}=source
   const {events}=feeds,connected=feeds.state==='Connected',unknown=cut(feeds)
-  const open=assignments(feeds).filter(a=>a.live!=='Not allowed'),off=!connected||!!hold
-  const requester=r=>(asked=>!asked||asked==='unknown'?'an agent that no record names':called(feeds,asked))(open.find(a=>a.assignment===r.assignment)?.requester)
-  const ends=open.filter(a=>a.execution===g.execution||g.engineTask&&a.task===g.engineTask)
+  const ends=ending(feeds,source),off=!connected||!!hold
+  const requester=r=>(asked=>!asked||asked==='unknown'?'an agent that no record names':called(feeds,asked))(assignments(feeds).find(a=>a.assignment===r.assignment)?.requester)
   const waiting=['Needs approval','Approving'].includes(state)
   const chosen=selection.source===source.id
   async function decide(decision,{request,form,assignment,terms}={}){
@@ -348,7 +346,7 @@ function Access({session,source,feeds,selection={},select,hold}){
           allow={terms=>decide('delegate',{assignment:r.assignment,terms})}/>}
       </Grant>}/>
     <Rows items={g.allowances?.map(r=>({...r,id:r.assignment}))||[]} over={r=>'Delegation of '+r.tool+' · Allowance '+r.assignment+' is over'} row={r=>
-      <Allowance allowance={r} {...{name,feeds,unknown}} below={open.filter(a=>a.upstream===r.assignment)}
+      <Allowance allowance={r} {...{name,feeds,unknown}} below={ends.filter(a=>a.upstream===r.assignment)}
         busy={busy===r.assignment} end={()=>{if(busy!==r.assignment) decide('end',{assignment:r.assignment})}}/>}/>
     <Rows items={waiting?[{...g,state,id:g.request}]:[]} over={r=>short(r)+' · Request '+r.id+(g.grants?.some(a=>a.request===r.id)?' is approved':' is over')} row={r=>
       <Request request={r} {...{name,busy,connected,hold,decide}} marked={!!selection.source&&r.requestedSource===selection.source}/>}/>

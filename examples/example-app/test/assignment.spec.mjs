@@ -128,6 +128,7 @@ test('the owner sees which reads a disconnect ends, and only those end',async({p
     await page.goto('http://127.0.0.1:3118/operations?view=connections')
     const waiting=read('delta')
     await expect(card).toContainText('Requested delta')
+    await expect(card).toContainText('End execution ends alpha of Reader, beta of Reader, gamma of Reader, delta of Reader (waiting).')
     const rows=page.locator('.netSource')
     await rows.filter({hasText:'Provider'}).getByRole('button',{name:'Disconnect'}).click()
     const dialog=page.getByRole('dialog',{name:'Source settings'})
@@ -479,6 +480,16 @@ test('one selection of an agent, a connection or a call holds on every panel, af
     await expect(page.getByLabel('Gateway access')).not.toContainText('Allowed')
     await expect(page.locator('.netSources').getByRole('button',{name:'Reader'})).toContainText('Last known Active')
     await expect(page.locator('.netLineage')).toContainText(/Authority nowNot known since/)
+    // The confirmation of a disconnect claims no more than the card.
+    await panel(page,'Connections').click()
+    for(const name of ['Reader','Provider']){
+      await page.locator('.netSource').filter({has:page.getByText(name,{exact:true})}).getByRole('button',{name:'Disconnect'}).click()
+      const dialog=page.getByRole('dialog',{name:'Source settings'})
+      await expect(dialog).toContainText('what is open then. That is not known now.')
+      await expect(dialog.getByRole('listitem')).toHaveText([/Not known since [\d:.]+ UTC$/,/Not known since [\d:.]+ UTC$/])
+      await dialog.getByRole('button',{name:'Cancel'}).click()
+    }
+    await panel(page,'Live graph').click()
     const reply=await page.request.post(origin+'/ops/feeds',{headers:{origin},data:{action:'decision',decision:'end',id,execution:grant.execution,assignment}})
     expect(reply.status()).toBe(200)
     await expect(card.locator('.gwGrant')).toHaveCount(2)
@@ -581,6 +592,85 @@ for(const width of [1440,390]) test('two agents wait at once and the owner appro
     await expect(second.card).toHaveCount(0)
     await expect(page.locator(':focus')).toHaveText(/Second · .* is over/)
     await expect(card.locator('.gwGrant')).toHaveCount(1)
+  })
+})
+
+test('a disconnect names every read and allowance that ends with it, also of another agent, and ends only those',async({page})=>{
+  test.skip(process.env.EPHEMERAL_ENGINE!=='rust','Only the Rust engine has delegation.')
+  test.setTimeout(60000)
+  await investigate(page,origin,['alpha','beta'],async({id,card,client,read,calls,connect,join})=>{
+    const helper=await join('Helper'),second=await connect('Second',['gamma']),other=await join('Other')
+    for(const tool of ['alpha','gamma']) await other.approve(tool)
+    const helperExecution=(await source(page,helper.id)).gateway.execution
+    async function passOn(agent,tool){
+      const {execution,grants}=(await source(page,agent.id)).gateway
+      expect(await command(page,{action:'decision',decision:'delegate',id:agent.id,execution,recipients:[helperExecution],
+        assignment:grants.find(g=>g.tool===tool).assignment,grants:1,reads:5,seconds:60})).toBe(200)
+      const allowance=(await source(page,agent.id)).gateway.allowances.find(a=>a.tool===tool).assignment
+      expect((await agent.client.callTool({name:'delegate_read',arguments:{allowance,worker:helperExecution,reads:3,seconds:30}})).isError).not.toBe(true)
+    }
+    for(const tool of ['alpha','beta']){
+      await passOn({id,client},tool)
+      expect((await helper.read(tool)).structuredContent).toEqual({status:tool+' ready'})
+    }
+    await page.goto(origin+'/operations?view=connections')
+    const dialog=page.getByRole('dialog',{name:'Source settings'}),rows=dialog.getByRole('listitem')
+    const open=name=>page.locator('.netSource').filter({has:page.getByText(name,{exact:true})}).getByRole('button',{name:'Disconnect'}).click()
+    const row=(name,tool,allowance='')=>new RegExp('^'+name+' · Provider · '+tool+' · .*'+(allowance&&' · Allowance to delegate')+' · Allowed$')
+    const branch=[row('Reader','alpha'),row('Reader','beta'),row('Reader','alpha',true),row('Reader','beta',true),row('Helper','alpha'),row('Helper','beta')]
+
+    // The first agent takes along what the second one got from it, and nothing of the third. Its card says the same.
+    await open('Reader')
+    await expect(dialog).toContainText('Ends this execution with 4 reads and 2 allowances. Other executions go on without the reads listed here.')
+    await expect(rows).toHaveText(branch)
+    await expect(card).toContainText('End execution ends alpha of Reader, beta of Reader, allowance of Reader, allowance of Reader, alpha of Helper, beta of Helper.')
+    await dialog.getByRole('button',{name:'Cancel'}).click()
+
+    // The connection takes the reads of all three along, and the allowances.
+    await open('Provider')
+    await expect(dialog).toContainText('Ends 5 reads and 2 allowances in 3 executions. Each execution keeps its session and its reads on other sources.')
+    await expect(rows).toHaveText([...branch,row('Other','alpha')])
+    await dialog.getByRole('button',{name:'Cancel'}).click()
+
+    await open('Reader')
+    await dialog.getByRole('button',{name:'Disconnect source'}).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(card).toHaveCount(0)
+    await expect(helper.card.locator('.gwGrant')).toHaveCount(0)
+    const before={...calls}
+    for(const tool of ['alpha','beta']) expect((await helper.read(tool)).isError).toBe(true)
+    expect(calls).toEqual(before)
+    for(const tool of ['alpha','gamma']) expect((await other.read(tool)).structuredContent).toEqual({status:tool+' ready'})
+    expect([calls,second]).toEqual([{alpha:4,beta:2},{gamma:2}])
+  })
+})
+
+test('the disconnect of a provider ends the allowances on it, as it says, and no read on another one',async({page})=>{
+  test.skip(process.env.EPHEMERAL_ENGINE!=='rust','Only the Rust engine has delegation.')
+  await investigate(page,origin,['alpha'],async({id,card,client,read,calls,connect,join,list,approve})=>{
+    const second=await connect('Second',['gamma']),helper=await join('Helper')
+    await list()
+    await approve('gamma')
+    const {execution,grants}=(await source(page,id)).gateway,to=(await source(page,helper.id)).gateway.execution
+    for(const g of grants) expect(await command(page,{action:'decision',decision:'delegate',id,execution,recipients:[to],
+      assignment:g.assignment,grants:1,reads:5,seconds:60})).toBe(200)
+    for(const {assignment} of (await source(page,id)).gateway.allowances){
+      expect((await client.callTool({name:'delegate_read',arguments:{allowance:assignment,worker:to,reads:3,seconds:30}})).isError).not.toBe(true)
+    }
+    await page.goto(origin+'/operations?view=connections')
+    await page.locator('.netSource').filter({has:page.getByText('Provider',{exact:true})}).getByRole('button',{name:'Disconnect'}).click()
+    const dialog=page.getByRole('dialog',{name:'Source settings'})
+    await expect(dialog).toContainText('Ends 2 reads and 1 allowance in 2 executions.')
+    await expect(dialog.getByRole('listitem')).toHaveText([/^Reader · Provider · alpha · .* · Allowed$/,
+      /^Reader · Provider · alpha · .* · Allowance to delegate · Allowed$/,/^Helper · Provider · alpha · .* · Allowed$/])
+    await dialog.getByRole('button',{name:'Disconnect source'}).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(card).toContainText('End execution ends gamma of Reader, allowance of Reader, gamma of Helper.')
+    for(const one of [read,helper.read]){
+      expect((await one('alpha')).isError).toBe(true)
+      expect((await one('gamma')).structuredContent).toEqual({status:'gamma ready'})
+    }
+    expect([calls,second]).toEqual([{alpha:1},{gamma:3}])
   })
 })
 

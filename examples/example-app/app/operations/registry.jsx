@@ -1,5 +1,5 @@
 import {Machine,ReviewServer,connectionName} from './machine'
-import {cut,direct,evidence,merge,reach,stamp,standing} from './network.mjs'
+import {called,cut,direct,ending,evidence,merge,reach,stamp} from './network.mjs'
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState,useEffect,useRef} from 'react'
 import './network.css'
@@ -57,18 +57,18 @@ function Setup({token,close}){
   </>
 }
 
-// What a disconnect would end now: the approved and waiting reads on this source, or all reads of this execution.
+// What a disconnect would end now
 function Affected({source,feeds}){
-  const reads=feeds.sources.filter(s=>s.gateway&&!s.gateway.closed).flatMap(({id,name,gateway:g})=>
-    [...g.grants.map(r=>({...r,label:standing(r)})).filter(r=>r.label!=='Not allowed'),
-      ...(g.request?[{request:g.request,source:g.requestedSource,connection:g.connection,tool:g.requestedTool,target:g.target,label:'Waiting for approval'}]:[])]
-      .filter(r=>id===source.id||r.source===source.id).map(r=>({...r,label:cut(feeds)??r.label,id,name})))
-  const agents=new Set(reads.map(r=>r.id)).size,count=reads.length+(reads.length===1?' read':' reads')
+  const rows=ending(feeds,source),allowances=rows.filter(r=>r.delegation).length,reads=rows.length-allowances
+  const agents=new Set(rows.map(r=>r.agent)).size
+  const count=[(reads||!allowances)&&reads+(reads===1?' read':' reads'),allowances&&allowances+(allowances===1?' allowance':' allowances')].filter(Boolean).join(' and ')
+  const unknown=cut(feeds)
+  const others=rows.some(r=>r.agent!==source.id)?'Other executions go on without the reads listed here.':'Other executions go on.'
   return <>
-    <p>{!reach[source.type].label.startsWith('Mediated')?reach[source.type].control:source.gateway?(source.gateway.closed?'This execution has already ended.':'Ends this execution with '+count+'. Other executions go on.'):
-      reads.length?'Ends '+count+' in '+agents+(agents===1?' execution':' executions')+'. Each execution keeps its session and its reads on other sources.':
-      'No execution has an approved or waiting read on this source.'}{reads.length>0&&' '+direct}</p>
-    {reads.length>0&&<ul>{reads.map(r=><li key={r.id+r.request}>{r.name} · {r.connection} · {r.tool} · {r.target} · {r.label}</li>)}</ul>}
+    <p>{!reach[source.type].label.startsWith('Mediated')?reach[source.type].control:source.gateway?(source.gateway.closed?'This execution has already ended.':unknown?'Ends this execution with what is open then. That is not known now.':'Ends this execution with '+count+'. '+others):
+      unknown?'Ends what is open then. That is not known now.':rows.length?'Ends '+count+' in '+agents+(agents===1?' execution':' executions')+'. Each execution keeps its session and its reads on other sources.':
+      'No execution has an approved or waiting read on this source.'}{rows.length>0&&' '+direct}</p>
+    {rows.length>0&&<ul>{rows.map(r=><li key={r.assignment??r.request}>{called(feeds,r.execution)} · {r.connection} · {r.tool} · {r.target}{r.delegation&&' · Allowance to delegate'} · {unknown??r.label}</li>)}</ul>}
   </>
 }
 

@@ -366,8 +366,9 @@ export class Gateway {
     })
     return grant
   }
-  // The engine gave this execution a grant under the allowance of another one. It is not taken once either of
-  // them is ending, or beside the request that this execution made for the same read: that one is the owner's to decide.
+  // The engine gave this execution a grant under the allowance of another one. It is not taken once this execution or that
+  // allowance is ending, or beside the request that this execution made for the same read: that one is the owner's to
+  // decide. When the whole other execution ends meanwhile, the grant is taken and ends with the close that is on its way.
   receive(above,assignment,reads,until){
     const {rule,target,uid}=above,key=route(rule),held=this.grants.get(key)
     if(held?.assignment===assignment) return !held.ending
