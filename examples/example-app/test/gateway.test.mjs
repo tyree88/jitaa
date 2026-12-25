@@ -265,6 +265,8 @@ test('local agent selects the connected MCP listing from a task and waits for ow
   await until(()=>source(id).gateway.closed)
   assert.equal(requests.length,1)
   assert.equal(source(id).gateway.released,1)
+  await until(()=>source(id).state==='Ended')
+  assert.deepEqual([g.supervised,g.problem],[true,undefined])
 })
 
 test('same-host fixed tool approvals and graph events retain the selected source',async t=>{

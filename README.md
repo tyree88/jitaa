@@ -26,7 +26,7 @@ python quickstart.py
 
 On Windows use `py -3.12 -m venv .venv` and activate with `.venv\Scripts\Activate.ps1` in PowerShell. The isolated import prints `Authority` and verifies the installation outside the source import path. The quickstart runs the local checkout. Expect one withheld result, zero calls on retry and a successful independent read.
 
-For an offline install, run `python -m pip install --no-index path/to/the-wheel.whl` with the actual wheel path. The [Python guide](docs/python.md) covers direct async reads, framework bindings and decision traces. The package name is `ephemeral-agents` and the import name is `authorization`. The [gateway client](sdk/python/README.md) is a separate package, `ephemeral-agents-local`, that connects an agent to the local dashboard.
+For an offline install, run `python -m pip install --no-index path/to/the-wheel.whl` with the actual wheel path. For a tool with a real provider, a proved worker and a Task that you can end, follow [Your first protected tool](docs/first-protected-tool.md). The [Python guide](docs/python.md) covers direct async reads, framework bindings and decision traces. The package name is `ephemeral-agents` and the import name is `authorization`. The [gateway client](sdk/python/README.md) is a separate package, `ephemeral-agents-local`, that connects an agent to the local dashboard.
 
 ### Adapt a real tool
 
