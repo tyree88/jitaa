@@ -91,7 +91,7 @@ function Dialog({intent,session,feeds,close}){
       else close()
     }catch(err){
       fail(err.status===409?'Choose a unique name. Each workspace holds up to 16 connections.':
-        err.status===503?'The source is disconnected and its reads have stopped. The engine did not confirm the end. Check the live graph.':
+        action==='remove'&&err.status===503?'The source is disconnected and its reads have stopped. The engine did not confirm the end. Check the live graph.':
         err.status===400?'Check the source fields. URLs must use public HTTPS or 127.0.0.1 and have no credentials, query or fragment.':
         'Connection update failed. Check the host and reload to reconnect.')
     }finally{wait(false)}
