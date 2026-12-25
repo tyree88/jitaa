@@ -80,6 +80,8 @@ jobs:
       - run: python3 -B -m unittest discover -s tests -p rust_replay_suite.py -v
       # Endings raced against a held read or commit, ordered by events.
       - run: python3 -B -m unittest discover -s tests -p rust_race_suite.py -v
+      # The code and output of docs/first-protected-tool.md, with a real API server in a container.
+      - run: python3 -B -m unittest discover -s tests -p test_first_tool.py -v
       # Each shared case alone: fails when one fails or contradicts the list that names it.
       - run: PYTHONPATH=. python3 -B tests/rust_coverage.py
       # The engine switch in both directions, through real client processes (#142).
