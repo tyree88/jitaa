@@ -9,7 +9,7 @@ The replay, the races and the decision counts have their own records: [replay](r
 
 ## Result
 
-A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 348 since #279 added [the task guards](#the-task-guards-added-by-279). It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
+A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 349 since #279 added [the task guards](#the-task-guards-added-by-279) and #286 one more. It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
 
 | First check that failed, on the last tree | Guards |
 | --- | ---: |
@@ -395,6 +395,8 @@ Each of the 24 was removed once at `a7a953d`. A Rust unit test of the host notic
 The runner had stopped working on `dev`: six binding entries, *a host that cannot decide answers done* for `govern`, `adapt`, `require narrower`, `require review`, `disclose` and `project`, named code that had changed (PFL-244). They name the current code again. Each was removed once in the same run, and `test_the_compiled_host_answers_no_call_while_it_decides` failed each time.
 
 [#281](https://github.com/tyree88/ephemeral-agents/pull/281) then rewrote the code of five host entries: *approve: kept without its record*, *approve: not recorded*, *use: allowed without its record*, *order: narrower operation before the adapter* and *answer: committed taken as refused*. They are repaired too. Each was removed once after `4de3e1a` was merged in, and a Rust unit test of the host noticed each. The guards that #281 added are not in the list.
+
+[#286](https://github.com/tyree88/ephemeral-agents/issues/286) added one entry in the host, *task resume: after the task stopped*, so the list has 349. It was removed once, and `test_a_suspended_grant_of_a_stopped_task_does_not_resume` in the binding suite failed.
 
 | Guard | Line at `a7a953d` | First test that fails without it |
 | --- | --- | --- |

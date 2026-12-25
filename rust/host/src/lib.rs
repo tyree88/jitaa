@@ -1003,6 +1003,8 @@ impl Host {
         now: Option<f64>,
     ) -> Result<State, Refusal> {
         let held = self.held(handle);
+        // Access ended with the task, also while the owner's ending waits to be recorded.
+        let held = held.filter(|h| h.task.as_ref().is_none_or(|task| task.live()));
         let Some(held) = held.filter(|h| h.owner == owner && h.state == State::Suspended) else {
             self.denied(owner, "resume", "not_resumable", None, now);
             return Err(Refusal::NotPermitted);
