@@ -716,7 +716,7 @@ The service does not serve writes, a worker's own `status`, `surrender` or disco
 Open in the service:
 
 - **Supervisor refusals leave no record.** `malformed`, `not_open`, `unknown_channel`, `alias_used`, `unbound` and `unsupported` are answered and not recorded, and neither are `bind`, `retire`, `start_task`, the end of a task without grants and what `approve` or `end_task` refuse for their task. The Playground's Python host does the same for `publish`. So the log shows every refusal a worker got, and not when its channel began or ended ([PFL-221](../PITFALLS.md)).
-- **The log names no task.** It shows each grant by the `assignment` that `approve` returned as `reference`. The supervisor knows which task it approved each one in.
+- **The log does not name a task by its reference.** Its `task` field is a separate random label, the same in every record of one task. To find the task, the supervisor looks up the `assignment`, which `approve` returned as `reference`.
 - **Tasks stay in memory until the service ends**, also ended ones. Only the supervisor can add them.
 - **The log has no size limit.** It lives in memory. A worker's denied requests are each recorded under its alias.
 - **A version mismatch looks like noise.** A client with no version in common is recorded as `malformed_request`, like any other frame outside the protocol. The provider channel has no version.
