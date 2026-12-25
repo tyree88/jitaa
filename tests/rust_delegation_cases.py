@@ -1036,7 +1036,13 @@ class RustDelegationTests(ChainLab):
         upper = self.allow()
         lower = self.below(upper)
         grant = self.third(lower)
-        self.now = 60  # The owner finds that the upper allowance is over while it adds one below it.
+        self.now = 60
+        with self.assertRaises(PermissionError):  # Another owner does not make the end final, even with this task.
+            self.auth.allow_delegation("bob", under=upper, delegator="stock", recipients={"audit"}, grants=1,
+                                       resource="order-1", duration=1, reads=1, action="metadata.read",
+                                       capability=ORDER.reference, request_key="bob", task=self.task)
+        self.assertEqual(self.states(upper, lower, grant), ["active"] * 3)
+        # The owner finds that the upper allowance is over while it adds one below it.
         with self.assertRaises(PermissionError):
             self.below(upper, reads=1)
         self.now = 0
@@ -1112,6 +1118,12 @@ class RustDelegationTests(ChainLab):
         self.auth.resume("ann", upper)
         self.assertEqual(self.read(self.third(lower), worker=self.audit), PAID)
         self.assertEqual((self.issued(), self.counts()), (3, Counts(2, 0, 0, 0, 2)))
+        self.auth.suspend(*self.STEWARD)
+        self.auth.lift(*self.STEWARD)
+        self.auth.resume("ann", upper)  # The lower one stays suspended, and that stops only what goes under it.
+        self.assertIsNone(self.third(lower))
+        self.assertIsNotNone(self.delegate(upper, reads=1))
+        self.assertEqual((self.states(upper, lower), self.issued()), (["active", "suspended"], 4))
 
     def test_a_request_that_races_with_an_ending_above_leaves_nothing_usable(self):
         for case in range(30):
