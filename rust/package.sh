@@ -87,6 +87,12 @@ for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do
   echo "With $file from another build:"
   other/bin/python -I -c "$refused" "another build"
 done
+# A second pair that works: the same source with another commit in all three files. It is no build of another commit.
+for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do
+  sed -i.this "s/$commit/0000000000000000000000000000000000000000/" "source/$file"
+done
+build/bin/python -m pip wheel -q --no-deps --wheel-dir restamped "$out/source" "$out/source/rust/python"
+for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do mv "source/$file.this" "source/$file" && touch "source/$file"; done
 # Go back to an earlier pair, then to Python alone.
 other/bin/python -m pip install -q --no-index --force-reinstall package/*.whl
 other/bin/python -I source/rust/rehearse.py
@@ -103,7 +109,10 @@ cp package/client.mjs suite/examples/example-app/runtime/client.mjs
 # was read, released and published in each commissioned run.
 (cd suite
  ../rust/bin/python -B -m unittest discover -s tests -p rust_replay_suite.py -v -k BrokenClientReplay -k t4_ -k t9_
- ../rust/bin/python -B -m unittest discover -s tests -p cutover_rehearsal.py -v -k m7_outcomes -k a_held_read_and)
+ ../rust/bin/python -B -m unittest discover -s tests -p cutover_rehearsal.py -v -k m7_outcomes -k a_held_read_and
+ # The switch from one of the two installed pairs to the other and back, with a stop of the host process between them.
+ EA_PREVIOUS="$out/restamped" EA_CANDIDATE="$out/package" \
+   ../rust/bin/python -B -m unittest discover -s tests -p installed_switch.py -v)
 # Both clients against the packaged service. Their environment has the SDK and no engine that could decide in Python.
 clients/bin/python -m pip install -q --no-index package/ephemeral_agents_local-*.whl
 clients/bin/python -I -c '
@@ -150,4 +159,5 @@ cp package/client.mjs $js
 
 (cd source && python3 -V && rustc -V && cargo -V && echo "Node $(node -v)")
 grep -h Generator files/*.dist-info/WHEEL
+diff -r package again  # No step above changed the package.
 find package files -type f | LC_ALL=C sort | xargs shasum -a 256 | tee SHA256SUMS
