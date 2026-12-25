@@ -149,6 +149,10 @@ jobs:
       - run: examples/postgres/run.sh
         env:
           EPHEMERAL_ENGINE: rust
+      # The code and output of docs/first-protected-tool.md, with a real API server in a container.
+      # The first line gets the image, without which the test skips the server.
+      - run: python3 -B examples/task/first_tool.py
+      - run: python3 -B -m unittest discover -s tests -p test_first_tool.py -v
 
   playground:
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-playground"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
