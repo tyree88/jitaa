@@ -493,8 +493,8 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     const {calls,login,tick,hold}=await setup(t)
     // Each reading of the clock is later than the last, so two readings never agree by luck.
     const now=Date.now.bind(Date)
-    let readings=0
-    t.mock.method(Date,'now',()=>now()+readings++)
+    let readings=0,at
+    t.mock.method(Date,'now',()=>at??now()+readings++)
     const owner=await login()
     const server=await owner.connect('Provider')
     const a=await owner.agent('A',first)
@@ -510,6 +510,14 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     tick(1100)
     const beta=await approve('beta')
     assert.ok(beta.deadline>alpha.deadline)
+    // The record that the owner reads at this time. No event comes when an assignment reaches its deadline.
+    const live=time=>{
+      at=time
+      try{return Object.fromEntries(owner.file().assignments.map(row=>[row.assignment,row.live]))}
+      finally{at=undefined}
+    }
+    await settles(live,{[alpha.assignment]:'Allowed',[beta.assignment]:'Allowed'})
+    assert.deepEqual(live(alpha.deadline),{[alpha.assignment]:'Not allowed',[beta.assignment]:'Allowed'})
     // The execution lasts as long as its last assignment.
     await settles(()=>a.view().deadline,beta.deadline)
     tick(1299.999)

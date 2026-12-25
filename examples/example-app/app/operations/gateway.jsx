@@ -1,6 +1,6 @@
 import {useLocalModel} from './model'
 import {useEffect,useRef,useState} from 'react'
-import {assignments} from './network.mjs'
+import {assignments,standing} from './network.mjs'
 import './gateway.css'
 
 function Key({credential,dynamic,done}){
@@ -134,12 +134,17 @@ export function ConnectAgent({session,feeds,inventory,focus}){
   </>
 }
 
-function Countdown({deadline}){
+function useNow(){
   const [now,set]=useState(Date.now)
   useEffect(()=>{
     const timer=setInterval(()=>set(Date.now()),1000)
     return ()=>clearInterval(timer)
   },[])
+  return now
+}
+
+function Countdown({deadline}){
+  const now=useNow()
   const remaining=Math.max(0,Math.ceil((deadline-now)/1000))
   return <code>{remaining?Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0')+' left':'Time is over'}</code>
 }
@@ -169,9 +174,10 @@ function Private({session,source}){
 // One approved request. It has its own limit, deadline and reference, and the owner can end it alone.
 // It stays on the card until the authority confirms the end.
 function Grant({grant:r,recipient,execution,busy,end}){
+  const now=useNow()
   return <div className="gwGrant">
   <details>
-    <summary>{r.ending?'End not confirmed':'Allowed'} · {r.connection} · {r.tool} · {r.target} <Countdown deadline={r.deadline}/></summary>
+    <summary>{standing(r,now)} · {r.connection} · {r.tool} · {r.target} <Countdown deadline={r.deadline}/></summary>
     {r.uid&&<code>Workload {r.uid}</code>}
     <code>Source {r.source}</code>
     <code>Read {r.tool}{given(r.inputs)} → {r.fields.join(', ')}</code>
@@ -239,10 +245,20 @@ function Access({session,source,connected}){
   </article>
 }
 
+function Assignments({feeds}){
+  useNow() // An assignment can reach its deadline without an event.
+  const known=assignments(feeds)
+  return known.length>0&&<details className="gwResult">
+    <summary>Assignments · {known.length} · Last confirmed by the engine and live state</summary>
+    {known.map(a=><div key={a.assignment}><code>{a.assignment}</code> {feeds.sources.find(s=>s.id===a.source)?.name}
+      {' · Last confirmed '}{a.confirmed==='unknown'?'unknown':a.confirmed.phase+' at '+new Date(a.confirmed.at).toISOString()}
+      {' · Live state '}{a.live}</div>)}
+  </details>
+}
+
 export function GatewayAccess({session,feeds}){
   const agents=feeds.sources.filter(s=>s.gateway?.execution)
   if(!agents.length) return null
-  const known=assignments(feeds)
   return <section className="gwAgents" aria-label="Gateway access">
     {agents.filter(s=>s.gateway.problem).map(s=>
       <p key={s.id} role="alert">{s.name} · {s.gateway.problem}</p>)}
@@ -255,11 +271,6 @@ export function GatewayAccess({session,feeds}){
         {feeds.events.filter(e=>e.execution===s.gateway.execution&&e.measurement).reverse().map(e=>
           <div key={e.seq}><code>{e.target} · {e.tool}</code> {e.measurement}</div>)}
       </details>)}
-    {known.length>0&&<details className="gwResult">
-      <summary>Assignments · {known.length} · Last confirmed by the engine and live state</summary>
-      {known.map(a=><div key={a.assignment}><code>{a.assignment}</code> {feeds.sources.find(s=>s.id===a.source)?.name}
-        {' · Last confirmed '}{a.confirmed==='unknown'?'unknown':a.confirmed.phase+' at '+new Date(a.confirmed.at).toISOString()}
-        {' · Live state '}{a.live}</div>)}
-    </details>}
+    <Assignments feeds={feeds}/>
   </section>
 }
