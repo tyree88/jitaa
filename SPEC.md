@@ -1,6 +1,6 @@
 # Enforce revocable task access for existing agents
 
-Status: ready-for-agent
+Status: implemented on `dev`. The [README](README.md#status) lists what is still open.
 
 ## Problem Statement
 
@@ -102,7 +102,7 @@ Bind an independently authenticated worker to an approved operation, resource, r
 | T34 | On PostgreSQL, hold A's approved write at its row with a row lock, and separately inside COMMIT. Cancel, read the row, let B write, release the lock and read again. Cancel with the database paused, then again once it is back. Lose the client's reply before and after the commit. Race cancellations against late commits. Run the stalls without a cancellation, then once with PostgreSQL's shipped time limit. | Once the owner is told `cancelled`, A's row never changes, while B's write lands. A stall inside COMMIT ends by PostgreSQL's own timeout. When PostgreSQL cannot answer, the owner gets `Unconfirmed`, A is denied, and a later cancellation settles it. The ledger, not the client's reply, decides a lost one. Without a cancellation both held writes land, unless PostgreSQL's limit ends one: that leaves nothing to review and the next write lands. |
 | T35 | On PostgreSQL, hold a host's approved write at its row, and separately inside COMMIT. Kill the host. Start a replacement, restrict the resource, release the lock and read the row. Write through a replaced host that is still running. Kill a host without replacing it. | Once the replacement acknowledges the restriction, the row never changes. While a commit is undecided the replacement does not start; PostgreSQL's own timeout ends the commit. The replaced host's write is refused and the new host's lands. Without a replacement the dead host's write lands. |
 
-Run T1–T26 on a clean checkout before claiming the offline milestone. Repeat the behavioral suite on a second runtime before claiming portability.
+Run T1–T33 on a clean checkout before claiming the offline milestone. T34 and T35 need PostgreSQL. Repeat the behavioral suite on a second runtime before claiming portability.
 
 ## Out of Scope
 
