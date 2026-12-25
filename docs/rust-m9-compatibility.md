@@ -4,7 +4,7 @@
 
 This page lists each supported route, the result it gave on the compiled engine, and what that result does not show. **A route counts as transferred only if its row says live or controlled. A skipped, unsupported or failing route is not transferred and keeps the Python reference.** The default engine is still Python. Switching it is [#143](https://github.com/tyree88/ephemeral-agents/issues/143).
 
-All results are for `dev` at `2d663ae202c63c0592a4722046586eaed6c1745b`. A later commit needs its own run.
+All results are for `dev` at `2d663ae202c63c0592a4722046586eaed6c1745b`, except the row of the reference investigation. That test arrived with the next commit, `76ed39ec11b4c3709802cd66c90c183bdf224370`, which changes no product code. A later commit needs its own run.
 
 | Status | Meaning on this page |
 | --- | --- |
@@ -34,6 +34,7 @@ Run each command from the repository root unless the row names a directory. The 
 | JavaScript client, [`client.mjs`](../examples/example-app/runtime/client.mjs) | Service | **controlled** | The same command | `JavaScriptClientTests` 26 passed, no skips. `ParityTests` drives both clients through the same random walk and compares the records. | CI [rust-decisions][decisions] |
 | Service protocol, no client library | Service | **controlled** | `python3 -B -m unittest discover -s tests -p rust_service_suite.py -v` | 35 passed, no skips | CI [rust-decisions][decisions] |
 | MCP gateway | Extension | **controlled** | `EPHEMERAL_ENGINE=rust npm test` runs [`gateway.test.mjs`](../examples/example-app/test/gateway.test.mjs) | Passed, except the one test that needs a model. The upstream MCP server is a local one. | CI [playground][playground] |
+| MCP gateway, reference investigation | Extension | **controlled** | The same command runs [`reference.test.mjs`](../examples/example-app/test/reference.test.mjs): an owner, two Python workers and a local provider in separate processes | 1 passed, no skips. Ending one worker's run stopped both its reads, and the other worker still read. | CI [playground at 76ed39e][reference] |
 | Kubernetes watch, diagnosis and repair in the Playground | Extension | **controlled** | The same command runs [`workloads_test.py`](../examples/example-app/test/workloads_test.py), [`diagnosis_test.py`](../examples/example-app/test/diagnosis_test.py) and [`repair_test.py`](../examples/example-app/test/repair_test.py) | 10, 12 and 9 passed, no skips. The Kubernetes API is replaced in these tests. No pod and no cluster took part. | CI [playground][playground] |
 | Gateway and workloads on a real cluster | Extension | **skipped** | `PLAY_GATEWAY=1`, `PLAY_K8S=1` or `PLAY_WORKLOADS=1` with the [example's commands](../examples/example-app/README.md) | Not run | None |
 | PostgreSQL in the Playground | Extension | **skipped** | In `examples/example-app`: `EPHEMERAL_ENGINE=rust npm run postgres`, and `PLAY_DB=1` with the browser suite | Not run. CI does not run them on either engine. | None |
@@ -67,7 +68,7 @@ The engine must be shown by the run and not by the setting. This table gives the
 | Playground and browser, extension | The host counts what the compiled host allowed. [`engine.test.mjs`](../examples/example-app/test/engine.test.mjs) expects 10 of 10 and `relay.py` 9 of 9. The browser suite expects all of them in every run it asks about. | The host's list of lookups | A Unix socket whose peer process the operating system names | Each run waits until both workers have exited |
 | Playground, service | The case with an empty `PATH`. The supervisor starts only the compiled program. | The provider in the supervisor counts each lookup | The socket that the worker inherited | Each run waits for the workers and the service |
 | Python and JavaScript clients, service | The process that answers is the compiled program (`test_a_read_passes_both_checks_in_the_rust_process`). | A separate provider process reports each lookup before it answers | The socket that the worker inherited. A message cannot name a worker. | Each test ends every process it started |
-| MCP gateway | **Not shown by the test.** The gateway passes the selected engine to [`gateway_authority.py`](../examples/example-app/runtime/gateway_authority.py), and [that choice never falls back](../rust/README.md#run-the-protected-tool-with-rust). No test counts compiled decisions here. | The local MCP server's list of requests | A random key for one MCP session | Closing the session ends its grants |
+| MCP gateway | `reference.test.mjs` names the engine that wrote each record: 13 of 13 by the compiled host. `gateway.test.mjs` does not show it. There the gateway passes the selected engine to [`gateway_authority.py`](../examples/example-app/runtime/gateway_authority.py), and [that choice never falls back](../rust/README.md#run-the-protected-tool-with-rust). | The local MCP server's list of requests | A random key for one MCP session | Closing the session ends its grants |
 | Kubernetes watch, diagnosis and repair | The same `EngineProof` | Calls to the replaced API | **None.** The tests give the worker a stand-in channel. | Nothing external was started |
 
 ## The M3 and M7 outcomes
@@ -137,3 +138,4 @@ On a Rust route Python still checks the shape of an approval and of a policy, an
 [decisions]: https://github.com/tyree88/ephemeral-agents/actions/runs/51728762060/job/159912571247
 [playground]: https://github.com/tyree88/ephemeral-agents/actions/runs/51728762060/job/159912571407
 [postgres]: https://github.com/tyree88/ephemeral-agents/actions/runs/51728762060/job/159912571376
+[reference]: https://github.com/tyree88/ephemeral-agents/actions/runs/51731237703/job/159920528049
