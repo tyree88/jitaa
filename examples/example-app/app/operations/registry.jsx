@@ -1,5 +1,5 @@
 import {Machine,ReviewServer,connectionName} from './machine'
-import {direct,evidence,merge,reach,stamp,standing} from './network.mjs'
+import {cut,direct,evidence,merge,reach,stamp,standing} from './network.mjs'
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState,useEffect,useRef} from 'react'
 import './network.css'
@@ -21,7 +21,7 @@ export function useFeeds(ready){
     const stream=new EventSource('/ops/feeds')
     stream.onmessage=({data})=>{
       const message=JSON.parse(data)
-      setData(previous=>({...merge(previous,message),state:'Connected'}))
+      setData(previous=>({...merge(previous,message),state:'Connected',at:Date.now()}))
     }
     stream.onerror=()=>setData(previous=>({...previous,state:'Disconnected'}))
     return ()=>stream.close()
@@ -62,7 +62,7 @@ function Affected({source,feeds}){
   const reads=feeds.sources.filter(s=>s.gateway&&!s.gateway.closed).flatMap(({id,name,gateway:g})=>
     [...g.grants.map(r=>({...r,label:standing(r)})).filter(r=>r.label!=='Not allowed'),
       ...(g.request?[{request:g.request,source:g.requestedSource,connection:g.connection,tool:g.requestedTool,target:g.target,label:'Waiting for approval'}]:[])]
-      .filter(r=>id===source.id||r.source===source.id).map(r=>({...r,id,name})))
+      .filter(r=>id===source.id||r.source===source.id).map(r=>({...r,label:cut(feeds)??r.label,id,name})))
   const agents=new Set(reads.map(r=>r.id)).size,count=reads.length+(reads.length===1?' read':' reads')
   return <>
     <p>{!reach[source.type].label.startsWith('Mediated')?reach[source.type].control:source.gateway?(source.gateway.closed?'This execution has already ended.':'Ends this execution with '+count+'. Other executions go on.'):

@@ -55,7 +55,8 @@ def watch(frame, event, _):
     if event == "call" and (os.path.basename(code.co_filename), code.co_name) in (
             ("_rust_authority.py", "_write"), ("authorization.py", "_logged")):
         row = frame.f_locals["event"]
-        os.write(trace, (json.dumps(["engine", row["phase"], row["reason"], row["request_id"], row["assignment"]]) + "\\n").encode())
+        os.write(trace, (json.dumps(["engine", row["phase"], row["reason"], row["request_id"], row["assignment"],
+            *(row.get(name) for name in ("task", "upstream", "requester"))]) + "\\n").encode())
 
 time.monotonic = monotonic
 builtins.print = answer
@@ -237,7 +238,8 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
     let cookie=''
     const post=(route,body={})=>fetch(origin+'/ops/'+route,{method:'POST',
       headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)})
-    cookie=(await post('session')).headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')
+    const enter=async()=>{cookie=(await post('session')).headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')}
+    await enter()
     // All that this owner was sent, except the reply that hands out a new key.
     let heard=''
     const command=async body=>{
@@ -319,6 +321,9 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
           return {request,...granted}
         },
         end:assignment=>command({action:'decision',decision:'end',id,execution,assignment}),
+        // The owner lets this agent pass one approved read on.
+        delegate:(assignment,recipients,terms={})=>command({action:'decision',decision:'delegate',id,execution,assignment,recipients,
+          grants:1,reads:5,seconds:60,...terms}),
         decide:(decision,request,scope)=>command({action:'decision',decision,id,execution,request,scope})}
     }
     // The page after a reload: the first message of a new stream.
@@ -332,7 +337,7 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
     }
     // The file that the owner can download.
     const file=(from=feeds)=>record({feeds:from,rows:[...from.events,...from.decisions]})
-    return {command,connect,agent,source,reload,file,heard:()=>heard,feeds:()=>feeds}
+    return {command,connect,agent,source,enter,reload,file,heard:()=>heard,feeds:()=>feeds}
   }
   // One process for each use. It knows the address of the first server, or an exporter key, or both.
   async function direct({call=false,key,span}){
@@ -344,7 +349,9 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
     await once(child,'close')
     return JSON.parse(text)
   }
-  return {calls,others,direct,login,tick,authorities,trace,cancelled:()=>cancelled,
+  return {calls,others,direct,login,
+    async restart(){await app.close();app=playground(origin,undefined,'/ops',path('events'))},
+    tick,authorities,trace,cancelled:()=>cancelled,
     fail(value){broken=value}, // The first server answers no listing.
     fault(value){fault=value}, // The servers answer each call with this error.
     deafen(){deaf=true;return ()=>{deaf=false}},
@@ -384,6 +391,7 @@ function timers(t){
 }
 
 const sentinel='private-'+randomUUID()
+const rust=process.env.EPHEMERAL_ENGINE==='rust' // Only this engine has tasks and delegation.
 const scope=(server,tool,fields=['status'],input={})=>({server,tool,fields,input,trusted:true})
 const ready=tool=>({status:tool+' ready'})
 
@@ -1167,7 +1175,8 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
 
     // Each record is the engine's own, in its order, and nothing is added.
     const own=trace('engine').map(([,...row])=>row)
-    assert.deepEqual(engine().map(row=>[row.operation,row.result,row.call??row.engineRequest,row.assignment]),own)
+    assert.deepEqual(engine().map(row=>[row.operation,row.result,row.call??row.engineRequest,row.assignment,
+      ...[row.task,row.upstream,row.requester].map(value=>value??null)]),own)
     assert.deepEqual(engine().map(row=>row.execution),engine().map(row=>row.source===a.id?a.execution:b.execution))
     const file=owner.file()
     assert.deepEqual(await owner.reload().then(owner.file).then(({calls,rows,assignments})=>({calls,rows,assignments})),
@@ -1625,6 +1634,283 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual([heard().length,calls.alpha],[count,4])
     assert.deepEqual([await a.now(),await b.now()],[a.session,b.session])
   })
+  // One branch: A passes one approved read on to B. C is unrelated and reads the same tool with its own approval.
+  async function branch(t,terms){
+    const all=await setup(t),owner=await all.login()
+    const server=await owner.connect('Provider')
+    const [a,b,c]=[await owner.agent('A',first),await owner.agent('B',second),await owner.agent('C',first)]
+    const alpha=await a.approve('alpha',server),other=await c.approve('alpha',server)
+    const allowed=await a.delegate(alpha.assignment,[b.execution],terms)
+    assert.equal(allowed.status,200)
+    const ask=(fields={})=>a.call('delegate_read',{allowance:allowed.assignment,worker:b.execution,reads:2,seconds:30,...fields})
+    const known=assignment=>owner.file().assignments.find(row=>row.assignment===assignment)
+    return {...all,owner,server,a,b,c,alpha,other,allowance:allowed.assignment,ask,known}
+  }
+
+  if(rust) run('one delegated call is followed from the task to the provider, and the end of its allowance stops nothing else',async t=>{
+    const {calls,trace,hold,nowhere,handles,owner,a,b,c,alpha,other,allowance,ask,known}=await branch(t)
+    assert.deepEqual(calls,{alpha:2,beta:0,change:0})
+    // The allowance reads nothing and gives B nothing. A asks for the grant with a call of its own.
+    await a.now()
+    const {grant}=await ask()
+    await settles(()=>b.view().grants.map(g=>[g.assignment,g.tool,g.upstream,g.request]),[[grant,'alpha',allowance,undefined]])
+    assert.deepEqual(await ask(),{grant}) // Asked again, it is the same grant.
+    assert.deepEqual(await b.call('alpha'),ready('alpha')) // No prompt
+    assert.equal(calls.alpha,3)
+    await until('the outcome',()=>b.seen().includes('Released'))
+    assert.ok(!b.seen().includes('Waiting for approval'))
+
+    // From the attempt of B back to the owner's approval of A. The engine wrote each relation.
+    const {task}=known(alpha.assignment)
+    assert.match(task,/^[0-9a-f]{24}$/)
+    const [attempt]=owner.file().calls.filter(row=>row.source===b.id)
+    assert.deepEqual([attempt.assignment,attempt.outcome,attempt.receipt],[grant,'Released','unknown'])
+    const lineage=id=>(({source,task,upstream,requester,delegation,confirmed,live})=>({source,task,upstream,requester,delegation,phase:confirmed.phase,live}))(known(id))
+    assert.deepEqual([grant,allowance,alpha.assignment].map(lineage),[
+      {source:b.id,task,upstream:allowance,requester:a.execution,delegation:false,phase:'approve',live:'Allowed'},
+      {source:a.id,task,upstream:null,requester:'owner',delegation:true,phase:'allow',live:'Allowed'},
+      {source:a.id,task,upstream:null,requester:a.execution,delegation:false,phase:'approve',live:'Allowed'}])
+    assert.notEqual(known(other.assignment).task,task)
+    assert.deepEqual(trace('engine').filter(row=>row[3]===attempt.call),
+      ['invoke','release'].map(phase=>['engine',phase,'approved',attempt.call,grant,task,allowance,a.execution]))
+    // The provider counted one call for it, between the two decisions.
+    const rows=trace(),at=(...start)=>rows.findIndex(row=>start.every((value,n)=>value===undefined||row[n]===value))
+    const order=[at('engine','invoke',undefined,attempt.call),at('provider','called','alpha',3),at('provider','answered','alpha',3),at('engine','release',undefined,attempt.call)]
+    assert.ok(order[0]>=0)
+    assert.deepEqual(order,order.toSorted((x,y)=>x-y))
+    assert.deepEqual((await owner.reload().then(owner.file)).assignments,owner.file().assignments)
+
+    // The allowance ends while the provider holds the next call of B.
+    const open=hold(1),late=b.call('alpha')
+    await until('the held call',()=>calls.alpha===4)
+    const call=await b.invoked(2)
+    assert.deepEqual(await a.end(allowance),{status:200,assignment:allowance,outcome:'cancelled'})
+    // B has its refusal before the provider answers. A's own read and the unrelated task go on meanwhile.
+    assert.equal(await late,null)
+    assert.deepEqual(trace('provider','answered','alpha',4),[])
+    assert.deepEqual([await a.call('alpha'),await c.call('alpha')],[ready('alpha'),ready('alpha')])
+    open()
+    await until('the late answer',()=>trace('provider','answered','alpha',4).length)
+    assert.deepEqual([await b.call('alpha'),await ask(),await ask({worker:c.execution})],[null,null,null])
+    assert.deepEqual(calls,{alpha:6,beta:0,change:0})
+    // The provider has the call of B. The record says that it was sent and withheld, and not that it was undone.
+    await settles(()=>b.seen(call),['Requested','Invoked','Withheld'])
+    assert.ok(owner.file().calls.find(row=>row.call===call).phases.some(row=>row.operation==='Invoked'))
+    await settles(()=>[grant,allowance,alpha.assignment,other.assignment].map(id=>[known(id).confirmed.phase,known(id).live]),
+      [['cancelled','Not allowed'],['cancelled','Not allowed'],['approve','Allowed'],['approve','Allowed']])
+    await settles(()=>[a,b,c].map(who=>[who.view().grants.length,who.view().allowances.length]),[[1,0],[0,0],[1,0]])
+    for(const who of [a,b,c]) assert.equal(await who.now(),who.session)
+    nowhere(...handles())
+    t.diagnostic('Task '+task+' · allowance '+allowance+' · grant '+grant+' · call '+attempt.call)
+    for(const row of trace('engine').filter(row=>row[5]===task)) t.diagnostic(row.filter(Boolean).join(' · '))
+  })
+
+  if(rust) run('one grant, one allowance and one task each end alone',async t=>{
+    const {calls,trace,owner,server,a,b,c,alpha,allowance,ask,known}=await branch(t,{grants:2})
+    await a.now()
+    const {grant}=await ask(),own=await b.approve('beta',server)
+    assert.deepEqual(await b.call('alpha'),ready('alpha'))
+    // The end of A's own read leaves the allowance, and the end of the grant leaves the allowance and B's other read.
+    assert.equal((await a.end(alpha.assignment)).outcome,'cancelled')
+    assert.deepEqual(await b.call('alpha'),ready('alpha'))
+    assert.deepEqual(await b.end(grant),{status:200,assignment:grant,outcome:'cancelled'})
+    assert.equal(await b.call('alpha'),null)
+    assert.deepEqual(await b.call('beta'),ready('beta'))
+    await settles(()=>a.view().allowances.map(g=>[g.assignment,g.ending??false]),[[allowance,false]])
+    // The same worker gets no second grant for this read, and C has its own.
+    assert.equal(await ask({reads:1}),null)
+    assert.deepEqual(calls,{alpha:4,beta:2,change:0})
+    // The end of A's task ends the allowance and nothing of the tasks of B and C.
+    const {task}=known(allowance)
+    assert.equal((await a.decide('revoke')).status,200)
+    assert.deepEqual([await b.call('beta'),await c.call('alpha')],[ready('beta'),ready('alpha')])
+    await settles(()=>[allowance,own.assignment].map(id=>[known(id).confirmed.phase,known(id).live]),[['cancelled','Not allowed'],['approve','Allowed']])
+    assert.equal(trace('engine','cancelled').filter(row=>row[5]===task).length,3)
+    assert.deepEqual(trace('engine').filter(row=>['cancelled','completed'].includes(row[1])&&row[5]!==task),[])
+  })
+
+  if(rust) for(const end of ['a task','an allowance']) run('the end of '+end+' stops the branch before the engine answers',async t=>{
+    const {calls,hold,authorities,a,b,c,allowance,ask}=await branch(t)
+    await a.now()
+    await ask()
+    const open=hold(1),late=b.call('alpha')
+    await b.invoked(1)
+    const [authority]=authorities()
+    process.kill(authority,'SIGSTOP')
+    t.after(()=>{try{process.kill(authority,'SIGCONT')}catch{}})
+    const ending=end==='a task'?a.decide('revoke'):a.end(allowance)
+    assert.equal(await late,null) // The engine is silent and the provider still holds the call.
+    assert.equal(await b.call('alpha'),null)
+    await settles(()=>b.view().grants.map(g=>g.ending),[true]) // Not over until the engine says so
+    process.kill(authority,'SIGCONT')
+    await ending
+    await settles(()=>[b.view().grants,a.view().closed],[[],end==='a task'])
+    open()
+    assert.deepEqual(await c.call('alpha'),ready('alpha'))
+    assert.deepEqual(calls,{alpha:4,beta:0,change:0})
+    assert.equal(b.view().closed,false)
+  })
+
+  if(rust) run('a request under an allowance that ends meanwhile gives nothing, and each deadline is the one of the engine',async t=>{
+    const {calls,trace,tick,authorities,server,a,b,c,alpha,allowance,ask,known}=await branch(t)
+    await a.now()
+    const {grant}=await ask({seconds:30})
+    assert.deepEqual(await b.call('alpha'),ready('alpha'))
+    // The time of the grant is over on the clock of the engine. The allowance and A's own read go on.
+    tick(1031)
+    assert.equal(await b.call('alpha'),null)
+    assert.deepEqual(await a.call('alpha'),ready('alpha'))
+    assert.deepEqual(trace('engine','invoke').filter(row=>row[4]===grant).map(row=>row[2]),['approved','expired'])
+    assert.equal(known(allowance).live,'Allowed')
+
+    // A new branch of C. The request and the end of the allowance reach the engine together, and it answers both at once.
+    const beta=await c.approve('beta',server),next=await c.delegate(beta.assignment,[b.execution])
+    await c.now()
+    const [authority]=authorities()
+    process.kill(authority,'SIGSTOP')
+    t.after(()=>{try{process.kill(authority,'SIGCONT')}catch{}})
+    const other=c.call('delegate_read',{allowance:next.assignment,worker:b.execution,reads:1,seconds:10})
+    await settles(()=>c.view().inFlight,1)
+    await delay(200)
+    const ending=c.end(next.assignment)
+    await until('the command',()=>c.view().allowances[0]?.ending)
+    process.kill(authority,'SIGCONT')
+    assert.equal((await ending).outcome,'cancelled')
+    assert.equal(await other,null)
+    assert.equal(b.seen().filter(operation=>operation==='Delegated grant').length,1) // The first one
+    await settles(()=>b.view().grants.map(g=>g.assignment),[grant])
+    // B can only ask the owner, as before.
+    const own=b.call('beta')
+    assert.equal((await b.decide('deny',await b.pending('beta'))).status,200)
+    assert.equal(await own,null)
+    // Whatever the engine gave under it is over too.
+    const under=trace('engine').filter(row=>row[6]===next.assignment)
+    assert.deepEqual(under.map(row=>row[1]),['approve','delegate','cancelled'])
+    assert.deepEqual(calls,{alpha:4,beta:1,change:0})
+    assert.deepEqual([known(alpha.assignment).live,await a.now()],['Allowed',a.session])
+  })
+
+  if(rust) run('nobody gets more than the owner allowed, and a refusal changes nothing',async t=>{
+    const {calls,login,owner,server,a,b,c,alpha,other,allowance,ask}=await branch(t)
+    const stranger=await login(),far=await stranger.agent('Far',second)
+    // The owner can name only its own open executions, one approved read of this agent and terms that the engine takes.
+    for(const [who,...args] of [[a,alpha.assignment,[b.execution]],[c,other.assignment,[far.execution]],[c,other.assignment,[c.execution]],
+      [c,alpha.assignment,[b.execution]],[c,other.assignment,[randomUUID()]],[c,other.assignment,[b.execution],{seconds:301}]]){
+      assert.equal((await who.delegate(...args)).status,409,JSON.stringify(args))
+    }
+    assert.equal((await c.delegate(other.assignment,[])).status,400)
+    const foreign={action:'decision',decision:'delegate',id:c.id,execution:c.execution,assignment:other.assignment,
+      recipients:[far.execution],grants:1,reads:5,seconds:60}
+    assert.equal((await stranger.command(foreign)).status,404)
+    assert.deepEqual(c.view().allowances,[])
+    // Only A has the tool, and it names the public reference alone.
+    await Promise.all([a,b,c].map(who=>who.now()))
+    assert.deepEqual([a,b,c].map(who=>[...who.names.keys()].filter(name=>name.endsWith('Delegate read')).length),[1,0,0])
+    for(const who of [b,c]) assert.equal(await who.call('delegate_read',{allowance,worker:b.execution,reads:1,seconds:10}),null)
+    for(const fields of [{worker:c.execution},{worker:a.execution},{worker:far.execution},{worker:randomUUID()},{worker:[b.execution]},
+      {worker:null},{reads:6},{reads:0},{reads:'2'},{reads:undefined},{seconds:61},{seconds:1.5},{allowance:alpha.assignment},{allowance:null}]){
+      assert.equal(await ask(fields),null,JSON.stringify(fields))
+    }
+    assert.deepEqual([b,c].map(who=>who.view().grants.length),[0,1])
+    assert.deepEqual(far.view().grants,[])
+    // None of those used the one grant. After it, a second one is refused.
+    const {grant}=await ask()
+    assert.ok(grant)
+    assert.equal(await ask({reads:1}),null)
+    for(let n=0;n<2;n++) assert.deepEqual(await b.call('alpha'),ready('alpha'))
+    assert.equal(await b.call('alpha'),null) // It had two reads.
+    assert.deepEqual(calls,{alpha:4,beta:0,change:0})
+    // A decision without a request names nothing, also not the grant that B never asked for. B has no task by that grant.
+    for(const decision of ['deny','approve']) assert.equal((await b.decide(decision,undefined,scope(server,'alpha'))).status,409)
+    assert.deepEqual(b.view().grants.map(g=>[g.assignment,g.ending]),[[grant,undefined]])
+    assert.equal(b.view().engineTask,undefined)
+    // B cannot pass it on, also with a task of its own: that branch would not end with the allowance above it.
+    await b.approve('beta',server)
+    assert.equal((await b.delegate(grant,[c.execution])).status,409)
+    assert.deepEqual(b.view().allowances,[])
+    // The refused terms of C did not use up its read.
+    assert.equal((await c.delegate(other.assignment,[b.execution])).status,200)
+    assert.deepEqual(await c.call('alpha'),ready('alpha'))
+    assert.equal(await b.now(),b.session)
+  })
+
+  if(rust) run('a grant for an execution that is over, or that asked for the read itself, ends at once',async t=>{
+    const {calls,trace,owner,server,a,b,c,ask}=await branch(t,{grants:2})
+    await a.now()
+    const own=b.call('alpha'),request=await b.pending('alpha')
+    assert.equal(await ask(),null)
+    await until('its end',()=>trace('engine','cancelled').length)
+    assert.equal((await b.decide('deny',request)).status,200)
+    assert.equal(await own,null)
+    assert.deepEqual(calls,{alpha:2,beta:0,change:0})
+    assert.deepEqual(b.view().grants,[])
+    // C is over before A names it.
+    const beta=await a.approve('beta',server),next=await a.delegate(beta.assignment,[b.execution,c.execution],{grants:2})
+    assert.equal((await c.decide('revoke')).status,200)
+    assert.equal(await ask({allowance:next.assignment,worker:c.execution}),null)
+    await settles(()=>owner.file().assignments.filter(row=>row.upstream).map(row=>[row.source,row.confirmed.phase,row.live]),
+      [b,c].map(who=>[who.id,'cancelled','Not allowed']))
+    // Another allowance is another request, also for the same agent.
+    assert.ok(await ask({allowance:next.assignment}))
+    assert.deepEqual(await b.call('beta'),ready('beta'))
+    assert.deepEqual(calls,{alpha:2,beta:2,change:0})
+  })
+
+  if(rust) run('what no record of the engine says is not known, and a report adds no relation',async t=>{
+    const {direct,authorities,restart,owner,a,b,alpha,allowance,ask,known}=await branch(t)
+    await a.now()
+    const {grant}=await ask()
+    assert.deepEqual(await b.call('alpha'),ready('alpha'))
+    await until('the outcome',()=>b.seen().includes('Released'))
+    const {task}=known(grant),recorded=owner.file()
+    // A report with every name and ID of the branch.
+    const exporter=await owner.command({action:'add',config:{name:'B copy',type:'agent'}})
+    const span={traceId:'a'.repeat(32),spanId:'1'.repeat(16),attributes:{'gen_ai.agent.name':'B','gen_ai.tool.name':'alpha',
+      'gen_ai.operation.name':'approve',assignment:alpha.assignment,upstream:allowance,task,requester:a.execution}}
+    assert.deepEqual(await direct({key:exporter.token,span}),{status:200})
+    await until('the report',()=>owner.source(exporter.id).lastTrace)
+    assert.deepEqual([owner.file().assignments,owner.file().calls],[recorded.assignments,recorded.calls])
+
+    // Without the records of the grant, the page keeps the attempt and says nothing about where its grant came from.
+    const page=owner.feeds(),without=(...gone)=>owner.file({...page,decisions:page.decisions.filter(row=>!gone.includes(row.assignment))})
+    const relations=(file,id)=>(({confirmed,task,upstream,requester})=>({confirmed,task,upstream,requester}))(file.assignments.find(row=>row.assignment===id))
+    const lost={confirmed:'unknown',task:'unknown',upstream:'unknown',requester:'unknown'}
+    assert.deepEqual(relations(without(grant),grant),lost)
+    assert.deepEqual(without(allowance).assignments.find(row=>row.assignment===grant).upstream,allowance)
+    assert.deepEqual(relations(without(allowance),allowance),lost)
+    // The stream is cut: the relations stay and no live state does.
+    const cut=owner.file({...page,state:'Disconnected'}).assignments
+    assert.deepEqual([...new Set(cut.map(row=>row.live))],['unknown'])
+    assert.equal(cut.find(row=>row.assignment===grant).upstream,allowance)
+    // The engine is lost, so nobody saw an end and nothing is allowed.
+    process.kill(authorities()[0],'SIGKILL')
+    await settles(()=>[a,b].map(who=>who.view().state),['Unavailable','Unavailable'])
+    await settles(()=>[grant,allowance].map(id=>[known(id).confirmed.phase,known(id).live]),[['approve','Not allowed'],['allow','Not allowed']])
+    // After a restart of the host the records of the engine are gone. The attempt stays, and its origin is not known.
+    await restart()
+    await owner.enter()
+    const later=owner.file(await owner.reload())
+    assert.deepEqual([later.calls.find(row=>row.source===b.id).assignment,later.assignments],[grant,[]])
+    assert.equal(later.sources.find(s=>s.id===b.id).dropped.decisions,'unknown')
+  })
+
+  if(!rust) run('this engine has no task and no delegation, and the page does not say that it has',async t=>{
+    const {calls,login}=await setup(t),owner=await login()
+    const server=await owner.connect('Provider')
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    assert.equal(a.view().engineTask,undefined) // Not known before the engine wrote its first record
+    const {assignment}=await a.approve('alpha',server)
+    await settles(()=>a.view().engineTask,null)
+    assert.equal((await a.delegate(assignment,[b.execution])).status,409)
+    assert.equal(await a.call('delegate_read',{allowance:assignment,worker:b.execution,reads:1,seconds:10}),null)
+    await a.now()
+    assert.ok(![...a.names.keys()].some(name=>name.endsWith('Delegate read')))
+    assert.deepEqual(owner.file().assignments.map(({task,upstream,requester,live})=>({task,upstream,requester,live})),
+      [{task:null,upstream:null,requester:a.execution,live:'Allowed'}])
+    assert.deepEqual([a.view().allowances,b.view().grants],[[],[]])
+    assert.deepEqual(await a.call('alpha'),ready('alpha'))
+    assert.deepEqual(calls,{alpha:2,beta:0,change:0})
+  })
 }
 
 test('an investigation has 256 executions, and a new one starts once all have ended',{timeout:60000},async t=>{
@@ -1683,16 +1969,23 @@ test('the authority itself refuses another worker, another scope, an unknown ref
   // Ending one worker leaves the other its grant.
   const sibling=await ask({...approval,worker:'b',request:'r3'})
   assert.deepEqual(await ask({phase:'close',worker:'a',outcome:'cancelled'}),{ok:true})
-  assert.deepEqual(await ask(approval),granted)
+  // The end of a worker is the end of its task, which refuses every approval, also a repeat. Python has no tasks.
+  assert.deepEqual(await ask(approval),rust?{ok:false}:granted)
+  assert.equal((await ask({...approval,request:'r4'})).ok,!rust)
   assert.deepEqual(await ask({...use,call:'n21'}),{ok:false})
   assert.deepEqual(await ask({...use,worker:'b',assignment:sibling.assignment,call:'s1'}),{ok:true})
+  const allow={phase:'allow',worker:'b',assignment:sibling.assignment,route,recipients:['a'],grants:1,reads:2,seconds:60}
+  assert.deepEqual(await ask({...allow,worker:'a'}),{ok:false})
+  assert.equal((await ask(allow)).ok,rust)
   // Every record came once, in order, with the execution that it is about and nothing that can be used.
   assert.deepEqual(written.map(row=>row.number),written.map((_,n)=>n))
   assert.deepEqual([...new Set(written.map(row=>row.worker))].sort(),['a','b'])
   assert.deepEqual([...new Set(written.flatMap(Object.keys))].sort(),
-    ['assignment','decision','number','phase','reason','request','worker'])
-  assert.deepEqual(written.filter(row=>row.request==='s1'),[{number:written.length-1,phase:'invoke',decision:'allow',
-    reason:'approved',assignment:sibling.assignment,request:'s1',worker:'b'}])
+    ['assignment','decision','number','phase','reason','request','requester',...(rust?['task']:[]),'worker'])
+  const [{number,task,...used},...more]=written.filter(row=>row.request==='s1')
+  assert.deepEqual([used,more],[{phase:'invoke',decision:'allow',reason:'approved',assignment:sibling.assignment,request:'s1',
+    worker:'b',requester:'b'},[]])
+  assert.equal(typeof task,rust?'string':'undefined')
 })
 
 // The model file is made up, so the agent stops before it reads anything. Its task takes the real path until then.

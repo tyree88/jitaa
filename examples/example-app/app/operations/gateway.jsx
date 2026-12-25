@@ -1,6 +1,6 @@
 import {useLocalModel} from './model'
 import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react'
-import {activity,assignments,direct,routedIds,standing} from './network.mjs'
+import {activity,assignments,called,cut,direct,routedIds,standing} from './network.mjs'
 import './gateway.css'
 
 function Key({credential,dynamic,done}){
@@ -156,7 +156,7 @@ function Private({session,source}){
   const [shown,show]=useState()
   const [error,fail]=useState(false)
   const {execution,model,grants,scope}=source.gateway
-  if(!model&&![...grants,...scope].some(r=>r.inputs?.length)) return null
+  if(!model&&![...grants.filter(r=>r.request),...scope].some(r=>r.inputs?.length)) return null
   async function reveal(){
     fail(false)
     if(shown) return show()
@@ -198,32 +198,75 @@ function Rows({items,row,over}){
 
 const did=r=>[r.actor,r.tool,r.connectionName,r.target,r.operation].filter(Boolean).join(' · ')
 // What the agent does now, from the events of the gateway.
-function Now({events,source}){
+function Now({events,source,unknown}){
   const {open,last}=activity(events,source.id)
   return <div className="gwNow">
-    {source.gateway.inFlight>0?open.map(r=><p key={r.call}><b>Now</b> {did(r)}</p>):
+    {unknown?last&&<p>Last known · {did(last)}</p>:source.gateway.inFlight>0?open.map(r=><p key={r.call}><b>Now</b> {did(r)}</p>):
       <p>{last?'No call in flight · Last '+did(last):'No call yet'}</p>}
+  </div>
+}
+
+// What an end takes with it, from the records of the engine and what the gateway still holds.
+const listed=(rows,feeds)=>rows.map(a=>(a.delegation?'allowance':a.tool??'read')+' of '+called(feeds,a.execution)).join(', ')
+
+// The owner lets this agent ask for grants of one approved read for others. The engine checks each of those requests.
+function Pass({grant:r,name,others,allowance,off,busy,allow}){
+  const done=r.passed // One allowance for each read, also after its end
+  function submit(e){
+    e.preventDefault()
+    const form=new FormData(e.currentTarget)
+    if(!off&&!busy&&!done) allow({recipients:form.getAll('to'),...Object.fromEntries(['grants','reads','seconds'].map(k=>[k,Number(form.get(k))]))})
+  }
+  return <details className="gwPass">
+    <summary>{allowance?'Can be passed on':done?'Was passed on':'Let '+name+' pass on'} · {r.tool} · {r.connection}</summary>
+    <form onSubmit={submit} aria-label={'Delegation of '+r.tool+' by '+name}>
+      <p>{name} can then ask for a grant of this read for the agents that you choose. Nobody else can use it, and they cannot pass it on.</p>
+      <fieldset><legend>Agents</legend>{others.map(s=><label key={s.id}><input type="checkbox" name="to" value={s.gateway.execution}/>{s.name}</label>)}
+        {!others.length&&<p>No other agent is open.</p>}</fieldset>
+      <label>Grants<input type="number" name="grants" min="1" max="255" defaultValue="1" required/></label>
+      <label>Calls together<input type="number" name="reads" min="1" max="1000" defaultValue="5" required/></label>
+      <label>Seconds<input type="number" name="seconds" min="1" max="300" defaultValue="120" required/></label>
+      <button aria-disabled={off||busy||done}>{allowance?'Delegation allowed':done?'Delegation is over':'Allow delegation'}</button>
+    </form>
+  </details>
+}
+
+// Permission to ask, and no permission to read. Its end takes every grant below it along.
+function Allowance({allowance:r,name,feeds,below,busy,unknown,end}){
+  const id=useId(),now=useNow()
+  return <div className="gwGrant">
+    <details>
+      <summary>{unknown??standing(r,now)} · Delegation of {r.tool} · {r.connection} to {r.recipients.map(to=>called(feeds,to)).join(', ')} {!unknown&&<Countdown deadline={r.deadline}/>}</summary>
+      <code>Up to {r.grants} {r.grants===1?'grant':'grants'} · {r.reads} calls together</code>
+      <code>From assignment {r.read}</code>
+      <code>Allowance {r.assignment}</code>
+    </details>
+    <button className="gwRevoke" aria-describedby={id} aria-label={(busy?'Ending':'End allowance')+' · '+r.tool+' · '+name} aria-disabled={busy} onClick={end}>
+      {busy?'Ending…':'End allowance · '+r.tool}</button>
+    <small id={id}>{unknown?'What is below it now is not known.':below.length?'Ends this allowance and below it '+listed(below,feeds)+'.':'Ends this allowance. No grant is open below it.'} An own read of {name} is not affected.</small>
   </div>
 }
 
 // One approved request. It has its own limit, deadline and reference, and the owner can end it alone.
 // It stays on the card until the authority confirms the end.
-function Grant({grant:r,recipient,execution,busy,aside,end,marked}){
+function Grant({grant:r,recipient,execution,busy,aside,end,marked,unknown,by,children}){
   const id=useId(),now=useNow()
   return <div className="gwGrant" aria-current={marked}>
   <details>
-    <summary>{standing(r,now)} · {r.connection} · {r.tool} · {r.target} {marked&&<b>Selected</b>} <Countdown deadline={r.deadline}/></summary>
+    <summary>{unknown??standing(r,now)} · {r.connection} · {r.tool} · {r.target} {r.upstream&&'· Delegated by '+by} {marked&&<b>Selected</b>} {!unknown&&<Countdown deadline={r.deadline}/>}</summary>
     {r.uid&&<code>Workload {r.uid}</code>}
     <code>Source {r.source}</code>
     <code>Read {r.tool}{given(r.inputs)} → {r.fields.join(', ')}</code>
     <code>Results go to {recipient} · Up to {r.reads} calls</code>
     <code>Execution {execution}</code>
-    <code>Request {r.request}</code>
+    {r.request&&<code>Request {r.request}</code>}
+    {r.upstream&&<code>Allowance {r.upstream}</code>}
     <code>Assignment {r.assignment}</code>
   </details>
   <button className="gwRevoke" aria-describedby={id+' '+aside} aria-label={(busy?'Ending':'End assignment')+' · '+r.tool+' · '+r.connection+' · '+r.target} aria-disabled={busy} onClick={end}>
     {busy?'Ending…':'End assignment · '+r.tool}</button>
   <small id={id}>Ends only {recipient} → gateway → {r.connection} · {r.tool} · {r.target}</small>
+  {children}
   </div>
 }
 
@@ -252,32 +295,36 @@ function Request({request:g,name,busy,connected,hold,marked,decide}){
   </form>
 }
 
-function Access({session,source,connected,events,selection={},select,hold}){
+function Access({session,source,feeds,selection={},select,hold}){
   const [error,fail]=useState('')
   const [busy,wait]=useState('')
   const aside=useId()
   const {name,gateway:g,state}=source
+  const {events}=feeds,connected=feeds.state==='Connected',unknown=cut(feeds)
+  const open=assignments(feeds).filter(a=>a.live!=='Not allowed'),off=!connected||!!hold
+  const requester=r=>(asked=>!asked||asked==='unknown'?'an agent that no record names':called(feeds,asked))(open.find(a=>a.assignment===r.assignment)?.requester)
+  const ends=open.filter(a=>a.execution===g.execution||g.engineTask&&a.task===g.engineTask)
   const waiting=['Needs approval','Approving'].includes(state)
   const chosen=selection.source===source.id
-  async function decide(decision,{request,form,assignment}={}){
+  async function decide(decision,{request,form,assignment,terms}={}){
     fail('')
-    wait(assignment??decision)
+    wait(terms?decision+assignment:assignment??decision)
     try{
       const scope=form?{server:g.remote.server,tool:g.remote.tool,input:JSON.parse(form.get('args')),
         fields:form.get('fields').split(',').map(s=>s.trim()),trusted:form.get('trusted')==='on'}:undefined
-      await session.send('feeds',{action:'decision',decision,id:source.id,execution:g.execution,request,assignment,scope})
+      await session.send('feeds',{action:'decision',decision,id:source.id,execution:g.execution,request,assignment,scope,...terms})
     }catch(err){fail(err.status===400||err instanceof SyntaxError?'Check the inputs and allowed fields.':
       err.status===409?'Refused. It is over or changed, or the engine did not allow it. Nothing else was affected.':
       'Decision unconfirmed. Check the latest gateway state.')}
     finally{wait('')}
   }
   const short=item=>[item.tool||item.requestedTool,item.connection,item.target].filter(Boolean).join(' · ')
-  return <article className="gwAccess" data-state={state} aria-label={name+' gateway'} aria-current={chosen}>
+  return <article className="gwAccess" data-state={unknown?undefined:state} aria-label={name+' gateway'} aria-current={chosen}>
     <div className="opRow">
       <div className="gwName">
-        <b>{name}</b><span>{state}</span>{chosen&&<b>Selected</b>}
+        <b>{name}</b><span>{unknown??state}</span>{chosen&&<b>Selected</b>}
         <code>{g.model?'Local · '+g.model:'External agent'}</code>
-        {g.deadline&&<Countdown deadline={g.deadline}/>}
+        {g.deadline&&!unknown&&<Countdown deadline={g.deadline}/>}
       </div>
       <div className="opButtons">
         <code>{g.calls} {g.calls===1?'call':'calls'} · {g.inFlight} {waiting?'waiting':'in flight'}</code>
@@ -286,17 +333,27 @@ function Access({session,source,connected,events,selection={},select,hold}){
           {busy==='revoke'?'Ending execution…':'End execution'}</button>}
       </div>
     </div>
-    <Now events={events} source={source}/>
+    <Now {...{events,source,unknown}}/>
     <Private session={session} source={source}/>
     <div className="gwTarget"><strong>{g.connection&&!g.uid&&!g.remote&&g.connection+' · '}{g.target}</strong>{g.sample&&<span>
       Last read · {g.sampleTarget} · {g.sample} · {new Date(g.sampleAt).toISOString().slice(11,19)} UTC
     </span>}
       {state==='Active' && <code>{g.invoked} invoked · {g.released} released</code>}</div>
-    <Rows items={g.grants?.map(r=>({...r,id:r.request}))||[]} over={r=>short(r)+' · Assignment '+r.assignment+' is over'} row={r=>
+    <Rows items={g.grants?.map(r=>({...r,id:r.request??r.assignment}))||[]} over={r=>short(r)+' · Assignment '+r.assignment+' is over'} row={r=>
       <Grant grant={r} recipient={name} execution={g.execution} aside={aside} marked={!!selection.source&&r.source===selection.source}
+        unknown={unknown} by={requester(r)}
+        busy={busy===r.assignment} end={()=>{if(busy!==r.assignment) decide('end',{assignment:r.assignment})}}>
+        {g.engineTask&&!r.upstream&&<Pass grant={r} {...{name,off}} allowance={g.allowances?.find(a=>a.read===r.assignment)}
+          others={feeds.sources.filter(s=>s.id!==source.id&&s.gateway?.execution&&!s.gateway.closed)} busy={busy==='delegate'+r.assignment}
+          allow={terms=>decide('delegate',{assignment:r.assignment,terms})}/>}
+      </Grant>}/>
+    <Rows items={g.allowances?.map(r=>({...r,id:r.assignment}))||[]} over={r=>'Delegation of '+r.tool+' · Allowance '+r.assignment+' is over'} row={r=>
+      <Allowance allowance={r} {...{name,feeds,unknown}} below={open.filter(a=>a.upstream===r.assignment)}
         busy={busy===r.assignment} end={()=>{if(busy!==r.assignment) decide('end',{assignment:r.assignment})}}/>}/>
     <Rows items={waiting?[{...g,state,id:g.request}]:[]} over={r=>short(r)+' · Request '+r.id+(g.grants?.some(a=>a.request===r.id)?' is approved':' is over')} row={r=>
       <Request request={r} {...{name,busy,connected,hold,decide}} marked={!!selection.source&&r.requestedSource===selection.source}/>}/>
+    {!g.closed&&(g.engineTask!==undefined||ends.length>0)&&<p className="gwAside">{g.engineTask?'Task '+g.engineTask+'. ':g.engineTask===null?'This engine has no tasks and no delegation. ':'No task of its own yet. '}
+      End execution ends {unknown?'what is open then. That is not known now.':ends.length?listed(ends,feeds)+'.':'no open assignment.'}</p>}
     {!g.closed&&<p id={aside} className="gwAside">End stops only what goes through the gateway. {direct}</p>}
     {error&&<p role="alert">{error}</p>}
   </article>
@@ -305,12 +362,23 @@ function Access({session,source,connected,events,selection={},select,hold}){
 function Assignments({feeds,selection,open}){
   useNow() // An assignment can reach its deadline without an event.
   const routes=selection.source&&routedIds(feeds.events,feeds.sources,selection.source)
-  const known=assignments(feeds).filter(a=>!routes||a.source===selection.source||routes.has(a.assignment))
+  const all=assignments(feeds),chosen=all.filter(a=>!routes||a.source===selection.source||routes.has(a.assignment))
+  // With what is above and below them, also when another agent holds it.
+  const known=all.filter(a=>chosen.some(b=>b===a||b.upstream===a.assignment||a.upstream===b.assignment))
+  const tasks=new Map(known.map(a=>[a.task,[]]))
+  // Each grant below its allowance. One whose allowance has no record here stands alone and says so.
+  const under=a=>known.some(b=>b.assignment===a.upstream)
+  for(const a of known) if(!under(a)) tasks.get(a.task).push(a,...known.filter(b=>b.upstream===a.assignment))
   return known.length>0&&<details className="gwResult" open={open}>
     <summary>Assignments · {known.length} · Last confirmed by the engine and live state</summary>
-    {known.map(a=><div className="gwAssigned" key={a.assignment}><code>{a.assignment}</code> {feeds.sources.find(s=>s.id===a.source)?.name}{a.tool&&' · '+a.tool}
+    {[...tasks].map(([task,rows])=><section key={task} aria-label={task===null?'No tasks':'Task '+task}>
+      <b>{task===null?'This engine has no tasks and no delegation':task==='unknown'?'Task not known':'Task '+task}</b>
+      {rows.map(a=><div className="gwAssigned" data-below={under(a)} key={a.assignment}><code>{a.assignment}</code> {feeds.sources.find(s=>s.id===a.source)?.name}{a.tool&&' · '+a.tool}
+      {a.delegation&&' · Allowance to delegate'}
+      {a.upstream==='unknown'?' · What is above it is not known':a.upstream&&' · Under allowance '+a.upstream+(under(a)?'':', whose records are not known')+' · Asked for by '+called(feeds,a.requester)}
       {' · Last confirmed '}{a.confirmed==='unknown'?'unknown':a.confirmed.phase+' at '+new Date(a.confirmed.at).toISOString()}
-      {' · Live state '}{a.live}</div>)}
+      {' · Live state '}{cut(feeds)??a.live}</div>)}
+    </section>)}
   </details>
 }
 
@@ -320,7 +388,7 @@ export function GatewayAccess({session,feeds,selection={},select,panel,hold}){
     {agents.filter(s=>s.gateway.problem).map(s=>
       <p key={s.id} role="alert">{s.name} · {s.gateway.problem}</p>)}
     <Rows items={agents.filter(s=>!s.gateway.closed)} over={s=>s.name+' · Execution '+s.gateway.execution+' is over'} row={s=>
-      <Access source={s} connected={feeds.state==='Connected'} events={feeds.events} {...{session,selection,select,hold}}/>}/>
+      <Access source={s} {...{session,feeds,selection,select,hold}}/>}/>
     {agents.filter(s=>s.gateway.closed&&s.gateway.model&&s.gateway.sample).map(s=>
       <details className="gwResult" key={s.id}>
         <summary>{s.name} · {s.state} · Last read · {s.gateway.sampleTarget} · {s.gateway.sample}</summary>

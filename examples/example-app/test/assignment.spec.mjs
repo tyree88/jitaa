@@ -76,7 +76,7 @@ async function investigate(page,origin,tools,run){
       }
       const list=async()=>{listed=(await client.listTools()).tools}
       await list()
-      return {id,card,read,fill,approve,list,end:tool=>card.getByRole('button',{name:'End assignment · '+tool+' · Provider'})}
+      return {id,card,client,read,fill,approve,list,end:tool=>card.getByRole('button',{name:'End assignment · '+tool+' · Provider'})}
     }
     const reader=await join('Reader')
     for(const tool of tools) await reader.approve(tool)
@@ -474,6 +474,11 @@ test('one selection of an agent, a connection or a call holds on every panel, af
     relay.close()
     relay.closeAllConnections()
     await expect(page.locator('main')).toContainText('Disconnected')
+    // The page has old data, so it claims no present access.
+    await expect(card.locator('.gwGrant').first()).toContainText(/Not known since [\d:.]+ UTC/)
+    await expect(page.getByLabel('Gateway access')).not.toContainText('Allowed')
+    await expect(page.locator('.netSources').getByRole('button',{name:'Reader'})).toContainText('Last known Active')
+    await expect(page.locator('.netLineage')).toContainText(/Authority nowNot known since/)
     const reply=await page.request.post(origin+'/ops/feeds',{headers:{origin},data:{action:'decision',decision:'end',id,execution:grant.execution,assignment}})
     expect(reply.status()).toBe(200)
     await expect(card.locator('.gwGrant')).toHaveCount(2)
@@ -576,6 +581,96 @@ for(const width of [1440,390]) test('two agents wait at once and the owner appro
     await expect(second.card).toHaveCount(0)
     await expect(page.locator(':focus')).toHaveText(/Second · .* is over/)
     await expect(card.locator('.gwGrant')).toHaveCount(1)
+  })
+})
+
+for(const width of [1440,390]) test('the owner lets one agent pass a read on, follows the call to the provider and ends the branch from the keyboard · '+width,async({page})=>{
+  test.setTimeout(60000)
+  await page.setViewportSize({width,height:900})
+  await investigate(page,origin,['alpha'],async({id,card,client,read,calls,join,hold})=>{
+    const helper=await join('Helper'),other=await join('Other')
+    await other.approve('alpha')
+    async function press(target,key='Enter'){
+      for(let n=0;n<200;n++){
+        if(await target.evaluate(e=>e===document.activeElement)) break
+        await page.keyboard.press('Tab')
+      }
+      await expect(target).toBeFocused()
+      await expect(target).toBeInViewport()
+      expect(await target.evaluate(e=>getComputedStyle(e).outlineStyle)).toBe('solid')
+      await page.keyboard.press(key)
+    }
+    const lineage=page.locator('.netLineage'),pass=card.getByText('Let Reader pass on')
+    const own=async()=>(await source(page,id)).gateway
+    if(process.env.EPHEMERAL_ENGINE!=='rust'){
+      await expect(card).toContainText('This engine has no tasks and no delegation. End execution ends alpha of Reader.')
+      await expect(pass).toHaveCount(0)
+      await press(page.locator('.netCall').filter({hasText:'Reader'}))
+      await expect(lineage).toContainText('TaskThis engine has no tasks and no delegation')
+      await expect(lineage).toContainText('Allowance aboveNone. The owner approved this itself.')
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
+      return
+    }
+    await press(pass)
+    await press(card.getByRole('checkbox',{name:'Helper'}),'Space')
+    await press(card.getByRole('button',{name:'Allow delegation'}))
+    await expect(card.getByRole('button',{name:'Delegation allowed'})).toBeFocused()
+    const stop=card.getByRole('button',{name:'End allowance · alpha · Reader'})
+    const branch=card.locator('.gwGrant').filter({hasText:'Allowance '})
+    await expect(branch).toContainText('Ends this allowance. No grant is open below it. An own read of Reader is not affected.')
+    const [allowance]=(await own()).allowances,{execution}=(await source(page,helper.id)).gateway
+    expect([allowance.recipients,allowance.grants,allowance.reads]).toEqual([[execution],1,5])
+
+    // The first agent asks with a call of its own, and the other one reads without a prompt.
+    const asked=await client.callTool({name:'delegate_read',arguments:{allowance:allowance.assignment,worker:execution,reads:3,seconds:60}})
+    const {grant}=asked.structuredContent
+    expect((await helper.read('alpha')).structuredContent).toEqual({status:'alpha ready'})
+    expect(calls).toEqual({alpha:3})
+    await expect(branch).toContainText('Ends this allowance and below it alpha of Helper. An own read of Reader is not affected.')
+    const {engineTask}=await own()
+    await expect(card).toContainText('Task '+engineTask+'. End execution ends alpha of Reader, allowance of Reader, alpha of Helper.')
+
+    await expect(helper.card).toContainText('Delegated by Reader')
+    await expect(helper.card).toContainText('No task of its own yet. End execution ends alpha of Helper.')
+
+    // From the attempt back to the task, as the records of the engine say it
+    await press(page.locator('.netCall').filter({hasText:'Helper'}))
+    const {decisions}=await host(page),given=decisions.find(row=>row.operation==='approve'&&row.assignment===grant)
+    expect([given.task,given.upstream,given.requester]).toEqual([engineTask,allowance.assignment,(await own()).execution])
+    for(const text of ['AgentHelper · Execution '+execution,'Task'+given.task,'Allowance above'+given.upstream+' · Reader · allow at ',
+      'Grant'+grant+' · approve at ','Asked for byReader','Authority nowAllowed until ']) await expect(lineage).toContainText(text)
+    await expect(page.locator('.netSteps li')).toHaveText([/Engine · approve/,/Engine · delegate/,/Gateway · Delegated grant/,/Gateway · Requested/,
+      /Engine · invoke/,/Gateway · Invoked/,/Provider answered/,/Engine · release/,/Gateway · Released/])
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
+
+    // The allowance ends while the provider has the next call.
+    const open=hold(),late=helper.read('alpha')
+    await expect.poll(()=>calls.alpha).toBe(4)
+    await page.evaluate(()=>document.activeElement.blur())
+    await press(stop)
+    expect((await late).isError).toBe(true)
+    open()
+    await expect(page.locator(':focus')).toHaveText(/Delegation of alpha · Allowance .* is over/)
+    await expect(helper.card.locator('.gwGrant')).toHaveCount(0)
+    // The engine would refuse a second allowance for this read, so the page does not offer it.
+    await expect(card.getByRole('button',{name:'Delegation is over'})).toBeDisabled()
+    for(const one of [read,other.read]) expect((await one('alpha')).structuredContent).toEqual({status:'alpha ready'})
+    expect((await helper.read('alpha')).isError).toBe(true)
+    expect(calls).toEqual({alpha:6})
+    await press(page.getByRole('button',{name:'All calls'}))
+    const withheld=page.locator('.netCall').filter({hasText:'Withheld'})
+    await press(withheld)
+    await expect(page.locator('.netCalls')).toContainText('The provider got this call. The end of the access does not undo what it did.')
+    await expect(lineage).toContainText('Grant'+grant+' · cancelled at ')
+    await expect(lineage).toContainText('Authority nowNot allowed')
+    const group=page.getByLabel('Task '+engineTask)
+    await page.getByText('Last confirmed by the engine and live state').click()
+    await expect(group.locator('.gwAssigned')).toHaveCount(2) // Of the selected agent, with the allowance above it
+    await page.getByRole('button',{name:'Clear selection'}).click()
+    await expect(group.locator('.gwAssigned')).toHaveCount(3)
+    await expect(group.locator('[data-below=true]')).toContainText('Helper · Under allowance '+allowance.assignment+' · Asked for by Reader · Last confirmed cancelled')
+    await expect(group).not.toContainText('Other')
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width)
   })
 })
 

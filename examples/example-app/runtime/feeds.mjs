@@ -25,6 +25,9 @@ const property=z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/).refine(v=>!Obj
 const external=z.strictObject({server:z.uuid(),tool:z.string().regex(/^[\w.-]{1,128}$/),
   fields:z.array(property).min(1).max(12),trusted:z.literal(true),
   input:z.record(property,z.union([z.string().max(256),z.number(),z.boolean()]))})
+// The engine sets the limits. This is only their shape.
+const amount=z.int().min(1).max(1000)
+const terms=z.strictObject({recipients:z.array(z.uuid()).min(1).max(255),grants:amount,reads:amount,seconds:amount})
 const config=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('gateway'),name,route:z.union([external,
     z.strictObject({local:z.literal(false)}),
@@ -362,6 +365,12 @@ export function feeds(file=':memory:',origin){
       if(input.decision==='end'){
         const ended=await s.gateway.end(input.assignment)
         return ended?reply(ended.outcome==='unconfirmed'?503:200,ended):reply(409)
+      }
+      if(input.decision==='delegate'){
+        const {recipients,grants,reads,seconds}=input,asked=terms.safeParse({recipients,grants,reads,seconds})
+        if(!asked.success) return reply(400)
+        const allowed=await s.gateway.delegate(input.assignment,asked.data)
+        return allowed?reply(200,allowed):reply(409)
       }
       let scope
       if(input.decision==='approve' && s.gateway.requested(input.request)?.rule.remote){

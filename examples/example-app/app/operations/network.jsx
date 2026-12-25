@@ -1,7 +1,7 @@
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState} from 'react'
 import {Reach} from './registry'
-import {calls,evidence,localRows,paths,reach,record,selected,stamp} from './network.mjs'
+import {assignments,called,calls,cut,evidence,localRows,paths,reach,record,selected,stamp} from './network.mjs'
 
 const hues=['#9bc1ff','#e8a0ec','#7ce1bf','#ffc483','#c3a8ff','#78dce8']
 function color(value){
@@ -64,9 +64,26 @@ function Selection({selection:{source,agent,call},select,feeds,names,roles}){
   </div>
 }
 
+// Where the authority of one call came from, as the engine recorded it, and what is left of it now.
+function Lineage({call:c,feeds}){
+  const known=assignments(feeds),own=known.find(a=>a.assignment===c.assignment)
+  if(!c.assignment) return <p>No grant is recorded for this call.</p>
+  const above=known.find(a=>a.assignment===own?.upstream)
+  const state=a=>a.confirmed==='unknown'?'state not known':a.confirmed.phase+' at '+stamp(a.confirmed.at)
+  const rows=[['Agent',called(feeds,c.execution)+' · Execution '+c.execution],
+    ['Task',!own||own.task==='unknown'?'Not known':own.task??'This engine has no tasks and no delegation'],
+    ['Allowance above',!own||own.upstream==='unknown'?'Not known':!own.upstream?'None. The owner approved this itself.':
+      own.upstream+' · '+(above?called(feeds,above.execution)+' · '+state(above):'Its records are not known')],
+    [own?.delegation?'Allowance':'Grant',c.assignment+' · '+(own?state(own):'state not known')],
+    ['Asked for by',!own||own.requester==='unknown'?'Not known':called(feeds,own.requester)],
+    ['Authority now',cut(feeds)??(own?own.live+(own.live==='Allowed'?' until '+stamp(own.deadline):''):'Not known')]]
+  return <dl className="netLineage" aria-label="Where the authority came from">{rows.map(([name,value])=>
+    <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+}
+
 // Each gateway call of the selection, newest first. The followed one shows its steps: what the gateway, the engine and the
 // provider did.
-function Calls({rows,names,call,follow}){
+function Calls({rows,names,call,follow,feeds}){
   const [limit,expand]=useState(12)
   const all=calls(rows).toReversed()
   const steps=call?selected(rows,{call}).sort((a,b)=>a.seq-b.seq):[]
@@ -78,10 +95,12 @@ function Calls({rows,names,call,follow}){
         <span>{names.get(c.source)}</span><span>{c.tool||'Unknown tool'}{c.target&&' · '+c.target}</span>
         <b>{c.outcome==='unknown'?'No outcome':c.outcome}</b><code>{stamp(c.phases[0].at).slice(0,12)}</code>
       </button>
+      {c.call===call&&<Lineage call={c} feeds={feeds}/>}
       {c.call===call&&<ol className="netSteps">{steps.map(r=><li key={r.id}><b>{r.operation==='Provider answered'?'Provider':r.kind}</b>
         {' · '+[r.operation,r.decision,r.result].filter(Boolean).join(' · ')} <code>{stamp(r.at)}</code></li>)}</ol>}
       {c.call===call&&<p>{c.incomplete&&'Older steps of this call are gone. '}{c.receipt?'The gateway does not see whether the agent received the result.':
-        c.outcome==='unknown'?'Nobody recorded an outcome yet.':''}</p>}
+        c.outcome==='unknown'?'Nobody recorded an outcome yet.':
+          c.outcome==='Withheld'?'The provider got this call. The end of the access does not undo what it did.':''}</p>}
     </div>)}
     {all.length>limit&&<button className="ivUse" onClick={()=>expand(limit+12)}>Show more calls · {all.length-limit} remaining</button>}
   </section>
@@ -147,7 +166,7 @@ export function Network({session,roles,feeds,inventory,focus,panel,selection,sel
     <div className="netSources"  aria-label="Connection activity">
       {feeds.sources.map(s=><button key={s.id} aria-pressed={s.id===source} onClick={()=>choose(source===s.id?{}:{source:s.id})}>
         <i data-active={!s.problem && (s.records||s.lastTrace||s.state==='Active')?'yes':'no'}/><b>{s.name}</b>
-        <small>{reach[s.type].label} · {s.state}{s.records?' · '+s.records.length:''}</small></button>)}
+        <small>{reach[s.type].label} · {feeds.state!=='Connected'&&'Last known '}{s.state}{s.records?' · '+s.records.length:''}</small></button>)}
     </div>
     {chosen&&<><Reach source={chosen}/>{!chosen.gateway&&<p>{evidence(chosen).join(' · ')}</p>}</>}
     {replay&&chain.length>0&&<div className="dbScrub">
@@ -168,7 +187,7 @@ export function Network({session,roles,feeds,inventory,focus,panel,selection,sel
       </select>
       <button onClick={()=>reset()}>Reset</button>
     </div>}
-    {shows('Decisions','Replay')&&<Calls {...{rows:mine,names,call,follow}}/>}
+    {shows('Decisions','Replay')&&<Calls {...{rows:mine,names,call,follow,feeds}}/>}
     {shows('Access map','Decisions','Replay')&&<div className="netGrid">
       <section className="ivBox netCanvas" aria-label="Live event paths">
         <div className="opRow"><h2>Activity paths</h2><code>{total} paths · {visible.length} events</code></div>

@@ -100,22 +100,35 @@ export function merge(previous,{sources,events,delta,decisions}){
 // What the gateway allows now. The stream says nothing when an assignment reaches its deadline, so the clock decides.
 export const standing=(g,now=Date.now())=>g.ending?'End not confirmed':g.deadline>now?'Allowed':'Not allowed'
 
-// What the engine last confirmed of each assignment, beside what the gateway allows now. The two can differ.
+// Without the stream the page knows no present state, only when it last heard from the host.
+export const cut=({state,at})=>state==='Connected'?undefined:'Not known'+(at?' since '+stamp(at):'')
+
+// The name of an execution, also of one that is gone while a record still names it.
+export const called=({sources,decisions},execution)=>execution==='owner'?'The owner':
+  sources.find(s=>s.gateway?.execution===execution)?.name??decisions.find(r=>r.execution===execution)?.actor??'Execution '+execution
+
+// What the engine last confirmed of each assignment, beside what the gateway allows now. The two can differ. Its task, the
+// allowance above it and who asked for it come from the records of the engine alone: null when a record says that there is
+// none, and unknown without a record.
 export function assignments({sources,decisions,state}){
-  const all=new Map()
+  const all=new Map(),related=new Map()
   for(const row of newest(decisions).reverse()){
-    // A record of a use names a call and leaves the assignment as it was.
-    if(row.assignment&&!row.call) all.set(row.assignment,{source:row.source,execution:row.execution,
-      assignment:row.assignment,confirmed:{phase:row.operation,at:row.at}})
+    if(!row.assignment) continue
+    const {task=null,upstream=null,requester=null,operation}=row
+    related.set(row.assignment,{task,upstream,requester,delegation:operation==='allow'||!!related.get(row.assignment)?.delegation})
+    // A record of a use names a call, and one of a delegation is about the request. Both leave the assignment as it was.
+    if(!row.call&&operation!=='delegate') all.set(row.assignment,{source:row.source,execution:row.execution,
+      assignment:row.assignment,confirmed:{phase:operation,at:row.at}})
   }
-  for(const {id,gateway} of sources) for(const g of gateway?.grants||[]){
+  for(const {id,gateway} of sources) for(const g of [...gateway?.grants||[],...gateway?.allowances||[]]){
     all.set(g.assignment,{source:id,execution:gateway.execution,confirmed:'unknown',...all.get(g.assignment),
-      assignment:g.assignment,request:g.request,tool:g.tool,live:standing(g)})
+      assignment:g.assignment,request:g.request,tool:g.tool,deadline:g.deadline,live:standing(g)})
   }
-  return [...all.values()].map(row=>({...row,live:state==='Connected'?row.live||'Not allowed':'unknown'}))
+  const unknown={task:'unknown',upstream:'unknown',requester:'unknown'}
+  return [...all.values()].map(row=>({...row,...(related.get(row.assignment)??unknown),live:state==='Connected'?row.live||'Not allowed':'unknown'}))
 }
 
-const outcomes=new Set(['Released','Withheld','Blocked','Failed','Discovery complete'])
+const outcomes=new Set(['Released','Withheld','Blocked','Failed','Discovery complete','Delegated'])
 // The phases of each gateway call that somebody recorded, oldest first, and nothing for the others. No row can say that
 // a worker received a result, because the gateway does not see that. An ID belongs to one execution of one source.
 export function calls(rows){

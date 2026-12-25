@@ -18,7 +18,11 @@ const providerName=rule=>rule.address||new URL(rule.provider).host
 const deny=()=>({isError:true,content:[{type:'text',text:'Access denied or result withheld'}]})
 const empty={type:'object',properties:{},additionalProperties:false}
 const terminal=new Set(['Expired','Revoked','Ended','Denied','Unavailable'])
+// How the engine records that an assignment is over.
+const endings=new Set(['cancelled','completed','expired','surrendered','revoked'])
 const label=t=>t.namespace+'/'+t.name
+// The read that a grant is for, in every execution.
+const route=rule=>JSON.stringify([rule.source,rule.tool,rule.kubernetes?rule.input.uid:undefined,rule.digest])
 const response=result=>({structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}]})
 
 function agentEnv(){
@@ -78,6 +82,9 @@ function authority(){
   return {
     get ended(){return ended},
     get full(){return joined===workers.length},
+    execution:worker=>executions.get(worker),
+    // The grants that the engine gave under one allowance.
+    below:({assignment,recipients})=>assignment&&recipients?[...members].flatMap(g=>[...g.grants.values()]).filter(g=>g.upstream===assignment):[],
     join(gateway){
       members.add(gateway)
       executions.set(workers[joined],gateway)
@@ -87,17 +94,25 @@ function authority(){
       members.delete(gateway)
       if(!members.size) stop()
     },
-    send(data){
+    // The caller can act on a reply before the records of the next one arrive.
+    send(data,then){
       if(ended) return Promise.resolve({ok:false})
       if(!child) start()
       return new Promise(resolve=>{
         const id=randomUUID()
         const timer=setTimeout(stop,5000)
-        pending.set(id,reply=>{clearTimeout(timer);resolve(reply)})
+        pending.set(id,reply=>{clearTimeout(timer);then?.(reply);resolve(reply)})
         child.stdin.write(JSON.stringify({...data,id})+'\n')
       })
     },
   }
+}
+
+// Nothing here uses this assignment again. Only the engine says that it ended.
+function halt(p){
+  p.active=false
+  p.ending=true
+  for(const request of p.requests) request.abort()
 }
 
 function project(rule,reply){
@@ -172,18 +187,21 @@ export class Gateway {
   get over(){return terminal.has(this.state)}
   view(){
     const p=this.pending
-    return {execution:this.execution,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
+    const open=this.closed?[]:[...this.grants.values()].filter(g=>g.assignment&&!g.outcome)
+    const shown=g=>({ending:g.ending,tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source,
+      assignment:g.assignment,reads:g.reads,deadline:g.deadline})
+    return {execution:this.execution,engineTask:this.engineTask,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
       remote:p?.rule.remote?{server:p.rule.source,tool:p.rule.tool,inputs:p.rule.inputs,outputs:p.rule.outputs}:undefined,model:this.cfg.model,problem:this.problem,sample:this.sample,sampleAt:this.sampleAt,
       sampleTarget:this.sampleTarget,state:this.state,deadline:p?.deadline??this.deadline,calls:this.calls,
       request:p?.call,requestedTool:p?.rule.tool,requestedSource:p?.rule.source,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
       target:p?.target??this.target,uid:p?.uid,closed:this.closed,
-      grants:this.closed?[]:[...this.grants.values()].filter(g=>g.assignment&&!g.outcome).map(g=>({ending:g.ending,tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source,
-        request:g.call,assignment:g.assignment,inputs:Object.keys(g.rule.input),fields:g.rule.projection,reads:g.reads,deadline:g.deadline})),
+      grants:open.filter(g=>!g.recipients).map(g=>({...shown(g),request:g.call,upstream:g.upstream,passed:!!this.grants.get('delegate/'+g.assignment)?.assignment,inputs:Object.keys(g.rule.input),fields:g.rule.projection})),
+      allowances:open.filter(g=>g.recipients).map(g=>({...shown(g),read:g.read,recipients:g.recipients,grants:g.limit})),
       scope:p?[{tool:p.rule.tool,projection:p.rule.projection,inputs:this.cfg.dynamic?undefined:Object.keys(p.rule.input)}]:[]}
   }
   // What the view leaves out: the task text and the input values by request. Only for an owner who asks for them.
   reveal(){
-    return {task:this.task,inputs:Object.fromEntries([...this.grants.values()].map(p=>[p.call,p.rule.input]))}
+    return {task:this.task,inputs:Object.fromEntries([...this.grants.values()].filter(p=>p.call).map(p=>[p.call,p.rule.input]))}
   }
   emit(operation,detail={}){
     this.record({at:Date.now(),kind:'Gateway',actor:this.cfg.name,target:this.target,
@@ -191,16 +209,42 @@ export class Gateway {
   }
   // One record of the engine, as it wrote it. The time is when it arrived, because the engine has its own clock. A record
   // of a use names the call. The other records have an ID that only the engine knows.
-  decided({number,phase,decision,reason,assignment,request,task}){
+  decided({number,phase,decision,reason,assignment,request,task,upstream,requester}){
     const use=['invoke','release','failed'].includes(phase)
     this.record({at:Date.now(),kind:'Engine',actor:this.cfg.name,target:assignment||'No assignment',execution:this.execution,
-      operation:phase,result:reason,decision,assignment,task,number,[use?'call':'engineRequest']:request})
+      operation:phase,result:reason,decision,assignment,task,upstream,requester,number,[use?'call':'engineRequest']:request})
+    // Each approval of this execution names its task, or none when the engine has no tasks.
+    if(phase==='approve'&&!upstream) this.engineTask=task??null
+    // A grant under an allowance can end with that allowance, so without a command to this execution.
+    const p=upstream&&this.holding(assignment)
+    if(p&&!p.outcome&&endings.has(phase)){
+      halt(p)
+      this.ended(p,phase)
+    }
   }
   expire(ms){
     clearTimeout(this.timer)
     this.deadline=Date.now()+ms
     this.until=performance.now()+ms
     this.timer=setTimeout(()=>this.finish('Expired'),ms).unref()
+  }
+  holding(assignment){return [...this.grants.values()].find(g=>g.assignment&&g.assignment===assignment)}
+  // The time of an assignment that starts now. The execution lasts at least as long.
+  begin(p,until){
+    const left=until-performance.now()
+    Object.assign(p,{active:true,until,deadline:Date.now()+left})
+    if(until>this.until) this.expire(left)
+    if(this.state==='Connected') this.state='Active'
+  }
+  // The engine confirmed the end of this one.
+  ended(p,outcome){
+    p.outcome=outcome
+    const now=performance.now()
+    const left=[...this.grants.values()].filter(g=>g.active&&g.until>now)
+    // The execution lasts as long as the last one that is left. With none left it keeps the time it has.
+    if(!this.closed&&left.length) this.expire(Math.max(...left.map(g=>g.until))-now)
+    if(this.state==='Active'&&!left.length) this.state='Connected'
+    p.note('Assignment ended',{result:outcome})
   }
   stopCalls(){
     clearTimeout(this.timer)
@@ -216,6 +260,7 @@ export class Gateway {
     this.ending=true
     this.state=state==='Revoked'?'Revoking':'Closing'
     this.stopCalls()
+    for(const p of this.grants.values()) this.authority.below(p).forEach(halt)
     this.closing=(async()=>{
       const {ok}=this.asked?await this.authority.send({phase:'close',worker:this.execution,
         outcome:state==='Ended'?'completed':'cancelled'}):{ok:true}
@@ -228,7 +273,7 @@ export class Gateway {
   }
   // The request that a decision names. Only an execution with one fixed route may leave the name out.
   requested(request){
-    if(request===undefined&&!this.cfg.dynamic) return this.pending
+    if(request===undefined) return this.cfg.dynamic?undefined:this.pending
     return [...this.grants.values()].find(p=>p.call===request)
   }
   async decide(action,request,scope){
@@ -286,8 +331,57 @@ export class Gateway {
     return {assignment:p.assignment,deadline:p.deadline}
   }
   async end(assignment){
-    const p=[...this.grants.values()].find(g=>g.assignment&&g.assignment===assignment)
+    const p=this.holding(assignment)
     if(p) return {assignment,outcome:await this.retire(p)}
+  }
+  // The owner lets this agent ask for grants of one approved read for other executions. The engine decides whom it can
+  // name, how many, how much and until when. A read that came by delegation is not passed on: the new branch would not
+  // end with the allowance above it.
+  async delegate(assignment,{recipients,grants:limit,reads,seconds}){
+    const from=this.holding(assignment),key='delegate/'+assignment
+    if(this.closed||!from?.active||from.recipients||from.upstream||this.grants.has(key)) return
+    const {rule,target,uid}=from,started=performance.now()
+    const p=this.entry({rule,target,uid,read:assignment,recipients,limit,reads})
+    this.grants.set(key,p) // Before the engine knows it, so that a disconnect of the source finds it.
+    p.asked=this.authority.send({phase:'allow',worker:this.execution,assignment,route:rule,recipients,grants:limit,reads,seconds})
+    const reply=await p.asked
+    if(!reply.ok) this.grants.delete(key)
+    else p.assignment=reply.assignment
+    if(!reply.ok||this.closed||p.ending) return
+    this.begin(p,started+seconds*1000)
+    p.note('Delegation allowed')
+    return {assignment:p.assignment,deadline:p.deadline}
+  }
+  // This agent asks for one of those grants. Its values go to the engine as they came.
+  async pass({allowance,worker,reads,seconds}){
+    const p=this.holding(allowance),started=performance.now()
+    if(!p?.recipients||!p.active||started>=p.until) return
+    let grant
+    await this.authority.send({phase:'delegate',worker:this.execution,assignment:allowance,recipient:worker,reads,seconds},({ok,assignment})=>{
+      if(!ok) return
+      if(this.authority.execution(worker)?.receive(p,assignment,reads,started+seconds*1000)) grant=assignment
+      else this.authority.send({phase:'end',worker,assignment})
+    })
+    return grant
+  }
+  // The engine gave this execution a grant under the allowance of another one. It is not taken once either of
+  // them is ending, or beside the request that this execution made for the same read: that one is the owner's to decide.
+  receive(above,assignment,reads,until){
+    const {rule,target,uid}=above,key=route(rule),held=this.grants.get(key)
+    if(held?.assignment===assignment) return !held.ending
+    if(!above.active||this.closed||held) return false
+    const p=this.entry({rule,target,uid,upstream:above.assignment,assignment,reads})
+    this.grants.set(key,p)
+    this.begin(p,until)
+    p.note('Delegated grant')
+    return true
+  }
+  // An assignment that no request of this execution asked for.
+  entry(fields){
+    const {rule,target}=fields
+    const p={...fields,requests:new Set(),gate:{},note:(op,details)=>this.emit(op,{tool:rule.tool,connection:rule.source,
+      connectionName:rule.connection,target,assignment:p.assignment,...details})}
+    return p
   }
   // The owner removed this source or its listing failed. Ends what waits or is approved on it, and nothing else.
   // Every source has its own client, but all Kubernetes feeds share one and a local server belongs to its source.
@@ -305,9 +399,7 @@ export class Gateway {
   // the engine for release.
   async retire(p,reason){
     if(p.outcome) return p.outcome
-    p.active=false
-    p.ending=true
-    for(const request of p.requests) request.abort()
+    for(const each of [p,...this.authority.below(p)]) halt(each)
     if(p===this.pending){
       this.settle(p,[...this.grants.values()].some(g=>g.active)?'Active':'Connected')
       p.note(reason)
@@ -320,15 +412,7 @@ export class Gateway {
     p.note('Ending assignment')
     const {ok,outcome}=await this.authority.send({phase:'end',worker:this.execution,assignment:p.assignment})
     if(!ok) p.note('End unconfirmed')
-    else if(!p.outcome){
-      p.outcome=outcome
-      const now=performance.now()
-      const left=[...this.grants.values()].filter(g=>g.active&&g.until>now)
-      // The execution lasts as long as the last one that is left. With none left it keeps the time it has.
-      if(!this.closed&&left.length) this.expire(Math.max(...left.map(g=>g.until))-now)
-      if(this.state==='Active'&&!left.length) this.state='Connected'
-      p.note('Assignment ended',{result:outcome})
-    }
+    else if(!p.outcome) this.ended(p,outcome)
     return p.outcome??'unconfirmed'
   }
   settle(p,state){
@@ -339,7 +423,7 @@ export class Gateway {
   }
   async access(rule,call,note,signal){
     const uid=rule.kubernetes?rule.input.uid:undefined
-    const key=JSON.stringify([rule.source,rule.tool,uid,rule.digest])
+    const key=route(rule)
     // Serialize distinct approval prompts. Concurrent calls on an identical
     // route share one decision. Previously approved tools can keep running.
     while(this.live(signal)&&this.current(rule)){
@@ -397,7 +481,7 @@ export class Gateway {
     if(this.closed) return []
     if(!this.cfg.dynamic) return [{name:this.cfg.tool,
       description:'Read '+this.cfg.fields.join(', ')+' for the owner-selected '+this.target+'. No arguments.',
-      inputSchema:empty}]
+      inputSchema:empty},...this.passing()]
     const available=this.inventory()
     const kinds=new Set(available.filter(s=>s.type==='k8s').flatMap(s=>s.items.map(t=>t.kind)))
     const tools=descriptors.filter(t=>t.name==='discover_workloads'||kinds.has(checks[t.name].kind))
@@ -422,7 +506,18 @@ export class Gateway {
       }
       this.emit('Discovered',{connection:s.id,target:s.name,resource:'MCP read tools',count})
     }
-    return tools
+    return [...tools,...this.passing()]
+  }
+  // The one tool that is no read. It is there while the owner allows this agent to pass a read on.
+  passing(){
+    const open=[...this.grants.values()].filter(p=>p.recipients&&p.active&&performance.now()<p.until)
+    if(!open.length) return []
+    return [{name:'delegate_read',title:'Delegate read',annotations:{title:'Gateway',readOnlyHint:false,destructiveHint:false},
+      description:'Ask for a grant of a read for another agent. '+open.map(p=>p.assignment+': '+p.rule.tool+' on '+(p.rule.connection??p.target)).join('. '),
+      inputSchema:{type:'object',additionalProperties:false,required:['allowance','worker','reads','seconds'],properties:{
+        allowance:{type:'string',enum:open.map(p=>p.assignment)},
+        worker:{type:'string',enum:[...new Set(open.flatMap(p=>p.recipients))]},
+        reads:{type:'integer',minimum:1},seconds:{type:'integer',minimum:1}}}}]
   }
   route(name,args){
     if(!this.cfg.dynamic) return name===this.cfg.tool&&!Object.keys(args).length?
@@ -471,10 +566,11 @@ export class Gateway {
   async call({name,arguments:args={},task},extra){
     const call=randomUUID()
     const discover=this.cfg.dynamic && name==='discover_workloads'
+    const passing=name==='delegate_read'
     const rule=this.route(name,args)
     // A name that nobody offers is text of the worker.
     const tool=rule?.tool||this.remote.get(name)?.tool||
-      (discover||name===this.cfg.tool||Object.hasOwn(checks,name)?name:'Unrecognized tool')
+      (discover||passing||name===this.cfg.tool||Object.hasOwn(checks,name)?name:'Unrecognized tool')
     const started=performance.now()
     const signal=AbortSignal.any([this.stop.signal,extra.signal])
     const target=rule?.kubernetes?{target:label(rule.input),uid:rule.input.uid,resource:rule.input.kind,
@@ -482,13 +578,19 @@ export class Gateway {
       (rule?.remote||rule?.fixed)?{target:rule.connection,connection:rule.source,provider:providerName(rule)}:{}
     let grant,admitted=false,settled=false,outcome='Blocked',result,sample
     const note=(op,details)=>this.emit(op,{tool,call,request:grant?.call,assignment:grant?.assignment,...target,...details})
-    const blocked=(!rule&&!discover)||task||!this.live(signal)||this.inFlight>=4||rule&&!this.current(rule)
+    const blocked=(!rule&&!discover&&!passing)||task||!this.live(signal)||this.inFlight>=4||rule&&!this.current(rule)
     this.calls++
     if(!blocked) this.inFlight++
     note('Requested')
     if(blocked){
       note('Blocked')
       return deny()
+    }
+    if(passing){
+      const given=await this.pass(args)
+      this.inFlight--
+      note(given?'Delegated':'Blocked',{assignment:this.holding(args.allowance)?.assignment})
+      return given?response({grant:given}):deny()
     }
     if(discover){
       const pending=this.syncing?.()
