@@ -118,7 +118,7 @@ export function assignments({sources,decisions,state}){
     related.set(row.assignment,{task,upstream,requester,delegation:operation==='allow'||!!related.get(row.assignment)?.delegation})
     // A record of a use names a call, and one of a delegation is about the request. Both leave the assignment as it was.
     if(!row.call&&operation!=='delegate') all.set(row.assignment,{source:row.source,execution:row.execution,
-      assignment:row.assignment,confirmed:{phase:operation,at:row.at}})
+      assignment:row.assignment,confirmed:{phase:operation,at:row.at,seq:row.seq}})
   }
   for(const {id,gateway} of sources) for(const g of [...gateway?.grants||[],...gateway?.allowances||[]]){
     all.set(g.assignment,{source:id,execution:gateway.execution,confirmed:'unknown',...all.get(g.assignment),
