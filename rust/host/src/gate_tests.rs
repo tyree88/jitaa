@@ -655,7 +655,7 @@ fn waiting() -> Waiting {
         transform: Transform::AtLeast,
     };
     facts.policy([(question, 3)]).unwrap();
-    let tasks = [(); 2].map(|()| Task::new("owner".into()));
+    let tasks = [(); 2].map(|()| Task::new("owner".into()).unwrap());
     let conversations = tasks.clone().map(|task| {
         let terms = conversations::Terms {
             owner: "owner".into(),
@@ -768,7 +768,7 @@ fn a_task_stops_while_another_decision_holds_the_host() {
 #[test]
 fn a_task_ending_called_from_the_hosts_own_decision_changes_nothing() {
     let lab = lab();
-    let task = Task::new("owner".into());
+    let task = Task::new("owner".into()).unwrap();
     let called = lab.gate.with(|_| lab.gate.end_task("owner", &task, SHORT));
     assert_eq!(called, Ok(Err(Refusal::Unavailable)));
     assert!(task.live());

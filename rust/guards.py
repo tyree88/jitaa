@@ -18,13 +18,13 @@ FILES = {"E": "rust/src/lib.rs", "H": "rust/host/src/lib.rs", "A": "rust/host/sr
          "W": "rust/host/src/writes.rs", "K": "rust/host/src/workers.rs", "G": "rust/host/src/gate.rs",
          "T": "rust/host/src/tasks.rs", "C": "rust/host/src/conversations.rs", "D": "rust/host/src/disclosure.rs",
          "B": "rust/python/src/lib.rs"}
-APPROVE = ('        self.recorded(&event(\n            Some(&approval),\n            owner,\n            "approve",\n'
-           "            APPROVED,\n            Some(now),\n        ))?;\n")
+APPROVE = ("        self.recorded(&Event {\n            adapter: receipt.adapter.clone(),\n"
+           '            ..event(Some(&approval), owner, "approve", APPROVED, Some(now))\n        })?;\n')
 ADAPTER = ("        if let Some(name) = &held.request.capability {\n            if !self.capabilities.contains_key(name) {\n"
            "                return Err(Denied::CapabilityUnverified);\n            }\n"
            "            let approved = ask.adapter.zip(held.receipt.definition.as_deref());\n"
            "            if !approved.is_some_and(|(adapter, digest)| {\n"
-           "                self.adapters.contains(&(adapter.into(), digest.into()))\n            }) {\n"
+           "                self.adapters.contains(&(adapter.into(), digest.into()))\n            }) || ask.adapter != held.receipt.adapter.as_deref()\n            {\n"
            "                return Err(Denied::AdapterUnapproved);\n            }\n        }\n")
 NARROWER = ("        if self.narrower_required(&held.owner, &held.request.resource) {\n"
             "            return Err(Denied::NarrowerRequired);\n        }\n")
@@ -122,7 +122,7 @@ GUARDS = [
     ("H", "use record: copies an unknown resource name", "requested_resource: self.known(ask.resource),", "requested_resource: Some(ask.resource.into()),"),
     ("H", "use record: leaves out the adapter", "            adapter: ask.adapter.map(Into::into),\n", ""),
     ("H", "use: expiry not owed", "        if self.state(handle) != before {\n            self.audit.owe(event);\n            self.audit.settled();\n        } else if", "        if false {\n        } else if"),
-    ("H", "use: allowed without its record", "            self.writes.committing.remove(ask.request_id);\n            return Err(Denied::Unrecorded);", "            self.writes.committing.remove(ask.request_id);"),
+    ("H", "use: allowed without its record", "            self.writes.committing.remove(ask.request_id);\n            self.writes.unattempted(ask.request_id);\n            return Err(Denied::Unrecorded);", "            self.writes.committing.remove(ask.request_id);\n            self.writes.unattempted(ask.request_id);"),
     ("H", "use: unrecorded invoke kept", "            self.invoked.remove(ask.request_id);\n            self.writes.committing.remove(ask.request_id);", "            self.writes.committing.remove(ask.request_id);"),
     ("H", "use: unrecorded commit check kept", "            self.invoked.remove(ask.request_id);\n            self.writes.committing.remove(ask.request_id);", "            self.invoked.remove(ask.request_id);"),
     ("H", "use: another operation", "action: if held.request.action == ask.action {", "action: if true {"),
@@ -251,7 +251,7 @@ GUARDS = [
     ("W", "abandon: write not kept as a failure", "                self.fail(&handle, &id, now);\n", ""),
     ("W", "answer: unknown taken as refused", "        let Some(outcome) = outcome else {\n            return; // Still unknown, so an ending stays unconfirmed.\n        };\n", "        let outcome = outcome.unwrap_or(Landed::Revoked);\n"),
     ("W", "answer: after the write reported", "        if self.writes.fences.remove(request_id).is_none() {\n            return; // The write itself reported first.\n        }\n", "        self.writes.fences.remove(request_id);\n"),
-    ("W", "answer: committed taken as refused", "        if outcome == Landed::Committed {\n            return; // A landed write is still waited for.\n        }\n", ""),
+    ("W", "answer: committed taken as refused", "        if outcome == Landed::Committed {\n            self.landed(request_id, now);\n            return; // A landed write is still waited for.\n        }\n", ""),
     ("W", "answer: refused write still kept for review", "        self.invoked.remove(request_id);\n        if let Some(held) = serial", "        if let Some(held) = serial"),
     ("W", "answer: refusal not recorded", '"revoked", now);\n            self.audit.owe(event);\n', '"revoked", now);\n            let _ = event;\n'),
     ("W", "commit: receipt after the end", "if held.is_some_and(|held| receivable(held, now)) {", "if held.is_some() {"),

@@ -214,6 +214,11 @@ class ServiceTests(unittest.TestCase):
         self.one_lookup(self.a, first, task=a)
         self.one_lookup(self.a, second, task=b)
         self.one_lookup(self.a, self.handle)
+        # A record names the task by a label of its own, never by the reference that a caller needs.
+        plain, one, two = (event["task"] for event in self.lab.events() if event["phase"] == "approve"
+                           and event["worker"] == "worker-a")
+        self.assertIsNone(plain)
+        self.assertEqual(len({one, two, a, b}), 4)
         trace = json.dumps(self.lab.events())
         for private in (first, second, a, b, unknown):
             self.assertNotIn(private, trace)

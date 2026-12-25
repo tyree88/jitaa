@@ -225,6 +225,8 @@ fn nothing_starts_without_an_open_approval_and_its_record() {
         request_key: "plain".into(),
         reads: None,
         capability: None,
+        adapter: None,
+        effect: None,
     };
     let plain = host.approve("owner", None, false, plain, || NOW);
     let started = host.launch("owner", &plain.ok().unwrap().handle, NOW);
@@ -576,6 +578,7 @@ fn a_withdrawn_adapter_stops_a_pinned_finding() {
     let held = host.held_mut(handle).unwrap();
     held.request.capability = Some("region@1".into());
     held.receipt.definition = Some(digest.clone());
+    held.receipt.adapter = Some(good.clone());
     let mut pinned = finding(&run, "one");
     pinned.adapter = Some(&good);
     let refused = host.publish(handle, pinned, NOW);
@@ -598,6 +601,8 @@ fn a_quarantined_write_supports_no_finding() {
         request_key: "write".into(),
         reads: None,
         capability: None,
+        adapter: None,
+        effect: None,
     };
     // The run's own alias carries no other permission, so the test gives it one for a write.
     host.permissions

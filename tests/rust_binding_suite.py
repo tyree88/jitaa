@@ -9,7 +9,7 @@ from pathlib import Path
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import astuple
+from dataclasses import astuple, replace
 from inspect import isbuiltin, isfunction
 from itertools import product
 from threading import Barrier, Event, Thread, current_thread
@@ -26,6 +26,7 @@ from _rust_authority import RustAuthority
 from _sqlite_approval import _SQLiteApprovals
 from authorization import Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from rust_conversations_suite import *  # Its cases run with this suite. The names below come after, so they win.
+from rust_chain_cases import RustChainTests  # noqa: F401 (collected here)
 from rust_commission_suite import RustApprovalTests, RustCommissionTests, RustLaunchTests  # noqa: F401 (collected here)
 from rust_disclosure_cases import (  # noqa: F401 (collected here)
     RustCollaborationTests, RustDeclassificationTests, RustDisclosureTests)
@@ -363,7 +364,7 @@ class RustHostTests(unittest.TestCase):
     """The public API with Rust deciding, and the binding without the API."""
 
     REGION = Capability("region", 1, ("region",))
-    GOOD = binding("good", {})
+    GOOD, OTHER = binding("good", {}), binding("good", {"endpoint": "b"})
     STEWARD = ("organization", "organization", "alpha")
     ENDINGS = ("cancelled", "completed", "surrender", "restrict", "suspend", "status")
     TIMES = (0, 1, 5, 9, 10, 11, float("nan"), float("inf"), None)
@@ -706,9 +707,12 @@ class RustHostTests(unittest.TestCase):
 
     def test_the_compiled_host_alone_decides_approvals_like_python(self):
         # Two independent authorities see the same requests. The compiled host runs without the Python checks.
-        python = Authority(self.permissions, lambda: self.now, capabilities=(self.REGION,))
+        second = Capability("status", 1, ("status",))
+        served = {self.GOOD: {self.REGION.digest, second.digest}, self.OTHER: {second.digest}}
+        python = Authority(self.permissions, lambda: self.now, capabilities=(self.REGION, second), adapters=served)
         rust = _ephemeral_authorization.Host(self.permissions, [].append, lambda: self.now)
-        rust.define([(self.REGION.reference, self.REGION.digest, self.REGION.fields)])
+        rust.define([(entry.reference, entry.digest, entry.fields) for entry in (self.REGION, second)])
+        rust.adapt({(adapter, digest) for adapter, digests in served.items() for digest in digests})
         changes = [{}, *({field: value} for field, values in {
             "worker": ("worker-b", "*", "", "a" * 65, "Worker-a"),
             "action": ("metadata.write", "write", "*", ""),
@@ -718,7 +722,8 @@ class RustHostTests(unittest.TestCase):
             "request_key": ("key-2", "a" * 64, "a" * 65, "", "Key"),
             "reads": (1, 1000, 0, -1, 1001, True, 1.5, "1", 2 ** 70),
             "capability": ("region@1", "region@2", "region@01", "region@0", "region@1000", "region", "@1", "region@1@1"),
-        }.items() for value in values)]
+        }.items() for value in values), *({"capability": capability, "adapter": adapter} for capability, adapter in
+            product((None, "region@1", "status@1"), (None, self.GOOD, self.OTHER, "good", "good@sha256:" + "0" * 64)))]
         nan, inf = float("nan"), float("inf")
         seen = {"python": {}, "rust": {}}
         outcomes = []
@@ -736,7 +741,7 @@ class RustHostTests(unittest.TestCase):
                 return handle, held.reference, held.deadline, held.definition
 
             def by_rust():
-                request = tuple({"reads": None, "capability": None, **fields}[f] for f in Request.__dataclass_fields__)
+                request = tuple({"reads": None, "capability": None, "adapter": None, **fields}[f] for f in Request.__dataclass_fields__)
                 return rust.approve(owner, requester, request)
 
             row = []
@@ -761,6 +766,7 @@ class RustHostTests(unittest.TestCase):
 
     def test_a_receipt_is_kept_by_rust_alone(self):
         fields = dict(EXAMPLE, action="metadata.write", reads=3, capability=self.REGION.reference)
+        self.auth.adapters = {self.GOOD: {self.REGION.digest}}
         self.lab.now = 2
         handle = self.auth.approve("Alice Example", requester="discovery", **fields)
         self.lab.now = 5
@@ -1472,7 +1478,8 @@ class RustHostTests(unittest.TestCase):
         policy = {
             "recovery": ({"alpha": "review"}, {"alpha": "retry"}),
             "narrower": ({"alpha": "require"}, {"alpha": "recommend"}, {}),
-            "adapters": ({self.GOOD: {self.REGION.digest}}, {self.GOOD: {self.REGION.digest}}, {}),
+            "adapters": (*({self.GOOD: {self.REGION.digest}},) * 2, {self.OTHER: {self.REGION.digest}}, {},
+                         {self.GOOD: {self.REGION.digest}, self.OTHER: {self.REGION.digest}}),
             "capabilities": ((self.REGION,), (self.REGION,), ()),
             "organization_reads": (None, 2, 4),
             "owner_reads": ({}, {self.owner: 2}),
@@ -1494,6 +1501,8 @@ class RustHostTests(unittest.TestCase):
             worker = pick((self.a, self.a, self.b))
             request = Request(worker, pick(("metadata.read",) * 4 + ("metadata.write",) * 3), resource, worker, 10,
                               f"k{pick(range(12))}", pick((None, 1, 2, 3)), pick((None, None, "region@1")))
+            if request.capability:
+                request = replace(request, adapter=pick((None, None, self.GOOD, self.OTHER)))
             requester, preapproved = pick(((None, False), (worker, True)))
             both = (lambda: python.approve(owner, requester=requester, preapproved=preapproved, **vars(request)),
                     lambda: rust.approve(owner, requester, astuple(request), preapproved)[0])
@@ -1502,7 +1511,7 @@ class RustHostTests(unittest.TestCase):
             worker = pick((held.request.worker if held else self.a,) * 9 + (self.a, self.b, None))
             resource = pick((held.request.resource if held else resource,) * 9 + ("alpha", "beta", "raw message"))
             action = pick((held.request.action if held else "metadata.read",) * 11 + ("metadata.read", "metadata.write"))
-            adapter = pick((self.GOOD,) * 6 + ("other", None))
+            adapter = pick((held and held.adapter or self.GOOD,) * 6 + (self.GOOD, self.OTHER, "other", None))
             if act == "invoke":
                 calls.append(f"call-{len(calls)}")
                 used = calls[-1]

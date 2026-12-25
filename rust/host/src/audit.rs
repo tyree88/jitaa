@@ -12,6 +12,8 @@ pub struct Event {
     pub time: Option<f64>,
     /// A use keeps the ID that its provider call got. Any other act has a fresh one.
     pub request_id: String,
+    /// The host's label of the task that the assignment belongs to.
+    pub task: Option<String>,
     /// The public reference of the assignment.
     pub assignment: Option<String>,
     pub principal: Option<String>,
@@ -27,6 +29,8 @@ pub struct Event {
     pub capability: Option<String>,
     pub adapter: Option<String>,
     pub requester: Option<String>,
+    /// The owner's name for the external effect that the assignment may cause.
+    pub effect: Option<String>,
 }
 
 impl Event {

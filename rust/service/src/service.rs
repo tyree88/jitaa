@@ -286,6 +286,8 @@ impl Service {
             duration: fields.whole("duration").ok_or(MALFORMED)?,
             reads,
             capability: None,
+            adapter: None,
+            effect: None,
         };
         only(Some(()), &fields)?;
         // No write is served here, so none is approved.
@@ -425,6 +427,7 @@ fn entry(event: &Event) -> Json {
         ("capability", text(&event.capability)),
         ("adapter", text(&event.adapter)),
         ("requester", text(&event.requester)),
+        ("task", text(&event.task)),
     ])
 }
 
