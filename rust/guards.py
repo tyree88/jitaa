@@ -314,6 +314,12 @@ GUARDS = [
     ("G", "gate wait: never gives up", "            if left.is_zero() {\n                return false;\n            }\n", ""),
     ("G", "gate wait: log or clock calls the host back after a wait", ".0);\n            self.gate.decides(Some(thread::current().id()));\n", ".0);\n"),
     ("G", "gate drain: abandoned write not kept", "            self.abandon(&left, now);\n", ""),
+    ("G", "gate drain: what it covers is not stopped", "let stopping = covered(self);", "let stopping: HashSet<u64> = HashSet::new();"),
+    ("G", "gate drain: what it stopped stays stopped", "held.stopping -= 1;", "let _ = &held;"),
+    ("G", "gate drain: frees what another ending stopped", "held.stopping -= 1;", "held.stopping = 0;"),
+    ("H", "use: started while an ending that covers it waits", "if held.stopping > 0 && ask.phase != Phase::Bind {", "if false {"),
+    ("H", "use: a launch while an ending that covers it waits", "if held.stopping > 0 && ask.phase != Phase::Bind {", "if held.stopping > 0 && !matches!(ask.phase, Phase::Launch | Phase::Bind) {"),
+    ("H", "use: a bind refused while an ending that covers it waits", "if held.stopping > 0 && ask.phase != Phase::Bind {", "if held.stopping > 0 {"),
 
     # The bound route and the named effect (#281).
     ("H", "request: adapter without a capability", "request.capability.is_some() && valid_adapter(adapter)", "valid_adapter(adapter)"),

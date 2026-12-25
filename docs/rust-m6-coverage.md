@@ -12,6 +12,8 @@ A green suite does not answer them ([PFL-177](../PITFALLS.md#local-authorization
 
 This section is the newest. Where it differs from a section below, this one is right.
 
+[#294](https://github.com/tyree88/ephemeral-agents/issues/294) added four cases that Rust decides and one that is not shared. `test_an_interrupted_ending_leaves_its_grants_usable` interrupts the wait inside the Python engine. Rust waits in compiled code, so an interrupt reaches the caller only after the ending. A run on that change counted 207 cases: 178 decided by Rust, 22 not shared and 7 uncovered. No case failed. The tables of this section are those of the revision named here.
+
 | Item | Value |
 | --- | --- |
 | Revision | `dev` at `8926654`, with the tests and texts of the change that adds this section. That change has no Rust source outside the tests. |

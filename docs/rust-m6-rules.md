@@ -9,7 +9,7 @@ The replay, the races and the decision counts have their own records: [replay](r
 
 ## Result
 
-A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 406 since #279 added [the task guards](#the-task-guards-added-by-279), #286 one more, [35 more](#the-guards-added-since-by-281-and-the-review) followed, #132 added [the 15 of a publication](#the-publication-guards-added-by-132) and #255 [the seven of a task under a parent](#the-guards-of-a-task-under-a-parent-added-by-255). It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
+A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 412 since #279 added [the task guards](#the-task-guards-added-by-279), #286 one more, [35 more](#the-guards-added-since-by-281-and-the-review) followed, #132 added [the 15 of a publication](#the-publication-guards-added-by-132), #255 [the seven of a task under a parent](#the-guards-of-a-task-under-a-parent-added-by-255) and #294 [the six of an ending that waits](#the-guards-of-an-ending-that-waits-added-by-294). It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
 
 | First check that failed, on the last tree | Guards |
 | --- | ---: |
@@ -493,7 +493,7 @@ With these the list had 399 entries: 23 in the evaluator, 308 in the host and 68
 
 ## The guards of a task under a parent, added by #255
 
-The list has 406 entries now: 23 in the evaluator, 313 in the host and 70 in the binding. [#255](https://github.com/tyree88/ephemeral-agents/issues/255) added seven, and rewrote the code of *task end: ends grants outside the task*, which its entry names again. Each of these eight was removed once on the tree of this change, and so were the five entries of a task in `tasks.rs`. A test failed each time. The other 393 were **not** removed again.
+With these the list had 406 entries: 23 in the evaluator, 313 in the host and 70 in the binding. [#255](https://github.com/tyree88/ephemeral-agents/issues/255) added seven, and rewrote the code of *task end: ends grants outside the task*, which its entry names again. Each of these eight was removed once on the tree of this change, and so were the five entries of a task in `tasks.rs`. A test failed each time. The other 393 were **not** removed again.
 
 | Guard | Line | First test that fails without it |
 | --- | --- | --- |
@@ -507,6 +507,21 @@ The list has 406 entries now: 23 in the evaluator, 313 in the host and 70 in the
 | task end: ends grants outside the task | `host/src/lib.rs:901` | binding suite: test_one_running_worker_loses_an_ended_task_and_keeps_the_other |
 
 The four in `tasks.rs` were removed once more with only the [nested cases](../tests/rust_nested_cases.py) of the binding suite, which run worker processes. A case failed for each.
+
+## The guards of an ending that waits, added by #294
+
+The list has 412 entries now: 23 in the evaluator, 319 in the host and 70 in the binding. [#294](https://github.com/tyree88/ephemeral-agents/issues/294) added six. Each was removed once on the tree of this change, and a case of the binding suite failed each time. The other 406 were **not** removed again, except the four named below the table.
+
+| Guard | Line | First test that fails without it |
+| --- | --- | --- |
+| gate drain: what it covers is not stopped | `host/src/gate.rs:410` | binding suite: test_a_grant_starts_nothing_new_while_its_ending_waits |
+| gate drain: what it stopped stays stopped | `host/src/gate.rs:423` | binding suite: test_a_change_that_restores_access_needs_its_record_first |
+| gate drain: frees what another ending stopped | `host/src/gate.rs:423` | binding suite: test_an_ending_that_is_over_leaves_the_grants_of_another_that_waits_stopped |
+| use: started while an ending that covers it waits | `host/src/lib.rs:758` | binding suite: test_a_grant_starts_nothing_new_while_its_ending_waits |
+| use: a launch while an ending that covers it waits | `host/src/lib.rs:758` | binding suite: test_a_run_starts_and_publishes_nothing_while_an_ending_that_covers_it_waits |
+| use: a bind refused while an ending that covers it waits | `host/src/lib.rs:758` | binding suite: test_a_run_starts_and_publishes_nothing_while_an_ending_that_covers_it_waits |
+
+An ending by someone who may not end the grant covers nothing. The three entries that hold this, *gate close: another owner's close waits*, *gate surrender: a peer's surrender waits* and *gate narrow: anyone's restriction waits*, were removed again with only `test_an_ending_by_someone_who_may_not_end_the_grant_stops_nothing`. It failed for each. *gate drain: abandoned write not kept* was removed again too, because the code around it changed, and `a_commit_that_outlasts_the_ending_gives_no_receipt` failed.
 
 ## Not tried
 
