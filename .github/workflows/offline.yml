@@ -92,6 +92,11 @@ jobs:
         with:
           python-version: '3.12'
       - run: examples/postgres/run.sh
+      # Again with the compiled host deciding. tests/engine.py fails a case if any record came from another engine.
+      - run: python3 -m pip install --no-deps ./rust/python
+      - run: examples/postgres/run.sh
+        env:
+          EPHEMERAL_ENGINE: rust
 
   playground:
     runs-on: ubuntu-latest
