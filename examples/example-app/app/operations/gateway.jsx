@@ -1,5 +1,6 @@
 import {useLocalModel} from './model'
 import {useEffect,useRef,useState} from 'react'
+import {assignments,standing} from './network.mjs'
 import './gateway.css'
 
 function Key({credential,dynamic,done}){
@@ -133,25 +134,53 @@ export function ConnectAgent({session,feeds,inventory,focus}){
   </>
 }
 
-function Countdown({deadline}){
+function useNow(){
   const [now,set]=useState(Date.now)
   useEffect(()=>{
     const timer=setInterval(()=>set(Date.now()),1000)
     return ()=>clearInterval(timer)
   },[])
+  return now
+}
+
+function Countdown({deadline}){
+  const now=useNow()
   const remaining=Math.max(0,Math.ceil((deadline-now)/1000))
   return <code>{remaining?Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0')+' left':'Time is over'}</code>
+}
+
+const given=inputs=>inputs?.length?' · Inputs '+inputs.join(', '):''
+
+// The task text and the input values are not in the stream. They come only for this action and leave with it.
+function Private({session,source}){
+  const [shown,show]=useState()
+  const [error,fail]=useState(false)
+  const {execution,model,grants,scope}=source.gateway
+  if(!model&&![...grants,...scope].some(r=>r.inputs?.length)) return null
+  async function reveal(){
+    fail(false)
+    if(shown) return show()
+    try{show(await session.send('feeds',{action:'reveal',id:source.id,execution}))}
+    catch{fail(true)}
+  }
+  return <div className="gwPrivate">
+    <button aria-expanded={!!shown} onClick={reveal}>{shown?'Hide':'Show'} task and input values</button>
+    {shown?.task&&<p className="gwTask">{shown.task}</p>}
+    {shown&&Object.entries(shown.inputs).map(([request,input])=><code key={request}>Request {request} {JSON.stringify(input)}</code>)}
+    {error&&<p role="alert">Could not read the private values.</p>}
+  </div>
 }
 
 // One approved request. It has its own limit, deadline and reference, and the owner can end it alone.
 // It stays on the card until the authority confirms the end.
 function Grant({grant:r,recipient,execution,busy,end}){
+  const now=useNow()
   return <div className="gwGrant">
   <details>
-    <summary>{r.ending?'End not confirmed':'Allowed'} · {r.connection} · {r.tool} · {r.target} <Countdown deadline={r.deadline}/></summary>
+    <summary>{standing(r,now)} · {r.connection} · {r.tool} · {r.target} <Countdown deadline={r.deadline}/></summary>
     {r.uid&&<code>Workload {r.uid}</code>}
     <code>Source {r.source}</code>
-    <code>Read {r.tool} {JSON.stringify(r.input)} → {r.fields.join(', ')}</code>
+    <code>Read {r.tool}{given(r.inputs)} → {r.fields.join(', ')}</code>
     <code>Results go to {recipient} · Up to {r.reads} calls</code>
     <code>Execution {execution}</code>
     <code>Request {r.request}</code>
@@ -194,7 +223,7 @@ function Access({session,source,connected}){
           {busy==='revoke'?'Ending execution…':'End execution'}</button>}
       </div>
     </div>
-    {g.task&&<p className="gwTask">{g.task}</p>}
+    <Private session={session} source={source}/>
     <div className="gwTarget"><strong>{g.connection&&!g.uid&&!g.remote&&g.connection+' · '}{g.target}</strong>{g.sample&&<span>
       Last read · {g.sampleTarget} · {g.sample} · {new Date(g.sampleAt).toISOString().slice(11,19)} UTC
     </span>}
@@ -210,10 +239,21 @@ function Access({session,source,connected}){
         <strong>{g.connection} · {g.target}</strong>
         <ReadScope remote={g.remote}/>
         <button className="opPrimary" disabled={!connected||!!busy}>Approve access</button>
-      </form>:g.scope.map(r=><code key={r.tool}>{r.tool} {r.input&&JSON.stringify(r.input)} → {r.projection.join(', ')}</code>)}
+      </form>:g.scope.map(r=><code key={r.tool}>{r.tool}{given(r.inputs)} → {r.projection.join(', ')}</code>)}
     </div>}
     {error&&<p role="alert">{error}</p>}
   </article>
+}
+
+function Assignments({feeds}){
+  useNow() // An assignment can reach its deadline without an event.
+  const known=assignments(feeds)
+  return known.length>0&&<details className="gwResult">
+    <summary>Assignments · {known.length} · Last confirmed by the engine and live state</summary>
+    {known.map(a=><div key={a.assignment}><code>{a.assignment}</code> {feeds.sources.find(s=>s.id===a.source)?.name}
+      {' · Last confirmed '}{a.confirmed==='unknown'?'unknown':a.confirmed.phase+' at '+new Date(a.confirmed.at).toISOString()}
+      {' · Live state '}{a.live}</div>)}
+  </details>
 }
 
 export function GatewayAccess({session,feeds}){
@@ -227,9 +267,10 @@ export function GatewayAccess({session,feeds}){
     {agents.filter(s=>s.gateway.closed&&s.gateway.model&&s.gateway.sample).map(s=>
       <details className="gwResult" key={s.id}>
         <summary>{s.name} · {s.state} · Last read · {s.gateway.sampleTarget} · {s.gateway.sample}</summary>
-        <p>{s.gateway.task}</p>
+        <Private session={session} source={s}/>
         {feeds.events.filter(e=>e.execution===s.gateway.execution&&e.measurement).reverse().map(e=>
           <div key={e.seq}><code>{e.target} · {e.tool}</code> {e.measurement}</div>)}
       </details>)}
+    <Assignments feeds={feeds}/>
   </section>
 }

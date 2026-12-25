@@ -1,4 +1,5 @@
 import {Machine,ReviewServer,connectionName} from './machine'
+import {merge,standing} from './network.mjs'
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState,useEffect,useRef} from 'react'
 import './network.css'
@@ -14,15 +15,14 @@ export const types={
 export const stamp=at=>new Date(at).toISOString().slice(11,23)+' UTC'
 
 export function useFeeds(ready){
-  const [data,setData]=useState({sources:[],events:[],state:'Connecting'})
+  const [data,setData]=useState({sources:[],events:[],decisions:[],state:'Connecting'})
   useEffect(()=>{
     if(!ready) return
     setData(prev=>({...prev,state:'Connecting'}))
     const stream=new EventSource('/ops/feeds')
     stream.onmessage=({data})=>{
-      const {sources,events,delta}=JSON.parse(data)
-      setData(previous=>({state:'Connected',sources,events:events||
-        [...delta.reverse(),...previous.events].filter(e=>sources.some(s=>s.id===e.source)).slice(0,300)}))
+      const message=JSON.parse(data)
+      setData(previous=>({...merge(previous,message),state:'Connected'}))
     }
     stream.onerror=()=>setData(previous=>({...previous,state:'Disconnected'}))
     return ()=>stream.close()
@@ -55,7 +55,7 @@ function Setup({token,close}){
 // What a disconnect would end now: the approved and waiting reads on this source, or all reads of this execution.
 function Affected({source,feeds}){
   const reads=feeds.sources.filter(s=>s.gateway&&!s.gateway.closed).flatMap(({id,name,gateway:g})=>
-    [...g.grants.map(r=>({...r,label:r.ending?'End not confirmed':'Allowed'})),
+    [...g.grants.map(r=>({...r,label:standing(r)})).filter(r=>r.label!=='Not allowed'),
       ...(g.request?[{request:g.request,source:g.requestedSource,connection:g.connection,tool:g.requestedTool,target:g.target,label:'Waiting for approval'}]:[])]
       .filter(r=>id===source.id||r.source===source.id).map(r=>({...r,id,name})))
   const agents=new Set(reads.map(r=>r.id)).size,count=reads.length+(reads.length===1?' read':' reads')

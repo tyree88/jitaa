@@ -30,6 +30,9 @@
 .gwName code,.gwTarget code { overflow-wrap:anywhere }
 .gwDialog { max-height:90dvh; overflow-y:auto }
 .gwTask { margin:12px 0 4px; font-size:16px; overflow-wrap:anywhere }
+.gwPrivate { margin-top:10px }
+.gwPrivate>button { padding:5px 11px; font-size:13px; border-radius:6px }
+.gwPrivate code { display:block; margin-top:5px; color:var(--ink-dim); overflow-wrap:anywhere }
 .gwDialog textarea { resize:vertical; line-height:1.45 }
 .gwScope code,.gwTarget span,.gwTarget strong { overflow-wrap:anywhere }
 .gwGrant { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:start; gap:4px 16px; margin-top:8px; font-size:14px; overflow-wrap:anywhere }
@@ -38,7 +41,7 @@
 .gwGrant button { padding:5px 11px; font-size:13px; border-radius:6px }
 .gwGrant details>code { display:block; margin-top:5px; color:var(--ink-dim) }
 .gwResult { padding:10px 0; color:var(--ink-dim); overflow-wrap:anywhere; font-size:14px }
-.gwResult summary { cursor:pointer; color:var(--ink) }
+.gwResult summary { display:block; cursor:pointer; color:var(--ink) }
 .gwResult div { padding:5px 0 }
 .gwReview { display:grid; gap:10px; max-width:620px; overflow-wrap:anywhere }
 .gwReview label { display:grid; gap:6px }
