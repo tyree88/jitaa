@@ -235,7 +235,7 @@ function Allowance({allowance:r,name,feeds,below,busy,unknown,end}){
   const id=useId(),now=useNow()
   return <div className="gwGrant">
     <details>
-      <summary>{unknown??standing(r,now)} · Delegation of {r.tool} · {r.connection} to {r.recipients.map(to=>called(feeds,to)).join(', ')} {!unknown&&<Countdown deadline={r.deadline}/>}</summary>
+      <summary>{unknown??standing(r,feeds.decisions,now)} · Delegation of {r.tool} · {r.connection} to {r.recipients.map(to=>called(feeds,to)).join(', ')} {!unknown&&<Countdown deadline={r.deadline}/>}</summary>
       <code>Up to {r.grants} {r.grants===1?'grant':'grants'} · {r.reads} calls together</code>
       <code>From assignment {r.read}</code>
       <code>Allowance {r.assignment}</code>
@@ -248,11 +248,11 @@ function Allowance({allowance:r,name,feeds,below,busy,unknown,end}){
 
 // One approved request. It has its own limit, deadline and reference, and the owner can end it alone.
 // It stays on the card until the authority confirms the end.
-function Grant({grant:r,recipient,execution,busy,aside,end,marked,unknown,by,children}){
+function Grant({grant:r,decisions,recipient,execution,busy,aside,end,marked,unknown,by,children}){
   const id=useId(),now=useNow()
   return <div className="gwGrant" aria-current={marked}>
   <details>
-    <summary>{unknown??standing(r,now)} · {r.connection} · {r.tool} · {r.target} {r.upstream&&'· Delegated by '+by} {marked&&<b>Selected</b>} {!unknown&&<Countdown deadline={r.deadline}/>}</summary>
+    <summary>{unknown??standing(r,decisions,now)} · {r.connection} · {r.tool} · {r.target} {r.upstream&&'· Delegated by '+by} {marked&&<b>Selected</b>} {!unknown&&<Countdown deadline={r.deadline}/>}</summary>
     {r.uid&&<code>Workload {r.uid}</code>}
     <code>Source {r.source}</code>
     <code>Read {r.tool}{given(r.inputs)} → {r.fields.join(', ')}</code>
@@ -338,7 +338,7 @@ function Access({session,source,feeds,selection={},select,hold}){
     </span>}
       {state==='Active' && <code>{g.invoked} invoked · {g.released} released</code>}</div>
     <Rows items={g.grants?.map(r=>({...r,id:r.request??r.assignment}))||[]} over={r=>short(r)+' · Assignment '+r.assignment+' is over'} row={r=>
-      <Grant grant={r} recipient={name} execution={g.execution} aside={aside} marked={!!selection.source&&r.source===selection.source}
+      <Grant grant={r} decisions={feeds.decisions} recipient={name} execution={g.execution} aside={aside} marked={!!selection.source&&r.source===selection.source}
         unknown={unknown} by={requester(r)}
         busy={busy===r.assignment} end={()=>{if(busy!==r.assignment) decide('end',{assignment:r.assignment})}}>
         {g.engineTask&&!r.upstream&&<Pass grant={r} {...{name,off}} allowance={g.allowances?.find(a=>a.read===r.assignment)}

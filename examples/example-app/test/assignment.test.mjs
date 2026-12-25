@@ -22,7 +22,7 @@ import {CallToolRequestSchema,CancelledNotificationSchema,ListToolsRequestSchema
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {playground} from '../runtime/api.mjs'
-import {evidence,merge,paths,record} from '../app/operations/network.mjs'
+import {ending,evidence,merge,paths,record} from '../app/operations/network.mjs'
 import {ask as query,check} from '../app/operations/authority.mjs'
 
 const sdk=fileURLToPath(new URL('../../../sdk/python',import.meta.url))
@@ -2025,13 +2025,13 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual([new Set(on.map(row=>row.assignment)),proofs],
       [new Set([alpha.assignment,allowance,grant,other.assignment]),[own,may,given,apart,...[a,b,c,idle].map(state)].sort()])
 
-    // Those facts stand as an answer. Its last call spends the grant, which the page still shows as open.
+    // Those facts stand as an answer. The last call spends the grant, and the page says the same as the answer.
     const before=query(feeds),answer={state:before.state,claims:before.facts}
     assert.deepEqual(check(feeds,answer),[])
     assert.deepEqual(await b.call('alpha'),ready('alpha'))
     const now=(who,assignment)=>facts(owner.feeds(),{execution:who.execution,assignment}).now[0]
     await settles(()=>now(b,grant),'No calls left')
-    assert.equal(known(grant).live,'Allowed')
+    assert.deepEqual([known(grant).live,...ending(owner.feeds(),owner.source(b.id)).map(row=>row.label)],Array(2).fill('No calls left'))
     assert.equal(await b.call('alpha'),null)
     assert.equal(now(b,grant),'No calls left') // The refused call is a record too, and spent nothing.
     // The use changed the state of no other grant, so only what it touched is refused.
@@ -2310,8 +2310,9 @@ test('the history of the engine is bounded apart from the feed, and both gaps ar
   assert.deepEqual(file.rows.filter(r=>r.source===b.id).map(r=>[r.kind,r.operation]),[['Engine','release'],['Engine','invoke'],['Engine','approve']])
   assert.deepEqual(file.calls.filter(c=>c.source===b.id).map(c=>[c.outcome,c.incomplete]),[['unknown',true]])
   assert.ok(file.sources.find(s=>s.id===b.id).dropped.events>=6)
+  // The approval of A is gone, and with it the count of its calls. All 20 are used, so nothing here may say that more are allowed.
   assert.deepEqual(file.assignments.map(row=>[row.source,row.confirmed.phase??row.confirmed,row.live]),
-    [[b.id,'approve','Allowed'],[a.id,'unknown','Allowed']])
+    [[b.id,'approve','Allowed'],[a.id,'unknown','unknown']])
   // The page after a reload holds the same rows and counts.
   const {exportedAt,...same}=file,{exportedAt:_,...again}=owner.file(await owner.reload())
   assert.deepEqual(again,same)

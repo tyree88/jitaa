@@ -1,4 +1,4 @@
-import {assignments,ending,evidence,reach} from './network.mjs'
+import {assignments,ending,evidence,issuing,reach} from './network.mjs'
 
 // Who can do what now, read from the same snapshot and events as the page. Each fact names the records that prove it. A
 // fact holds IDs and never the name of an agent or a connection, because such a name is text that somebody chose.
@@ -7,7 +7,6 @@ const kinds={Engine:'engine-',Gateway:'gateway-'}
 const number=row=>(kinds[row.kind]??'report-')+row.seq
 // What the gateway holds for one execution now: its open grants with their limits and deadlines.
 const held=execution=>'state-'+execution
-const issuing=row=>['approve','allow'].includes(row.operation)
 
 // The newest record of the engine that can change who may do what. A record of a use gives nothing and ends nothing.
 const version=({decisions})=>{
@@ -34,10 +33,8 @@ function facts(feeds){
     const spent=decisions.filter(r=>r.assignment===assignment&&r.operation==='invoke'&&r.decision==='allow')
     // Old records go first, so with the approval every use after it is there too.
     const left=!grant||delegation?undefined:from?grant.reads-spent.length:'unknown'
-    // The end that the engine recorded is final. Otherwise it must have a record of the grant, beside what the page shows.
     const over=last&&!issuing(last)&&last
-    const now=over?'Not allowed':!from?'unknown':a.live==='Allowed'&&left===0?'No calls left':a.live
-    return {...a,delegation,grant,from,over,spent,left,now,agent}
+    return {...a,delegation,grant,from,over,spent,left,now:a.live,agent}
   })
   // For an execution all that it holds, and for a connection all that anyone holds on it through the gateway.
   const holds=(subject,rows,records)=>fact(subject,'holds',!current||rows.some(a=>a.now==='unknown')?'unknown':
