@@ -23,7 +23,7 @@ The complete code is one file: [examples/task/first_tool.py](../examples/task/fi
 | Docker, running | Any current version | 29.10.1 |
 | Git | Any | 2.54.0 |
 
-The whole page was tried on macOS on arm64. On Linux only the install of step 2 was tried, on Debian on arm64. The first run needs a network for PyPI, crates.io, static.rust-lang.org and Docker Hub. It needs about 1 GB of disk space, most of it for Rust and the image of the API server. That server uses about 300 MB of memory. You do not need Node, `kubectl` or a cluster.
+The whole page was tried on macOS on arm64. On Linux the install was tried on Debian on arm64, and CI runs the example on Ubuntu on amd64 without the virtual environment of step 2. The first run needs a network for PyPI, crates.io, static.rust-lang.org and Docker Hub. It needs about 1 GB of disk space, most of it for Rust and the image of the API server. That server uses about 300 MB of memory. You do not need Node, `kubectl` or a cluster.
 
 Each of these commands must print a version:
 
