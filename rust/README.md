@@ -177,8 +177,10 @@ The script stops unless all of this holds:
 - None of the three starts on Rust when one installed file is from another build. The script builds `authorization.py`, `_rust_authority.py` and the extension as another commit, one at a time, installs each with the rest of this build, and checks that only that file differs.
 - Going back to a pair, and then to Python alone, works as [below](#go-back-to-an-earlier-build).
 - The [M3 and M7 outcomes](../docs/rust-m9-compatibility.md#the-m3-and-m7-outcomes) hold on the installed pair. The provider reads are `1,0,1,1`, beside `1,1,1,1` for the control that keeps the old permissions. The broken client gets nothing after a cancellation. The commissioned runs read, release and publish `(0,0,0) (1,0,0) (1,1,0) (1,1,1)`. These are 12 cases of the [replay suite](../tests/rust_replay_suite.py) and the [cutover rehearsal](../tests/cutover_rehearsal.py).
+- A host [switches between two installed pairs](../docs/rust-m10-cutover.md#switch-between-two-installed-builds), in both directions, with a stop of its process between them. The second pair is built from the same source with another commit in its three files.
 - The whole [client suite](../tests/rust_client_suite.py) passes for both clients against the packaged service. It includes the M7 outcomes, and a restart after which the old handle is denied without a lookup and a fresh approval works. The environment of the clients has the SDK and no engine, so no Python there could decide.
 - No client starts when the service, the SDK or `client.mjs` is missing, and none when it speaks another version of the protocol than the service.
+- At the end the package still equals the second build, so no step of the rehearsal changed it.
 
 The tests run from the folder `suite`, outside the checkout. It holds the tests, `workers.py`, the SQLite modules that one test file imports and the examples. They come from the same commit and are not in the package. It holds no engine, SDK or service, and its `client.mjs` is the packaged one.
 
@@ -186,7 +188,7 @@ It ends with the versions it used and a SHA-256 hash of each file of the package
 
 The script builds from `git archive`, which writes the commit into `authorization.py`, `_rust_authority.py` and the extension. Those three files hold every rule, limit and compiled class of the Rust engine. Every Rust class loads through `_rust_authority.py`, which compares the three and raises `ImportError` when one differs. An install from a checkout has no commit to compare, so reinstall the extension after each change there. [PFL-198](../PITFALLS.md#reproducibility-and-release) lists what the comparison does not cover.
 
-Run on 2026-12-25 from a clean clone, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1, maturin 1.16.0 and Node 26.7.0: every check passed, with a network and again without one. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records an earlier run, when the package held the first two wheels only. The `rust-python-binding` job in CI runs the script on Linux for each pull request.
+Run on 2026-12-25 from a clean clone, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1, maturin 1.16.0 and Node 26.7.0: every check passed, with a network and again without one. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records an earlier run, when the package held the first two wheels only. The `rust-decisions` job in CI runs the script on Linux for each pull request.
 
 The first two wheels hold `authorization.py` and `_rust_authority.py` in one and the extension in the other. A host with these two alone has the authority with its protected tool, the mediator and the disclosure gate, each on either engine. [Worker processes](../workers.py), the SQLite store and the examples are in no file of the package. The extension fits one Python version and platform, and pip refuses another. The service fits one platform.
 
@@ -261,9 +263,9 @@ NEW_ENV/bin/python -I /tmp/ephemeral-packages/source/rust/rehearse.py
 ```
 
 ```text
-......
+.......
 ----------------------------------------------------------------------
-Ran 6 tests in 0.298s
+Ran 7 tests in 0.298s
 
 OK
 ```
