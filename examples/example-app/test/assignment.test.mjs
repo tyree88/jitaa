@@ -381,6 +381,35 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual(calls,{alpha:3,beta:2,change:0})
   })
 
+  // The engine's clock stops while a Mac sleeps, and the gateway's clock goes on. Here it stays at 1000.
+  run('an assignment ends at its deadline although the clock of the engine stood still',async t=>{
+    const {calls,login,hold}=await setup(t)
+    const now=performance.now.bind(performance)
+    let slept=0
+    t.mock.method(performance,'now',()=>now()+slept)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const a=await owner.agent('A',first)
+    const approve=async tool=>{
+      const read=a.call(tool)
+      assert.equal((await a.decide('approve',await a.pending(tool),scope(server,tool))).status,200)
+      assert.deepEqual(await read,ready(tool))
+    }
+    await approve('alpha')
+    slept=200000
+    await approve('beta')
+    assert.deepEqual(await a.call('alpha'),ready('alpha'))
+    const open=hold()
+    const late=a.call('alpha')
+    await until('the held call',()=>calls.alpha===3)
+    slept=300000
+    open()
+    assert.equal(await late,null)
+    assert.equal(await a.call('alpha'),null)
+    assert.deepEqual(await a.call('beta'),ready('beta'))
+    assert.deepEqual(calls,{alpha:3,beta:2,change:0})
+  })
+
   run('a refused command stops nobody, and the loss of the authority stops everybody',async t=>{
     const {calls,login,authorities}=await setup(t)
     const owner=await login(),other=await login()

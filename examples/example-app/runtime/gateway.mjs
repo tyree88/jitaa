@@ -259,7 +259,7 @@ export class Gateway {
         return false
       }
       const left=seconds*1000-(performance.now()-started)
-      Object.assign(p,{rule,assignment,reads,active:true,deadline:Date.now()+left})
+      Object.assign(p,{rule,assignment,reads,active:true,deadline:Date.now()+left,until:performance.now()+left})
       // Each assignment has its own deadline, which the authority decides. The execution lasts as long as the last one.
       this.expire(left)
       this.settle(p,'Active')
@@ -436,7 +436,8 @@ export class Gateway {
     let grant,admitted=false,settled=false,outcome='Blocked',result,sample
     try{
       grant=await this.access(rule,call,note,signal)
-      const allowed=()=>this.live(signal)&&this.current(rule)
+      // The clock of the authority can stop while the machine sleeps, so the deadline is checked on this one too.
+      const allowed=()=>this.live(signal)&&performance.now()<grant.until&&this.current(rule)
       if(!grant||!allowed()) return deny()
       const client=await this.connect(grant.rule)
       if(!allowed()) return deny()
