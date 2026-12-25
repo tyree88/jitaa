@@ -10,6 +10,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from unittest.mock import patch
 
 from host import ENGINE, Host
 import release
@@ -197,14 +198,58 @@ class OrderCases:
         host.authority.lift(*steward)
         host.authority.resume("owner", host.handles["a1"])
         request, finding = host.evidence["a", "a1"]
-        published = host.publish("a", "a1", finding, request)
-        if ENGINE == "rust":
-            # Not covered there: the compiled host publishes commissioned runs only. For this plain one it decides a
-            # release again, and a release after a resumption is allowed (PFL-199).
-            self.assertEqual(published, {"published": True, "state": "completed"})
-            return
-        self.assertEqual(published, {"published": False, "state": "suspended"})
+        self.assertEqual(host.publish("a", "a1", finding, request), {"published": False, "state": "suspended"})
         self.assertEqual([(e["phase"], e["reason"]) for e in host.authority.events[-1:]], [("publish", "suspended")])
+
+    def test_a_failure_that_waits_for_its_review_withholds_the_finding(self):
+        # No recovery policy exists in the Playground, so the test sets one (PFL-199).
+        host = self.open(mode="recommend")
+        host.approve("a", "stock", "a1")
+        host.approve("b", "pickup", "b1")
+        self.assertTrue(self.read("a", "a1")[0]["released"])
+        self.assertTrue(self.read("b", "b1")[0]["released"])
+        host.authority.recovery = {"stock": "review"}
+
+        def failing(resource, request_id):
+            raise ConnectionError
+
+        with patch.object(host.tool, "provider", failing), self.assertRaises(ConnectionError):
+            host.tool.invoke(host.channels["a"], {"action": "metadata.read", "resource": "stock",
+                                                  "handle": host.handles["a1"]})
+        request, finding = host.evidence["a", "a1"]
+        self.assertEqual(host.publish("a", "a1", finding, request), {"published": False, "state": "review_required"})
+        self.assertEqual([(e["phase"], e["reason"]) for e in host.authority.events[-1:]],
+                         [("publish", "review_required")])
+        request, finding = host.evidence["b", "b1"]
+        self.assertEqual(host.publish("b", "b1", finding, request), {"published": True, "state": "completed"})
+
+    def test_the_selected_engine_refuses_a_finding_that_its_read_does_not_support(self):
+        host = self.open(mode="recommend")
+        host.approve("b", "pickup", "b1")
+        self.assertTrue(self.read("b", "b1")[0]["released"])
+        peers = host.evidence["b", "b1"][0]
+        for number, (reason, change) in enumerate((
+                ("unverified_evidence", {"request": "0" * 24}), ("unverified_evidence", {"request": peers}),
+                ("unsupported_finding", {"claim": True}), ("unsupported_finding", {"claim": "false"}),
+                ("wrong_worker", {}))):
+            with self.subTest(reason=reason, change=change):
+                key = f"a{number}"
+                host.approve("a", "stock", key)
+                self.assertTrue(self.read("a", key)[0]["released"])
+                request, finding = host.evidence["a", key]
+                before = len(host.authority.events)
+                if reason == "wrong_worker":  # It exited after its read.
+                    host.command("retire", alias="a")
+                asked = {"alias": "a", "key": key, "claim": finding, "request": request}
+                with self.assertRaises(PermissionError):
+                    host.publish(**{**asked, **change})
+                # Python refuses in the Playground's own code, without a record. Rust decides and records it.
+                self.assertEqual([(e["phase"], e["reason"]) for e in host.authority.events[before:]],
+                                 [("publish", reason)] if ENGINE == "rust" else [])
+                with self.assertRaises(PermissionError):
+                    host.publish(**asked)  # The evidence is spent.
+        self.assertFalse([e for e in host.authority.events if e["phase"] == "completed"])
+        self.assertTrue(host.publish("b", "b1", host.evidence["b", "b1"][1], peers)["published"])
 
     def test_a_verified_pickup_blocker_settles_the_stock_check(self):
         host = self.open(preset="closed")
