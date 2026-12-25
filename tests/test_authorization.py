@@ -5,12 +5,12 @@ import time
 import traceback
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from decimal import Decimal
 from fractions import Fraction
 from functools import partial
 from pathlib import Path
-from threading import Barrier, Event, Thread, Timer
+from threading import Barrier, Event, Thread, Timer, get_ident
 from unittest.mock import Mock, patch
 
 from authorization import UNDATED, Authority, Capability, MetadataTool, Request, Unconfirmed, binding
@@ -1027,6 +1027,216 @@ class AuthorizationCases:
             self.assertEqual(write.result(timeout=5), {"committed": True})
         self.assertNotIn("failed", [e["phase"] for e in self.auth.events])
 
+    def enders(self):
+        """The four endings that wait for a commit, each for one grant of worker A on alpha."""
+        return {
+            "cancel": lambda handle: self.auth.close(self.owner, handle, "cancelled"),
+            "surrender": lambda handle: self.auth.surrender(self.a, handle, "host"),
+            "suspend": lambda handle: self.auth.suspend("organization", "organization", "alpha"),
+            "restrict": lambda handle: self.auth.restrict("organization", "organization", "alpha"),
+        }
+
+    def use(self, handle, value=None, resource="alpha"):
+        """A read, or a write of `value`, on worker A's own channel while its process is busy with another call."""
+        channel, message = self.host.worker(self.a).channel, {"handle": handle, "resource": resource}
+        if value is None:
+            return self.tool.invoke(channel, {**message, "action": "metadata.read"})
+        return self.tool.write(channel, {**message, "value": value})
+
+    @contextmanager
+    def held_commit(self, handle):
+        """Hold the commit of a first write under `handle`. Yields a pool, that write and `waits(end)`, which starts an
+        ending and returns once it waits. The store never says what became of the write, so only its commit does."""
+        entered, asked, resume = Event(), Event(), Event()
+        commit = self.lab.commit
+
+        def paused(staged):
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(resume.wait(15))
+            commit(staged)
+
+        def waits(end, patience=10):
+            asked.clear()
+            with patch("authorization.COMMIT_WAIT", patience):
+                ending = pool.submit(end)
+                self.assertTrue(asked.wait(5))
+            return ending
+
+        with patch.object(self.lab, "commit", paused), ThreadPoolExecutor(5) as pool, \
+                patch.object(self.lab, "revoke", lambda request_id: asked.set(), create=True):
+            try:
+                first = pool.submit(self.use, handle, "first")
+                self.assertTrue(entered.wait(5))
+                yield pool, first, waits
+            finally:
+                resume.set()
+
+    # principle P07.1 P07.2 P22.1
+    def test_a_grant_starts_nothing_new_while_its_ending_waits(self):
+        # PFL-254: the ending waits with the lock released, and the grant stayed usable until the wait was over.
+        self.auth.stewards = self.STEWARDS
+        for name, end in self.enders().items():
+            with self.subTest(ender=name):
+                writer = self.approval(action="metadata.write", request_key=f"write-{name}")
+                reader = self.approval(request_key=f"read-{name}")
+                grants = [event["assignment"] for event in self.auth.events[-2:]]
+                beta = self.approval(resource="beta", request_key=f"beta-{name}")
+                both = name in ("suspend", "restrict")  # They cover every grant on the resource.
+                staged, answered, go = Event(), Event(), Event()
+                prepare = self.lab.prepare
+
+                def prepared(resource, value, request_id):
+                    kept = prepare(resource, value, request_id)
+                    if value == "staged":
+                        staged.set()
+                        self.assertTrue(go.wait(15))
+                    return kept
+
+                def provider(resource, request_id):
+                    result = self.lab.metadata(resource, request_id)
+                    if not answered.is_set():
+                        answered.set()
+                        self.assertTrue(go.wait(15))
+                    return result
+
+                self.tool.provider = provider
+                writes, calls, told = len(self.lab.writes), len(self.lab.calls), len(self.auth.events)
+                steps = lambda: [step for step, _, _ in self.lab.writes[writes:]]
+                with self.held_commit(writer) as (pool, first, waits), patch.object(self.lab, "prepare", prepared):
+                    try:
+                        second = pool.submit(self.use, writer, "staged")
+                        self.assertTrue(staged.wait(5))
+                        pending = pool.submit(self.use, reader)
+                        self.assertTrue(answered.wait(5))
+                        ending = waits(lambda: end(writer))
+                        # Nothing new reaches the store or the provider.
+                        with suppress(PermissionError):
+                            self.use(writer, "third")
+                        self.assertEqual((steps(), len(self.lab.calls) - calls), (["prepare", "prepare"], 1))
+                        self.assertEqual((self.auth.events[-1]["phase"], self.auth.events[-1]["reason"]),
+                                         ("invoke", "authority_unavailable"))
+                        go.set()
+                        # What was staged is aborted, and what was read is not released.
+                        self.assertIsInstance(second.exception(timeout=5), PermissionError)
+                        self.assertEqual(steps(), ["prepare", "prepare", "abort"])
+                        if both:
+                            self.assertIsInstance(pending.exception(timeout=5), PermissionError)
+                            with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                                self.use(reader)
+                            self.assertEqual(len(self.lab.calls) - calls, 1)
+                        else:  # The worker's other grant on the same resource.
+                            self.assertEqual(pending.result(timeout=5), {"region": "east"})
+                            self.assertEqual(self.use(reader), {"region": "east"})
+                        self.assertEqual(self.use(beta, resource="beta"), {"region": "west"})
+                        self.assertFalse(ending.done())
+                    finally:
+                        go.set()
+                # The write that was already committing keeps its receipt, and nothing landed over it.
+                self.assertEqual(first.result(timeout=5), {"committed": True})
+                ending.result(timeout=5)
+                self.assertEqual((steps(), self.lab.statuses["alpha"]),
+                                 (["prepare", "prepare", "abort", "commit"], "first"))
+                self.assertEqual(self.told(self.auth, self.lab.writes[writes][2]),
+                                 [("invoke", "approved"), ("release", "approved")])
+                self.assertEqual(self.told(self.auth, self.lab.writes[writes + 1][2]),
+                                 [("invoke", "approved"), ("release", "authority_unavailable")])
+                ended = {"cancel": "cancelled", "surrender": "surrender", "suspend": "suspended", "restrict": "revoked"}
+                self.assertEqual([event["assignment"] for event in self.auth.events[told:]
+                                  if event["phase"] == ended[name] and event["assignment"] in grants], grants[:1 + both])
+                self.denied_write(writer)
+                self.assertEqual(self.auth.events[-1]["reason"],
+                                 "surrendered" if name == "surrender" else ended[name])
+            with suppress(PermissionError):  # Also after a failure, so the next ending starts from the same state.
+                self.auth.lift("organization", "organization", "alpha")
+
+    # principle P07.1 P31.3
+    def test_an_ending_by_someone_who_may_not_end_the_grant_stops_nothing(self):
+        self.auth.stewards = self.STEWARDS
+        strangers = {
+            "cancel": lambda handle: self.auth.close("backup", handle, "cancelled"),
+            "surrender": lambda handle: self.auth.surrender(self.b, handle, "host"),
+            "suspend": lambda handle: self.auth.suspend("beta-owner", "owner", "alpha"),
+            "restrict": lambda handle: self.auth.restrict("beta-owner", "owner", "alpha"),
+        }
+        writer, reader = self.writer(), self.approval(request_key="read")
+        with self.held_commit(writer) as (pool, first, _), patch("authorization.COMMIT_WAIT", 10):
+            for name, end in strangers.items():
+                with self.subTest(ender=name):
+                    # It is refused without the wait in which it could stop the grant.
+                    self.assertIsInstance(pool.submit(end, writer).exception(timeout=5), PermissionError)
+                    self.assertEqual(self.use(writer, name), {"committed": True})
+                    self.assertEqual(self.use(reader), {"region": "east"})
+        self.assertEqual(first.result(timeout=5), {"committed": True})
+
+    # principle P07.1 P22
+    def test_a_refused_ending_leaves_its_grants_usable(self):
+        blind = set()  # The threads for which the clock fails.
+        with patch.object(self.lab, "clock", lambda: float("nan") if get_ident() in blind else self.lab.now):
+            self.restart_authority()
+        self.auth.stewards = self.STEWARDS
+        for name, end in self.enders().items():
+            with self.subTest(ender=name):
+                writer = self.approval(action="metadata.write", request_key=f"write-{name}")
+                reader = self.approval(request_key=f"read-{name}")
+
+                def refused():
+                    blind.add(get_ident())
+                    try:
+                        end(writer)
+                    finally:
+                        blind.clear()
+
+                with self.held_commit(writer) as (_, first, waits):
+                    ending, writes = waits(refused), len(self.lab.writes)
+                    with self.assertRaises(PermissionError):
+                        self.use(writer, "second")
+                    self.assertEqual(len(self.lab.writes), writes)
+                self.assertEqual(first.result(timeout=5), {"committed": True})
+                self.assertIsInstance(ending.exception(timeout=5), (PermissionError, ValueError))
+                self.assertEqual(self.status(writer), {"active": True})
+                self.assertEqual(self.write(writer), {"committed": True})
+                self.assertEqual(self.read(reader), {"region": "east"})
+
+    # principle P07.1 P22
+    def test_an_interrupted_ending_leaves_its_grants_usable(self):
+        self.auth.stewards = self.STEWARDS
+        for name, end in self.enders().items():
+            with self.subTest(ender=name):
+                writer = self.approval(action="metadata.write", request_key=f"write-{name}")
+
+                def interrupted(settled, patience):
+                    self.assertFalse(settled())
+                    with self.assertRaises(PermissionError):
+                        self.use(writer, "second")
+                    raise KeyboardInterrupt
+
+                with self.held_commit(writer) as (_, first, _):
+                    with patch.object(self.auth._commits_done, "wait_for", interrupted), \
+                            self.assertRaises(KeyboardInterrupt):
+                        end(writer)
+                    self.assertEqual(self.use(writer, "third"), {"committed": True})
+                self.assertEqual(first.result(timeout=5), {"committed": True})
+
+    # principle P07.1 P22
+    def test_an_ending_that_is_over_leaves_the_grants_of_another_that_waits_stopped(self):
+        self.auth.stewards = self.STEWARDS
+        writer, reader = self.writer(), self.approval(request_key="read")
+        with self.held_commit(writer) as (_, first, waits):
+            other = waits(lambda: self.auth.restrict("organization", "organization", "alpha"), 3)
+            over = waits(lambda: self.auth.suspend("alpha-owner", "owner", "alpha"), 0.2)
+            self.assertIsInstance(over.exception(timeout=5), Unconfirmed)
+            self.auth.lift("alpha-owner", "owner", "alpha")
+            self.auth.resume(self.owner, reader)  # Active again, and still covered by the restriction that waits.
+            with self.assertRaises(PermissionError):
+                self.use(reader)
+            self.assertEqual(self.lab.calls, [])
+            self.assertFalse(other.done())
+        self.assertIsInstance(first.exception(timeout=5), PermissionError)  # The suspension gave it up (PFL-152).
+        other.result(timeout=5)
+        self.denied(reader)
+        self.assertEqual(self.auth.events[-1]["reason"], "revoked")
+
     def late_commit(self, handle, resource, during):
         """Run one write whose commit is held while `during` runs; return what the worker got and its request ID."""
         paused, entered, resume = self.paused_commit()
@@ -1478,12 +1688,12 @@ class AuthorizationCases:
     def test_a_write_that_starts_during_an_ending_is_asked_about_at_once(self):
         self.auth.stewards = self.STEWARDS
         handle, asked, started = self.writer(), [], []
-        other = self.approval(action="metadata.write", worker=self.b, recipient=self.b, request_key="write-2")
 
         def revoke(request_id):
             asked.append(time.monotonic())
-            if len(asked) == 1:
-                started.append(executor.submit(self.write, other, caller=self.b))  # Starts while the ending waits.
+            if len(asked) == 1:  # Approved while the ending waits: what it covered before that starts nothing (PFL-254).
+                other = self.approval(action="metadata.write", worker=self.b, recipient=self.b, request_key="write-2")
+                started.append(executor.submit(self.write, other, caller=self.b))
                 time.sleep(1)
             return "revoked"
 
