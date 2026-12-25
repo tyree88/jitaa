@@ -55,6 +55,23 @@ export function evidence({type,state,updated,lastTrace}){
   return [...(['k8s','mcp','a2a','aws'].includes(type)?[listed]:[]),...(['k8s','gateway'].includes(type)?[]:[reported])]
 }
 
+// The calls and assignments that the gateway routed to one connection. The engine names no connection in its records.
+export function routedIds(rows,sources,connection){
+  const all=new Set(sources.flatMap(s=>s.gateway?.grants||[]).filter(g=>g.source===connection).map(g=>g.assignment))
+  for(const r of rows) if(r.kind==='Gateway'&&r.connection===connection) for(const id of [r.call,r.assignment]) if(id) all.add(id)
+  return all
+}
+
+// The rows of one selection. A call also brings the engine's records of the assignment that it used. A trace joins neither,
+// whatever ID it reports.
+export function selected(rows,{source,call},sources=[]){
+  const ids=source?routedIds(rows,sources,source):undefined
+  const own=r=>['Gateway','Engine'].includes(r.kind)
+  const assignment=call&&rows.find(r=>own(r)&&r.call===call&&r.assignment)?.assignment
+  return rows.filter(r=>(!source||r.source===source||r.connection===source||own(r)&&(ids.has(r.call)||ids.has(r.assignment)))&&
+    (!call||own(r)&&(r.call===call||!!assignment&&!r.call&&r.assignment===assignment)))
+}
+
 export function paths(rows){
   const actors=new Map()
   for(const row of rows){
@@ -114,6 +131,14 @@ export function calls(rows){
   // Every call starts with this row, so without it older ones are gone.
   for(const entry of all.values()) entry.incomplete=!entry.phases.some(p=>p.operation==='Requested')
   return [...all.values()]
+}
+
+// What an agent does now: the latest row of each gateway call without an outcome, and the outcome of its latest call.
+export function activity(rows,source){
+  const own=newest(rows.filter(r=>r.source===source&&r.kind==='Gateway'&&r.call))
+  const over=own.filter(r=>outcomes.has(r.operation)),ended=new Set(over.map(r=>r.call))
+  const open=own.filter((r,i)=>!ended.has(r.call)&&own.findIndex(other=>other.call===r.call)===i)
+  return {open,last:over[0]}
 }
 
 // The record that the owner downloads: the rows on the page, and the whole history of the calls in them.

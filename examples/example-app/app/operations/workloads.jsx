@@ -125,7 +125,7 @@ function Catalog({session,back,panel,focus,draft,setDraft,sync}) {
   </>
 }
 
-export default function Workloads({session,feeds,mast,panel,focus,download,draft,setDraft}) {
+export default function Workloads({session,feeds,mast,panel,focus,download,draft,setDraft,selection,select,graph,setGraph}) {
   const {latest,events,error} = session
   const [editing,edit] = useState(false)
   const active = latest?.phase==='automatic'
@@ -134,7 +134,9 @@ export default function Workloads({session,feeds,mast,panel,focus,download,draft
     if (active) edit(false)
   },[active])
   const history = latest && editing && empty[panel.name]
-  const sources = ['Connections','Live graph'].includes(panel.name)
+  // With an agent or a connection of the gateway selected, each tool panel shows that selection.
+  const followed = selection.source && !['run','lab'].includes(selection.source) && empty[panel.name]
+  const sources = ['Connections','Live graph'].includes(panel.name) || followed
   const research=latest?.example==='research'
   const labels=research?['Code','Docs']:events[0]?.trace?.mode==='diagnose'?['Triage','Pod diagnosis']:
     latest?names(events[0].trace.target.kind):[]
@@ -143,7 +145,7 @@ export default function Workloads({session,feeds,mast,panel,focus,download,draft
     (sources || (compose && !history && !session.busy)))
   const connections = sources && (panel.name==='Connections'?
     <Connections session={session} inventory={sync} focus={focus} feeds={feeds}/>:
-    <Network session={session} inventory={sync} focus={focus} roles={roles} feeds={feeds}/>)
+    <Network {...{session,inventory:sync,focus,roles,feeds,panel:panel.name,selection,select,graph,setGraph}}/>)
   useEffect(()=>{ window.scrollTo(0,0) },[latest?.run,compose])
   return <div className="ops research workloads ivWorkspace">
     {mast}
@@ -159,7 +161,7 @@ export default function Workloads({session,feeds,mast,panel,focus,download,draft
       </> : compose && !history ? connections || <Catalog panel={panel} sync={sync} draft={draft} setDraft={setDraft} focus={focus}
         session={{...session,act:(...args)=>{focus('Overview',true);session.act(...args)}}}
         back={latest ? ()=>{edit(false);focus('Overview')} : undefined}/> :
-        <Run connections={connections} panel={panel} key={latest.run} session={session} start={()=>{focus('Overview');setDraft({});edit(true)}} download={()=>download(events)}
+        <Run {...{connections,panel,session,selection,select}} key={latest.run} start={()=>{focus('Overview');setDraft({});if(selection.agent) select({});edit(true)}} download={()=>download(events)}
           roles={labels}/>}
     </main>
   </div>
