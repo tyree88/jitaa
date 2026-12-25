@@ -9,7 +9,7 @@ The replay, the races and the decision counts have their own records: [replay](r
 
 ## Result
 
-A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 412 since #279 added [the task guards](#the-task-guards-added-by-279), #286 one more, [35 more](#the-guards-added-since-by-281-and-the-review) followed, #132 added [the 15 of a publication](#the-publication-guards-added-by-132), #255 [the seven of a task under a parent](#the-guards-of-a-task-under-a-parent-added-by-255) and #294 [the six of an ending that waits](#the-guards-of-an-ending-that-waits-added-by-294). It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
+A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 467 since #279 added [the task guards](#the-task-guards-added-by-279), #286 one more, [35 more](#the-guards-added-since-by-281-and-the-review) followed, #132 added [the 15 of a publication](#the-publication-guards-added-by-132), #255 [the seven of a task under a parent](#the-guards-of-a-task-under-a-parent-added-by-255), #294 [the six of an ending that waits](#the-guards-of-an-ending-that-waits-added-by-294) and #262 [the 55 of an allowance to delegate](#the-guards-of-an-allowance-to-delegate-added-by-262). It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
 
 | First check that failed, on the last tree | Guards |
 | --- | ---: |
@@ -510,7 +510,7 @@ The four in `tasks.rs` were removed once more with only the [nested cases](../te
 
 ## The guards of an ending that waits, added by #294
 
-The list has 412 entries now: 23 in the evaluator, 319 in the host and 70 in the binding. [#294](https://github.com/tyree88/ephemeral-agents/issues/294) added six. Each was removed once on the tree of this change, and a case of the binding suite failed each time. The other 406 were **not** removed again, except the four named below the table.
+The list had 412 entries then: 23 in the evaluator, 319 in the host and 70 in the binding. [#294](https://github.com/tyree88/ephemeral-agents/issues/294) added six. Each was removed once on the tree of this change, and a case of the binding suite failed each time. The other 406 were **not** removed again, except the four named below the table.
 
 | Guard | Line | First test that fails without it |
 | --- | --- | --- |
@@ -863,3 +863,69 @@ The change itself is in [the runner](../rust/guards.py), under the same name. Li
 | binding fields: a host that cannot decide answers no fields | `python/src/lib.rs:434` | binding suite: RustHostTests.test_the_compiled_host_answers_no_call_while_it_decides |
 | binding state: a host that cannot decide answers no state | `python/src/lib.rs:526` | binding suite: RustHostTests.test_the_compiled_host_answers_no_call_while_it_decides |
 | binding pending: a host that cannot decide answers nothing pending | `python/src/lib.rs:531` | binding suite: RustHostTests.test_the_compiled_host_answers_no_call_while_it_decides |
+
+## The guards of an allowance to delegate, added by #262
+
+The list has 467 entries now: 23 in the evaluator, 373 in the host and 71 in the binding. [#262](https://github.com/tyree88/ephemeral-agents/issues/262) added 55. Each was removed once on the tree of this change with only the [delegation cases](../tests/rust_delegation_cases.py) of the binding suite, which run worker processes and a separate provider process. A case failed for each.
+
+| Guard | Line | First case that fails without it |
+| --- | --- | --- |
+| delegation allow: the owner is the delegator | `host/src/delegation.rs:61` | test_an_owner_allows_only_what_it_could_approve |
+| delegation allow: the owner is a recipient | `host/src/delegation.rs:61` | test_an_owner_allows_only_what_it_could_approve |
+| delegation allow: the delegator is a recipient | `host/src/delegation.rs:62` | test_an_owner_allows_only_what_it_could_approve |
+| delegation allow: no read limit | `host/src/delegation.rs:64` | test_an_owner_allows_only_what_it_could_approve |
+| delegation allow: no definition | `host/src/delegation.rs:64` | test_an_owner_allows_only_what_it_could_approve |
+| delegation allow: no grants | `host/src/delegation.rs:64` | test_an_owner_allows_only_what_it_could_approve |
+| delegation allow: no recipient | `host/src/delegation.rs:65` | test_an_owner_allows_only_what_it_could_approve |
+| delegation allow: one permitted recipient is enough | `host/src/lib.rs:584` | test_an_owner_allows_only_what_it_could_approve |
+| delegation allow: recorded like an approval | `host/src/lib.rs:671` | test_an_owner_allows_only_what_it_could_approve and 2 more |
+| delegation use: the allowance is a grant | `host/src/lib.rs:781` | test_a_delegator_can_provision_and_cannot_use |
+| delegation request: another worker's allowance | `host/src/delegation.rs:121` | test_a_request_outside_the_allowance_issues_nothing and 1 more |
+| delegation request: a due expiry is not final | `host/src/delegation.rs:128` | test_an_expiry_that_a_request_or_a_resume_finds_ends_the_branch |
+| delegation request: an expiry leaves its grants open | `host/src/delegation.rs:99` | test_an_expiry_that_a_request_or_a_resume_finds_ends_the_branch |
+| delegation request: under a suspended allowance | `host/src/delegation.rs:131` | test_an_expiry_that_a_request_or_a_resume_finds_ends_the_branch and 2 more |
+| delegation request: under a stopped allowance | `host/src/delegation.rs:134` | test_an_ending_without_a_clock_still_stops_the_branch |
+| delegation request: while an ending waits | `host/src/delegation.rs:137` | test_nothing_is_issued_while_a_restriction_waits |
+| delegation request: any recipient | `host/src/delegation.rs:140` | test_a_request_outside_the_allowance_issues_nothing and 1 more |
+| delegation request: any action | `host/src/delegation.rs:145` | test_a_request_outside_the_allowance_issues_nothing |
+| delegation request: any resource | `host/src/delegation.rs:145` | test_a_request_outside_the_allowance_issues_nothing |
+| delegation request: any definition | `host/src/delegation.rs:145` | test_a_request_outside_the_allowance_issues_nothing |
+| delegation request: another route is ignored | `host/src/delegation.rs:145` | test_a_request_outside_the_allowance_issues_nothing |
+| delegation request: a retry mints again | `host/src/delegation.rs:166` | test_a_repeated_request_mints_once_and_a_changed_one_is_refused and 1 more |
+| delegation request: steps around a review | `host/src/delegation.rs:178` | test_a_delegator_cannot_step_around_a_failure_the_owner_must_review and 1 more |
+| delegation request: a failure to review stops only its worker | `host/src/lib.rs:604` | test_a_failure_that_awaits_review_stops_new_grants_for_every_recipient |
+| delegation request: a failure to review stops every allowance | `host/src/lib.rs:605` | test_a_failure_that_awaits_review_stops_new_grants_for_every_recipient |
+| delegation request: answered without its record | `host/src/delegation.rs:106` | test_an_unrecorded_delegation_grants_nothing |
+| delegation retry: the same key for another part | `host/src/lib.rs:617` | test_a_repeated_request_mints_once_and_a_changed_one_is_refused and 1 more |
+| delegation bounds: outlives the allowance | `host/src/delegation.rs:215` | test_a_request_outside_the_allowance_issues_nothing |
+| delegation bounds: each request is compared alone | `host/src/delegation.rs:196` | test_a_failure_that_awaits_review_stops_new_grants_for_every_recipient and 3 more |
+| delegation bounds: counts what others issued | `host/src/delegation.rs:196` | test_a_failure_that_awaits_review_stops_new_grants_for_every_recipient and 1 more |
+| delegation bounds: any number of reads | `host/src/delegation.rs:217` | test_a_failure_that_awaits_review_stops_new_grants_for_every_recipient and 3 more |
+| delegation bounds: any number of grants | `host/src/delegation.rs:217` | test_the_grant_cap_holds_after_a_grant_ended |
+| delegation bounds: an open grant holds only what it spent | `host/src/delegation.rs:206` | test_a_failure_that_awaits_review_stops_new_grants_for_every_recipient and 2 more |
+| delegation bounds: an ended grant frees what it spent | `host/src/delegation.rs:207` | test_an_ended_grant_returns_only_unspent_reads |
+| delegation bounds: a due grant keeps its reads | `host/src/delegation.rs:199` | test_an_ended_grant_returns_only_unspent_reads |
+| delegation pool: a grant is counted beside its allowance | `host/src/lib.rs:1282` | test_an_allowance_is_counted_once_in_the_pools |
+| delegation pool: a grant reserves again | `host/src/lib.rs:640` | test_an_allowance_is_counted_once_in_the_pools |
+| delegation flag: a grant follows only its task | `host/src/lib.rs:162` | test_an_ending_without_a_clock_still_stops_the_branch and 1 more |
+| delegation flag: a grant does not share it | `host/src/delegation.rs:238` | test_an_ending_without_a_clock_still_stops_the_branch and 1 more |
+| delegation stop: the end of one grant stops its siblings | `host/src/delegation.rs:246` | test_the_grant_cap_holds_after_a_grant_ended and 2 more |
+| delegation stop: anybody stops it | `host/src/delegation.rs:246` | test_a_delegator_cannot_end_a_grant |
+| delegation close: waits before it stops | `host/src/gate.rs:140` | test_an_ending_without_a_clock_still_stops_the_branch and 1 more |
+| delegation surrender: waits before it stops | `host/src/gate.rs:159` | test_an_ending_without_a_clock_still_stops_the_branch and 1 more |
+| delegation end: does not wait for a grant's write | `host/src/lib.rs:1234` | test_a_branch_ending_reports_a_write_that_may_land and 1 more |
+| delegation end: confirmed while a grant's write may land | `host/src/lib.rs:968` | test_a_branch_ending_reports_a_write_that_may_land |
+| delegation close: leaves its grants open | `host/src/lib.rs:966` | test_an_allowance_is_counted_once_in_the_pools and 5 more |
+| delegation surrender: leaves its grants open | `host/src/lib.rs:1066` | test_ending_an_allowance_stops_its_grants_and_withholds_a_pending_read and 1 more |
+| delegation resume: an expiry leaves its grants open | `host/src/lib.rs:1113` | test_an_expiry_that_a_request_or_a_resume_finds_ends_the_branch |
+| delegation end: ends every grant | `host/src/delegation.rs:262` | test_the_grant_cap_holds_after_a_grant_ended and 5 more |
+| delegation end: ends a grant twice | `host/src/delegation.rs:262` | test_ending_one_grant_leaves_its_sibling_and_an_unrelated_grant |
+| delegation end: a lapsed grant does not expire | `host/src/delegation.rs:263` | test_an_expiry_that_a_request_or_a_resume_finds_ends_the_branch and 1 more |
+| delegation end: not recorded | `host/src/delegation.rs:268` | test_an_ending_without_a_clock_still_stops_the_branch and 2 more |
+| delegation list: any owner's grants | `host/src/delegation.rs:277` | test_the_records_show_the_upstream_and_no_handle |
+| delegation record: leaves out the allowance | `host/src/lib.rs:1339` | test_the_records_show_the_upstream_and_no_handle |
+| binding record: leaves out the allowance | `python/src/lib.rs:143` | test_the_records_show_the_upstream_and_no_handle |
+
+The use guard and the inherited flag are two guards, and neither stands in for the other (PFL-230). Without *delegation use: the allowance is a grant* only `test_a_delegator_can_provision_and_cannot_use` failed. Without *delegation flag: a grant does not share it* it passed, and the cases of an ending that waits and of one without a clock failed.
+
+This change also rewrote the code that 13 older entries name. They name the new code now. Each was removed again with every check, before the review rule reached the whole branch, and a test noticed each one. *approve: preapproved around a review*, whose check that rule extends, was removed on the final code with the delegation cases, and two of them failed. The other 398 were **not** removed again.
