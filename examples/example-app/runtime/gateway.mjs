@@ -459,7 +459,8 @@ export class Gateway {
     let grant,admitted=false,settled=false,outcome='Blocked',result,sample
     try{
       grant=await this.access(rule,call,note,signal)
-      const allowed=()=>this.live(signal)&&this.current(rule)
+      // The clock of the authority can stop while the machine sleeps, so the deadline is checked on this one too.
+      const allowed=()=>this.live(signal)&&performance.now()<grant.until&&this.current(rule)
       if(!grant?.active||!allowed()) return deny()
       const client=await this.connect(grant.rule)
       if(!allowed()) return deny()
