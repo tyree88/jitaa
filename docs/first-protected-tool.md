@@ -230,4 +230,4 @@ After a forced kill (`kill -9`) two stopped worker containers can stay. Find the
 - **It does not know your objects.** The engine compares aliases. Your adapter must check that the answer is about the right object.
 - **It is one host on one machine.** This is no hosted service and no release.
 
-[The test](../tests/test_first_tool.py) runs the code of this page and compares the output. It also checks that an engine of another build is refused and that nothing is asked without a Grant in a Task. Without the Rust engine, Docker or the k3s image it skips those parts and says why. CI runs it with the engine in the job `rust-python-binding`.
+[The test](../tests/test_first_tool.py) runs the code of this page and compares the output. It also checks that an engine of another build is refused and that nothing is asked without a Grant in a Task. Without the Rust engine, Docker or the k3s image it skips those parts and says why. CI runs it with the engine in the job `postgres`.
