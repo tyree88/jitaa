@@ -73,6 +73,7 @@ def eligible(run, job, pr=None, dev_sha=None):
         and pr["user"]["id"] == OWNER_ID
         and pr["base"]["ref"] == association["base"]["ref"] == "dev"
         and pr["base"]["sha"] == association["base"]["sha"]
+        and bool(dev_sha) and pr["base"]["sha"] == dev_sha
         and pr["head"]["ref"] == association["head"]["ref"] == run["head_branch"]
         and pr["head"]["sha"] == association["head"]["sha"] == run["head_sha"]
     )
@@ -83,7 +84,7 @@ def authorize(run, job):
     pr = dev_sha = None
     if run["event"] == "pull_request" and len(run.get("pull_requests", [])) == 1:
         pr = api(repo_path(f"pulls/{run['pull_requests'][0]['number']}"))
-    elif run["event"] == "push":
+    if run["event"] in ("pull_request", "push"):
         dev_sha = api(repo_path("git/ref/heads/dev"))["object"]["sha"]
     if not eligible(run, job, pr, dev_sha):
         return None
