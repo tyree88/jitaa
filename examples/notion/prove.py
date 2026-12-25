@@ -17,10 +17,14 @@ Then build from one commit and run, from the root of that build:
 
 It asks for the token without showing it, reads, names the workspace and the two pages, and waits for "yes" before its
 first update. It updates only the status of the target page: five times, and once with an option that does not exist.
-The last update sets the status that the page started with. A failed row says what was expected and what happened."""
+The last update sets the status that the page started with. A failed row says what was expected and what happened.
+
+`--record FILE` also writes the rows as JSON for tests/adapter_matrix.py: names, counts and pass or fail, never the
+token, the workspace or a page. It adds one row, an expired grant, which sends nothing."""
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import platform
@@ -35,6 +39,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
 from unittest.mock import patch
@@ -47,6 +52,7 @@ from _ephemeral_authorization import Workers
 from _rust_authority import RustAuthority
 from scenario import LocalWorker, run_worker
 
+from examples.notion import store as adapter
 from examples.notion.store import DEFINITION, approve_update, ask, connect, page_tool
 
 API, VERSION = "https://api.notion.com", "2026-12-01"
@@ -95,9 +101,9 @@ class Stage:
         self.auth.adapters = {self.route: {DEFINITION.digest}}
         self.keys = self.replies = 0
 
-    def grant(self, effect, *, owner="ann", worker="worker-a", task=None):
+    def grant(self, effect, *, owner="ann", worker="worker-a", task=None, duration=300):
         self.keys += 1
-        return approve_update(self.auth, owner, self.tool, worker, effect=effect, duration=300,
+        return approve_update(self.auth, owner, self.tool, worker, effect=effect, duration=duration,
                               request_key=f"key-{self.keys}", task=task)
 
     def grant_by_hand(self, **fields):
@@ -330,9 +336,9 @@ def survey(read, target, other, name):
 class Proof:
     """The rows of the table. A row holds only if its counts, its outcome and both pages are as they must be."""
 
-    def __init__(self, read, relay, pages, prop):
-        self.read, self.relay, self.pages, self.prop = read, relay, pages, prop
-        self.failed, self.stages = 0, []
+    def __init__(self, read, relay, pages, prop, record=None):
+        self.read, self.relay, self.pages, self.prop, self.record = read, relay, pages, prop, record
+        self.failed, self.stages, self.rows = 0, [], []
         self.seen = self.state()
 
     def state(self):
@@ -380,6 +386,7 @@ class Proof:
         except Stop as stop:
             wrong.append(str(stop))
         self.failed += bool(wrong)
+        self.rows.append(dict(name=name, control=name.startswith("control:"), counts=counts, ok=not wrong))
         print(f"{'FAIL' if wrong else 'pass'}  {name:<46}", *(f"{count:>8}" for count in counts))
         if wrong:
             wrong += self.relay.trouble + [hint for status, hint in HINTS.items() if f"answered {status} " in str(got)]
@@ -410,6 +417,13 @@ def prove(proof, configuration, token):
         row("task A ends with its update staged", none._replace(admitted=1), "cancelled",
             lambda: end_with_update_staged(stage, a, one_task))
         row("task A tries again", none, "cancelled", lambda: stage.write(a))
+        if proof.record:
+            def expired():
+                handle = stage.grant("expired", duration=1)
+                sleep(1.1)
+                return stage.write(handle)
+
+            row("an expired grant", none, "expired", expired)
         row("task B continues", one, COMMITTED, lambda: stage.write(b, worker=stage.b, value="value-3"),
             option["value-3"])
         row("Notion refuses an option it does not have", Counts(1, 1, 0, 0),
@@ -445,9 +459,12 @@ def main():
     parser.add_argument("--page", type=page_id, required=True, help="link of the page whose status is written")
     parser.add_argument("--other", type=page_id, required=True, help="link of the page that must not change")
     parser.add_argument("--property", default="Status", help="name of the status property (default: Status)")
+    parser.add_argument("--record", type=Path, help="also write the rows to this file, for tests/adapter_matrix.py")
     asked = parser.parse_args()
     if not re.fullmatch("[0-9a-f]{40}", authorization.BUILD):
         raise Stop("This build names no commit, so its result would prove nothing. Build from `git archive`.")
+    if asked.record:
+        asked.record.write_text("")  # A run that stops early leaves no older result there.
     token = ask_token()  # Before any worker starts, because a local worker could read the same terminal.
     read = reader(token)
     prop, options, (workspace, target, other) = survey(read, asked.page, asked.other, asked.property)
@@ -459,7 +476,7 @@ def main():
     options = {"value-1": options[0], "value-2": options[1], "value-3": options[2], "no-such-option": str(uuid4())}
     configuration = dict(api=f"http://127.0.0.1:{relay.server_port}", version=VERSION, resource=PAGE, page=asked.page,
                          property=prop, options=options)
-    proof = Proof(read, relay, (asked.page, asked.other), prop)
+    proof = Proof(read, relay, (asked.page, asked.other), prop, asked.record)
     print()
     try:
         prove(proof, configuration, token)
@@ -467,9 +484,15 @@ def main():
         now = proof.state()[0][0]
         print("\nThe target page", "shows the status it started with." if now == options["value-1"]
               else "does not show the status it started with. Set it back by hand.")
+    date = datetime.now(timezone.utc).isoformat(timespec="seconds")
     print(json.dumps(dict(build=authorization.BUILD, python=platform.python_version(), notion_version=VERSION,
-                          adapter=proof.stages[0].route, date=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                          failed=proof.failed)))
+                          adapter=proof.stages[0].route, date=date, failed=proof.failed)))
+    if asked.record:
+        files = [Path(adapter.__file__), Path(__file__)]
+        asked.record.write_text(json.dumps(dict(
+            adapter="notion", engine=authorization.BUILD, provider=f"Notion API {VERSION}",
+            python=platform.python_version(), date=date, rows=proof.rows,
+            files={file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in files})))
     sys.exit(bool(proof.failed))
 
 

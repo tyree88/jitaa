@@ -11,8 +11,11 @@ stops it. Only a forced kill leaves the stopped containers of the two workers be
 
 A row shows four counts: the reads that the engine admitted, the requests in the audit log of the API server and how
 many of those it answered with 200, and the replies that workers received. "by" names what the row is about: what
-refused it, or "control" for a run without that rule."""
+refused it, or "control" for a run without that rule.
 
+`--record FILE` also writes the rows as JSON for tests/adapter_matrix.py, without a token, an address or an object."""
+
+import argparse
 import base64
 import hashlib
 import http.client
@@ -65,9 +68,9 @@ class Stage:
         self.auth.adapters = {self.route: {DEFINITION.digest}}
         self.keys, self.received = 0, []
 
-    def grant(self, resource="alpha", *, worker="worker-a", task=None):
+    def grant(self, resource="alpha", *, worker="worker-a", task=None, duration=300):
         self.keys += 1
-        return approve_status(self.auth, "ann", self.tool, worker, resource, duration=300,
+        return approve_status(self.auth, "ann", self.tool, worker, resource, duration=duration,
                               request_key=f"key-{self.keys}", task=task or self.auth.task("ann"))
 
     def grant_by_hand(self, **fields):
@@ -313,7 +316,7 @@ class Proof:
     """The rows of the table. A row holds only if its counts, its requests and its outcome are as they must be."""
 
     def __init__(self, server):
-        self.server, self.stages, self.rows, self.failed = server, [], 0, 0
+        self.server, self.stages, self.rows, self.failed = server, [], [], 0
 
     @contextmanager
     def stage(self, provider):
@@ -338,7 +341,8 @@ class Proof:
         found = [(user, verb, path.removeprefix(SPACE), code) for user, verb, path, code in now[1][len(before[1]):]]
         counts = Counts(now[0] - before[0], len(found), sum(code == 200 for *_, code in found), now[2] - before[2])
         right = (counts.admitted, sorted(found), counts.replies, got) == (admitted, sorted(asked), replies, outcome)
-        self.rows, self.failed = self.rows + 1, self.failed + (not right)
+        self.rows.append(dict(name=name, control=by == "control", counts=counts, ok=right))
+        self.failed += not right
         print(f"{'pass' if right else 'FAIL'}  {by:<11}{name:<48}", *(f"{count:>8}" for count in counts), flush=True)
         if not right:
             print(f"      expected {outcome!r}, {admitted} admitted, {list(asked)}, {replies} replies; "
@@ -386,6 +390,13 @@ def prove(proof):
         row("engine", "task A ends while its next answer is held", "cancelled", lambda: end_while_held(stage, a, one),
             admitted=1, asked=[got("alpha")])
         row("engine", "task A asks again", "cancelled", lambda: stage.read(a))
+
+        def expired():
+            handle = stage.grant(duration=1)
+            sleep(1.1)
+            return stage.read(handle)
+
+        row("engine", "an expired grant", "expired", expired)
         row("engine", "task B reads", BETA, lambda: stage.read(b, "beta", worker=stage.b),
             admitted=1, asked=[got("beta")], replies=1)
         row("control", "the same read of A without the engine", ALPHA, lambda: stage.provider.read("alpha", ""),
@@ -463,12 +474,17 @@ def prove(proof):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
+    parser.add_argument("--record", type=Path, help="also write the rows to this file, for tests/adapter_matrix.py")
+    record = parser.parse_args().record
     if not re.fullmatch("[0-9a-f]{40}", authorization.BUILD):
         raise SystemExit("This build names no commit, so its result would prove nothing. Build from `git archive`.")
     for ending in (signal.SIGTERM, signal.SIGHUP):  # Remove the containers first, as after Ctrl-C.
         signal.signal(ending, lambda *_: sys.exit("Stopped."))
     if subprocess.run(["docker", "pull", "-q", IMAGE], stdout=subprocess.DEVNULL).returncode:
         raise SystemExit("Kubernetes API required: Docker could not get the k3s image.")
+    if record:
+        record.write_text("")  # A run that stops early leaves no older result there.
     server = Server()
     try:
         server.start()
@@ -477,10 +493,17 @@ def main():
     finally:
         if server.close() != 0:
             print(f"The container {server.name} may still be there. Remove it by hand.", file=sys.stderr)
-    print(json.dumps(dict(
+    result = dict(
         engine=authorization.BUILD, adapter=hashlib.sha256(Path(task_status.__file__).read_bytes()).hexdigest(),
         image=IMAGE, kubernetes=server.version, python=platform.python_version(),
-        date=datetime.now(timezone.utc).isoformat(timespec="seconds"), rows=proof.rows, failed=proof.failed)))
+        date=datetime.now(timezone.utc).isoformat(timespec="seconds"), rows=len(proof.rows), failed=proof.failed)
+    print(json.dumps(result))
+    if record:
+        files = [Path(task_status.__file__), Path(task_status.__file__).with_name("cluster.py"), Path(__file__)]
+        record.write_text(json.dumps(dict(
+            adapter="kubernetes", engine=result["engine"], provider=f"Kubernetes {server.version}, `{IMAGE}`",
+            python=result["python"], date=result["date"], rows=proof.rows,
+            files={file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in files})))
     sys.exit(bool(proof.failed))
 
 
