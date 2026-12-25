@@ -352,10 +352,12 @@ export class Gateway {
     p.note('Delegation allowed')
     return {assignment:p.assignment,deadline:p.deadline}
   }
-  // This agent asks for one of those grants. Its values go to the engine as they came.
+  // This agent asks for one of those grants. All agents of the owner share the engine's process, so only a recipient of
+  // the allowance and positive whole numbers go there, as they came. The engine decides the rest.
   async pass({allowance,worker,reads,seconds}){
     const p=this.holding(allowance),started=performance.now()
-    if(!p?.recipients||!p.active||started>=p.until) return
+    if(!p?.recipients?.includes(worker)||!p.active||started>=p.until) return
+    if(![reads,seconds].every(n=>Number.isSafeInteger(n)&&n>0)) return
     let grant
     await this.authority.send({phase:'delegate',worker:this.execution,assignment:allowance,recipient:worker,reads,seconds},({ok,assignment})=>{
       if(!ok) return
@@ -372,6 +374,7 @@ export class Gateway {
     if(!above.active||this.closed||held) return false
     const p=this.entry({rule,target,uid,upstream:above.assignment,assignment,reads})
     this.grants.set(key,p)
+    this.asked=true // The engine holds something of this execution now, so it must hear of its end.
     this.begin(p,until)
     p.note('Delegated grant')
     return true

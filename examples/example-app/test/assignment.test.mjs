@@ -1790,6 +1790,69 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual([known(alpha.assignment).live,await a.now()],['Allowed',a.session])
   })
 
+  // The engine must hear of the end of an execution that never asked it for anything itself.
+  if(rust) for(const [how,phase] of [['revoked','cancelled'],['finished','completed'],['removed','cancelled']]){
+    const over=(owner,b)=>({revoked:()=>b.decide('revoke'),finished:()=>b.close(),removed:()=>owner.command({action:'remove',id:b.id})})[how]()
+    run('an execution with only a delegated grant is '+how+' in the engine too',async t=>{
+      const {calls,trace,owner,a,b,c,allowance,ask,known}=await branch(t)
+      await a.now()
+      const {grant}=await ask()
+      assert.deepEqual(await b.call('alpha'),ready('alpha'))
+      await over(owner,b)
+      await settles(()=>trace('engine').filter(row=>row[4]===grant).at(-1)[1],phase)
+      assert.equal(known(allowance).live,'Allowed')
+      for(const one of [a,c]) assert.deepEqual(await one.call('alpha'),ready('alpha'))
+      assert.deepEqual(calls,{alpha:5,beta:0,change:0})
+    })
+    run('a grant that the engine gives to an execution while it is '+how+' ends in the engine',async t=>{
+      const {calls,trace,authorities,owner,a,b,c,ask}=await branch(t)
+      await a.now()
+      const [authority]=authorities()
+      process.kill(authority,'SIGSTOP')
+      t.after(()=>{try{process.kill(authority,'SIGCONT')}catch{}})
+      const asked=ask()
+      await settles(()=>a.view().inFlight,1)
+      await delay(200)
+      await over(owner,b)
+      process.kill(authority,'SIGCONT')
+      assert.equal(await asked,null)
+      await settles(()=>trace('engine').filter(row=>row[6]).map(row=>row[1]),['approve','delegate','cancelled'])
+      assert.deepEqual(await c.call('alpha'),ready('alpha'))
+      assert.deepEqual(calls,{alpha:3,beta:0,change:0})
+    })
+  }
+
+  if(rust) run('no value of an agent stops the engine of the others or uses the allowance',async t=>{
+    const {calls,trace,authorities,owner,server,a,b,c,ask}=await branch(t)
+    // Only this client can write a value that is nested deeper than Python 3.12 reads. The gateway takes up to 16,000 levels.
+    const d=await owner.agent('D','plain MCP client'),own=await d.approve('alpha',server)
+    const {assignment:deeper}=await d.delegate(own.assignment,[b.execution])
+    await c.approve('beta',server)
+    await Promise.all([a.now(),d.now()])
+    const [authority]=authorities(),deep=JSON.parse('['.repeat(12000)+']'.repeat(12000))
+    const wrong=['2',true,1.5,-1,0,2**53+2,null,[2],{n:2},deep]
+    const fields=[...[[b.execution],{id:b.execution},7,true,null,'',deep].map(worker=>({worker})),
+      ...wrong.flatMap(value=>[{reads:value},{seconds:value}]),...[[deeper],{id:deeper},7,true,deep].map(allowance=>({allowance})),
+      {reads:Number.MAX_SAFE_INTEGER},{seconds:Number.MAX_SAFE_INTEGER}]
+    const noticed=[]
+    let n=0
+    for(const values of fields){
+      const nested=Object.values(values)[0]===deep
+      const got=await (nested?d.call('delegate_read',{allowance:deeper,worker:b.execution,reads:2,seconds:30,...values}):ask(values)).catch(e=>e.message)
+      // Another agent reads on after each of them.
+      const tool=n++%2?'alpha':'beta',read=await c.call(tool)
+      if(got!==null||read?.status!==ready(tool).status||authorities().length!==1) noticed.push([JSON.stringify(values).slice(0,60),got,read])
+    }
+    assert.deepEqual(noticed,[])
+    // The engine got only the last two, and refused them.
+    assert.deepEqual([authorities(),trace('engine','delegate').map(row=>row[2])],[[authority],['approval_denied','approval_denied']])
+    assert.deepEqual(b.view().grants,[])
+    // The one grant and all five calls of each allowance are still there.
+    assert.ok(await ask({reads:5}))
+    for(let i=0;i<5;i++) assert.deepEqual(await b.call('alpha'),ready('alpha'))
+    assert.deepEqual(calls,{alpha:3+Math.floor(n/2)+5,beta:1+Math.ceil(n/2),change:0})
+  })
+
   if(rust) run('nobody gets more than the owner allowed, and a refusal changes nothing',async t=>{
     const {calls,login,owner,server,a,b,c,alpha,other,allowance,ask}=await branch(t)
     const stranger=await login(),far=await stranger.agent('Far',second)
