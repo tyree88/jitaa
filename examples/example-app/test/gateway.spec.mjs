@@ -48,7 +48,7 @@ test('launch local monitor, approve the exact UID, revoke a live watch and inspe
   await click(page,'Approve access')
   await expect(log.locator('button').filter({hasText:'Invoked'}).filter({hasText:'watch_deployment'}).first())
     .toBeVisible({timeout:35000})
-  await click(page,'Revoke access')
+  await click(page,'End execution')
   const withheld=log.locator('button').filter({hasText:'Withheld'}).filter({hasText:'watch_deployment'}).first()
   await expect(withheld).toBeVisible()
   await withheld.click()
@@ -114,7 +114,7 @@ with Agent("http://127.0.0.1:3118/ops/mcp",sys.stdin.readline().strip()) as agen
     await expect(detail).toContainText(call)
     await expect(detail).toContainText(target.sample)
     await page.setViewportSize({width:390,height:844})
-    await click(page,'Revoke access')
+    await click(page,'End execution')
     await expect(page.locator('.netLog')).toContainText('Revoked')
     python.stdin.end('retry\n')
     expect((await done)[0]).toBe(0)
@@ -173,7 +173,7 @@ test('a namespace task asks for Pod restart counts without Deployment access',as
   await expect(page.locator('.netLog')).toContainText('Released',{timeout:15000})
   await expect(page.locator('.netLog')).not.toContainText('deployment_readiness')
   await expect(page.locator('.netLog')).toContainText(/Ended|Waiting for approval.*Released/s)
-  if(await card.isVisible()) await card.getByRole('button',{name:'Revoke access'}).click()
+  if(await card.isVisible()) await card.getByRole('button',{name:'End execution'}).click()
 })
 
 test('one local task requests a synced MCP read and a Kubernetes read through separate approvals',async({page})=>{

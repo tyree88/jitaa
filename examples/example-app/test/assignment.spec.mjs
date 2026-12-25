@@ -62,6 +62,11 @@ test('the owner ends one of two assignments from the keyboard, and the session k
     expect((await read('beta')).structuredContent).toEqual({status:'beta ready'})
     await expect(card).not.toContainText('Requested')
     expect(calls).toEqual({alpha:1,beta:2})
+    // The other control ends the whole execution, so beta stops too.
+    await card.getByRole('button',{name:'End execution',exact:true}).click()
+    await expect(card.locator('.gwGrant')).toHaveCount(0)
+    expect(await read('beta').then(reply=>reply.isError,()=>true)).toBe(true)
+    expect(calls).toEqual({alpha:1,beta:2})
   }finally{
     await client.close()
     provider.closeAllConnections()

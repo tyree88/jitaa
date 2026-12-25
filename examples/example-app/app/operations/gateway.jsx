@@ -191,7 +191,7 @@ function Access({session,source,connected}){
           <button onClick={()=>decide('deny')} disabled={!!busy}>Deny request</button>
         </>}
         {!g.closed && <button className="gwRevoke" disabled={busy==='revoke'} onClick={()=>decide('revoke')}>
-          {busy==='revoke'?'Revoking…':'Revoke access'}</button>}
+          {busy==='revoke'?'Ending execution…':'End execution'}</button>}
       </div>
     </div>
     {g.task&&<p className="gwTask">{g.task}</p>}
