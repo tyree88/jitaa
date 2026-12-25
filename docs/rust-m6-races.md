@@ -35,7 +35,7 @@ An event orders every race. The provider or the store waits inside its call unti
 
 Each case checks the exact bytes the client process received, the audit records in order, the provider or store calls, and that the host has nothing left to settle. Expected and observed agree in every row.
 
-Since [#279](https://github.com/tyree88/ephemeral-agents/issues/279) the suite also ends a task, as a seventh way that access ends. Only the held assignment is in the task. The held read is `release cancelled deny`, the held commit runs against the same three stores, the old handle is replayed, and the sibling and the peer go on. The counts and the red runs below were taken before it.
+Since [#279](https://github.com/tyree88/ephemeral-agents/issues/279) the suite also ends a task, as a seventh way that access ends. Only the held assignment is in the task. The held read is `release cancelled deny`, the held commit runs against the same three stores, the old handle is replayed, and the sibling and the peer go on. Since [#255](https://github.com/tyree88/ephemeral-agents/issues/255) an eighth way ends the parent of the task that holds the assignment, with the same results. The counts and the red runs below were taken before both.
 
 ### 1 · A read is ended while its provider is held (P06.2, P06.3, P08.1)
 

@@ -29,6 +29,7 @@ ENDINGS = {
     "cancelled": ("cancelled", ["cancelled"]),
     "completed": ("completed", ["completed"]),
     "task": ("cancelled", ["cancelled"]),  # Only the held assignment is in the task.
+    "parent": ("cancelled", ["cancelled"]),  # It is in a task under the one that ends.
     "surrender": ("surrendered", ["surrender"]),
     "restrict": ("revoked", ["restrict", "revoked"]),
     "suspend": ("suspended", ["suspend", "suspended"]),
@@ -97,7 +98,8 @@ class Races(unittest.TestCase):
             for tap in (client.control, client.channel):
                 tap.got.clear(), tap.sent.clear()
         auth = Authority(self.permissions, lab.clock, engine="rust", stewards=(STEWARD,))
-        self.task = auth.task(self.owner)
+        self.above = auth.task(self.owner)
+        self.tasks = {"task": auth.task(self.owner), "parent": auth.task(self.owner, self.above)}
         self.assertIs(type(auth._host), _ephemeral_authorization.Host)
         return auth, MetadataTool(auth, host.verify, self.provider, store=lab)
 
@@ -117,8 +119,8 @@ class Races(unittest.TestCase):
         """End the held assignment, which lasts 10. Returns what the ending answered."""
         if way in ("cancelled", "completed"):
             return auth.close(self.owner, handle, way)
-        if way == "task":
-            return auth.end_task(self.owner, self.task)
+        if way in self.tasks:
+            return auth.end_task(self.owner, self.above if way == "parent" else self.tasks[way])
         if way == "surrender":
             return tool.surrender(client.channel, {"handle": handle})
         if way == "deadline":
@@ -148,7 +150,7 @@ class Races(unittest.TestCase):
                 auth, tool = self.world(host, hold=True)
                 # A restriction ends every assignment on alpha, so there the peer works on beta.
                 other, region = ("beta", "west") if way in ("restrict", "suspend") else ("alpha", "east")
-                held = self.approve(auth, self.a, "alpha", "held", duration=10, task=self.task if way == "task" else None)
+                held = self.approve(auth, self.a, "alpha", "held", duration=10, task=self.tasks.get(way))
                 sibling = self.approve(auth, self.a, "beta", "sibling")
                 peer = self.approve(auth, self.b, other, "peer")
                 start = len(auth.events)
@@ -239,7 +241,7 @@ class Races(unittest.TestCase):
                         asked.set()
 
                 held = self.approve(auth, self.a, "alpha", "held", "metadata.write", 10,
-                                    self.task if way == "task" else None)
+                                    self.tasks.get(way))
                 sibling = self.approve(auth, self.a, "beta", "sibling", "metadata.write")
                 peer = self.approve(auth, self.b, "beta", "peer", "metadata.write")
                 start = len(auth.events)
@@ -303,7 +305,7 @@ class Races(unittest.TestCase):
         for way, (reason, _) in ENDINGS.items():
             with self.subTest(ending=way):
                 auth, tool = self.world(host)
-                task = self.task if way == "task" else None
+                task = self.tasks.get(way)
                 held = self.approve(auth, self.a, "alpha", "held", duration=10, task=task)
                 self.assertEqual(a.invoke(tool, read(held)), {"region": "east-1"})  # The handle was live.
                 self.end(way, auth, tool, a, held)
@@ -315,7 +317,7 @@ class Races(unittest.TestCase):
 
                 refused(tool, reason)
                 # The owner retries the approval key that ended. It issues nothing new.
-                if way in ("restrict", "suspend", "task"):
+                if way in ("restrict", "suspend", *self.tasks):
                     with self.assertRaises(PermissionError):
                         self.approve(auth, self.a, "alpha", "held", duration=10, task=task)
                 else:

@@ -9,7 +9,7 @@ The replay, the races and the decision counts have their own records: [replay](r
 
 ## Result
 
-A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 399 since #279 added [the task guards](#the-task-guards-added-by-279), #286 one more, [35 more](#the-guards-added-since-by-281-and-the-review) followed and #132 added [the 15 of a publication](#the-publication-guards-added-by-132). It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
+A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 406 since #279 added [the task guards](#the-task-guards-added-by-279), #286 one more, [35 more](#the-guards-added-since-by-281-and-the-review) followed, #132 added [the 15 of a publication](#the-publication-guards-added-by-132) and #255 [the seven of a task under a parent](#the-guards-of-a-task-under-a-parent-added-by-255). It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
 
 | First check that failed, on the last tree | Guards |
 | --- | ---: |
@@ -471,7 +471,7 @@ The other 347 entries were **not** removed again. The run at `6359734` noticed e
 
 ## The publication guards added by #132
 
-The list has 399 entries now: 23 in the evaluator, 308 in the host and 68 in the binding. The 15 added ones hold a finding between the release of a read and its publication. The independent review of [#293](https://github.com/tyree88/ephemeral-agents/pull/293) removed each of them once at `c8d6bc0`, and a Rust unit test of the host noticed every one:
+With these the list had 399 entries: 23 in the evaluator, 308 in the host and 68 in the binding. The 15 added ones hold a finding between the release of a read and its publication. The independent review of [#293](https://github.com/tyree88/ephemeral-agents/pull/293) removed each of them once at `c8d6bc0`, and a Rust unit test of the host noticed every one:
 
 | Guard | Line | First test that fails without it |
 | --- | --- | --- |
@@ -490,6 +490,23 @@ The list has 399 entries now: 23 in the evaluator, 308 in the host and 68 in the
 | publish: evidence used twice | `host/src/commission.rs:244` | host tests: a_finding_needs_its_own_current_evidence_once |
 | publish: the assignment stays open | `host/src/commission.rs:250` | host tests: a_cancellation_stops_whatever_has_not_happened_yet (+3) |
 | publish: no record | `host/src/commission.rs:238` | host tests: a_finding_waits_for_its_record_and_wins_or_loses_against_a_cancellation |
+
+## The guards of a task under a parent, added by #255
+
+The list has 406 entries now: 23 in the evaluator, 313 in the host and 70 in the binding. [#255](https://github.com/tyree88/ephemeral-agents/issues/255) added seven, and rewrote the code of *task end: ends grants outside the task*, which its entry names again. Each of these eight was removed once on the tree of this change, and so were the five entries of a task in `tasks.rs`. A test failed each time. The other 393 were **not** removed again.
+
+| Guard | Line | First test that fails without it |
+| --- | --- | --- |
+| task under: any owner's parent | `host/src/tasks.rs:40` | host tests: a_task_ends_with_each_task_above_it_and_with_no_other |
+| task under: keeps only the direct parent | `host/src/tasks.rs:43` | host tests: a_task_ends_with_each_task_above_it_and_with_no_other |
+| task under: outlives the tasks above it | `host/src/tasks.rs:76` | host tests: a_parent_stops_the_work_of_its_child_though_its_host_cannot_decide (+1) |
+| task under: an ending covers only the task itself | `host/src/tasks.rs:82` | host tests: a_task_ends_with_each_task_above_it_and_with_no_other |
+| task record: leaves out the parents | `host/src/lib.rs:1246` | binding suite: test_the_records_name_the_parents_of_a_child |
+| binding record: leaves out the parents | `python/src/lib.rs:129` | binding suite: test_the_records_name_the_parents_of_a_child |
+| binding task: the parent ignored | `python/src/lib.rs:286` | binding suite: test_a_child_ends_alone_and_a_parent_ends_with_every_descendant |
+| task end: ends grants outside the task | `host/src/lib.rs:901` | binding suite: test_one_running_worker_loses_an_ended_task_and_keeps_the_other |
+
+The four in `tasks.rs` were removed once more with only the [nested cases](../tests/rust_nested_cases.py) of the binding suite, which run worker processes. A case failed for each.
 
 ## Not tried
 

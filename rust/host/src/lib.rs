@@ -893,12 +893,12 @@ impl Host {
         self.confirmed(&HashSet::from([serial])).map(|()| state)
     }
 
-    /// Finish the whole task before flushing any records, even if one commit is uncertain.
+    /// Finish the whole task, and every task below it, before flushing any records, even if one commit is uncertain.
     pub fn end_task(&mut self, owner: &str, task: &Task, now: Option<f64>) -> Result<(), Refusal> {
         task.stop(owner)?;
         let mut ended = HashSet::new();
         for (&serial, held) in &mut self.approvals {
-            if held.task.as_ref() != Some(task) {
+            if !held.task.as_ref().is_some_and(|own| own.within(task)) {
                 continue;
             }
             ended.insert(serial);
@@ -1243,6 +1243,7 @@ fn called(
         time: finite(now),
         request_id,
         task: task.map(|task| task.label().into()),
+        parents: task.map(Task::parents).unwrap_or_default(),
         assignment: held.map(|held| held.receipt.reference.clone()),
         principal: (!principal.is_empty()).then(|| principal.into()),
         worker: request.map(|request| request.worker.clone()),

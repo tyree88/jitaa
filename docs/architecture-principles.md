@@ -444,7 +444,9 @@ An agent may request work outside its own scope. The resource owner must indepen
 
 **Local evidence.** The [commissioner](../examples/delegation/review.py) separates discovery from owner approval. The [independent review tests](../tests/test_delegation.py) show that cancelling one peer leaves the other able to finish. These are sibling assignments. Each assignment [records who requested it](../tests/test_authorization.py) apart from the owner who approved it: the commissioning agent, a worker under a preapproval, or the owner itself. Every decision event names both, SQLite keeps the requester in its journal, and a retry cannot change it. The requester is a record, never authority. The [order review](../examples/example-app/runtime/examples.mjs) still requires both findings when the owner asks for both. Under [P29](#p29) a shipping commission can end on one verified blocker, and policy can require the host to refuse the other check.
 
-**Still to prove.** Let explicit policy determine which children require an active parent.
+With the Rust engine an owner can start a [task under a parent](../rust/README.md#tasks-in-the-rust-host) ([#255](https://github.com/tyree88/ephemeral-agents/issues/255)). The [nested cases](../tests/rust_nested_cases.py) run a parent, two children, a grandchild and an unrelated task, each through a worker process of its own. Ending one child leaves its sibling working. Ending the parent stops the reads, messages, answers and findings of every task below it, and the unrelated task goes on. A child receives no authority from its parent, and its grants are not limited to those of the parent: the owner approves each one.
+
+**Still to prove.** Let explicit policy determine which children require an active parent. Today every child ends with its parent. Let an agent delegate a part of its own authority ([#262](https://github.com/tyree88/ephemeral-agents/issues/262)).
 
 **Test.**
 
