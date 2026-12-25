@@ -8,6 +8,30 @@ This is the coverage evidence for [#130](https://github.com/tyree88/ephemeral-ag
 
 A green suite does not answer them ([PFL-177](../PITFALLS.md#local-authorization)). The table below counts the compiled calls in each case. A case without a compiled decision is **uncovered**. It is never reported as passing under Rust.
 
+## The current count
+
+This section is the newest. Where it differs from a section below, this one is right.
+
+| Item | Value |
+| --- | --- |
+| Revision | `dev` at `8926654`, with the tests and texts of the change that adds this section. That change has no Rust source outside the tests. |
+| Command | `PYTHONPATH=. python -B tests/rust_coverage.py > table.md`, with the extension built from that tree and installed |
+| Result | Exit 0. 202 cases, one row each. No case failed. |
+| Environment | Python 3.12.3, rustc 1.97.0, macOS on arm64. The machine ran other builds. No time here is a measurement. |
+
+| Class | Status | Cases |
+| --- | --- | ---: |
+| `RustAuthorizationTests` | decided by Rust | 169 |
+| `RustAuthorizationTests` | not shared | 19 |
+| `RustAuthorizationTests` | uncovered | 7 |
+| `RustBrokenSDKTests` | decided by Rust | 5 |
+| `RustBrokenSDKTests` | not shared | 2 |
+| all | all | 202 |
+
+Compiled decisions in the cases that Rust decides: approve 341, authorize 14, close 113, decline 30, lift 44, offer 28, read 329, restrict 44, resume 32, retire 60, review 26, settle 12, status 3, surrender 9, suspend 31, worker_discover 17, worker_escalate 32, worker_request 29, worker_status 26, worker_surrender 29, worker_take 20, write 127. Total 1396.
+
+Two cases are new since the record below, and Rust decides both: `test_a_definition_that_gives_the_digest_of_another_is_refused` (approve 1, read 1) and `test_an_adapter_approved_later_serves_no_existing_grant` (approve 7, read 7). `retire` was 60 in each of three runs and is 61 there. The difference of one was not traced. The seven uncovered cases are the same. The [generated table](#the-generated-table) at the end is the one of `7cf3af9` and was not replaced.
+
 ## With #142: the retirement cases
 
 [#142](https://github.com/tyree88/ephemeral-agents/issues/142) adds `retire` on both engines and thirteen shared cases about it ([cutover page](rust-m10-cutover.md)). This section records them. Where it differs from a section below, this section is the current one.
@@ -225,36 +249,26 @@ The other seventeen cases call `request`, `escalate` or `preapproved` before any
 
 ## Rules that Rust still lacks
 
-### Refused by the Rust engine until #131
+### Calls that Rust refused until #131
 
-| Entry point | What a developer sees | What a worker sees | Proof |
-| --- | --- | --- | --- |
-| `Authority(..., engine="rust", preapproved={...})` | `PermissionError("The Rust engine does not decide this yet")`. No authority is built. | Nothing. | `test_what_rust_does_not_decide_yet_is_refused` |
-| `auth.preapproved = policy`, for a policy that is not empty | The same `PermissionError`. `auth.preapproved` reads back empty. | Nothing. | `test_a_preapproval_set_later_is_refused_like_one_given_at_the_start` |
-| `auth.escalations`, `auth.offer`, `auth.decline` | The same `PermissionError`, whatever the arguments. No record. | Nothing. | `test_what_rust_does_not_decide_yet_is_refused`, which checks the exact message for all three, called with keywords. |
-| `auth.request`, `auth.escalate`, `auth.take`, and the worker's own calls `MetadataTool.request`, `.escalate`, `.take` | `PermissionError("Access denied")`. Rust writes a denial record of that phase with the reason `authority_unavailable` and the worker, and with the resource when policy knows that name. A take names no target. A malformed message or a failed proof gets `Access denied` and its own record from the tool's Python checks. | `Access denied`. | `test_a_worker_call_that_rust_lacks_is_a_plain_denial_with_its_record` checks the text, the phase, the denial and the worker's name for all three. The reason and the missing target of a take are read from `_rust_authority.py`. No test checks them. The 23 refused cases stop at these calls. |
+None is left. `preapproved`, `request`, `escalate`, `escalations`, `offer`, `decline` and `take` are decided by Rust since [#131](#after-131-no-case-is-refused), for the authority and for the worker's own calls through `MetadataTool`. The three tests that showed the refusals are gone with them.
 
-No rule is ignored: each of these calls ends without a grant.
-
-### No engine choice on this branch
-
-Python decides these whatever engine the authority has, except where a row says otherwise. Other branches move messages and disclosure to Rust (#131, #132), and each changes its row here.
+### Surfaces and their engine
 
 | Surface | What a developer sees | What a worker sees | Proof |
 | --- | --- | --- | --- |
-| `Conversations`: `permit`, `revoke`, `retire`, `handoff`, `disclose`, `invite`, `accept`, `leave`, `ask`, `reply`, `receive`, `preapproved` | With the change for #131, `engine="rust"` selects the [compiled mediator](../rust/README.md#messages-between-agents-in-the-rust-host). The table of this record counts no conversation case. | Rust's replies, which the shared conversation cases hold equal to Python's. | [`rust_conversations_suite.py`](../tests/rust_conversations_suite.py) |
-| `Declassifier`: `record`, `forget`, `propose`, `collect`, `recall` and its policies | With the change for #132, `engine="rust"` selects the [compiled gate](../rust/README.md#disclosure-in-the-rust-host). The table of this record counts no disclosure case. | Rust's replies, which the shared disclosure cases hold equal to Python's. | [`rust_disclosure_cases.py`](../tests/rust_disclosure_cases.py) |
+| `Conversations`: `permit`, `revoke`, `retire`, `handoff`, `disclose`, `invite`, `accept`, `leave`, `ask`, `reply`, `receive`, `preapproved` | `engine="rust"` selects the [compiled mediator](../rust/README.md#messages-between-agents-in-the-rust-host). The table of this record counts no conversation case. | Rust's replies, which the shared conversation cases hold equal to Python's. | [`rust_conversations_suite.py`](../tests/rust_conversations_suite.py) |
+| `Declassifier`: `record`, `forget`, `propose`, `collect`, `recall` and its policies | `engine="rust"` selects the [compiled gate](../rust/README.md#disclosure-in-the-rust-host). The table of this record counts no disclosure case. | Rust's replies, which the shared disclosure cases hold equal to Python's. | [`rust_disclosure_cases.py`](../tests/rust_disclosure_cases.py) |
 | `workers.Host` without `bindings=` | Python decides which worker a channel proves. Rust does so only when the developer passes the compiled `Workers`. The agent identity map is always Python's. | No difference. | `test_agent_identities_are_validated` is uncovered. `test_two_clients_work_with_every_python_decision_disabled` shows the compiled table. |
 | `_SQLiteApprovals`, the persistent authority | `ValueError("This authority has no Rust engine")` (#139). | Nothing. | `test_the_engine_is_chosen_once_and_never_falls_back` |
-| Any other subclass of `Authority`, such as the example application's `LabAuthority` | The same `ValueError`. | Nothing. | The same test. |
+| Any other subclass of the Python `Authority` | The same `ValueError`. A subclass of `RustAuthority` runs on Rust and cannot replace a call that Rust decides. The example application's `LabAuthority` is one when its host [selects Rust](../examples/example-app/runtime/host.py). | Nothing. | The same test, and `test_a_subclass_cannot_replace_a_decision_that_rust_never_asks_for`. |
 
 ### Python checks that remain on the Rust path
 
-The count found these. None can allow a call, and Rust repeats the first one.
+The count found these. None can allow a call, and Rust repeats the checks of an approval and of a policy. [Why they stay, and which tests ask the compiled host without them](rust-m6-rules.md#the-python-shape-checks-stay).
 
 - The shape of an approval request (`Request`) and the requester's name. Python checks first. Rust checks again. `settle` checks in Python that the owner is text.
-- The shape of every policy: stewards, recovery, narrower, discoverable, capabilities, adapters, pools, projection and the endings a worker may be told. Python validates, Rust applies. Rust can still refuse a pool or a redefinition.
-- The shape of a worker's `request`, `escalate` and `take` message, and the proof for it (`MetadataTool._admit` and `_decide`). Rust records the denial. A well-formed call is then refused until #131. For `invoke`, `write`, `status`, `surrender` and `discover` Rust reads the message and asks the verifier itself. For the last three that is new since `1044411`.
+- The shape of every policy: stewards, recovery, narrower, discoverable, capabilities, adapters, pools, projection, preapprovals and the endings a worker may be told. Python validates first. Rust checks again, and can refuse a pool or a redefinition that Python cannot judge.
 - `Authority.reading` and `bind_read`. Python checks the shape of the target, orders the two proofs and the two phases, and refuses a malformed target or a failed proof. Rust writes that denial and decides each phase through `authorize` (14 decisions in the table, in the two `test_host_read_*` cases). `MetadataTool.invoke` and `.write` are different: Rust runs the whole call.
 
 Which ended reasons a worker may see is no longer a Python check. Rust holds the list and chooses the reply since `1044411`.
