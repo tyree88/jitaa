@@ -2432,7 +2432,7 @@ if(process.env.EA_SUPERVISOR_LOG) for(const [n,q] of questions.entries()) test('
     (ends??answer.advice?.problem)!==q.stop&&'advice '+(ends??answer.advice?.problem),
     q.refused&&answer.refused?.[0]!==q.refused&&'refused for '+answer.refused].filter(Boolean)
   appendFileSync(process.env.EA_SUPERVISOR_LOG,JSON.stringify({question:n+1,ask:q.ask,control:q.control,right:!wrong.length,wrong,
-    outcome:answer.outcome??answer.status,about:answer.about,refused:answer.refused,facts,ends,texts:answer.outcome==='not supported'?undefined:answer.facts?.map(f=>f.text),
+    outcome:answer.outcome??answer.status,about:answer.about,topic:answer.topic,refused:answer.refused,facts,ends,texts:answer.outcome==='not supported'?undefined:answer.facts?.map(f=>f.text),
     advice:answer.advice&&(answer.advice.problem??[answer.advice.text.text,answer.advice.also]),model:selection,ms:Date.now()-started})+'\n')
   assert.deepEqual(wrong,[])
 })

@@ -144,7 +144,7 @@ const words={
     if(!value.length) return on?`Nobody can use ${on} through the gateway now`:`${who} can use nothing through the gateway now`
     return (on?`These can use ${on} through the gateway now: `:`${who} can use this through the gateway now: `)+listed(value,label)
   },
-  ends:({value,assignment},who,it,label)=>`Ending ${assignment?it+' of '+who:who} `+(value==='unknown'?'stops something that is not known':
+  ends:({value,assignment},who,it,label)=>`Ending ${assignment?it+' of '+who:who+', or disconnecting it,'} `+(value==='unknown'?'stops something that is not known':
     value.length?'stops '+listed(value,label):'stops no access'),
 }
 const listed=(rows,label)=>rows.map(r=>(r.waiting?label('request',r.waiting):label('grant',r.assignment))+' of '+label('agent',r.execution)).join(', ')

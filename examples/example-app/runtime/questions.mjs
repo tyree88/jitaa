@@ -7,15 +7,15 @@ import {agentEnv} from './gateway.mjs'
 const script=fileURLToPath(new URL('./questions.py',import.meta.url))
 // What a question can be about, for the model, and the facts of the query that can answer it.
 const topics={
-  use:['what an agent can read or do now, whether it still can, or who can use a connection now',['now','holds']],
+  use:['what an agent can read or do now, whether it still can, or who can use a connection now. Not how many calls',['now','holds']],
   origin:['who gave, approved or passed on access',['issued']],
   time:['until when access lasts',['until']],
-  count:['how many calls are left',['left']],
+  count:['how many calls an agent can still make, how often, how many are left',['left']],
   calls:['how many calls or results went through',['invoked','released']],
   effect:['what a call did or changed at the provider',['effect']],
-  loss:['what stops or who loses access when an agent or access ends or is disconnected',['ends']],
-  stop:['how to stop, end, revoke or take back access',['now','action']],
-  other:['anything else: why somebody wants access, what is in a result, what happens outside the gateway',[]],
+  loss:['what happens when an agent or access ends or is disconnected: what stops, who loses access',['ends']],
+  stop:['how the person can stop, end, revoke or take back access: how do I, how can I',['now','action']],
+  other:['only if no other topic fits: why somebody wants access, what is in a result, what happens outside the gateway',[]],
 }
 
 // One question of the owner. The local model chooses a subject, a topic and the numbers of the facts that answer it. It has
@@ -53,16 +53,16 @@ export async function answer(feeds,question,selection,signal){
     if(topic==='stop'){
       const open=new Set(asked.facts.filter(f=>f.fact==='now'&&f.value!=='Not allowed').map(f=>f.assignment))
       const choices=Object.fromEntries(asked.facts.flatMap((f,n)=>f.fact==='action'&&open.has(f.assignment)?[[ids.get(f.assignment),facts[n]]]:[]))
-      const chosen=Object.keys(choices).length?(await turn('stop',choices)).stop:[]
+      const chosen=Object.keys(choices).length?(await turn(subject,'stop',choices)).stop:[]
       wanted=[...open].filter(id=>chosen.includes(ids.get(id)))
-    }else if(facts.length) claims=[...new Set((await turn('facts',Object.fromEntries(facts.map((text,n)=>[n+1,text])))).facts)].map(n=>asked.facts[n-1])
+    }else if(facts.length) claims=[...new Set((await turn(subject,'facts',Object.fromEntries(facts.map((text,n)=>[n+1,text])))).facts)].map(n=>asked.facts[n-1])
     // Without a fact, or with facts that only say what is not known, the evidence does not answer.
     const unanswered=!wanted.length&&claims.every(f=>f?.value==='unknown')
     const now=feeds(),refused=check(now,{...asked,claims,unanswered:unanswered||wanted.length>0})
     const advice=!refused.length&&wanted.length?advise(now,wanted):undefined
     const again=ask(now,asked),names=labels(now)
     return {outcome:refused.length?'not supported':unanswered?'cannot tell':'answer',refused:refused.map(r=>r.reason),
-      about:about?subject:'All agents and connections',facts:told(now,refused.length?again.facts:claims,names),limits:again.limits,
+      about:about?subject:'All agents and connections',topic,facts:told(now,refused.length?again.facts:claims,names),limits:again.limits,
       ...(advice&&{advice:advice.problem?advice:{ends:advice.ends,text:told(now,[advice.fact],names)[0],
         also:advice.also.map(r=>r.waiting?names('request',r.waiting):names('grant',r.assignment)+' of '+names('agent',r.execution))}})}
   }finally{
