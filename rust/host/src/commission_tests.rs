@@ -633,6 +633,73 @@ fn a_quarantined_write_supports_no_finding() {
 }
 
 #[test]
+fn an_ordinary_read_supports_one_finding_for_its_approved_recipient_while_its_task_runs() {
+    let (mut host, book) = host();
+    let owned = ("owner".into(), "worker-a".into(), "alpha".into());
+    host.permissions.insert(owned);
+    let (reference, task) = Task::named("owner".into()).ok().unwrap();
+    let mut approve = |action: &str, key: &str| {
+        let request = Request {
+            worker: "worker-a".into(),
+            action: action.into(),
+            resource: "alpha".into(),
+            recipient: "worker-a".into(),
+            duration: 60,
+            request_key: key.into(),
+            reads: None,
+            capability: None,
+            adapter: None,
+            effect: None,
+        };
+        let task = Some(task.clone());
+        let receipt = host.approve_in("owner", None, false, request, task, || NOW);
+        let handle = receipt.ok().unwrap().handle;
+        for phase in [Phase::Invoke, Phase::Release] {
+            let ask = Use {
+                phase,
+                worker: "worker-a",
+                action,
+                resource: "alpha",
+                request_id: key,
+                adapter: None,
+                task: Some(&reference),
+            };
+            assert_eq!(host.authorize(&handle, ask, NOW), Ok(()));
+        }
+        handle
+    };
+    let read = approve("metadata.read", "r1");
+    let late = approve("metadata.read", "r2");
+    let write = approve("metadata.write", "w1");
+    let finding = |recipient, request_id| Finding {
+        worker: "worker-a",
+        recipient,
+        request_id,
+        adapter: None,
+        claim: "east",
+        computed: "east",
+    };
+    let wrong = Err(Denied::Decision(Denial::WrongRecipient));
+    let elsewhere = host.publish(&read, finding("reviewer", "r1"), NOW);
+    assert_eq!(elsewhere, wrong);
+    // An allowed write still waits for its commit. Its release is no result that a finding could report.
+    let written = host.publish(&write, finding("worker-a", "w1"), NOW);
+    assert_eq!(written, Err(Denied::Refused("not_commissioned")));
+    let unsupported = Err(Denied::Refused("unverified_evidence"));
+    let borrowed = host.publish(&read, finding("worker-a", "r2"), NOW);
+    assert_eq!(borrowed, unsupported);
+    let published = host.publish(&read, finding("worker-a", "r1"), NOW);
+    assert_eq!(published, Ok(()));
+    let settled = [("publish", APPROVED), ("completed", APPROVED)];
+    assert!(told(&book).ends_with(&settled));
+    // The task stops before its assignments are closed one by one.
+    task.stop("owner").ok().unwrap();
+    let ended = host.publish(&late, finding("worker-a", "r2"), NOW);
+    assert_eq!(ended, Err(Denied::Decision(Denial::Cancelled)));
+    assert_eq!(effects(&book), [3, 3, 1]);
+}
+
+#[test]
 fn time_ends_a_run_before_its_finding_and_the_record_is_kept() {
     let (mut host, book) = host();
     let run = released(&mut host, "one", "alpha");
