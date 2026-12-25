@@ -168,6 +168,19 @@ class RustAuthority(Authority):
         self._requester(owner, requester)
         return self._host.approve(owner, requester, astuple(request), preapproved, task, effect)[0]
 
+    def allow_delegation(self, owner, *, delegator, recipients, grants, task, effect=None, **fields):
+        """The owner lets `delegator` ask for up to `grants` grants for these workers, a set, within this action,
+        resource, definition, route, duration, read limit and task. Returns the handle that `delegator` names in each
+        request. It permits no use, and ending it stops every grant under it."""
+        request = Request(worker=delegator, recipient=delegator, **fields)
+        return self._host.allow_delegation(owner, astuple(request), task, recipients, grants, effect)
+
+    def delegated(self, owner):
+        """Every grant issued under an allowance of this owner, oldest first. The host gives each worker its handle.
+        `close` with that handle ends one grant alone."""
+        return [dict(zip(("handle", "reference", "upstream", "worker"), grant))
+                for grant in self._host.delegated(owner)]
+
     def close(self, owner, handle, outcome):
         with _ending():
             return self._host.close(owner, handle, outcome, authorization.COMMIT_WAIT)
@@ -282,6 +295,9 @@ class RustAuthority(Authority):
 
     def mediate_take(self, tool, channel, message):
         return {"handle": self._host.worker_take(lambda: tool.verify(channel), message)}
+
+    def mediate_delegate(self, tool, channel, message):
+        return {"reference": self._host.worker_delegate(lambda: tool.verify(channel), message)}
 
     def mediate_write(self, tool, channel, message):
         self._configure(tool)

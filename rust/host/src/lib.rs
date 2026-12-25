@@ -9,6 +9,7 @@ mod commission;
 #[cfg(test)]
 mod commission_tests;
 pub mod conversations;
+mod delegation;
 pub mod disclosure;
 mod gate;
 #[cfg(test)]
@@ -27,11 +28,13 @@ mod writes;
 use audit::{Audit, APPROVED};
 pub use audit::{Event, Log};
 pub use commission::{Commission, Finding, Proposal};
+pub use delegation::Delegated;
+use delegation::Link;
 use ephemeral_authorization::{evaluate, Decision, Input, MetadataAssignment};
 pub use ephemeral_authorization::{valid_alias, Denial, State};
 pub use gate::{Clock, Failed, Gate, Store};
 pub use requests::{Case, Terms};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 pub use tasks::Task;
 pub use workers::{Unavailable, Worker, Workers};
@@ -147,6 +150,18 @@ struct Approval {
     projection: Option<String>,
     /// How many endings that cover it wait for a commit. While one does, it starts nothing new (PFL-254).
     stopping: u32,
+    /// Its part in a delegation, and the live flag that an allowance shares with every grant under it.
+    link: Option<Link>,
+    branch: Option<Task>,
+}
+
+impl Approval {
+    /// Whether its task or the allowance above it ended, also while that ending waits or could not be recorded. The
+    /// flag of an allowance is below its task, so it answers for both.
+    fn stopped(&self) -> bool {
+        let flag = self.branch.as_ref().or(self.task.as_ref());
+        flag.is_some_and(|flag| !flag.live())
+    }
 }
 
 /// One use the host decides.
@@ -538,6 +553,21 @@ impl Host {
         task: Option<Task>,
         clock: impl FnOnce() -> Option<f64>,
     ) -> Result<Receipt, Refusal> {
+        self.grant(owner, requester, preapproved, request, task, None, clock)
+    }
+
+    /// The one path to an approval. `link` says how it takes part in a delegation.
+    #[allow(clippy::too_many_arguments)] // Each fact comes from a different party.
+    fn grant(
+        &mut self,
+        owner: &str,
+        requester: Option<&str>,
+        preapproved: bool,
+        request: Request,
+        task: Option<Task>,
+        link: Option<Link>,
+        clock: impl FnOnce() -> Option<f64>,
+    ) -> Result<Receipt, Refusal> {
         if task.as_ref().is_some_and(|task| !task.admits(owner)) {
             return Err(Refusal::NotPermitted);
         }
@@ -545,24 +575,34 @@ impl Host {
             return Err(Refusal::Malformed);
         }
         let requester = requester.unwrap_or(owner);
-        let scope = (
-            owner.into(),
-            request.worker.clone(),
-            request.resource.clone(),
-        );
+        let may = |worker: &String| {
+            let scope = (owner.into(), worker.clone(), request.resource.clone());
+            self.permissions.contains(&scope)
+        };
+        // An allowance gives its holder no access, so what counts is whether the owner may approve its recipients.
+        let permitted = match &link {
+            Some(Link::Allows { recipients, .. }) => recipients.iter().all(may),
+            _ => may(&request.worker),
+        };
         // The tool returns its result directly to the calling worker.
-        if !self.permissions.contains(&scope) || request.recipient != request.worker {
+        if !permitted || request.recipient != request.worker {
             return Err(Refusal::NotPermitted);
         }
         if self.restricted(&request.resource) || self.narrower_required(owner, &request.resource) {
             return Err(Refusal::NotPermitted);
         }
-        // A preapproved request cannot step around a failure its owner must review.
+        // A preapproved request cannot step around a failure its owner must review, nor can the holder of an
+        // allowance by naming another worker.
+        let above = match &link {
+            Some(Link::Under { above, .. }) => Some(*above),
+            _ => None,
+        };
         if preapproved
             && self.reviewed.contains(&request.resource)
             && self.approvals.values().any(|held| {
                 held.unreviewed
-                    && held.request.worker == request.worker
+                    && (held.request.worker == request.worker
+                        || above.is_some() && held.above() == above)
                     && held.request.resource == request.resource
             })
         {
@@ -571,7 +611,11 @@ impl Host {
         let key = (owner.to_string(), request.request_key.clone());
         let held = self.requests.get(&key);
         if let Some(held) = held.and_then(|serial| self.approvals.get(serial)) {
-            if held.request != request || held.requester != requester || held.task != task {
+            if held.request != request
+                || held.requester != requester
+                || held.task != task
+                || held.link != link
+            {
                 return Err(Refusal::KeyReused);
             }
             return Ok(held.receipt.clone());
@@ -589,7 +633,16 @@ impl Host {
         if !deadline.is_finite() || deadline <= now {
             return Err(Refusal::InvalidTime);
         }
-        self.reserve(owner, request.reads, now)?;
+        // An allowance already holds its reads in the pools, so a grant under it adds none.
+        let reads = match &link {
+            Some(Link::Under { above, .. }) => {
+                self.allot(*above, request.reads, deadline, now)?;
+                Some(0)
+            }
+            _ => request.reads,
+        };
+        self.reserve(owner, reads, now)?;
+        let branch = self.flag(owner, task.as_ref(), link.as_ref())?;
         let receipt = Receipt {
             // 65 characters, so a handle can never pass as an alias and reach the audit log as a name.
             handle: format!("A{}", random_hex::<32>()?),
@@ -610,10 +663,18 @@ impl Host {
             unreviewed: false,
             projection: self.projection.clone(),
             stopping: 0,
+            link,
+            branch,
+        };
+        // An allowance is no approval of a use, so its record does not read like one.
+        let phase = if approval.allows() {
+            "allow"
+        } else {
+            "approve"
         };
         self.recorded(&Event {
             adapter: receipt.adapter.clone(),
-            ..event(Some(&approval), owner, "approve", APPROVED, Some(now))
+            ..event(Some(&approval), owner, phase, APPROVED, Some(now))
         })?;
         self.issued += 1;
         self.requests.insert(key, self.issued);
@@ -716,8 +777,12 @@ impl Host {
         let unknown = Denied::Decision(Denial::UnknownAssignment);
         let serial = *self.handles.get(handle).ok_or(unknown)?;
         let held = self.approvals.get(&serial).ok_or(unknown)?;
+        // Its holder may only ask for grants under it. Refused before the evaluator, so no attempt changes it.
+        if held.allows() {
+            return Err(Denied::Refused("delegation_only"));
+        }
         // The gate can release its lock to wait for a commit before cancellation is recorded.
-        let stopped = held.task.as_ref().is_some_and(|task| !task.live());
+        let stopped = held.stopped();
         let decision = evaluate(Input {
             phase: match ask.phase {
                 Phase::Release => ephemeral_authorization::Phase::Release,
@@ -897,7 +962,10 @@ impl Host {
             self.audit.owe(ended);
         }
         let state = held.state;
-        self.confirmed(&HashSet::from([serial])).map(|()| state)
+        if let Some(now) = finite(now) {
+            self.fell(serial, owner, now);
+        }
+        self.confirmed(&self.branch(serial)).map(|()| state)
     }
 
     /// Finish the whole task, and every task below it, before flushing any records, even if one commit is uncertain.
@@ -976,7 +1044,7 @@ impl Host {
                     held.state = State::Surrendered;
                 }
                 // Access ended with the task. The state waits for the owner's ending, which records it.
-                if open(held.state) && held.task.as_ref().is_some_and(|task| !task.live()) {
+                if open(held.state) && held.stopped() {
                     Ok(State::Cancelled)
                 } else {
                     Ok(held.state)
@@ -994,6 +1062,9 @@ impl Host {
         let event = called(id, self.held(handle), worker, phase, reason, now);
         if changed {
             self.audit.owe(event);
+            if let (Some(serial), Some(now)) = (self.handles.get(handle).copied(), now) {
+                self.fell(serial, worker, now);
+            }
             self.audit.settled();
         } else if !self.audit.written(&event) && event.allowed() {
             return Err(Denied::Unrecorded);
@@ -1011,7 +1082,7 @@ impl Host {
     ) -> Result<State, Refusal> {
         let held = self.held(handle);
         // Access ended with the task, also while the owner's ending waits to be recorded.
-        let held = held.filter(|h| h.task.as_ref().is_none_or(|task| task.live()));
+        let held = held.filter(|h| !h.stopped());
         let Some(held) = held.filter(|h| h.owner == owner && h.state == State::Suspended) else {
             self.denied(owner, "resume", "not_resumable", None, now);
             return Err(Refusal::NotPermitted);
@@ -1038,6 +1109,9 @@ impl Host {
         if state == State::Expired {
             let expired = event(self.held(handle), owner, "expired", APPROVED, Some(now));
             self.audit.owe(expired);
+            if let Some(serial) = self.handles.get(handle).copied() {
+                self.fell(serial, owner, now);
+            }
         }
         if state != State::Active {
             self.audit.written(&resumed);
@@ -1065,7 +1139,8 @@ impl Host {
             requested_resource: self.known(resource),
             ..event(None, actor, phase, APPROVED, Some(now))
         });
-        for held in self.approvals.values_mut() {
+        let mut lapsed = Vec::new();
+        for (serial, held) in &mut self.approvals {
             let applies = match how {
                 Narrowing::Restrict => open(held.state),
                 Narrowing::Suspend => held.state == State::Active,
@@ -1081,7 +1156,14 @@ impl Host {
                 }
                 let ended = event(Some(held), actor, name(held.state), APPROVED, Some(now));
                 self.audit.owe(ended);
+                if held.state == State::Expired && held.allows() {
+                    lapsed.push(*serial);
+                }
             }
+        }
+        // A grant that was suspended before is skipped above, but not the end of its allowance.
+        for serial in lapsed {
+            self.fell(serial, actor, now);
         }
         self.confirmed(&self.on(resource))
     }
@@ -1153,11 +1235,11 @@ impl Host {
         settled.then_some(()).ok_or(Refusal::Unconfirmed)
     }
 
-    /// This assignment, if it exists and its caller may end it.
+    /// This assignment, if it exists and its caller may end it, with every grant under it.
     fn serial(&self, handle: &str, may: impl Fn(&Approval) -> bool) -> HashSet<u64> {
         let serial = self.handles.get(handle).copied();
         let held = serial.filter(|serial| self.approvals.get(serial).is_some_and(may));
-        held.into_iter().collect()
+        held.map(|serial| self.branch(serial)).unwrap_or_default()
     }
 
     fn governs(&self, actor: &str, level: &str, resource: &str) -> bool {
@@ -1186,7 +1268,8 @@ impl Host {
         }
         let reads = reads.ok_or(Refusal::Malformed)?;
         let (mut shared, mut own) = (reads, reads);
-        for held in self.approvals.values_mut() {
+        let mut allowances = HashSet::new();
+        for (serial, held) in &mut self.approvals {
             let Some(limit) = held.request.reads else {
                 continue;
             };
@@ -1201,6 +1284,16 @@ impl Host {
             } else {
                 held.charges
             };
+            // An open allowance holds its whole limit, so the grants under it are not counted a second time.
+            if held
+                .above()
+                .is_some_and(|above| allowances.contains(&above))
+            {
+                continue;
+            }
+            if held.allows() && open(held.state) {
+                allowances.insert(*serial);
+            }
             shared += holds;
             if held.owner == owner {
                 own += holds;
@@ -1251,6 +1344,7 @@ fn called(
         request_id,
         task: task.map(|task| task.label().into()),
         parents: task.map(Task::parents).unwrap_or_default(),
+        upstream: held.and_then(|held| held.upstream().cloned()),
         assignment: held.map(|held| held.receipt.reference.clone()),
         principal: (!principal.is_empty()).then(|| principal.into()),
         worker: request.map(|request| request.worker.clone()),

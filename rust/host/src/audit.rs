@@ -18,6 +18,8 @@ pub struct Event {
     pub parents: Vec<String>,
     /// The public reference of the assignment.
     pub assignment: Option<String>,
+    /// The public reference of the allowance that it was issued under.
+    pub upstream: Option<String>,
     pub principal: Option<String>,
     pub worker: Option<String>,
     pub operation: Option<String>,

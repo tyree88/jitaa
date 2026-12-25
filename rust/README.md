@@ -85,6 +85,7 @@ What the Rust host decides:
 | `tool.invoke` and `tool.write`, `authorize` for `invoke`, `release`, `launch` and `bind`, `discover`, `settle`, `fail`, `review` | [Reads, writes and other uses](#reads-in-the-rust-host) |
 | `tool.status`, `tool.surrender` and `tool.discover`: the worker's message, the proof, the decision and which ending the worker is told | [A worker's own requests](#reads-in-the-rust-host) |
 | `request`, `escalate`, `escalations`, `offer`, `decline`, `take` and the `preapproved` policy | [Requests, cases and offers](#requests-cases-and-offers-in-the-rust-host) |
+| `allow_delegation`, `delegated` and `tool.delegate` | [Delegation](#delegation-in-the-rust-host) |
 | Which worker a channel proves, when the host is built with the compiled `Workers` | [Worker binding](#worker-binding-in-the-rust-host) |
 | Every audit record | [Records](#records-in-the-rust-host) |
 
@@ -287,10 +288,38 @@ Run `python3 -B -m examples.task.demo` from the repository root after installing
 **A task under a parent.** `authority.task(owner, parent=task)` starts a child task ([#255](https://github.com/tyree88/ephemeral-agents/issues/255)). A child can be the parent of another. Ending a task ends every task below it in the same step: their grants, messages, pending answers and findings stop as above, and one wait covers the writes of all of them. Ending a child leaves its parent and its siblings alone.
 
 - **Who can make one.** Only the trusted host, for the owner of a parent that is still live. Another owner's parent, and one that ended or has an ended task above it, raise `PermissionError("Task denied")`. A worker has no message that makes a task. The parent is fixed when the task starts.
-- **A child gets nothing from its parent, and no limit either.** Each grant of a child needs its owner's approval, as any grant does. That approval is not compared with the grants of the parent, so the owner can approve for a child what the parent never had. A worker cannot pass on a part of its authority. That allowance is [#262](https://github.com/tyree88/ephemeral-agents/issues/262).
+- **A child gets nothing from its parent, and no limit either.** Each grant of a child needs its owner's approval, as any grant does. That approval is not compared with the grants of the parent, so the owner can approve for a child what the parent never had. A worker passes on a part of its authority only under [an allowance](#delegation-in-the-rust-host).
 - **Every child ends with its parent.** Use a separate task for work that must outlive it.
 - **What an ending cannot undo.** Data that was delivered and effects that landed stay. `end_task` on the parent raises `Unconfirmed` until the store has said what became of an uncertain write of a task below it, also when that task ended first. A store that has no `revoke` cannot be asked. Its uncertain write is recorded as `failed`, or as `outcome_unknown` when the effect has a name, and the ending does not raise.
 - **Limits.** Tasks live in the memory of one host process and are lost with it. All tasks of a tree have one owner, so another owner's specialist cannot join. A grant from a preapproval or from an accepted case belongs to no task. Starting a task, and ending one that has no grants, writes no record. The records of messages and disclosures name no task. The Python engine has no tasks, and the [service](#the-rust-host-as-a-process) and its clients have no parent field.
+
+## Delegation in the Rust host
+
+An owner can let one worker ask for grants for others ([#262](https://github.com/tyree88/ephemeral-agents/issues/262)). The [host](host/src/delegation.rs) treats the allowance as an approval that permits no use, and sends every grant under it through its own approval.
+
+```python
+task = authority.task("ann")
+allowance = authority.allow_delegation(
+    "ann", delegator="lead", recipients={"stock", "audit"}, grants=2, task=task, resource="order-1",
+    action="metadata.read", capability=ORDER.reference, duration=60, reads=4, request_key="review")
+# The worker `lead` sends this through its own channel and gets {"reference": ...}.
+tool.delegate(channel, {"handle": allowance, "worker": "stock", "resource": "order-1", "action": "metadata.read",
+                        "capability": ORDER.reference, "duration": 30, "reads": 2, "request_key": "stock-1"})
+authority.delegated("ann")  # The host finds the handle for `stock` here.
+```
+
+- **The owner allows only what it could approve.** It needs a permission for every recipient. The delegator needs none and gets no access: every use of the allowance is denied as `delegation_only`. The owner, the delegator and the recipients must be different. A definition, a read limit, a task and at least one grant are required.
+- **A request can only be narrower.** The recipient must be listed. The action, resource and definition must be those of the allowance. An `adapter` may be left out or must be the one the allowance is bound to. The grant may not end later than the allowance. The task and the name of the effect come from the allowance, and a message that states either is refused. Permissions, restrictions, definitions, adapters and a mandatory review are checked again for each grant.
+- **A failure to review stops new grants of the branch.** When policy demands a review for the resource and a grant under the allowance failed, no new grant is issued under it, whatever worker the request names, until the owner has reviewed that grant. A grant that was already issued to another worker stays usable. While the review is outstanding, a repeat of a request that was already answered is refused too. With the policy `retry` nothing is refused. As for any grant, the owner can review only while the failed grant is open. After that, the worker whose grant failed gets a new grant on the resource only from the owner's own approval, and the other recipients need that or a new allowance. Another allowance of the same owner is not stopped for other workers. A repeated effect is stopped apart from this: every grant under the allowance has the name of its effect, so an unknown outcome permits no second write.
+- **Siblings share one limit.** Open grants hold their whole read limit and ended ones what they spent. A new grant must fit what is left, and `grants` counts every grant ever issued. Both are checked in the decision that issues the grant, so two requests at once cannot exceed them. An open allowance holds its reads in the owner and organization pools, and the grants under it are not counted a second time.
+- **The delegator gets a public reference only.** It never gets the handle of the grant, and cannot use, ask about or end the grant. It hears `Access denied` for every refusal. The record of its call names the reason. The same key with the same request gets the same reference, and a changed request is refused.
+- **Ending the allowance ends every grant under it.** `close` by the owner, a surrender by the delegator, the ending of its task and its expiry all do. The branch stops first and the ending waits for running commits afterwards, so no grant under it starts or releases anything meanwhile and no request is granted. `close` raises `Unconfirmed` until the store has said what became of an uncertain write under it. Each open grant gets one record, `cancelled` or `expired`. `close` with the handle of one grant ends that grant alone.
+- **An ending that a failed clock refused leaves the branch stopped**, as `end_task` does. The stored states still say `active` until the owner ends the allowance again, and each use, `status` and `resume` already answers that it is over. Unlike `end_task`, the stop needs the host's lock to find the allowance, so it waits for a decision that is being recorded.
+- **A suspension does not end the allowance.** It suspends the allowance and the grants on its resource, and the owner resumes each.
+- **Records.** `allow` is the owner's approval of the allowance, `delegate` is the delegator's request, and `approve` is the grant with the delegator as `requester`. Each record of a grant names the reference of its allowance as `upstream`. The `allow` record does not list the recipients or the number of grants.
+- **Limits.** One level: a recipient cannot delegate, and no call puts one allowance under another. The allowance lives in the memory of one host process for at most 300 seconds. The delegator's keys for `request` and `delegate` are one set per owner, so a key used for one is refused for the other. Messages and recorded evidence follow the task and not the allowance: end the task to stop them. What was delivered is not recalled. The Python engine denies `delegate`, and the [service](#the-rust-host-as-a-process) has no such call.
+
+[Delegation cases](../tests/rust_delegation_cases.py) run it with worker processes and a separate SQLite provider process.
 
 ## Policy in the Rust host
 

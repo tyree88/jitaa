@@ -19,7 +19,9 @@ from unittest.mock import patch
 def provide(path):
     """Answer one JSON line per call. A refund and its ledger entry land together, or neither does."""
     db = sqlite3.connect(path, isolation_level=None)
-    db.executescript("CREATE TABLE refunds(resource, amount, route, id);"
+    db.executescript("CREATE TABLE orders(resource PRIMARY KEY, status, region);"
+                     "INSERT INTO orders VALUES('order-1', 'paid', 'private-region'), ('order-2', 'paid', 'private-region');"
+                     "CREATE TABLE refunds(resource, amount, route, id);"
                      "CREATE TABLE ledger(id PRIMARY KEY, outcome)")
     calls, mode = dict.fromkeys(("order", "prepare", "commit", "lookup"), 0), {}
     for line in sys.stdin:
@@ -32,7 +34,8 @@ def provide(path):
         else:
             calls[call] += 1
         if call == "order":
-            answer = {"status": "paid", "region": "private-region"}
+            row = db.execute("SELECT status, region FROM orders WHERE resource = :resource", ask).fetchone()
+            answer = {"lost": True} if mode.get("fails") else dict(zip(("status", "region"), row or ()))
         elif call == "commit":
             if mode.get("fails"):
                 answer = {"lost": True}
@@ -100,6 +103,7 @@ class ChainLab(unittest.TestCase):
     """Verified worker processes, the provider process and one authority over both. It has no cases of its own."""
 
     WORKERS = ("agent", "other")
+    UNPERMITTED = ()  # Workers for whom no owner may approve a grant.
 
     def setUp(self):
         folder = TemporaryDirectory()
@@ -112,7 +116,8 @@ class ChainLab(unittest.TestCase):
         self.host = workers.Host(lambda alias: LocalWorker(), bindings=_ephemeral_authorization.Workers())
         self.addCleanup(self.host.close)
         self.agent, self.other, *_ = (self.host.start(name) for name in self.WORKERS)
-        self.auth = RustAuthority({(owner, worker, resource) for owner in ("ann", "bob") for worker in self.WORKERS
+        self.auth = RustAuthority({(owner, worker, resource) for owner in ("ann", "bob")
+                                   for worker in {*self.WORKERS} - {*self.UNPERMITTED}
                                    for resource in ("order-1", "order-2")}, lambda: 0,
                                   capabilities=(ORDER, REFUND), adapters=ONE_ROUTE)
         self.held = None
@@ -135,7 +140,9 @@ class ChainLab(unittest.TestCase):
             return json.loads(self.process.stdout.readline())
 
     def order(self, resource, request_id):
-        answer = self.ask("order")
+        answer = self.ask("order", resource=resource)
+        if answer.get("lost"):
+            raise TimeoutError("private-provider-detail")
         if self.held:
             entered, resume = self.held
             entered.set()
