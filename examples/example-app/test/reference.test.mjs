@@ -1,0 +1,331 @@
+// The reference investigation (#202): two workers, two protected tools and one owner, on the real gateway.
+// It records what the product does today, as the control for later issues.
+//
+// This file runs in five processes. The test is the owner and uses only the HTTP routes of the dashboard. The
+// gateway is the application's own request handler. The workers are two Python processes on the real SDK. The
+// provider is a real MCP server on loopback that counts what reaches it. It is a TEST INSTRUMENT with made-up data,
+// not an integration with any provider.
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {createServer} from 'node:http'
+import {execFileSync,spawn} from 'node:child_process'
+import {randomBytes} from 'node:crypto'
+import {once} from 'node:events'
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {delimiter,join} from 'node:path'
+import {createInterface} from 'node:readline'
+import {setTimeout as delay} from 'node:timers/promises'
+import {fileURLToPath} from 'node:url'
+import {Server} from '@modelcontextprotocol/sdk/server/index.js'
+import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js'
+import {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import {playground} from '../runtime/api.mjs'
+
+const file=fileURLToPath(import.meta.url)
+const sdk=fileURLToPath(new URL('../../../sdk/python',import.meta.url))
+const engine=process.env.EPHEMERAL_ENGINE??'python'
+const [,,role,setting]=process.argv
+
+async function listen(){
+  const server=createServer()
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  return {server,origin:'http://127.0.0.1:'+server.address().port}
+}
+
+async function provider(sentinel){
+  const {server,origin}=await listen()
+  const calls={alpha:0,beta:0}
+  let listings=0
+  server.on('request',async(req,res)=>{
+    if(req.url==='/counts') return res.end(JSON.stringify({calls,listings}))
+    const service=new Server({name:'Counting test server',version:'1'},{capabilities:{tools:{}}})
+    service.setRequestHandler(ListToolsRequestSchema,()=>{
+      listings++
+      return {tools:Object.keys(calls).map(name=>({name,annotations:{readOnlyHint:true},
+        inputSchema:{type:'object',properties:{}}}))}
+    })
+    service.setRequestHandler(CallToolRequestSchema,({params:{name}})=>{
+      calls[name]++
+      return {structuredContent:{status:name+' ready',private:sentinel},content:[{type:'text',text:sentinel}]}
+    })
+    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
+    res.on('close',()=>service.close())
+    await service.connect(transport)
+    await transport.handleRequest(req,res)
+  })
+  console.log(JSON.stringify(origin))
+}
+
+// As server.mjs serves /ops, without the pages. Events go to a file, as they do on port 3100.
+async function gateway(events){
+  const {server,origin}=await listen()
+  const {handle}=playground(origin,undefined,'/ops',events)
+  server.on('request',(req,res)=>handle(req,res).catch(()=>{
+    if(!res.headersSent) res.writeHead(500)
+    res.end()
+  }))
+  console.log(JSON.stringify(origin))
+}
+
+const worker=`
+import json, os, sys
+from ephemeral_agents import Agent
+
+class Recorded(Agent):
+    reply = None
+
+    def _send(self, *request):
+        self.reply = super()._send(*request)
+        return self.reply
+
+with Recorded() as agent:
+    names = {t["title"]: t["name"] for t in agent.list_tools() if t["name"].startswith("mcp_")}
+    print(json.dumps({"pid": os.getpid(), "routes": sorted(names)}), flush=True)
+    for line in sys.stdin:
+        agent.reply = fields = None
+        try:
+            fields = agent.call_tool(names[line.strip()])
+        except PermissionError:
+            pass
+        print(json.dumps({"fields": fields, "reply": agent.reply}), flush=True)
+`
+
+// The gateway has no command that names its engine. So its python3 runs the unchanged gateway_authority.py under a
+// profiler, which copies each audit record as the deciding engine writes it. The compiled host alone calls _write in
+// _rust_authority.py, and the Python engine alone calls _logged in authorization.py.
+const watcher=`
+import json, os, runpy, sys
+script, log = sys.argv[1:]
+log = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+
+def watch(frame, event, _):
+    code = frame.f_code
+    engine = {("_rust_authority.py", "_write"): "rust", ("authorization.py", "_logged"): "python"}.get(
+        (os.path.basename(code.co_filename), code.co_name))
+    if event == "call" and engine:
+        row = frame.f_locals["event"]
+        os.write(log, (json.dumps([engine, row["principal"], row["phase"], row["reason"]]) + "\\n").encode())
+
+sys.argv[:] = [script]
+sys.path[0] = os.path.dirname(script)
+sys.setprofile(watch)
+runpy.run_path(script, run_name="__main__")
+`
+
+async function until(what,fn){
+  for(const end=Date.now()+20000;Date.now()<end;await delay(10)){
+    const value=await fn()
+    if(value) return value
+  }
+  throw Error('Timed out: '+what)
+}
+
+async function investigation(t){
+  const sentinel='private-'+randomBytes(16).toString('hex')
+  const dir=mkdtempSync(join(tmpdir(),'reference-'))
+  const path=name=>join(dir,name)
+  const children=[]
+  t.after(async()=>{
+    await Promise.all(children.map(c=>c.exitCode??c.signalCode??(c.kill(),once(c,'exit'))))
+    rmSync(dir,{recursive:true})
+  })
+  // Everything that a worker, the owner or a log can show. The provider is the only process left out.
+  const seen={workers:'',owner:'',logs:''}
+  function start(kind,command,args,env={}){
+    const child=spawn(command,args,{env:{...process.env,...env},stdio:['pipe','pipe',kind?'pipe':'inherit']})
+    children.push(child)
+    child.on('error',()=>{})
+    child.stdin.on('error',()=>{})
+    if(kind) for(const pipe of [child.stdout,child.stderr]) pipe.on('data',text=>{seen[kind]+=text})
+    const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
+    return {child,async next(){
+      const {value,done}=await lines.next()
+      if(done) throw Error('A process stopped early: '+(kind??'provider'))
+      return JSON.parse(value)
+    }}
+  }
+
+  const python=execFileSync('python3',['-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim()
+  writeFileSync(path('watcher.py'),watcher)
+  // The gateway starts "python3 -B -u gateway_authority.py" and discards its stderr. Keep that too.
+  writeFileSync(path('python3'),`#!/bin/sh\nexec "${python}" -B -u "${path('watcher.py')}" "$3" "${path('records')}" 2>>"${path('stderr')}"\n`,{mode:0o700})
+  for(const name of ['records','stderr']) writeFileSync(path(name),'')
+  const upstream=await start(null,process.execPath,[file,'provider',sentinel]).next()
+  const origin=await start('logs',process.execPath,[file,'gateway',path('events')],
+    {PATH:dir+delimiter+process.env.PATH}).next()
+
+  const counts=async()=>(await fetch(upstream+'/counts')).json()
+  const records=()=>readFileSync(path('records'),'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line))
+  function unleaked(){
+    const places={...seen,events:readFileSync(path('events'),'latin1'),stderr:readFileSync(path('stderr'),'latin1'),
+      records:JSON.stringify(records())}
+    for(const [place,text] of Object.entries(places)) assert.ok(!text.includes(sentinel),'The private sentinel reached: '+place)
+  }
+
+  // The owner is a browser session: a cookie, commands over POST and one event stream.
+  let cookie=''
+  const post=(route,body={})=>fetch(origin+'/ops/'+route,{method:'POST',
+    headers:{cookie,origin,'content-type':'application/json'},body:JSON.stringify(body)})
+  cookie=(await post('session')).headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')
+  async function command(body,status){
+    const res=await post('feeds',body),text=await res.text()
+    seen.owner+=text
+    assert.equal(res.status,status)
+    return JSON.parse(text)
+  }
+  let sources=[]
+  const events=[]
+  const stream=await fetch(origin+'/ops/feeds',{headers:{cookie}})
+  assert.equal(stream.status,200)
+  ;(async()=>{
+    let rest=''
+    for await(const chunk of stream.body.pipeThrough(new TextDecoderStream())){
+      seen.owner+=chunk
+      const parts=(rest+chunk).split('\n\n')
+      rest=parts.pop()
+      for(const part of parts) if(part.startsWith('data: ')){
+        const data=JSON.parse(part.slice(6))
+        sources=data.sources
+        events.push(...(data.events??data.delta))
+      }
+    }
+  })().catch(()=>{}) // The stream ends with the gateway. Any wait on it then runs out.
+
+  const {id:server}=await command({action:'add',config:{name:'Counting test server',type:'mcp',url:upstream+'/mcp'}},201)
+  await until('the directory listing',()=>sources.find(s=>s.id===server)?.state==='Synced')
+
+  async function execution(alias){
+    const {id,credential}=await command({action:'add',config:{name:alias,type:'gateway',route:{local:false}}},201)
+    const {child,next}=start('workers','python3',['-B','-u','-c',worker],
+      {PYTHONPATH:sdk,EA_MCP_GATEWAY:origin+'/ops/mcp',EA_MCP_KEY:credential})
+    const hello=await next()
+    const view=()=>sources.find(s=>s.id===id).gateway
+    const outcomes=()=>events.filter(e=>e.source===id&&['Released','Blocked','Withheld','Failed'].includes(e.operation))
+    let asked=0
+    return {alias,hello,child,view,
+      // The worker asks. Return once the owner has a request to decide or the worker already has its reply.
+      async ask(route){
+        const call={asked:++asked}
+        child.stdin.write(route+'\n')
+        call.receipt=next()
+        call.receipt.then(()=>{call.settled=true},()=>{call.settled=true})
+        await until(alias+' asks for '+route,()=>call.settled||view().request)
+        return call
+      },
+      outcome:call=>until('the outcome of a call',()=>outcomes()[call.asked-1]?.operation),
+      approve(route){
+        assert.equal(view().requestedTool,route)
+        return command({action:'decision',decision:'approve',id,execution:view().execution,request:view().request,
+          scope:{server,tool:route,fields:['status'],input:{},trusted:true}},200)
+      },
+      end:()=>command({action:'decision',decision:'revoke',id,execution:view().execution},200)}
+  }
+  return {sentinel,upstream,counts,records,unleaked,execution}
+}
+
+function print(rows){
+  const table=[['Execution','Route','Decision','Provider calls','Worker receipt'],...rows]
+  const width=table[0].map((_,i)=>Math.max(...table.map(row=>row[i].length)))
+  console.log(table.map(row=>row.map((cell,i)=>cell.padEnd(width[i])).join(' | ').trimEnd()).join('\n'))
+}
+
+if(role==='provider'||role==='gateway'){
+  process.stdin.resume().on('end',()=>process.exit()) // Never outlive the test.
+  await (role==='provider'?provider:gateway)(setting)
+}else test('two workers hold separate approvals, and ending one execution leaves the other its read',{timeout:90000},async t=>{
+  const {sentinel,upstream,counts,records,unleaked,execution}=await investigation(t)
+  const rows=[]
+  // One step of a run: count at the provider before and after, and compare before anything else.
+  async function step(who,route,decision,expected,act){
+    const before=(await counts()).calls
+    const call=await act()
+    const receipt=decision==='not decided'&&!call.settled?null:await call.receipt
+    const {calls}=await counts()
+    const change=Object.fromEntries(Object.keys(calls).map(name=>[name,calls[name]-before[name]]))
+    assert.deepEqual(change,{alpha:0,beta:0,...expected},`${who.alias} ${route} · ${decision}: provider calls`)
+    unleaked()
+    const outcome=receipt?await who.outcome(call):who.view().state
+    rows.push([who.alias,route,decision+' · '+outcome,'+'+change[route],
+      receipt?receipt.fields?JSON.stringify(receipt.fields):'refused':'none yet'])
+    return {call,receipt,outcome}
+  }
+  const asks=async(who,route)=>{
+    const {call,outcome}=await step(who,route,'not decided',{},async()=>{
+      const call=await who.ask(route)
+      // Time for a gateway that does not wait for the owner to show itself as a provider call.
+      await Promise.race([call.receipt,delay(500)])
+      return call
+    })
+    assert.equal(outcome,'Needs approval')
+    return call
+  }
+  const released=({receipt,outcome},route)=>{
+    const fields={status:route+' ready'}
+    assert.deepEqual(receipt,{fields,reply:{structuredContent:fields,content:[{type:'text',text:JSON.stringify(fields)}]}})
+    assert.equal(outcome,'Released')
+  }
+  const approved=async(who,route,call)=>released(await step(who,route,'approved',{[route]:1},async()=>{
+    await who.approve(route)
+    return call
+  }),route)
+
+  const [a,b]=await Promise.all(['A','B'].map(execution))
+  assert.notEqual(a.hello.pid,b.hello.pid)
+  for(const {hello} of [a,b]) assert.deepEqual(hello.routes,['alpha','beta'])
+  // The directory listing is the only thing that reached the provider.
+  assert.deepEqual(await counts(),{calls:{alpha:0,beta:0},listings:1})
+
+  // Both wait for alpha at once. The approval of A gives B nothing.
+  const [first,second]=[await asks(a,'alpha'),await asks(b,'alpha')]
+  await approved(a,'alpha',first)
+  assert.equal(b.view().state,'Needs approval')
+  await approved(b,'alpha',second)
+  await approved(a,'beta',await asks(a,'beta'))
+  assert.deepEqual((await counts()).calls,{alpha:2,beta:1})
+  const held=a.view().grants.map(g=>g.tool)
+  assert.deepEqual(held,['alpha','beta'])
+
+  // Today's control names an execution. It takes no assignment.
+  await a.end()
+  // Before A asks again: a request that nobody approves would end the execution too, and hide a read left alive.
+  await until('the end of A',()=>a.view().state==='Revoked')
+  for(const route of held){
+    const {receipt,outcome}=await step(a,route,'execution ended',{},()=>a.ask(route))
+    assert.equal(receipt.fields,null)
+    assert.equal(receipt.reply.isError,true)
+    assert.equal(outcome,'Blocked')
+  }
+  released(await step(b,'alpha','approved before',{alpha:1},()=>b.ask('alpha')),'alpha')
+
+  // Every decision came from the selected engine: four reads, each allowed at invocation and at release.
+  const log=records()
+  assert.deepEqual([...new Set(log.map(([by])=>by))],[engine])
+  const allowed=who=>log.filter(([,principal,phase,reason])=>
+    principal===who.view().execution&&['invoke','release'].includes(phase)&&reason==='approved').length
+  assert.deepEqual([allowed(a),allowed(b)],[4,4])
+  assert.equal(log.filter(([,,phase])=>phase==='cancelled').length,held.length)
+
+  for(const {child} of [a,b]){
+    child.stdin.end()
+    if(child.exitCode===null) await once(child,'exit')
+    assert.equal(child.exitCode,0)
+  }
+  unleaked()
+
+  // The instrument itself: one read past the gateway carries the sentinel and moves the count of calls alone.
+  const before=await counts()
+  const direct=new Client({name:'direct',version:'1'})
+  await direct.connect(new StreamableHTTPClientTransport(new URL(upstream+'/mcp')))
+  assert.equal((await direct.callTool({name:'beta',arguments:{}})).structuredContent.private,sentinel)
+  await direct.close()
+  assert.deepEqual(await counts(),{calls:{...before.calls,beta:before.calls.beta+1},listings:before.listings})
+
+  print(rows)
+  console.log(`Directory listings at the provider, counted apart: ${before.listings}. Engine that wrote all ${log.length} audit records: ${engine}.`)
+  // A record of today, not a requirement: nothing above fails once #208 adds the missing operation.
+  console.log(`Missing today: an operation that ends one assignment. Ending A ended all ${held.length} of its assignments (${held.join(', ')}).`)
+})
