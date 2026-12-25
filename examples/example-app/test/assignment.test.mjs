@@ -23,7 +23,7 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {playground} from '../runtime/api.mjs'
 import {ending,evidence,merge,paths,record} from '../app/operations/network.mjs'
-import {ask as query,check} from '../app/operations/authority.mjs'
+import {advise,ask as query,check} from '../app/operations/authority.mjs'
 
 const sdk=fileURLToPath(new URL('../../../sdk/python',import.meta.url))
 const root=fileURLToPath(new URL('../../..',import.meta.url))
@@ -2026,7 +2026,7 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
       [new Set([alpha.assignment,allowance,grant,other.assignment]),[own,may,given,apart,...[a,b,c,idle].map(state)].sort()])
 
     // Those facts stand as an answer. The last call spends the grant, and the page says the same as the answer.
-    const before=query(feeds),answer={state:before.state,claims:before.facts}
+    const before=query(feeds),answer={...before,claims:before.facts}
     assert.deepEqual(check(feeds,answer),[])
     assert.deepEqual(await b.call('alpha'),ready('alpha'))
     const now=(who,assignment)=>facts(owner.feeds(),{execution:who.execution,assignment}).now[0]
@@ -2038,15 +2038,50 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     const touched=new Set(check(owner.feeds(),answer).map(({claim})=>[claim.execution??claim.resource,claim.assignment??'',claim.fact].join('/')))
     assert.deepEqual(touched,new Set([...['now','left','invoked','released'].map(fact=>[b.execution,grant,fact].join('/')),b.execution+'//holds',server+'//holds']))
 
+    // The narrowest end of what a person wants to stop, with what else it takes along.
+    const best=(...wanted)=>(({ends,also,problem})=>problem??[ends,also])(advise(owner.feeds(),wanted))
+    assert.deepEqual([best(grant),best(allowance),best(alpha.assignment)],
+      [[item(b,grant),[]],[item(a,allowance),[item(b,grant)]],[item(a,alpha.assignment),[]]])
+    assert.deepEqual(best(alpha.assignment,grant),[{execution:a.execution},[item(a,allowance)]])
+    assert.equal(best(grant,other.assignment),'No single end stops all of this, or it is over already.')
+    const lost={...owner.feeds(),decisions:owner.feeds().decisions.filter(row=>row.assignment!==other.assignment)}
+    assert.deepEqual([lost,{...owner.feeds(),state:'Disconnected'}].map(from=>advise(from,[grant])),Array(2).fill({problem:'What an end takes along is not known.'}))
+    assert.deepEqual(trace('engine','cancelled'),[]) // It is only a text.
+
     // The owner ends the branch. The engine ends what the answer named, and nothing else.
-    const named=facts(feeds,{execution:a.execution,assignment:allowance}).ends[0].map(row=>row.assignment)
+    const named=facts(owner.feeds(),{execution:a.execution,assignment:allowance}).ends[0].map(row=>row.assignment)
     assert.equal((await a.end(allowance)).status,200)
     await settles(()=>now(b,grant),'Not allowed')
     assert.deepEqual(trace('engine','cancelled').map(row=>row[4]).sort(),named.sort())
     assert.deepEqual(facts(owner.feeds(),{execution:b.execution,assignment:grant}).now,['Not allowed',[proof(all,'cancelled',grant)]])
     assert.deepEqual([await a.call('alpha'),await c.call('alpha'),await b.call('alpha')],[ready('alpha'),ready('alpha'),null])
     assert.deepEqual([now(a,alpha.assignment),now(c,other.assignment)],['Allowed','Allowed'])
+    assert.equal(best(grant),'No single end stops all of this, or it is over already.')
     assert.deepEqual(calls,{alpha:6,beta:0,change:0})
+  })
+
+  // Both grants of B come from A. The end of either execution stops them and takes two more along, so nobody chooses for
+  // the person. With one read less, the execution of B is the narrower one.
+  if(rust) run('two ends that are as narrow give no advice',async t=>{
+    const {login}=await setup(t),owner=await login()
+    const [server,apart]=[await owner.connect('Provider'),await owner.connect('Second','second')]
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    const own=[],grants=[],allowances=[]
+    for(const tool of ['alpha','beta']){
+      own.push((await a.approve(tool,server)).assignment)
+      allowances.push((await a.delegate(own.at(-1),[b.execution])).assignment)
+      await a.now()
+      grants.push((await a.call('delegate_read',{allowance:allowances.at(-1),worker:b.execution,reads:1,seconds:30})).grant)
+    }
+    await b.now()
+    for(const tool of ['alpha','beta']) await b.approve('Second/'+tool,apart)
+    const best=()=>(({ends,problem})=>problem??ends)(advise(owner.feeds(),grants))
+    await settles(best,{execution:b.execution})
+    for(const assignment of own) assert.equal((await a.end(assignment)).status,200)
+    await settles(()=>[a,b].map(who=>who.view().grants.length+who.view().allowances.length),[2,4])
+    await settles(best,'More than one end is as narrow as the others.')
+    assert.equal((await b.end(b.view().grants.find(g=>g.source===apart).assignment)).status,200)
+    await settles(best,{execution:b.execution})
   })
 
   if(rust) run('without the record of a grant or of the allowance above it, the answer is unknown and not a guess',async t=>{
@@ -2066,7 +2101,7 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
       for(const [subject,fact] of [[{execution:who.execution},'holds'],[{resource:server},'holds'],[{execution:a.execution},'ends']])
         assert.deepEqual(facts(lost,subject)[fact],['unknown',[]])
       // What the whole history proved is refused on this one.
-      const answer={state:query(lost).state,claims:[{execution:a.execution,fact:'ends',value:full,records:query(page).facts.find(f=>f.execution===a.execution&&!f.assignment&&f.fact==='ends').records}]}
+      const answer={...query(lost),claims:[{execution:a.execution,fact:'ends',value:full,records:query(page).facts.find(f=>f.execution===a.execution&&!f.assignment&&f.fact==='ends').records}]}
       assert.deepEqual(refused(lost,answer),['No record supports this'])
     }
     assert.deepEqual(facts(without(grant),{execution:a.execution,assignment:alpha.assignment}).now[0],'Allowed')
@@ -2081,11 +2116,11 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     await a.now()
     const {grant}=await ask({seconds:2})
     await settles(()=>b.view().grants.length,1)
-    const {state,facts:claims}=query(owner.feeds(),{execution:b.execution}),mine=claims.filter(f=>f.fact==='now')
-    assert.deepEqual([mine.map(f=>[f.assignment,f.value]),check(owner.feeds(),{state,claims:mine})],[[[grant,'Allowed']],[]])
+    const asked=query(owner.feeds(),{execution:b.execution}),{state}=asked,mine=asked.facts.filter(f=>f.fact==='now')
+    assert.deepEqual([mine.map(f=>[f.assignment,f.value]),check(owner.feeds(),{...asked,claims:mine})],[[[grant,'Allowed']],[]])
     await until('the deadline',()=>query(owner.feeds(),{execution:b.execution}).facts.find(f=>f.fact==='now').value==='Not allowed')
     assert.equal(query(owner.feeds()).state,state)
-    assert.deepEqual(refused(owner.feeds(),{state,claims:mine}),['No record supports this'])
+    assert.deepEqual(refused(owner.feeds(),{...asked,claims:mine}),['No record supports this'])
   })
 
   run('an answer without the right record, from an older state or from a report is refused',async t=>{
@@ -2096,18 +2131,18 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     const b=await owner.agent(a.execution,second)
     const alpha=await a.approve('alpha',server),beta=await b.approve('beta',server)
     await settles(()=>[a,b].map(who=>who.view().released),[1,1])
-    const page=owner.feeds(),claims=query(page).facts,{state}=query(page)
+    const page=owner.feeds(),asked=query(page),claims=asked.facts
     const [mine,theirs]=[[a,alpha],[b,beta]].map(([who,{assignment}])=>claims.find(f=>f.execution===who.execution&&f.assignment===assignment&&f.fact==='now'))
     assert.deepEqual([mine.value,mine.records.toSorted()],['Allowed',[proof(all,'approve',alpha.assignment),'state-'+a.execution]])
-    assert.deepEqual(check(page,{state,claims}),[])
-    const say=(change,from=page)=>refused(from,{state:query(from).state,claims:[{...mine,...change}]})
+    assert.deepEqual(check(page,{...asked,claims}),[])
+    const say=(change,from=page)=>refused(from,{...query(from),claims:[{...mine,...change}]})
     assert.deepEqual(say({}),[])
-    assert.equal(check(page,{state,claims:[]}).length,1)
+    assert.equal(check(page,{...asked,claims:[]}).length,1)
     assert.deepEqual([say({records:[]}),say({records:undefined}),say({records:['engine-999999']}),say({records:theirs.records}),
       say({records:[...mine.records,...theirs.records]}),say({execution:b.execution}),say({value:'Not allowed'})],
       [['A record is missing'],['A record is missing'],['engine-999999 does not exist'],...Array(2).fill([theirs.records[0]+' does not prove this']),
         ...Array(2).fill(['No record supports this'])])
-    assert.deepEqual(check(page,{state,claims:[null,mine,'Allowed']}).length,2)
+    assert.deepEqual(check(page,{...asked,claims:[null,mine,'Allowed']}).length,2)
 
     // A name says nothing about access. It is beside the facts and never in one, and an ID finds only its own agent.
     assert.ok(!JSON.stringify(claims).includes('Ignore'))
@@ -2128,12 +2163,12 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual(reported.facts,[{resource:id,fact:'holds',value:'unknown',records:[]}])
     assert.deepEqual(query(seen).facts.filter(f=>f.resource!==id),claims)
     assert.deepEqual(say({records:reported.reports},seen),[reported.reports[0]+' does not prove this'])
-    assert.deepEqual(refused(seen,{state:query(seen).state,claims:[{resource:id,fact:'holds',value:[],records:reported.reports}]}),['No record supports this'])
+    assert.deepEqual(refused(seen,{...query(seen),claims:[{resource:id,fact:'holds',value:[],records:reported.reports}]}),['No record supports this'])
 
     // Without the stream nothing is known about now, and no answer stands.
     const cut={...page,state:'Disconnected'}
     assert.deepEqual(query(cut).facts.filter(f=>['now','until','holds','ends'].includes(f.fact)&&f.value!=='unknown'),[])
-    assert.equal(check(cut,{state,claims:[mine]}).length,1)
+    assert.equal(check(cut,{...asked,claims:[mine]}).length,1)
 
     // A request that waits is no access. The end of its execution takes it along, and the answer says that it waits.
     const waits=a.call('beta'),request=await a.pending('beta')
@@ -2143,11 +2178,17 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.equal((await a.decide('deny',request)).status,200)
     assert.equal(await waits,null)
 
-    // Another agent gets a grant. The claim about A is still true, but the answer can miss what is new.
+    // Another agent gets a grant. An answer about A still stands under the newer state. One about the connection or about
+    // everyone can miss the new grant, so it does not, also when each of its claims is still true or when it claims nothing.
+    const about=subject=>({...query(page,subject),claims:[mine]}),silent={...asked,claims:[],unanswered:true}
+    assert.deepEqual(check(page,silent),[])
     const more=await b.approve('alpha',server)
     await settles(()=>query(owner.feeds()).facts.some(f=>f.assignment===more.assignment&&f.value==='Allowed'),true)
-    assert.deepEqual(say({},owner.feeds()),[])
-    assert.deepEqual(refused(owner.feeds(),{state,claims:[mine]}),['The engine has a newer state'])
+    assert.notEqual(query(owner.feeds()).state,asked.state)
+    assert.deepEqual([say({},owner.feeds()),refused(owner.feeds(),about({execution:a.execution}))],[[],[]])
+    assert.deepEqual([about({resource:server}),about(),silent].map(answer=>refused(owner.feeds(),answer)),Array(3).fill(['The engine state changed']))
+    // On the older page the same grant is missing, so an answer from the newer one does not stand there.
+    assert.deepEqual(refused(page,{...query(owner.feeds()),claims:[mine]}),['The engine state changed'])
 
     // The execution of A ends. Its old approval is a real record of A and proves no access any more.
     assert.equal((await a.decide('revoke')).status,200)

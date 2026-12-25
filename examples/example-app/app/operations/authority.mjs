@@ -1,4 +1,4 @@
-import {assignments,ending,evidence,issuing,reach} from './network.mjs'
+import {assignments,called,ending,evidence,issuing,reach} from './network.mjs'
 
 // Who can do what now, read from the same snapshot and events as the page. Each fact names the records that prove it. A
 // fact holds IDs and never the name of an agent or a connection, because such a name is text that somebody chose.
@@ -58,7 +58,7 @@ function facts(feeds){
           [grant?held(execution):event&&number(event)]),
         add('now',now,over?[number(over)]:from&&[number(from),held(execution),...(now==='No calls left'?spent.map(number):[])]),
         ...(grant?[add('until',current?new Date(grant.deadline).toISOString():'unknown',[held(execution)]),
-          ends(subject,delegation?ending(feeds,agent).filter(r=>r.assignment===assignment||r.upstream===assignment):[{...grant,execution}])]:[]),
+          ends(subject,ending(feeds,agent).filter(r=>r.assignment===assignment||r.upstream===assignment))]:[]),
         ...(left===undefined?[]:[add('left',left,[held(execution),...spent.map(number)])]),
         ...(delegation?[]:[add('invoked',...sent('Invoked')),add('effect','unknown'),add('released',...sent('Released'))]),
       ]
@@ -87,11 +87,14 @@ export function ask(feeds,{execution,resource}={}){
       ...(source?.dropped||source?.decisions?.dropped?['Older records are gone.']:[])]}
 }
 
-// Every claim of an answer that the records do not carry, with the reason. An answer stands only when this is empty.
-export function check(feeds,{state,claims}){
-  if(!claims?.length) return [{reason:'The answer claims nothing'}]
-  // Also when each claim is still true: a later grant can make the answer incomplete.
-  if(state!==version(feeds)) return claims.map(claim=>({claim,reason:'The engine has a newer state'}))
+// What the records do not carry of an answer, with the reason. The answer is what ask() gave and the facts that it claims.
+// It stands only when this list is empty.
+export function check(feeds,{state,facts:given,claims,unanswered,...asked}){
+  if(!claims?.length&&!unanswered) return [{reason:'The answer claims nothing'}]
+  // The engine has written more since. The same question must still get the same facts, also those that the answer leaves
+  // out: a later grant can make an answer incomplete of which each claim is true.
+  const values=list=>JSON.stringify(list.map(({records,...fact})=>fact))
+  if(state!==version(feeds)&&values(given)!==values(ask(feeds,asked).facts)) return [{reason:'The engine state changed'}]
   const all=facts(feeds),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
   const there=new Set([...[...feeds.events,...feeds.decisions].map(number),...feeds.sources.map(s=>held(s.gateway?.execution))])
   return claims.flatMap(claim=>{
@@ -103,3 +106,57 @@ export function check(feeds,{state,claims}){
     return [{claim,reason:!wrong?'A record is missing':wrong+(there.has(wrong)?' does not prove this':' does not exist')}]
   })
 }
+
+// The narrowest end that covers these assignments, and what else it takes along. This ends nothing: the person does that
+// with the controls of the page.
+export function advise(feeds,wanted){
+  const all=facts(feeds).filter(f=>f.fact==='ends')
+  if(all.some(f=>f.value==='unknown')) return {problem:'What an end takes along is not known.'}
+  // An end of an execution also ends the execution itself.
+  const size=f=>f.value.length+(f.assignment?0:1)
+  const [best,next]=all.filter(f=>wanted.every(id=>f.value.some(r=>r.assignment===id))).sort((a,b)=>size(a)-size(b))
+  if(!best) return {problem:'No single end stops all of this, or it is over already.'}
+  if(next&&size(next)===size(best)) return {problem:'More than one end is as narrow as the others.'}
+  const {execution,assignment}=best
+  return {ends:{execution,...(assignment&&{assignment})},also:best.value.filter(r=>!wanted.includes(r.assignment)),fact:best}
+}
+
+// The words for a fact. label(kind,id) names what an ID stands for, so a model can get other names than the page.
+const words={
+  issued:({value},who,it,label)=>value==='unknown'?`Who gave ${who} ${it} is not known`:
+    value.as==='delegation'?`${label('agent',value.requester)} passed ${it} on to ${who}, under ${label('grant',value.allowance)}`:
+    value.as==='allowance of the owner'?`The owner gave ${who} ${it}`:`The owner approved ${it} for ${who}`,
+  action:({value:v},who,it,label)=>v==='unknown'?`What ${it} of ${who} is for is not known`:
+    `${it} of ${who} is for ${v.use==='read'?'reading':'passing on'} ${v.tool} on ${label('connection',v.source)}`+
+      (v.uid?' · '+v.target:'')+(v.recipients?' to '+v.recipients.map(id=>label('agent',id)).join(', '):''),
+  now:({value},who,it)=>({Allowed:`${who} can use ${it} now`,'Not allowed':`${who} can no longer use ${it}. It is over`,
+    'No calls left':`${who} has used all calls of ${it} and cannot use it any more`,'End not confirmed':`The end of ${it} of ${who} is not confirmed`,
+    unknown:`Whether ${who} can use ${it} now is not known`})[value],
+  until:({value},who,it)=>value==='unknown'?`Until when ${who} can use ${it} is not known`:`The time of ${it} of ${who} runs out at ${value}`,
+  left:({value},who,it)=>value==='unknown'?`How many calls ${who} has left on ${it} is not known`:`${who} has ${value} calls left on ${it}`,
+  invoked:({value},who,it)=>value==='unknown'?`How many calls of ${who} on ${it} went to the provider is not known`:`The gateway sent ${value} calls of ${who} on ${it} to the provider`,
+  effect:(_,who,it)=>`What the calls of ${who} on ${it} did or changed at the provider is not known`,
+  released:({value},who,it)=>value==='unknown'?`How many results of ${it} the gateway released to ${who} is not known`:`The gateway released ${value} results of ${it} to ${who}`,
+  holds:({value,resource},who,_,label)=>{
+    const on=resource&&label('connection',resource)
+    if(value==='unknown') return on?`Who can use ${on} now is not known`:`What ${who} can use now is not known`
+    if(!value.length) return on?`Nobody can use ${on} through the gateway now`:`${who} can use nothing through the gateway now`
+    return (on?`These can use ${on} through the gateway now: `:`${who} can use this through the gateway now: `)+listed(value,label)
+  },
+  ends:({value,assignment},who,it,label)=>`Ending ${assignment?it+' of '+who:who} `+(value==='unknown'?'stops something that is not known':
+    value.length?'stops '+listed(value,label):'stops no access'),
+}
+const listed=(rows,label)=>rows.map(r=>(r.waiting?label('request',r.waiting):label('grant',r.assignment))+' of '+label('agent',r.execution)).join(', ')
+const cited=(record,label)=>record.startsWith('state-')?'What the gateway holds now for '+label('agent',record.slice(6)):
+  record.replace(/^engine-/,'Engine record ').replace(/^gateway-/,'Gateway event ')
+
+export const say=(fact,label)=>words[fact.fact](fact,fact.execution&&label('agent',fact.execution),fact.assignment&&label('grant',fact.assignment),label)
+
+// The names that a person knows. They are text that somebody chose, so they stand beside an ID and never in place of one.
+export function labels(feeds){
+  const reads=new Map(facts(feeds).filter(f=>f.fact==='action'&&f.value!=='unknown').map(({assignment,value:v})=>[assignment,
+    (v.use==='read'?'':'the delegation of ')+v.tool+' on '+(feeds.sources.find(s=>s.id===v.source)?.name??'a connection that is gone')]))
+  return (kind,id)=>kind==='agent'?id==='owner'?'the owner':called(feeds,id):kind==='connection'?feeds.sources.find(s=>s.id===id)?.name??'Connection '+id:
+    kind==='request'?'the waiting request '+id.slice(0,8):(reads.get(id)??'a grant')+' ('+id.slice(0,8)+')'
+}
+export const told=(feeds,facts,label=labels(feeds))=>facts.map(f=>({...f,text:say(f,label),cited:f.records.map(record=>cited(record,label))}))
