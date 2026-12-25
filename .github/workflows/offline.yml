@@ -103,7 +103,7 @@ jobs:
 
   playground:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25  # Both engines took 14 minutes on a slow runner.
     defaults:
       run:
         working-directory: examples/example-app
