@@ -174,7 +174,7 @@ On another port nothing is stored. The kept rows are for reading only: no comman
 Look at the last row of each call under **Calls and decisions** when you do not know what happened:
 
 - **Released**, **Withheld**, **Blocked** or **Failed**: that is the outcome. It does not show whether the agent received a released result.
-- **Invoked** without one of these: the provider may have got the call and finished it. The host cannot know. Check at the provider before you repeat it.
+- **Invoked** or **Provider answered** without one of these: the provider may have got the call and finished it. The host cannot know. Check at the provider before you repeat it.
 - **Approving** without **Approved**: the engine may have approved it, but that approval is gone and the call was not sent.
 
 When only the answer to your decision is lost and the host still runs, send the decision again. An approval then returns the first assignment. A new host refuses it. To go on after a restart, connect the agent again and approve each read again.
