@@ -1,4 +1,4 @@
-"""A task-driven loopback client. The gateway owns discovery and every protected read."""
+"""A task-driven client on the channel that the host gave this process. The gateway owns discovery and every protected read."""
 from contextlib import ExitStack
 import json
 import re
@@ -180,12 +180,13 @@ def workloads(agent, task, infer, connections):
 
 
 def run():
-    endpoint, credential, selection, task = json.loads(sys.stdin.readline())
+    agent = Agent(channel=3)  # First, so that no process started here inherits it.
+    selection, task = json.loads(sys.stdin.readline())
     path, digest = resolve_model(selection)
     with ExitStack() as cleanup:
         infer = LocalModel(cleanup)
         infer.load(path, digest)
-        with Agent(endpoint, credential) as agent:
+        with agent:
             return work(agent, task, infer)
 
 

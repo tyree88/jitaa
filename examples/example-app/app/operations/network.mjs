@@ -47,6 +47,11 @@ export const reach={
   platform:{label:'Reported only',observe:'Traces as the exporter reports them. They can be late, incomplete or wrong.',control:nothing},
 }
 
+// The label of one connection. The host alone knows whether it started the process of an agent. An execution that this
+// host does not hold any more has no such mark.
+export const label=({type,gateway})=>reach[type].label+
+  (gateway?.supervised===undefined?'':gateway.supervised?' · Supervised':' · Session only')
+
 // How recent the evidence of a connection is. What nobody listed or reported stays unknown and is not a zero.
 export function evidence({type,state,updated,lastTrace}){
   const listed=['Synced','Listed','Watching'].includes(state)?'Last data '+stamp(updated):updated?'Stale listing, last read '+stamp(updated):
@@ -172,7 +177,7 @@ export function activity(rows,source){
 export function record({feeds,rows,visible=rows,paused=false}){
   const shown=new Set(visible.map(r=>JSON.stringify([r.source,r.execution,r.call])))
   return {exportedAt:new Date().toISOString(),stream:feeds.state,paused,filtered:visible.length<rows.length,
-    sources:feeds.sources.map(({id,name,type,state,dropped,decisions,gateway})=>({id,name,type,execution:gateway?.execution,
+    sources:feeds.sources.map(({id,name,type,state,dropped,decisions,gateway})=>({id,name,type,label:label({type,gateway}),execution:gateway?.execution,
       state:{live:feeds.state==='Connected'?state:'unknown',lastReceived:state},
       dropped:{events:dropped,...(type==='gateway'?{decisions:decisions?.dropped??'unknown'}:{})}})),
     assignments:assignments(feeds),

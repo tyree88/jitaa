@@ -1,7 +1,7 @@
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState} from 'react'
 import {Reach} from './registry'
-import {assignments,called,calls,cut,evidence,localRows,paths,reach,record,selected,stamp} from './network.mjs'
+import {assignments,called,calls,cut,evidence,label,localRows,paths,record,selected,stamp} from './network.mjs'
 
 const hues=['#9bc1ff','#e8a0ec','#7ce1bf','#ffc483','#c3a8ff','#78dce8']
 function color(value){
@@ -167,7 +167,7 @@ export function Network({session,roles,feeds,inventory,focus,panel,selection,sel
     <div className="netSources"  aria-label="Connection activity">
       {feeds.sources.map(s=><button key={s.id} aria-pressed={s.id===source} onClick={()=>choose(source===s.id?{}:{source:s.id})}>
         <i data-active={!s.problem && (s.records||s.lastTrace||s.state==='Active')?'yes':'no'}/><b>{s.name}</b>
-        <small>{reach[s.type].label} · {feeds.state!=='Connected'&&'Last known '}{s.state}{s.records?' · '+s.records.length:''}</small></button>)}
+        <small>{label(s)} · {feeds.state!=='Connected'&&'Last known '}{s.state}{s.records?' · '+s.records.length:''}</small></button>)}
     </div>
     {chosen&&<><Reach source={chosen}/>{!chosen.gateway&&<p>{evidence(chosen).join(' · ')}</p>}</>}
     {replay&&chain.length>0&&<div className="dbScrub">
