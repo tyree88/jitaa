@@ -297,7 +297,7 @@ The M4 trials then ran on the installed wheels, two pairs at one worker, at a lo
 | Attempts/s, mixed run | ≥ 0.90 | 0.9631 and 0.9870 | 0.88 | 0.89 |
 | Peak memory, mixed run | ≤ 1.20 | 1.0230 and 1.0084 | **1.98** | **1.97** |
 
-**A cancellation is slow, and packaging is not the cause.** Every ending looks through all approvals for grants below it since commit `812a051`, so its time grows with the approvals that the host holds ([PFL-263](../PITFALLS.md#rust-authorization-core)). The memory is [known](../docs/rust-m10-cutover.md) and part of [#142](https://github.com/tyree88/ephemeral-agents/issues/142).
+**The slow cancellation of this run is repaired, and packaging was not the cause.** From commit `812a051` every ending looked through all approvals for grants below it, so its time grew with the approvals that the host holds. Now only the end of an allowance does. In three pairs after the repair, the median was 7.5 µs beside 7.7–8.1 µs on Python ([PFL-263](../PITFALLS.md#rust-authorization-core)). The memory is [known](../docs/rust-m10-cutover.md) and part of [#142](https://github.com/tyree88/ephemeral-agents/issues/142).
 
 M4 measured no service. A read through the packaged service took 71 µs at the median and 94 µs at p95 from the Python client, and 72 and 153 µs from the JavaScript one. That is one run of 3,000 reads for each client, with the time to steer the client's process in it.
 
