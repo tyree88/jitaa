@@ -334,6 +334,10 @@ export function feeds(file=':memory:',origin){
     if(!s||s.owner!==owner) return reply(404)
     if(input.action==='decision'){
       if(!s.gateway || input.execution!==s.gateway.execution) return reply(409)
+      if(input.decision==='end'){
+        const ended=await s.gateway.end(input.assignment)
+        return ended?reply(ended.outcome==='unconfirmed'?503:200,ended):reply(409)
+      }
       let scope
       if(input.decision==='approve' && s.gateway.requested(input.request)?.rule.remote){
         const parsed=external.safeParse(input.scope)

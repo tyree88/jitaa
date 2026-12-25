@@ -171,7 +171,7 @@ export class Gateway {
       sampleTarget:this.sampleTarget,state:this.state,deadline:p?.deadline??this.deadline,calls:this.calls,
       request:p?.call,requestedTool:p?.rule.tool,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
       target:p?.target??this.target,uid:p?.uid,closed:this.closed,
-      grants:this.closed?[]:[...this.grants.values()].filter(g=>g.active).map(g=>({tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source,
+      grants:this.closed?[]:[...this.grants.values()].filter(g=>g.assignment&&!g.outcome).map(g=>({ending:g.ending,tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source,
         request:g.call,assignment:g.assignment,input:g.rule.input,fields:g.rule.projection,reads:g.reads,deadline:g.deadline})),
       scope:p?[{tool:p.rule.tool,projection:p.rule.projection,input:this.cfg.dynamic?undefined:p.rule.input}]:[]}
   }
@@ -218,7 +218,7 @@ export class Gateway {
     if(this.closed) return false
     if(action==='revoke') return this.finish('Revoked')
     const p=this.requested(request)
-    if(!p||p.denied||!p.active&&performance.now()>=p.until) return false
+    if(!p||p.denied||p.ending||!p.active&&performance.now()>=p.until) return false
     if(action==='deny'){
       if(this.state!=='Needs approval'||p!==this.pending) return false
       // The denial stands for this execution. The same read is refused without another prompt.
@@ -246,7 +246,7 @@ export class Gateway {
     this.asked=true
     // A repeat goes to the authority too. It returns the first assignment, or refuses a scope that differs.
     const {ok,assignment,reads,seconds}=await this.authority.send({phase:'approve',worker:this.execution,request:p.call,route:rule})
-    if(this.closed) return false
+    if(this.closed||p.ending) return false
     if(!ok){
       if(p===this.pending) this.state='Needs approval'
       p.note('Approval refused')
@@ -259,13 +259,36 @@ export class Gateway {
         return false
       }
       const left=seconds*1000-(performance.now()-started)
-      Object.assign(p,{rule,assignment,reads,active:true,deadline:Date.now()+left})
+      Object.assign(p,{rule,assignment,reads,active:true,deadline:Date.now()+left,until:performance.now()+left})
       // Each assignment has its own deadline, which the authority decides. The execution lasts as long as the last one.
       this.expire(left)
       this.settle(p,'Active')
       p.note('Approved')
     }
     return {assignment:p.assignment,deadline:p.deadline}
+  }
+  // Ends one assignment and keeps the session. The command alone stops every use here, before the first wait, and only
+  // the engine's answer says that the assignment ended. The same read then gets no new prompt in this execution.
+  async end(assignment){
+    const p=[...this.grants.values()].find(g=>g.assignment&&g.assignment===assignment)
+    if(!p) return
+    if(!p.outcome){
+      p.active=false
+      p.ending=true
+      p.note('Ending assignment')
+      const {ok,outcome}=await this.authority.send({phase:'end',worker:this.execution,assignment})
+      if(!ok) p.note('End unconfirmed')
+      else if(!p.outcome){
+        p.outcome=outcome
+        const now=performance.now()
+        const left=[...this.grants.values()].filter(g=>g.active&&g.until>now)
+        // The execution lasts as long as the last one that is left. With none left it keeps the time it has.
+        if(!this.closed&&left.length) this.expire(Math.max(...left.map(g=>g.until))-now)
+        if(this.state==='Active'&&!left.length) this.state='Connected'
+        p.note('Assignment ended',{result:outcome})
+      }
+    }
+    return {assignment,outcome:p.outcome??'unconfirmed'}
   }
   settle(p,state){
     clearTimeout(p.timer)
@@ -301,7 +324,7 @@ export class Gateway {
     }
   }
   uses(source){
-    return [...this.grants.values()].some(g=>g.rule.source===source&&!g.denied)
+    return [...this.grants.values()].some(g=>g.rule.source===source&&!g.denied&&!g.outcome)
   }
   current(rule){
     if(!rule.source) return true
@@ -437,11 +460,11 @@ export class Gateway {
     try{
       grant=await this.access(rule,call,note,signal)
       const allowed=()=>this.live(signal)&&this.current(rule)
-      if(!grant||!allowed()) return deny()
+      if(!grant?.active||!allowed()) return deny()
       const client=await this.connect(grant.rule)
       if(!allowed()) return deny()
       admitted=await this.ask('invoke',grant,call)
-      if(!admitted||!allowed()) return deny()
+      if(!admitted||!grant.active||!allowed()) return deny()
       const {input,projection}=grant.rule
       this.invoked++
       note('Invoked',{fields:projection.join(', '),provider:rule.kubernetes?rule.provider:providerName(rule),
@@ -452,7 +475,7 @@ export class Gateway {
       if(!allowed()) return deny()
       const released=await this.ask('release',grant,call)
       settled=true
-      if(!released||!allowed()) return deny()
+      if(!released||!grant.active||!allowed()) return deny()
       this.released++
       if(sample){
         this.sample=sample

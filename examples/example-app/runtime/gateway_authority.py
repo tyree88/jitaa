@@ -34,7 +34,7 @@ def serve(lines):
     for line in lines:
         cmd = json.loads(line)
         phase, result = cmd["phase"], {}
-        handle = grants.get(cmd.get("assignment"), (None, ""))[1]
+        holder, handle = grants.get(cmd.get("assignment"), (None, ""))
         adapter = binding("mcp", cmd.get("route"))
         # Other executions depend on this process, so what the engine refuses is an answer and never an exit.
         try:
@@ -44,6 +44,11 @@ def serve(lines):
                 auth.authorize(cmd["worker"], handle, "metadata.read", RESOURCE, cmd["call"], phase, adapter)
             elif phase == "fail":
                 auth.fail(handle, cmd["call"])
+            elif phase == "end":
+                if holder != cmd["worker"]:
+                    raise PermissionError("Closure denied")
+                # The state that the engine holds. A repeat, or a grant that ended before, gets its first ending.
+                result = {"outcome": auth.close("owner", handle, "cancelled")}
             elif phase == "close":
                 for worker, held in grants.values():
                     if worker == cmd["worker"]:

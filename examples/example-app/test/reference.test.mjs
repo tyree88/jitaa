@@ -1,5 +1,6 @@
 // The reference investigation (#202): two workers, two protected tools and one owner, on the real gateway.
-// It records what the product does today, as the control for later issues.
+// It runs twice. The first run ends the whole execution of one worker, as the control for later issues. The second
+// ends one assignment of that worker instead (#208).
 //
 // This file runs in five processes. The test is the owner and uses only the HTTP routes of the dashboard. The
 // gateway is the application's own request handler. The workers are two Python processes on the real SDK. The
@@ -84,14 +85,14 @@ class Recorded(Agent):
 
 with Recorded() as agent:
     names = {t["title"]: t["name"] for t in agent.list_tools() if t["name"].startswith("mcp_")}
-    print(json.dumps({"pid": os.getpid(), "routes": sorted(names)}), flush=True)
+    print(json.dumps({"pid": os.getpid(), "session": agent._session, "routes": sorted(names)}), flush=True)
     for line in sys.stdin:
         agent.reply = fields = None
         try:
             fields = agent.call_tool(names[line.strip()])
         except PermissionError:
             pass
-        print(json.dumps({"fields": fields, "reply": agent.reply}), flush=True)
+        print(json.dumps({"session": agent._session, "fields": fields, "reply": agent.reply}), flush=True)
 `
 
 // The gateway has no command that names its engine. So its python3 runs the unchanged gateway_authority.py under a
@@ -211,7 +212,10 @@ async function investigation(t){
       async ask(route){
         const call={asked:++asked}
         child.stdin.write(route+'\n')
-        call.receipt=next()
+        call.receipt=next().then(({session,...receipt})=>{
+          assert.equal(session,hello.session,alias+' has another session')
+          return receipt
+        })
         call.receipt.then(()=>{call.settled=true},()=>{call.settled=true})
         await until(alias+' asks for '+route,()=>call.settled||view().request)
         return call
@@ -222,7 +226,7 @@ async function investigation(t){
         return command({action:'decision',decision:'approve',id,execution:view().execution,request:view().request,
           scope:{server,tool:route,fields:['status'],input:{},trusted:true}},200)
       },
-      end:()=>command({action:'decision',decision:'revoke',id,execution:view().execution},200)}
+      end:(decision,assignment)=>command({action:'decision',decision,id,execution:view().execution,assignment},200)}
   }
   return {sentinel,upstream,counts,records,unleaked,execution}
 }
@@ -236,7 +240,7 @@ function print(rows){
 if(role==='provider'||role==='gateway'){
   process.stdin.resume().on('end',()=>process.exit()) // Never outlive the test.
   await (role==='provider'?provider:gateway)(setting)
-}else test('two workers hold separate approvals, and ending one execution leaves the other its read',{timeout:90000},async t=>{
+}else for(const ends of ['execution','assignment']) test('two workers hold separate approvals, and ending one '+ends+' leaves the others their reads',{timeout:90000},async t=>{
   const {sentinel,upstream,counts,records,unleaked,execution}=await investigation(t)
   const rows=[]
   // One step of a run: count at the provider before and after, and compare before anything else.
@@ -268,20 +272,25 @@ if(role==='provider'||role==='gateway'){
     assert.deepEqual(receipt,{fields,reply:{structuredContent:fields,content:[{type:'text',text:JSON.stringify(fields)}]}})
     assert.equal(outcome,'Released')
   }
-  const approved=async(who,route,call)=>released(await step(who,route,'approved',{[route]:1},async()=>{
-    await who.approve(route)
-    return call
-  }),route)
+  const approved=async(who,route,call)=>{
+    let assignment
+    released(await step(who,route,'approved',{[route]:1},async()=>{
+      ({assignment}=await who.approve(route))
+      return call
+    }),route)
+    return assignment
+  }
 
   const [a,b]=await Promise.all(['A','B'].map(execution))
   assert.notEqual(a.hello.pid,b.hello.pid)
+  assert.notEqual(a.hello.session,b.hello.session)
   for(const {hello} of [a,b]) assert.deepEqual(hello.routes,['alpha','beta'])
   // The directory listing is the only thing that reached the provider.
   assert.deepEqual(await counts(),{calls:{alpha:0,beta:0},listings:1})
 
   // Both wait for alpha at once. The approval of A gives B nothing.
   const [first,second]=[await asks(a,'alpha'),await asks(b,'alpha')]
-  await approved(a,'alpha',first)
+  const alpha=await approved(a,'alpha',first)
   assert.equal(b.view().state,'Needs approval')
   await approved(b,'alpha',second)
   await approved(a,'beta',await asks(a,'beta'))
@@ -289,25 +298,32 @@ if(role==='provider'||role==='gateway'){
   const held=a.view().grants.map(g=>g.tool)
   assert.deepEqual(held,['alpha','beta'])
 
-  // Today's control names an execution. It takes no assignment.
-  await a.end()
-  // Before A asks again: a request that nobody approves would end the execution too, and hide a read left alive.
-  await until('the end of A',()=>a.view().state==='Revoked')
-  for(const route of held){
-    const {receipt,outcome}=await step(a,route,'execution ended',{},()=>a.ask(route))
+  const whole=ends==='execution'
+  if(whole){
+    await a.end('revoke')
+    // Before A asks again: a request that nobody approves would end the execution too, and hide a read left alive.
+    await until('the end of A',()=>a.view().state==='Revoked')
+  }else{
+    const once=await a.end('end',alpha)
+    assert.deepEqual(once,{assignment:alpha,outcome:'cancelled'})
+    assert.deepEqual(await a.end('end',alpha),once)
+  }
+  for(const route of whole?held:['alpha']){
+    const {receipt,outcome}=await step(a,route,ends+' ended',{},()=>a.ask(route))
     assert.equal(receipt.fields,null)
     assert.equal(receipt.reply.isError,true)
     assert.equal(outcome,'Blocked')
   }
+  if(!whole) released(await step(a,'beta','approved before',{beta:1},()=>a.ask('beta')),'beta')
   released(await step(b,'alpha','approved before',{alpha:1},()=>b.ask('alpha')),'alpha')
 
-  // Every decision came from the selected engine: four reads, each allowed at invocation and at release.
+  // Every decision came from the selected engine: each read is allowed at invocation and at release.
   const log=records()
   assert.deepEqual([...new Set(log.map(([by])=>by))],[engine])
   const allowed=who=>log.filter(([,principal,phase,reason])=>
     principal===who.view().execution&&['invoke','release'].includes(phase)&&reason==='approved').length
-  assert.deepEqual([allowed(a),allowed(b)],[4,4])
-  assert.equal(log.filter(([,,phase])=>phase==='cancelled').length,held.length)
+  assert.deepEqual([allowed(a),allowed(b)],whole?[4,4]:[6,4])
+  assert.equal(log.filter(([,,phase])=>phase==='cancelled').length,whole?held.length:1)
 
   for(const {child} of [a,b]){
     child.stdin.end()
@@ -326,6 +342,6 @@ if(role==='provider'||role==='gateway'){
 
   print(rows)
   console.log(`Directory listings at the provider, counted apart: ${before.listings}. Engine that wrote all ${log.length} audit records: ${engine}.`)
-  // A record of today, not a requirement: nothing above fails once #208 adds the missing operation.
-  console.log(`Missing today: an operation that ends one assignment. Ending A ended all ${held.length} of its assignments (${held.join(', ')}).`)
+  console.log(whole?`Ending the execution of A ended all ${held.length} of its assignments (${held.join(', ')}).`:
+    'Ending the alpha assignment of A left its beta assignment and its session, and the session of B.')
 })

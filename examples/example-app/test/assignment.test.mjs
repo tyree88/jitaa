@@ -51,7 +51,7 @@ from ephemeral_agents import Agent
 def ask(agent, line):
     call, name, args = json.loads(line)
     try:
-        value = agent.call_tool(name, args) if name else agent.list_tools()
+        value = agent.call_tool(name, args) if name else [agent.list_tools(), agent._session]
     except PermissionError:
         value = None
     sys.stdout.write(json.dumps([call, value]) + "\\n")
@@ -103,14 +103,15 @@ const clients={
       waiting.set(call,resolve)
       child.stdin.write(JSON.stringify([call,name,args])+'\n')
     })
-    return {list:()=>ask(null,{}),call:ask}
+    return {list:()=>ask(null,{}),call:ask,close(){child.stdin.end();return once(child,'exit')}}
   },
   async 'plain MCP client'(t,endpoint,credential){
     const client=new Client({name:'plain',version:'1'})
-    await client.connect(new StreamableHTTPClientTransport(new URL(endpoint),{requestInit:{
-      headers:{authorization:'Bearer '+credential}}}))
+    const transport=new StreamableHTTPClientTransport(new URL(endpoint),{requestInit:{
+      headers:{authorization:'Bearer '+credential}}})
+    await client.connect(transport)
     t.after(()=>client.close())
-    return {list:async()=>(await client.listTools()).tools,
+    return {list:async()=>[(await client.listTools()).tools,transport.sessionId],close:()=>transport.terminateSession(),
       async call(name,args){
         const reply=await client.callTool({name,arguments:args})
         return reply.isError?null:reply.structuredContent
@@ -186,17 +187,28 @@ async function setup(t){
       const {id,credential,status}=await command({action:'add',config:{name,type:'gateway',route}})
       assert.equal(status,201)
       const client=await clients[kind](t,origin+'/ops/mcp',credential)
-      const names=new Map((await client.list()).map(tool=>[[tool.annotations.title,tool.title].join('/'),tool.name]))
+      const [tools,session]=await client.list()
+      const names=new Map(tools.map(tool=>[[tool.annotations.title,tool.title].join('/'),tool.name]))
       await until(name+' to connect',()=>source(id).state==='Connected')
       const {execution}=source(id).gateway
       const view=()=>source(id).gateway
-      return {id,execution,view,names,
+      return {id,execution,view,names,session,close:client.close,
+        // The session that the client uses now, after a listing that the gateway answers on it.
+        now:async()=>(await client.list())[1],
         // A tool of the source named Provider, unless the route says otherwise.
         call:(route,args={})=>client.call(names.get(route.includes('/')?route:'Provider/'+route)??route,args),
         async pending(tool){
           await settles(()=>[view().state,view().requestedTool],['Needs approval',tool])
           return view().request
         },
+        async approve(tool,source){
+          const read=this.call(tool),request=await this.pending(tool)
+          const granted=await this.decide('approve',request,scope(source,tool))
+          assert.equal(granted.status,200)
+          assert.deepEqual(await read,ready(tool))
+          return {request,...granted}
+        },
+        end:assignment=>command({action:'decision',decision:'end',id,execution,assignment}),
         decide:(decision,request,scope)=>command({action:'decision',decision,id,execution,request,scope})}
     }
     return {command,connect,agent}
@@ -359,7 +371,7 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     const beta=await approve('beta')
     assert.ok(beta.deadline>alpha.deadline)
     // The execution lasts as long as its last assignment.
-    assert.equal(await until('the deadline of beta',()=>a.view().deadline),beta.deadline)
+    await settles(()=>a.view().deadline,beta.deadline)
     tick(1299.999)
     assert.deepEqual(await a.call('alpha'),ready('alpha'))
     const {status,assignment,deadline}=await a.decide('approve',alpha.request,scope(server,'alpha'))
@@ -416,6 +428,221 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.equal(authorities().length,3)
     assert.deepEqual(calls,{alpha:6,beta:0,change:0})
   })
+
+  run('ending one assignment leaves the session, its other read and the other worker',async t=>{
+    const {calls,login,authorities}=await setup(t)
+    const owner=await login(),other=await login()
+    const server=await owner.connect('Provider')
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    const alpha=await a.approve('alpha',server),beta=await a.approve('beta',server)
+    const sibling=await b.approve('alpha',server)
+    const {assignment}=alpha
+
+    // A wrong owner, execution or reference changes nothing and gets nothing back. A request waits meanwhile, and it
+    // has no assignment yet.
+    const waiting=b.call('beta'),request=await b.pending('beta')
+    const end={action:'decision',decision:'end',id:a.id,execution:a.execution,assignment}
+    assert.deepEqual(await other.command(end),{status:404})
+    for(const wrong of [{execution:b.execution},{id:b.id},{id:b.id,execution:b.execution},{assignment:randomUUID()},
+      {assignment:alpha.request},{assignment:[assignment]},{assignment:null}]){
+      assert.deepEqual(await owner.command({...end,...wrong}),{status:409},JSON.stringify(wrong))
+    }
+    for(const none of [undefined,request]) assert.deepEqual(await b.end(none),{status:409})
+    assert.equal((await b.decide('deny',request)).status,200)
+    assert.equal(await waiting,null)
+    assert.deepEqual(a.view().grants.map(g=>g.assignment),[assignment,beta.assignment])
+    for(const [who,tool] of [[a,'alpha'],[a,'beta'],[b,'alpha']]) assert.deepEqual(await who.call(tool),ready(tool))
+    assert.deepEqual(calls,{alpha:4,beta:2,change:0})
+
+    // Delivered twice at once, and again later.
+    const ended={status:200,assignment,outcome:'cancelled'}
+    assert.deepEqual(await Promise.all([a.end(assignment),a.end(assignment)]),[ended,ended])
+    assert.deepEqual(await a.end(assignment),ended)
+    assert.equal(await a.call('alpha'),null)
+    assert.deepEqual(calls,{alpha:4,beta:2,change:0})
+    await settles(()=>[a.view().state,a.view().request,a.view().grants.map(g=>g.assignment)],['Active',undefined,[beta.assignment]])
+    assert.deepEqual(await a.call('beta'),ready('beta'))
+    assert.deepEqual(calls,{alpha:4,beta:3,change:0})
+    assert.deepEqual(await b.call('alpha'),ready('alpha'))
+    assert.deepEqual(calls,{alpha:5,beta:3,change:0})
+    assert.deepEqual([await a.now(),await b.now()],[a.session,b.session])
+    assert.notEqual(a.session,b.session)
+
+    // The first approval, delivered again, restores nothing.
+    assert.equal((await a.decide('approve',alpha.request,scope(server,'alpha'))).status,409)
+    assert.equal(await a.call('alpha'),null)
+    assert.deepEqual(await a.end(assignment),ended)
+    assert.deepEqual(b.view().grants.map(g=>g.assignment),[sibling.assignment])
+    assert.deepEqual(calls,{alpha:5,beta:3,change:0})
+    assert.equal(authorities().length,1)
+  })
+
+  run('ending an execution is separate, and an expired or completed assignment keeps its outcome',async t=>{
+    const {calls,login,tick}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const [a,b,c]=[await owner.agent('A',first),await owner.agent('B',second),await owner.agent('C',first)]
+    const alpha=await a.approve('alpha',server),done=await c.approve('alpha',server) // At 1000, for 300 seconds
+    tick(1100)
+    const beta=await a.approve('beta',server),peer=await b.approve('alpha',server)
+    tick(1300)
+    // The time of alpha is over and the later approval of beta gave it none.
+    for(let n=0;n<2;n++) assert.deepEqual(await a.end(alpha.assignment),{status:200,assignment:alpha.assignment,outcome:'expired'})
+    assert.equal(await a.call('alpha'),null)
+    assert.deepEqual(await a.call('beta'),ready('beta'))
+    assert.deepEqual(calls,{alpha:3,beta:2,change:0})
+
+    // The owner ends all of A at once.
+    assert.equal((await a.decide('revoke')).status,200)
+    await settles(()=>[a.view().state,a.view().grants,b.view().state],['Revoked',[],'Active'])
+    for(const tool of ['alpha','beta']) assert.equal(await a.call(tool),null)
+    assert.deepEqual(await a.end(alpha.assignment),{status:200,assignment:alpha.assignment,outcome:'expired'})
+    assert.deepEqual(await a.end(beta.assignment),{status:200,assignment:beta.assignment,outcome:'cancelled'})
+    assert.deepEqual(await b.call('alpha'),ready('alpha'))
+    assert.deepEqual(calls,{alpha:4,beta:2,change:0})
+
+    // C finishes its own work: a completed assignment stays completed.
+    const {assignment}=await c.approve('beta',server)
+    await c.close()
+    await settles(()=>c.view().state,'Ended')
+    assert.deepEqual(await c.end(assignment),{status:200,assignment,outcome:'completed'})
+    assert.equal((await c.end(done.assignment)).outcome,'expired')
+    assert.deepEqual(await b.call('alpha'),ready('alpha'))
+    assert.equal(await b.now(),b.session)
+    assert.deepEqual(b.view().grants.map(g=>g.assignment),[peer.assignment])
+    assert.deepEqual(calls,{alpha:5,beta:3,change:0})
+  })
+
+  run('only a new execution that the owner registers and approves can read again',async t=>{
+    const {calls,login}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const a=await owner.agent('A',first)
+    const old=await a.approve('alpha',server)
+    assert.equal((await a.end(old.assignment)).outcome,'cancelled')
+    await settles(()=>[a.view().state,a.view().grants],['Connected',[]]) // Nothing here says that it can still read.
+    const fresh=await owner.agent('A again',second)
+    assert.notEqual(fresh.execution,a.execution)
+    const read=fresh.call('alpha'),request=await fresh.pending('alpha')
+    assert.equal(calls.alpha,1) // Nothing before the approval.
+    const {status,assignment}=await fresh.decide('approve',request,scope(server,'alpha'))
+    assert.equal(status,200)
+    assert.notEqual(assignment,old.assignment)
+    assert.deepEqual(await read,ready('alpha'))
+    // The old reference stays closed and reaches nothing of the new execution.
+    assert.deepEqual(await fresh.end(old.assignment),{status:409})
+    assert.deepEqual(await a.end(assignment),{status:409})
+    assert.deepEqual(await a.end(old.assignment),{status:200,assignment:old.assignment,outcome:'cancelled'})
+    assert.equal(await a.call('alpha'),null)
+    assert.equal(a.view().request,undefined)
+    assert.deepEqual(await fresh.call('alpha'),ready('alpha'))
+    assert.deepEqual(calls,{alpha:3,beta:0,change:0})
+    // The authority stops with the last execution. What it confirmed stays the answer.
+    for(const who of [a,fresh]) assert.equal((await who.decide('revoke')).status,200)
+    assert.deepEqual(await a.end(old.assignment),{status:200,assignment:old.assignment,outcome:'cancelled'})
+  })
+
+  run('the session lasts as long as its last assignment, and stays when none is left',async t=>{
+    const {calls,login}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider'),same=await owner.connect('Same tools')
+    const a=await owner.agent('A',first),b=await owner.agent('B',second)
+    const alpha=await a.approve('alpha',server)
+    await delay(300)
+    const beta=await a.approve('beta',server)
+    await settles(()=>a.view().deadline,beta.deadline)
+    assert.ok(beta.deadline-alpha.deadline>=300)
+    // The one with the latest deadline ends, so the session is over with alpha.
+    assert.equal((await a.end(beta.assignment)).outcome,'cancelled')
+    await until('one grant',()=>a.view().grants.length===1)
+    assert.ok(Math.abs(a.view().deadline-alpha.deadline)<100,`Session ${a.view().deadline}, alpha ${alpha.deadline}`)
+    assert.deepEqual(await a.call('alpha'),ready('alpha'))
+    // None is left. The session keeps the time that it has, and the worker can ask for another read.
+    // A request that waits meanwhile changes nothing.
+    const before=a.view().deadline
+    const waiting=a.call('Same tools/beta'),undecided=await a.pending('beta')
+    assert.equal((await a.end(alpha.assignment)).outcome,'cancelled')
+    await settles(()=>[a.view().request,a.view().grants],[undecided,[]])
+    assert.equal((await a.decide('deny',undecided)).status,200)
+    assert.equal(await waiting,null)
+    await settles(()=>[a.view().state,a.view().deadline],['Connected',before])
+    const read=a.call('Same tools/alpha'),request=await a.pending('alpha')
+    assert.equal((await a.decide('approve',request,scope(same,'alpha'))).status,200)
+    assert.deepEqual(await read,ready('alpha'))
+    // The source of an ended assignment can go without the session. B still has a live one on it.
+    await b.approve('alpha',server)
+    assert.equal((await owner.command({action:'remove',id:server})).status,200)
+    await settles(()=>[a,b].map(who=>who.view().state),['Active','Revoked'])
+    // The approval of the ended one, delivered again, does not look for that source.
+    assert.equal((await a.decide('approve',alpha.request,scope(server,'alpha'))).status,409)
+    assert.deepEqual(await a.call('Same tools/alpha'),ready('alpha'))
+    assert.equal(await a.now(),a.session)
+    assert.deepEqual(calls,{alpha:5,beta:1,change:0})
+  })
+
+  run('the command stops every use before the authority answers',async t=>{
+    const {calls,login,hold,authorities}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    const alpha=await a.approve('alpha',server)
+    for(const [who,tool] of [[a,'beta'],[b,'alpha']]) await who.approve(tool,server)
+    const {assignment}=alpha
+    // Three commands reach the authority before the end does, and it will allow all three: the release of one call, the
+    // start of another, and a repeat of the approval.
+    const open=hold(),late=a.call('alpha')
+    await until('the held call',()=>calls.alpha===3)
+    const [authority]=authorities()
+    process.kill(authority,'SIGSTOP')
+    t.after(()=>{try{process.kill(authority,'SIGCONT')}catch{}}) // Else it never sees the signal that stops it.
+    open()
+    const early=a.call('alpha'),repeat=a.decide('approve',alpha.request,scope(server,'alpha'))
+    await settles(()=>a.view().inFlight,2)
+    await delay(300)
+    let answered=false
+    const ending=a.end(assignment).finally(()=>{answered=true})
+    await until('the command',()=>a.view().grants.find(g=>g.assignment===assignment)?.ending)
+    // A new call is refused here and now, while the authority is silent.
+    assert.equal(await a.call('alpha'),null)
+    assert.equal(answered,false)
+    assert.equal(calls.alpha,3)
+    process.kill(authority,'SIGCONT')
+    assert.deepEqual(await ending,{status:200,assignment,outcome:'cancelled'})
+    assert.deepEqual([await late,await early,(await repeat).status],[null,null,409])
+    assert.equal(await a.call('alpha'),null)
+    assert.deepEqual(calls,{alpha:3,beta:1,change:0})
+    assert.deepEqual([await a.call('beta'),await b.call('alpha')],[ready('beta'),ready('alpha')])
+    assert.deepEqual(calls,{alpha:4,beta:2,change:0})
+    assert.deepEqual([await a.now(),await b.now()],[a.session,b.session])
+  })
+
+  run('an end that the authority does not answer or refuses is unconfirmed',async t=>{
+    const {calls,login,tick,authorities}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const a=await owner.agent('A',first)
+    const {assignment}=await a.approve('alpha',server)
+    await a.approve('beta',server)
+    // No engine decides without a time, so it refuses the command and the assignment may still be open there.
+    tick('nan')
+    for(let n=0;n<2;n++) assert.deepEqual(await a.end(assignment),{status:503,assignment,outcome:'unconfirmed'})
+    assert.equal(a.view().grants.find(g=>g.assignment===assignment).ending,true)
+    tick(1001)
+    assert.equal(await a.call('alpha'),null)
+    assert.deepEqual(await a.call('beta'),ready('beta'))
+    assert.deepEqual(calls,{alpha:1,beta:2,change:0})
+    assert.deepEqual(await a.end(assignment),{status:200,assignment,outcome:'cancelled'})
+    // A silent authority ends every execution that depends on it.
+    const b=await owner.agent('B',second)
+    const lost=await b.approve('alpha',server)
+    const [authority]=authorities()
+    process.kill(authority,'SIGSTOP')
+    t.after(()=>{try{process.kill(authority,'SIGCONT')}catch{}})
+    assert.deepEqual(await b.end(lost.assignment),{status:503,assignment:lost.assignment,outcome:'unconfirmed'})
+    await settles(()=>[a,b].map(who=>who.view().state),['Unavailable','Unavailable'])
+    for(const [who,tool] of [[a,'beta'],[b,'alpha']]) assert.equal(await who.call(tool),null)
+    assert.deepEqual(calls,{alpha:2,beta:2,change:0})
+  })
 }
 
 test('an investigation has 256 executions, and a new one starts once all have ended',{timeout:60000},async t=>{
@@ -458,11 +685,17 @@ test('the authority itself refuses another worker, another scope, an unknown ref
     {...approval,worker:'b'},{...approval,worker:'c',request:'r2'},{...approval,route:{...route,projection:['status','detail']}},
     {...use,worker:'b'},{...use,worker:'c'},{...use,assignment:'0'.repeat(24)},
     ...[{tool:'beta'},{provider:'q'},{input:{region:'north'}},{projection:['detail']}].map(part=>({...use,route:{...route,...part}})),
-    {...use,phase:'write'}]
+    {...use,phase:'write'},{...use,phase:'end',worker:'b'},{...use,phase:'end',assignment:'0'.repeat(24)},
+    {phase:'end',worker:'a'}]
   for(const command of refused) assert.deepEqual(await ask(command),{ok:false},JSON.stringify(command))
   // None of those spent a read.
   for(let n=0;n<20;n++) for(const phase of ['invoke','release']) assert.deepEqual(await ask({...use,phase,call:'n'+n}),{ok:true})
   assert.deepEqual(await ask({...use,call:'n20'}),{ok:false})
+  // Ending one assignment of a worker leaves the other. The answer is the state in the engine, also for a repeat.
+  const second=await ask({...approval,request:'r2',route:{...route,tool:'beta'}})
+  const end={phase:'end',worker:'a',assignment}
+  for(let n=0;n<2;n++) assert.deepEqual(await ask(end),{ok:true,outcome:'cancelled'})
+  assert.deepEqual(await ask({...use,assignment:second.assignment,route:{...route,tool:'beta'},call:'b1'}),{ok:true})
   // Ending one worker leaves the other its grant.
   const sibling=await ask({...approval,worker:'b',request:'r3'})
   assert.deepEqual(await ask({phase:'close',worker:'a',outcome:'cancelled'}),{ok:true})

@@ -143,10 +143,12 @@ function Countdown({deadline}){
   return <code>{remaining?Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0')+' left':'Time is over'}</code>
 }
 
-// One approved request. It has its own limit, deadline and reference.
-function Grant({grant:r,recipient,execution}){
-  return <details className="gwGrant">
-    <summary>Allowed · {r.connection} · {r.tool} · {r.target} <Countdown deadline={r.deadline}/></summary>
+// One approved request. It has its own limit, deadline and reference, and the owner can end it alone.
+// It stays on the card until the authority confirms the end.
+function Grant({grant:r,recipient,execution,busy,end}){
+  return <div className="gwGrant">
+  <details>
+    <summary>{r.ending?'End not confirmed':'Allowed'} · {r.connection} · {r.tool} · {r.target} <Countdown deadline={r.deadline}/></summary>
     {r.uid&&<code>Workload {r.uid}</code>}
     <code>Source {r.source}</code>
     <code>Read {r.tool} {JSON.stringify(r.input)} → {r.fields.join(', ')}</code>
@@ -155,6 +157,9 @@ function Grant({grant:r,recipient,execution}){
     <code>Request {r.request}</code>
     <code>Assignment {r.assignment}</code>
   </details>
+  <button className="gwRevoke" aria-label={(busy?'Ending':'End assignment')+' · '+r.tool+' · '+r.connection+' · '+r.target} disabled={busy} onClick={end}>
+    {busy?'Ending…':'End assignment · '+r.tool}</button>
+  </div>
 }
 
 function Access({session,source,connected}){
@@ -162,13 +167,13 @@ function Access({session,source,connected}){
   const [busy,wait]=useState('')
   const {name,gateway:g,state}=source
   const pending=state==='Needs approval'
-  async function decide(decision,form){
+  async function decide(decision,form,assignment){
     fail('')
-    wait(decision)
+    wait(assignment??decision)
     try{
       const scope=form?{server:g.remote.server,tool:g.remote.tool,input:JSON.parse(form.get('args')),
         fields:form.get('fields').split(',').map(s=>s.trim()),trusted:form.get('trusted')==='on'}:undefined
-      await session.send('feeds',{action:'decision',decision,id:source.id,execution:g.execution,request:g.request,scope})
+      await session.send('feeds',{action:'decision',decision,id:source.id,execution:g.execution,request:g.request,assignment,scope})
     }catch(err){fail(err.status===400||err instanceof SyntaxError?'Check the inputs and allowed fields.':'Decision unconfirmed. Check the latest gateway state.')}
     finally{wait('')}
   }
@@ -194,7 +199,8 @@ function Access({session,source,connected}){
       Last read · {g.sampleTarget} · {g.sample} · {new Date(g.sampleAt).toISOString().slice(11,19)} UTC
     </span>}
       {state==='Active' && <code>{g.invoked} invoked · {g.released} released</code>}</div>
-    {g.grants?.map(r=><Grant key={r.request} grant={r} recipient={name} execution={g.execution}/>)}
+    {g.grants?.map(r=><Grant key={r.request} grant={r} recipient={name} execution={g.execution}
+      busy={busy===r.assignment} end={()=>decide('end',undefined,r.assignment)}/>)}
     {(pending||state==='Approving') && <div className="gwScope">
       <b>Requested {g.requestedTool}</b>
       <span>Only this tool and target · Up to 20 calls · 5 minutes from this approval</span>
