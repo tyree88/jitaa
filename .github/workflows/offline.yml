@@ -50,6 +50,9 @@ jobs:
       - run: cargo test --manifest-path service/Cargo.toml --locked
       - run: cargo build --manifest-path service/Cargo.toml --locked
       - run: python3 -B -m unittest discover -s ../tests -p rust_service_suite.py -v
+      # The runner compares every guard in its list with the code before the first one, and stops on a stale entry (PFL-244).
+      - run: |
+          python3 -B guards.py "$RUNNER_TEMP/guards" --unit "task: any owner stops it"
       # The client suite also runs the JavaScript client, on the Node that the Playground job uses.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
