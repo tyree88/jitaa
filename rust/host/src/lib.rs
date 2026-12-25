@@ -592,17 +592,15 @@ impl Host {
             return Err(Refusal::NotPermitted);
         }
         // A preapproved request cannot step around a failure its owner must review, nor can the holder of an
-        // allowance by naming another worker.
-        let above = match &link {
-            Some(Link::Under { above, .. }) => Some(*above),
-            _ => None,
-        };
+        // allowance by naming another worker, at either level of its chain.
+        let above = link.as_ref().and_then(Link::above);
+        let chain = above.map(|above| self.branch(self.top(above)));
+        let chain = chain.unwrap_or_default();
         if preapproved
             && self.reviewed.contains(&request.resource)
-            && self.approvals.values().any(|held| {
+            && self.approvals.iter().any(|(serial, held)| {
                 held.unreviewed
-                    && (held.request.worker == request.worker
-                        || above.is_some() && held.above() == above)
+                    && (held.request.worker == request.worker || chain.contains(serial))
                     && held.request.resource == request.resource
             })
         {
@@ -634,12 +632,12 @@ impl Host {
             return Err(Refusal::InvalidTime);
         }
         // An allowance already holds its reads in the pools, so a grant under it adds none.
-        let reads = match &link {
-            Some(Link::Under { above, .. }) => {
-                self.allot(*above, request.reads, deadline, now)?;
+        let reads = match above {
+            Some(above) => {
+                self.allot(above, request.reads, deadline, now)?;
                 Some(0)
             }
-            _ => request.reads,
+            None => request.reads,
         };
         self.reserve(owner, reads, now)?;
         let branch = self.flag(owner, task.as_ref(), link.as_ref())?;
@@ -1284,11 +1282,12 @@ impl Host {
             } else {
                 held.charges
             };
-            // An open allowance holds its whole limit, so the grants under it are not counted a second time.
+            // An open allowance holds its whole limit, so nothing below it is counted a second time.
             if held
                 .above()
                 .is_some_and(|above| allowances.contains(&above))
             {
+                allowances.insert(*serial);
                 continue;
             }
             if held.allows() && open(held.state) {

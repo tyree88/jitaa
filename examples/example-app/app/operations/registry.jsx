@@ -1,5 +1,5 @@
 import {Machine,ReviewServer,connectionName} from './machine'
-import {direct,evidence,merge,reach,stamp} from './network.mjs'
+import {direct,evidence,merge,reach,stamp,standing} from './network.mjs'
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState,useEffect,useRef} from 'react'
 import './network.css'
@@ -60,7 +60,7 @@ function Setup({token,close}){
 // What a disconnect would end now: the approved and waiting reads on this source, or all reads of this execution.
 function Affected({source,feeds}){
   const reads=feeds.sources.filter(s=>s.gateway&&!s.gateway.closed).flatMap(({id,name,gateway:g})=>
-    [...g.grants.map(r=>({...r,label:r.ending?'End not confirmed':'Allowed'})),
+    [...g.grants.map(r=>({...r,label:standing(r)})).filter(r=>r.label!=='Not allowed'),
       ...(g.request?[{request:g.request,source:g.requestedSource,connection:g.connection,tool:g.requestedTool,target:g.target,label:'Waiting for approval'}]:[])]
       .filter(r=>id===source.id||r.source===source.id).map(r=>({...r,id,name})))
   const agents=new Set(reads.map(r=>r.id)).size,count=reads.length+(reads.length===1?' read':' reads')
@@ -96,7 +96,7 @@ function Dialog({intent,session,feeds,close}){
       else close()
     }catch(err){
       fail(err.status===409?'Choose a unique name. Each workspace holds up to 16 connections.':
-        err.status===503?'The source is disconnected and its reads have stopped. The engine did not confirm the end. Check the live graph.':
+        action==='remove'&&err.status===503?'The source is disconnected and its reads have stopped. The engine did not confirm the end. Check the live graph.':
         err.status===400?'Check the source fields. URLs must use public HTTPS or 127.0.0.1 and have no credentials, query or fragment.':
         'Connection update failed. Check the host and reload to reconnect.')
     }finally{wait(false)}

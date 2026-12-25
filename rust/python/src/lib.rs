@@ -11,6 +11,7 @@ use ephemeral_host::{
 use pyo3::exceptions::{
     PyConnectionError, PyException, PyOSError, PyPermissionError, PyRuntimeError, PyValueError,
 };
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyString};
 use std::cell::RefCell;
@@ -120,35 +121,38 @@ fn readings(clock: Py<PyAny>) -> Clock {
     Box::new(move || ask(|py| Ok(reading(clock.bind(py).call0()?.as_any())))?)
 }
 
-/// The record with the fields and names of the Python host's own.
+/// The record with the fields and names of the Python host's own. Every record shares one Python string for each field
+/// name and each fixed value. Other text gets a copy, because an interned string is never freed on some versions of
+/// Python, such as 3.12.3.
 fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
     let entry = PyDict::new(py);
-    entry.set_item("time", event.time)?;
-    entry.set_item("request_id", &event.request_id)?;
-    entry.set_item("assignment", &event.assignment)?;
-    entry.set_item("principal", &event.principal)?;
-    entry.set_item("worker", &event.worker)?;
-    entry.set_item("operation", &event.operation)?;
-    entry.set_item("approved_resource", &event.approved_resource)?;
-    entry.set_item("requested_resource", &event.requested_resource)?;
-    entry.set_item("phase", event.phase)?;
-    entry.set_item("decision", if event.allowed() { "allow" } else { "deny" })?;
-    entry.set_item("reason", event.reason)?;
-    entry.set_item("capability", &event.capability)?;
-    entry.set_item("adapter", &event.adapter)?;
-    entry.set_item("requester", &event.requester)?;
+    let decision = if event.allowed() { "allow" } else { "deny" };
+    entry.set_item(intern!(py, "time"), event.time)?;
+    entry.set_item(intern!(py, "request_id"), &event.request_id)?;
+    entry.set_item(intern!(py, "assignment"), &event.assignment)?;
+    entry.set_item(intern!(py, "principal"), &event.principal)?;
+    entry.set_item(intern!(py, "worker"), &event.worker)?;
+    entry.set_item(intern!(py, "operation"), &event.operation)?;
+    entry.set_item(intern!(py, "approved_resource"), &event.approved_resource)?;
+    entry.set_item(intern!(py, "requested_resource"), &event.requested_resource)?;
+    entry.set_item(intern!(py, "phase"), PyString::intern(py, event.phase))?;
+    entry.set_item(intern!(py, "decision"), PyString::intern(py, decision))?;
+    entry.set_item(intern!(py, "reason"), PyString::intern(py, event.reason))?;
+    entry.set_item(intern!(py, "capability"), &event.capability)?;
+    entry.set_item(intern!(py, "adapter"), &event.adapter)?;
+    entry.set_item(intern!(py, "requester"), &event.requester)?;
     // The Python engine has none of these, so a record holds only the ones that apply.
     for (name, value) in [
-        ("task", &event.task),
-        ("upstream", &event.upstream),
-        ("effect", &event.effect),
+        (intern!(py, "task"), &event.task),
+        (intern!(py, "upstream"), &event.upstream),
+        (intern!(py, "effect"), &event.effect),
     ] {
         if let Some(value) = value {
             entry.set_item(name, value)?;
         }
     }
     if !event.parents.is_empty() {
-        entry.set_item("parents", &event.parents)?;
+        entry.set_item(intern!(py, "parents"), &event.parents)?;
     }
     Ok(entry)
 }
@@ -999,7 +1003,8 @@ impl Host {
             .map_err(|refusal| refused(refusal, "Task ending denied"))
     }
 
-    /// The owner lets the worker of this request ask for grants under it. Returns the handle that names the allowance.
+    /// The owner lets the worker of this request ask for grants under it. `under` is the handle of the allowance above
+    /// it, if any. Returns the handle that names the allowance.
     #[allow(clippy::too_many_arguments)] // The positional call Python makes.
     fn allow_delegation(
         &self,
@@ -1010,11 +1015,12 @@ impl Host {
         recipients: BTreeSet<String>,
         grants: Bound<'_, PyAny>,
         effect: Option<String>,
+        under: Option<&str>,
     ) -> PyResult<String> {
         let request = requested(request, effect)?;
         let (task, grants) = (task.0.clone(), count(&grants)?);
         self.timed(py, "Approval denied", |host, now| {
-            host.allow_delegation(owner, request, task, recipients, grants, now)
+            host.allow_delegation(owner, under, request, task, recipients, grants, now)
         })
         .map(|receipt| receipt.handle)
     }

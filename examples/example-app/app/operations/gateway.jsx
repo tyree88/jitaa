@@ -1,6 +1,6 @@
 import {useLocalModel} from './model'
 import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react'
-import {activity,assignments,direct,routedIds} from './network.mjs'
+import {activity,assignments,direct,routedIds,standing} from './network.mjs'
 import './gateway.css'
 
 function Key({credential,dynamic,done}){
@@ -134,12 +134,17 @@ export function ConnectAgent({session,feeds,inventory,focus}){
   </>
 }
 
-function Countdown({deadline}){
+function useNow(){
   const [now,set]=useState(Date.now)
   useEffect(()=>{
     const timer=setInterval(()=>set(Date.now()),1000)
     return ()=>clearInterval(timer)
   },[])
+  return now
+}
+
+function Countdown({deadline}){
+  const now=useNow()
   const remaining=Math.max(0,Math.ceil((deadline-now)/1000))
   return <code>{remaining?Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0')+' left':'Time is over'}</code>
 }
@@ -204,10 +209,10 @@ function Now({events,source}){
 // One approved request. It has its own limit, deadline and reference, and the owner can end it alone.
 // It stays on the card until the authority confirms the end.
 function Grant({grant:r,recipient,execution,busy,aside,end,marked}){
-  const id=useId()
+  const id=useId(),now=useNow()
   return <div className="gwGrant" aria-current={marked}>
   <details>
-    <summary>{r.ending?'End not confirmed':'Allowed'} · {r.connection} · {r.tool} · {r.target} {marked&&<b>Selected</b>} <Countdown deadline={r.deadline}/></summary>
+    <summary>{standing(r,now)} · {r.connection} · {r.tool} · {r.target} {marked&&<b>Selected</b>} <Countdown deadline={r.deadline}/></summary>
     {r.uid&&<code>Workload {r.uid}</code>}
     <code>Source {r.source}</code>
     <code>Read {r.tool}{given(r.inputs)} → {r.fields.join(', ')}</code>
@@ -297,10 +302,20 @@ function Access({session,source,connected,events,selection={},select,hold}){
   </article>
 }
 
-export function GatewayAccess({session,feeds,selection={},select,panel,hold}){
-  const agents=feeds.sources.filter(s=>s.gateway?.execution)
+function Assignments({feeds,selection,open}){
+  useNow() // An assignment can reach its deadline without an event.
   const routes=selection.source&&routedIds(feeds.events,feeds.sources,selection.source)
   const known=assignments(feeds).filter(a=>!routes||a.source===selection.source||routes.has(a.assignment))
+  return known.length>0&&<details className="gwResult" open={open}>
+    <summary>Assignments · {known.length} · Last confirmed by the engine and live state</summary>
+    {known.map(a=><div className="gwAssigned" key={a.assignment}><code>{a.assignment}</code> {feeds.sources.find(s=>s.id===a.source)?.name}{a.tool&&' · '+a.tool}
+      {' · Last confirmed '}{a.confirmed==='unknown'?'unknown':a.confirmed.phase+' at '+new Date(a.confirmed.at).toISOString()}
+      {' · Live state '}{a.live}</div>)}
+  </details>
+}
+
+export function GatewayAccess({session,feeds,selection={},select,panel,hold}){
+  const agents=feeds.sources.filter(s=>s.gateway?.execution)
   return <section className="gwAgents" aria-label="Gateway access">
     {agents.filter(s=>s.gateway.problem).map(s=>
       <p key={s.id} role="alert">{s.name} · {s.gateway.problem}</p>)}
@@ -313,11 +328,6 @@ export function GatewayAccess({session,feeds,selection={},select,panel,hold}){
         {feeds.events.filter(e=>e.execution===s.gateway.execution&&e.measurement).reverse().map(e=>
           <div key={e.seq}><code>{e.target} · {e.tool}</code> {e.measurement}</div>)}
       </details>)}
-    {known.length>0&&<details className="gwResult" open={panel==='Assignments'}>
-      <summary>Assignments · {known.length} · Last confirmed by the engine and live state</summary>
-      {known.map(a=><div className="gwAssigned" key={a.assignment}><code>{a.assignment}</code> {feeds.sources.find(s=>s.id===a.source)?.name}{a.tool&&' · '+a.tool}
-        {' · Last confirmed '}{a.confirmed==='unknown'?'unknown':a.confirmed.phase+' at '+new Date(a.confirmed.at).toISOString()}
-        {' · Live state '}{a.live}</div>)}
-    </details>}
+    <Assignments {...{feeds,selection}} open={panel==='Assignments'}/>
   </section>
 }

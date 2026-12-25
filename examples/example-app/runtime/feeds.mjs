@@ -384,10 +384,11 @@ export function feeds(file=':memory:',origin){
       next.records=s.records
       next.updated=s.updated
     }else if(input.action==='remove'){
-      // First, so that no other command finds the source or opens it again while the engine answers.
-      sources.delete(s.id)
       const ended=[]
-      if(s.gateway?.closed===false) ended.push(await s.gateway.finish('Revoked'))
+      // An execution stays listed until its end is known, so that the disconnect of a source still finds it and waits too.
+      if(s.gateway?.over===false) ended.push(await s.gateway.finish('Revoked'))
+      // Before the wait below, so that no other command finds the source or opens it again while the engine answers.
+      sources.delete(s.id)
       stop(s)
       ended.push(...await Promise.all(forOwner(owner).map(child=>child.gateway?.lose(s.id))))
       db.exec('BEGIN')
