@@ -771,6 +771,27 @@ class RustDelegationTests(ChainLab):
                     self.grant(ORDER, worker="clerk", reads=6)
                 self.grant(ORDER, worker="clerk", reads=5)
 
+    def test_an_ended_lower_allowance_returns_only_unspent_reads_to_the_pools(self):
+        for pool in ("owner_reads", "organization_reads"):
+            with self.subTest(pool):
+                self.setUp()
+                setattr(self.auth, pool, {"ann": 6} if pool == "owner_reads" else 6)
+                upper = self.allow()
+                lower = self.below(upper)
+                grant = self.third(lower, reads=2)
+                self.assertEqual(self.read(grant, worker=self.audit), PAID)
+                self.auth.close("ann", lower, "cancelled")
+                with self.assertRaises(PermissionError):
+                    self.grant(ORDER, worker="clerk", reads=3)
+                self.grant(ORDER, worker="clerk", reads=2)  # The upper one holds four. The read below is one of them.
+                with self.assertRaises(PermissionError):
+                    self.grant(ORDER, worker="clerk", reads=1)
+                self.auth.close("ann", upper, "cancelled")
+                with self.assertRaises(PermissionError):  # Three of the four come back.
+                    self.grant(ORDER, worker="clerk", reads=4)
+                self.grant(ORDER, worker="clerk", reads=3)
+                self.assertEqual(self.counts(), Counts(1, 0, 0, 0, 1))
+
     def test_requests_at_both_levels_at_once_exceed_neither_limit(self):
         for bound, limits in (("reads", dict(reads=5)), ("grants", dict(reads=300, grants=6))):
             with self.subTest(bound):
@@ -981,6 +1002,42 @@ class RustDelegationTests(ChainLab):
                 self.auth.close("ann", link, "cancelled")
                 ended = [event["assignment"] for event in self.auth.events if event["phase"] == "cancelled"]
                 self.assertEqual((len(ended), len(set(ended))), ({"upper": 5, "lower": 3, "grant": 1}[level],) * 2)
+
+    def test_ending_the_task_ends_every_link_of_a_chain(self):
+        upper = self.allow()
+        lower = self.below(upper)
+        grant = self.third(lower)
+        links = [event["assignment"] for event in self.auth.events if event["phase"] in ("allow", "approve")]
+        self.auth.end_task("ann", self.task)
+        self.assertEqual(self.states(upper, lower, grant), ["cancelled"] * 3)
+        self.assertEqual(self.read(grant, worker=self.audit), "cancelled")
+        self.assertIsNone(self.third(lower))
+        self.assertIsNone(self.send(self.message(upper, reads=1)))
+        self.assertEqual((self.issued(), self.counts()), (2, NOTHING))
+        ended = [event["assignment"] for event in self.auth.events if event["phase"] == "cancelled"]
+        self.assertEqual((len(links), ended), (3, links))  # One record for each link.
+
+    def test_a_task_ending_without_a_clock_stops_the_whole_chain(self):
+        upper = self.allow()
+        lower = self.below(upper)
+        grant, beside = self.third(lower), self.delegate(upper, reads=1)
+        unrelated = self.grant(ORDER, worker="clerk", task=self.auth.task("ann"))
+        self.now = None
+        with self.assertRaises(ValueError):
+            self.auth.end_task("ann", self.task)
+        self.now = 0
+        self.assertEqual(self.states(upper, lower, grant, beside), ["active"] * 4)  # Nothing is recorded yet.
+        self.assertEqual(self.read(grant, worker=self.audit), "cancelled")
+        self.assertEqual(self.read(beside, worker=self.stock), "cancelled")
+        self.assertIsNone(self.third(lower))
+        self.assertIsNone(self.send(self.message(upper, reads=1)))
+        with self.assertRaises(PermissionError):
+            self.below(upper, reads=1)
+        self.assertEqual((self.issued(), self.counts()), (3, NOTHING))
+        self.auth.end_task("ann", self.task)  # The owner asks again and it is recorded.
+        ended = [event["assignment"] for event in self.auth.events if event["phase"] == "cancelled"]
+        self.assertEqual((len(ended), len(set(ended))), (4, 4))
+        self.assertEqual(self.read(unrelated, worker=self.clerk), PAID)
 
     def test_an_expiry_at_either_level_ends_what_is_below_it(self):
         for how, bottom in product(("a request below", "a request above", "a status", "a surrender", "a resume",
