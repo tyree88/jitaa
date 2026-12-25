@@ -29,6 +29,7 @@ from authorization import Authority, Capability, MetadataTool, Request, Unconfir
 from rust_conversations_suite import *  # Its cases run with this suite. The names below come after, so they win.
 from rust_chain_cases import RustChainTests  # noqa: F401 (collected here)
 from rust_commission_suite import RustApprovalTests, RustCommissionTests, RustLaunchTests  # noqa: F401 (collected here)
+from rust_delegation_cases import RustDelegationTests  # noqa: F401 (collected here)
 from rust_disclosure_cases import (  # noqa: F401 (collected here)
     RustCollaborationTests, RustDeclassificationTests, RustDisclosureTests)
 from rust_nested_cases import RustNestedTaskTests  # noqa: F401 (collected here)
@@ -128,7 +129,7 @@ for name in ("invoked", "committing", "late", "failing", "fences"):
 DECISIONS = {"approve", "read", "write", "authorize", "close", "surrender", "status", "resume", "restrict", "suspend",
              "lift", "review", "settle", "discover", "worker_status", "worker_surrender", "worker_discover",
              "request", "escalate", "offer", "decline", "take", "worker_request", "worker_escalate", "worker_take",
-             "retire"}
+             "retire", "allow_delegation", "worker_delegate"}
 
 
 def python_decided(*_, **__):
@@ -998,8 +999,14 @@ class RustHostTests(unittest.TestCase):
     def test_a_log_or_clock_that_calls_the_host_back_is_refused(self):
         # The host is deciding, so it cannot answer. It must neither wait for itself nor change under the decision.
         auth, handle = self.auth, self.auth.approve(self.owner, **EXAMPLE)
-        own = {"status": {"handle": handle}, "surrender": {"handle": handle}, "discover": {"resource": "alpha"}}
+        own = {"status": {"handle": handle}, "surrender": {"handle": handle}, "discover": {"resource": "alpha"},
+               "delegate": dict(handle=handle, worker="b", action="metadata.read", resource="alpha",
+                                capability=self.REGION.reference, request_key="d", duration=5, reads=1)}
+        allowed = dict(EXAMPLE, capability=self.REGION.reference, reads=1, request_key="allow")
+        allowed["delegator"] = [allowed.pop(name) for name in ("recipient", "worker")][0]
+        task = auth.task(self.owner)
         calls = {
+            "allow": lambda: auth.allow_delegation(self.owner, recipients={"b"}, grants=1, task=task, **allowed),
             "approve": lambda: auth.approve(self.owner, **EXAMPLE),
             "close": lambda: auth.close(self.owner, handle, "cancelled"),
             "restrict": lambda: auth.restrict(*self.STEWARD),
@@ -1083,6 +1090,7 @@ class RustHostTests(unittest.TestCase):
             "fields": lambda: host.fields(handle),
             "state": lambda: host.state(handle),
             "pending": host.pending,
+            "delegated": lambda: host.delegated(self.owner),
         })
         self.assertEqual(host.authorize("invoke", self.a, handle, "metadata.read", "alpha", "call-1"), "approved")
         self.assertEqual(heard, dict.fromkeys(calls, "The host cannot decide"))

@@ -1006,6 +1006,7 @@ fn a_record_carries_aliases_and_no_secret() {
         time: Some(2.0),
         request_id: "r1".into(),
         task: None,
+        upstream: None,
         assignment: Some(receipt.reference.clone()),
         principal: some("worker-a"),
         worker: some("worker-a"),

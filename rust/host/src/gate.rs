@@ -137,6 +137,7 @@ impl Gate {
         patience: Duration,
     ) -> Result<State, Refusal> {
         let mut host = self.enter()?;
+        host.sever(handle, |held| held.owner == owner);
         host.drain(patience, |host| {
             host.serial(handle, |held| held.owner == owner)
         });
@@ -155,6 +156,7 @@ impl Gate {
         patience: Duration,
     ) -> Result<State, Denied> {
         let mut host = self.enter().map_err(|_| Denied::Unavailable)?;
+        host.sever(handle, |held| held.request.worker == worker);
         host.drain(patience, |host| {
             host.serial(handle, |held| held.request.worker == worker)
         });
