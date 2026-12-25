@@ -4,11 +4,14 @@ run. The adapter is imported in the tests, because the SPIRE lab does not mount 
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import suppress
+from time import monotonic, sleep
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -22,6 +25,25 @@ DENIALS = {
     # The engine cannot know the adapter's page or words, so these two calls are admitted and the adapter refuses them.
     "unmapped word": ("ValueError: This adapter does not map the value", 1),
     "grant for the other page": ("ValueError: This adapter serves another page", 1), "retired host": ("revoked", 0)}
+
+# The end of the real run in a process of its own, with the real relay. Notion is the silent port, so nothing answers.
+ENDING = """
+import sys
+from uuid import uuid4
+from examples.notion import prove, store
+prove.API, store.TIMEOUT = sys.argv[1], float(sys.argv[2])
+relay, page = prove.Relay(), str(uuid4())
+at = dict(api=f"http://127.0.0.1:{relay.server_port}", version=prove.VERSION, resource=prove.PAGE, page=page,
+          property="s", options={"value-2": "second"})
+with prove.restoring(prove.reader("made-up"), relay, page, "s", "first", "Not started"):
+    if store.TIMEOUT < 1:
+        raise RuntimeError("Any other stop")
+    stage = prove.Stage(at, "made-up")
+    try:
+        print("OUTCOME", stage.write(stage.grant("first")))
+    finally:
+        stage.host.close()
+"""
 
 
 class Silent:
@@ -170,6 +192,45 @@ class RustPageTests(unittest.TestCase):
         self.assertNotIn(TOKEN, str(refused.exception))
         with self.assertRaises(ValueError):
             self.stage().grant(None)
+
+    def start(self, *arguments):
+        run = subprocess.Popen([sys.executable, "-B", *arguments], text=True, start_new_session=True,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
+        self.addCleanup(run.kill)
+        return run
+
+    def test_a_stopped_run_names_the_status_and_an_open_update(self):
+        ways = {signal.SIGINT: os.killpg, signal.SIGTERM: os.kill}  # Ctrl-C reaches the workers too.
+        for number, (ending, stop) in enumerate(ways.items(), 1):
+            with self.subTest(ending.name):
+                run, late = self.start("-c", ENDING, self.silent.api, "30"), monotonic() + 15
+                while self.silent.count() < number and run.poll() is None and monotonic() < late:
+                    sleep(0.02)
+                if run.poll() is None:
+                    stop(run.pid, ending)
+                said, errors = run.communicate(timeout=20)
+                self.assertEqual(self.silent.count(), number, errors)  # One update and no read after it.
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("had the status 'Not started' at the start", said, errors)
+                self.assertIn("may still land", said)
+                self.assertNotIn("last read", said)
+                self.assertNotIn("OUTCOME", said)
+
+    def test_a_failed_last_read_still_names_the_status(self):
+        run = self.start("-c", ENDING, self.silent.api, "0.2")
+        said, errors = run.communicate(timeout=20)
+        self.assertEqual((run.returncode, self.silent.count()), (1, 1), errors)
+        self.assertIn("had the status 'Not started' at the start", said)
+        self.assertIn("The last read failed", said)
+        self.assertIn("Any other stop", errors)
+
+    def test_a_run_without_a_record_says_that_it_fills_no_matrix(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for more, lines in (([], 1), (["--record", f"{folder}/notion.json"], 0)):
+                run = self.start("-m", "examples.notion.prove", "--page", "a" * 32, "--other", "b" * 32, *more)
+                said, errors = run.communicate(timeout=20)
+                self.assertEqual((run.returncode, said.count("will not fill the adapter matrix")), (1, lines), errors)
 
     def test_without_a_token_the_run_stops(self):
         run = subprocess.run([sys.executable, "-B", "-c", "from examples.notion import prove; prove.ask_token()"],

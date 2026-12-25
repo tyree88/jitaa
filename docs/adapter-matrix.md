@@ -53,28 +53,34 @@ Notion write:
 - **Mediated access, not revoked credentials.** After a task ended, the adapter's own token still reads the object, and the run measures that. The engine, the adapter and the worker's missing network stand between a task and that token.
 - The Kubernetes server is a throwaway k3s API server with made-up objects and no pods, on one arm64 Mac.
 - The counts of requests come from the API server's own audit log. The counts of admitted reads come from the engine's records.
-- The printer trusts the file that a run wrote. It checks which engine and adapter files made it, not who made it.
+- The printer trusts the file that a run wrote. It compares the hashes of the adapter's files and of its run. It knows the engine only by its commit stamp, so a local change of the engine's code after the export would not show. It does not know who made the run.
 
 ## Make it again
 
-Build from a commit in a new directory, because a result counts only for its own commit. The Kubernetes run needs Docker and takes about half a minute.
+A result counts only for its own commit, so build one commit in a new directory. This needs Git, Python 3.12 and [rustup](https://rustup.rs), which gets the pinned Rust version, and a network connection for the build. Put the full commit in place of `COMMIT`:
 
 ```sh
-mkdir "$BUILD" && git archive HEAD | tar -x -C "$BUILD" && cd "$BUILD"
+git clone https://github.com/tyree88/ephemeral-agents.git
+mkdir adapter-run && git -C ephemeral-agents archive COMMIT | tar -x -C adapter-run && cd adapter-run
 python3.12 -m venv .venv && .venv/bin/python -m pip install --no-deps ./rust/python
+```
+
+Stay in that directory. The Kubernetes run needs Docker and takes about half a minute:
+
+```sh
 PYTHONPATH=.:examples/example-app/runtime .venv/bin/python -B examples/example-app/test/task_status_live.py --record kubernetes.json
 PYTHONPATH=.:tests .venv/bin/python -B tests/adapter_matrix.py kubernetes.json
 ```
 
-The maintainer fills the Notion column with one run in their own terminal, in the same build. [`prove.py`](../examples/notion/prove.py) says how to prepare the test workspace. The command is the one in that file with `--record` at the end:
+The maintainer fills the Notion column with one run in their own terminal, in the same directory. The top of [`prove.py`](../examples/notion/prove.py) says how to prepare the test workspace, and what to delete afterwards. Keep the quotes around the two links:
 
 ```sh
-PYTHONPATH=tests .venv/bin/python -B -m examples.notion.prove --page TARGET_LINK --other OTHER_LINK --record notion.json
+PYTHONPATH=tests .venv/bin/python -B -m examples.notion.prove --page "TARGET_LINK" --other "OTHER_LINK" --record notion.json
 PYTHONPATH=.:tests .venv/bin/python -B tests/adapter_matrix.py kubernetes.json notion.json
 ```
 
-It asks for the token at a hidden prompt. The file holds the names of the rows, their counts and whether they passed, with the versions and the date. It holds no token, workspace, page or answer of Notion. A run without `--record`, or on another commit, does not fill the column.
+It asks for the token at a hidden prompt. If it stops early, it says which status to set back by hand. `--record` empties the file that it names, and only a finished run fills it. The file holds the names of the rows, their counts and whether they passed, with the versions and the date. It holds no token, workspace, page or answer of Notion. A run without `--record`, or on another commit, does not fill the column.
 
-At best that run gives six lines "enforced", six "partially enforced" and one "observed only", because our own relay counts the requests to Notion.
+At best that run gives six lines "enforced", five "partially enforced" and two "observed only", because our own relay counts the requests to Notion and the updates that landed.
 
 CI runs the [logic of the contract](../tests/rust_adapter_cases.py) in the binding suite, with made-up rows, and checks that the printer certifies nothing without a real run. It contacts no provider.

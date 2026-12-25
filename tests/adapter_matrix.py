@@ -86,7 +86,7 @@ ADAPTERS = {
     "notion": dict(
         title="Notion write",
         files=["examples/notion/store.py", "examples/notion/prove.py"],
-        command="PYTHONPATH=tests python3 -B -m examples.notion.prove --page TARGET_LINK --other OTHER_LINK "
+        command="PYTHONPATH=tests python3 -B -m examples.notion.prove --page \"TARGET_LINK\" --other \"OTHER_LINK\" "
                 "--record FILE",
         claims=[
             (ENFORCED, "", dict(denied=["denied: other worker", "denied: verifier unavailable"])),
@@ -110,8 +110,8 @@ ADAPTERS = {
             (OBSERVED, "Our own relay counts the requests. The run has no count from Notion.",
              dict(served=["one page, one property", "task B continues"],
                   around=["control: A's update without the engine lands"])),
-            (PARTIAL, "The run reads the page back from Notion after each update. How many updates landed is the count "
-                      "of our own relay, so a second equal update would not show on the page.",
+            (OBSERVED, "Our own relay counts the updates that landed. The run reads the page back from Notion, but a "
+                       "second equal update would not show there.",
              dict(served=["one page, one property", "task B continues", "the same effect then lands"])),
             (PARTIAL, "Only while the host runs, because it keeps its records in memory.",
              dict(withheld=["Notion answers 200 and the answer is lost"],

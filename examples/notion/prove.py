@@ -1,26 +1,34 @@
-"""The run against Notion (#264). One person makes it by hand, in their own terminal, with a test workspace.
+r"""The run against Notion (#264). One person makes it by hand, in their own terminal, with a test workspace.
 
 Nobody has made this run yet, so it is no evidence yet. CI runs only its first part, against a port that never answers.
 
-Once, in a new free Notion workspace that holds nothing else:
-1. Add a full-page database. Give it a Status property (type Status, with its three default options) and one Text
-   property. Add no formula, rollup, button or automation.
+Prepare Notion once:
+1. Make a new free workspace that holds nothing else, and stay in it. In it add a full-page database. Give it a Status
+   property (type Status, with its three default options) and one Text property. Add no formula, rollup, button or
+   automation.
 2. Add two pages, "target" and "other". Give each a status and some text.
-3. In the Developer portal add a connection with the authentication method "API token". Allow it to read content and to
-   update content, nothing else.
+3. In the Developer portal add a connection with the authentication method "API token". It belongs to the workspace that
+   is open when you make it, so open the test workspace first. Allow it to read content and to update content, nothing
+   else.
 4. In the database: ••• > Connections > Add connection. Both pages are shared, so only the grant protects the other.
 5. Open each page and copy its link.
 
-Then build from one commit and run, from the root of that build:
+Build one commit in a new directory, as "Make it again" in docs/adapter-matrix.md says. In that directory, with your two
+links in the quotes, because zsh refuses a link with a ? without them:
 
-    PYTHONPATH=tests python3 -B -m examples.notion.prove --page TARGET_LINK --other OTHER_LINK
+    PYTHONPATH=tests .venv/bin/python -B -m examples.notion.prove --page "TARGET_LINK" --other "OTHER_LINK" \
+        --record notion.json
 
-It asks for the token without showing it, reads, names the workspace and the two pages, and waits for "yes" before its
-first update. It updates only the status of the target page: five times, and once with an option that does not exist.
-The last update sets the status that the page started with. A failed row says what was expected and what happened.
+It asks for the token without showing it, reads, names the workspace, the two pages and the status of the target page,
+and waits for "yes" before its first update. It updates only the status of the target page: five times, and once with an
+option that does not exist. The last update sets the status that the page started with. If the run stops before that, it
+says which status to set back by hand. A failed row says what was expected and what happened.
 
-`--record FILE` also writes the rows as JSON for tests/adapter_matrix.py: names, counts and pass or fail, never the
-token, the workspace or a page. It adds one row, an expired grant, which sends nothing."""
+`--record` empties the file that it names, and a finished run writes its rows there for tests/adapter_matrix.py: names,
+counts and pass or fail, never the token, the workspace or a page. Without it the run does not fill the matrix. It adds
+one row, an expired grant, which sends nothing.
+
+Afterwards delete the connection in the Developer portal, so that its token stops working."""
 
 import argparse
 import getpass
@@ -30,6 +38,7 @@ import os
 import platform
 import re
 import select
+import signal
 import ssl
 import stat
 import sys
@@ -53,7 +62,7 @@ from _rust_authority import RustAuthority
 from scenario import LocalWorker, run_worker
 
 from examples.notion import store as adapter
-from examples.notion.store import DEFINITION, approve_update, ask, connect, page_tool
+from examples.notion.store import DEFINITION, approve_update, ask, connect, page_tool, refusal
 
 API, VERSION = "https://api.notion.com", "2026-12-01"
 PAGE, OTHER = "target-page", "other-page"  # Aliases. A page ID would enter the records.
@@ -82,6 +91,7 @@ def holdings(own):
 
 def reporting_worker(control, channel):
     """A worker that first tells the host what it holds, then works as any other."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Else Ctrl-C reaches the host as a broken pipe, and the run goes on.
     control.send_bytes(json.dumps(holdings({control.fileno(), channel.fileno()})).encode())
     run_worker(control, channel)
 
@@ -91,8 +101,12 @@ def reporting_worker(control, channel):
 class Stage:
     def __init__(self, configuration, token):
         self.host = workers.Host(lambda alias: LocalWorker(target=reporting_worker), bindings=Workers())
-        self.a, self.b = self.host.start("worker-a"), self.host.start("worker-b")
-        self.held = [json.loads(worker.control.recv_bytes()) for worker in (self.a, self.b)]
+        try:
+            self.a, self.b = self.host.start("worker-a"), self.host.start("worker-b")
+            self.held = [json.loads(worker.control.recv_bytes()) for worker in (self.a, self.b)]
+        except BaseException:
+            self.host.close()
+            raise
         self.auth = RustAuthority({(owner, worker, resource) for owner in ("ann", "bob")
                                    for worker in ("worker-a", "worker-b") for resource in (PAGE, OTHER)},
                                   monotonic, capabilities=(DEFINITION,))
@@ -220,13 +234,13 @@ HINTS = {401: "The token is wrong or was replaced. Copy it again from the Config
 
 class Relay(ThreadingHTTPServer):
     """The store sends to this port. It counts each connection and passes each update on to Notion over TLS, with the
-    store's own token. It can lose the answer after Notion gave it."""
+    store's own token. It can lose the answer after Notion gave it. A clear answer says whether the update landed."""
 
     daemon_threads = True
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Forward)
-        self.sent = self.landed = 0
+        self.sent = self.landed = self.clear = 0
         self.loses, self.said, self.trouble = False, [], []
         Thread(target=self.serve_forever, daemon=True).start()
 
@@ -243,6 +257,7 @@ class Forward(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         token = self.headers["Authorization"].removeprefix("Bearer ")
         status, answer = ask(connect(API), token, self.headers["Notion-Version"], "PATCH", self.path, body)
+        self.server.clear += status == 200 or refusal(status, answer) is not None
         if status == 200:
             self.server.landed += 1
             if self.server.loses:
@@ -308,7 +323,7 @@ def look(page, prop):
 
 
 def survey(read, target, other, name):
-    """Only reads. Returns the adapter's page, property and options, and what the person must confirm."""
+    """Only reads. Returns the adapter's property and options, and what the person must confirm."""
     me = read("/v1/users/me")["bot"]
     if me.get("owner", {}).get("type") != "workspace":
         raise Stop("This token acts as a person. Use the API token of an internal connection.")
@@ -324,13 +339,34 @@ def survey(read, target, other, name):
     if not prop or prop["type"] != "status":
         raise Stop(f"The database has no property {name!r} of the type Status. Use --property for another name.")
     first, _ = look(pages[0], prop["id"])
-    options = [option["id"] for option in read(f"/v1/data_sources/{source}")["properties"][name]["status"]["options"]]
+    found = read(f"/v1/data_sources/{source}")["properties"][name]["status"]["options"]
+    options = {option["id"]: option["name"] for option in found}
     if first not in options or len(options) < 3:
         raise Stop("Give the target page a status, and the property at least three options.")
-    options.remove(first)
+    status = options.pop(first)
     title = ["".join(part["plain_text"] for item in page["properties"].values() if item["type"] == "title"
                      for part in item["title"]) or "untitled" for page in pages]
-    return prop["id"], [first, *options[:2]], (me.get("workspace_name"), *title)
+    return prop["id"], [first, *list(options)[:2]], (me.get("workspace_name"), *title, status)
+
+
+@contextmanager
+def restoring(read, relay, page, prop, first, name):
+    """Whatever ends the run, say which status the target page had, and only then whether it shows it."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("Stopped."))
+    try:
+        yield
+    finally:
+        print(f"\nThe target page had the status {name!r} at the start. If it shows another one, set it back by hand.",
+              flush=True)
+        relay.shutdown()  # It passes on nothing that it has not accepted yet.
+        if relay.sent > relay.clear:
+            print("An update has no clear answer, so it may still land. Wait two minutes before you look at the page.")
+        else:
+            try:
+                now, _ = look(read(f"/v1/pages/{page}"), prop)
+                print("The last read showed", "that status." if now == first else "another status.")
+            except (Exception, SystemExit) as error:
+                print(f"The last read failed. {error}")
 
 
 class Proof:
@@ -461,14 +497,16 @@ def main():
     parser.add_argument("--property", default="Status", help="name of the status property (default: Status)")
     parser.add_argument("--record", type=Path, help="also write the rows to this file, for tests/adapter_matrix.py")
     asked = parser.parse_args()
+    if not asked.record:
+        print("Without --record FILE this run will not fill the adapter matrix.", flush=True)
     if not re.fullmatch("[0-9a-f]{40}", authorization.BUILD):
         raise Stop("This build names no commit, so its result would prove nothing. Build from `git archive`.")
     if asked.record:
         asked.record.write_text("")  # A run that stops early leaves no older result there.
     token = ask_token()  # Before any worker starts, because a local worker could read the same terminal.
     read = reader(token)
-    prop, options, (workspace, target, other) = survey(read, asked.page, asked.other, asked.property)
-    print(f"\nWorkspace: {workspace}\nWill change: {asked.property!r} of the page {target!r}\n"
+    prop, options, (workspace, target, other, status) = survey(read, asked.page, asked.other, asked.property)
+    print(f"\nWorkspace: {workspace}\nWill change: {asked.property!r} of the page {target!r}, now {status!r}\n"
           f"Must not change: the page {other!r}\nLeave these lines out when you share the result.")
     if input("Is this the test workspace? Type yes: ").strip() != "yes":
         raise Stop("Stopped. Nothing was written.")
@@ -478,12 +516,8 @@ def main():
                          property=prop, options=options)
     proof = Proof(read, relay, (asked.page, asked.other), prop, asked.record)
     print()
-    try:
+    with restoring(read, relay, asked.page, prop, options["value-1"], status):
         prove(proof, configuration, token)
-    finally:
-        now = proof.state()[0][0]
-        print("\nThe target page", "shows the status it started with." if now == options["value-1"]
-              else "does not show the status it started with. Set it back by hand.")
     date = datetime.now(timezone.utc).isoformat(timespec="seconds")
     print(json.dumps(dict(build=authorization.BUILD, python=platform.python_version(), notion_version=VERSION,
                           adapter=proof.stages[0].route, date=date, failed=proof.failed)))
