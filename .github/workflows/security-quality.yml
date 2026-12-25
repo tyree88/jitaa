@@ -47,6 +47,7 @@ jobs:
             --jobs 4 --strict --error --json --output /out/findings.json . >"$scan/output/run.log" 2>&1
           code=$?
           set -e
+          bash tools/security/opengrep-report-guard.sh "$scan/output/findings.json" "$code"
           python3 - "$scan/output/findings.json" <<'PY'
           import json, sys
           d = json.load(open(sys.argv[1]))
