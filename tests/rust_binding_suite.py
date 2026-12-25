@@ -4,6 +4,7 @@ import json
 import logging
 import random
 import re
+import signal
 import sys
 import unittest
 from pathlib import Path
@@ -1208,6 +1209,28 @@ class RustHostTests(unittest.TestCase):
         self.assertEqual(ran, [])
         other.join()
         self.assertEqual(ran, [True])
+
+    def test_a_signal_leaves_no_waiting_thread_passed_over(self):
+        # PFL-268: on macOS one thread then got no turn for as long as the others came. Linux does not show the fault.
+        host = self.bare(lambda event: sleep(0.001))
+        handle = host.approve(self.owner, None, astuple(Request(**EXAMPLE)))[0]
+        calls, end = [0] * 10, monotonic() + 20
+
+        def busy(n):
+            while min(calls) < 50 and monotonic() < end:
+                host.authorize("invoke", self.a, handle, "metadata.read", "alpha", f"call-{n}")
+                calls[n] += 1
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, lambda *_: None))
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, 0.03, 0.03)
+        others = [Thread(target=busy, args=(n,)) for n in range(1, 10)]
+        for other in others:
+            other.start()
+        busy(0)
+        for other in others:
+            other.join()
+        self.assertGreaterEqual(min(calls), 50)
 
     def test_an_interrupt_reaches_the_caller_after_the_decision(self):
         written, interrupts = [], True

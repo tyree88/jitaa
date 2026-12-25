@@ -316,6 +316,8 @@ GUARDS = [
     ("G", "gate wait: log or clock calls the host back after a wait", "gate.take(woken.unwrap_or_else(PoisonError::into_inner).0);", "drop(woken);"),
     ("G", "gate wait: a decision wakes no ending", "        turns.over += 1;\n", ""),
     ("G", "gate: waits for its turn outside idle", "self.block(&|| self.take(self.turns()));", "self.take(self.turns());"),
+    # Only macOS shows this one.
+    ("G", "gate: a thread that a signal passed over waits on", "wait_timeout(turns, PASSED_OVER)", "wait_timeout(turns, Duration::MAX)"),
     ("G", "gate drain: abandoned write not kept", "            self.abandon(&left, now);\n", ""),
     ("G", "gate drain: what it covers is not stopped", "let stopping = covered(self);", "let stopping: HashSet<u64> = HashSet::new();"),
     ("G", "gate drain: what it stopped stays stopped", "held.stopping -= 1;", "let _ = &held;"),

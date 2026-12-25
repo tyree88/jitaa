@@ -15,6 +15,10 @@ pub type Clock = Box<dyn Fn() -> Option<f64> + Send + Sync>;
 /// an interpreter lock.
 pub type Idle = fn(&(dyn Fn() + Sync));
 
+/// How long a thread waits for its turn before it looks again by itself. On macOS a signal can make `notify_one`
+/// pass one waiting thread over for as long as others come.
+const PASSED_OVER: Duration = Duration::from_millis(20);
+
 /// Why a protected call gave the worker nothing. Only `Denied` may reach the worker.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failed<E> {
@@ -102,8 +106,8 @@ impl<T: Send> Gate<T> {
     /// then competes for the interpreter lock only with threads that do not wait for this host.
     fn take(&self, mut turns: MutexGuard<'_, Turns>) {
         while turns.deciding.is_some() {
-            let woken = self.free.wait(turns);
-            turns = woken.unwrap_or_else(PoisonError::into_inner);
+            let woken = self.free.wait_timeout(turns, PASSED_OVER);
+            turns = woken.unwrap_or_else(PoisonError::into_inner).0;
         }
         turns.deciding = Some(thread::current().id());
     }
