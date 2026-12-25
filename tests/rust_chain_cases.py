@@ -35,7 +35,7 @@ def provide(path):
             calls[call] += 1
         if call == "order":
             row = db.execute("SELECT status, region FROM orders WHERE resource = :resource", ask).fetchone()
-            answer = dict(zip(("status", "region"), row or ()))
+            answer = {"lost": True} if mode.get("fails") else dict(zip(("status", "region"), row or ()))
         elif call == "commit":
             if mode.get("fails"):
                 answer = {"lost": True}
@@ -141,6 +141,8 @@ class ChainLab(unittest.TestCase):
 
     def order(self, resource, request_id):
         answer = self.ask("order", resource=resource)
+        if answer.get("lost"):
+            raise TimeoutError("private-provider-detail")
         if self.held:
             entered, resume = self.held
             entered.set()

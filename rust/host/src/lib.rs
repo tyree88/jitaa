@@ -591,12 +591,18 @@ impl Host {
         if self.restricted(&request.resource) || self.narrower_required(owner, &request.resource) {
             return Err(Refusal::NotPermitted);
         }
-        // A preapproved request cannot step around a failure its owner must review.
+        // A preapproved request cannot step around a failure its owner must review, nor can the holder of an
+        // allowance by naming another worker.
+        let above = match &link {
+            Some(Link::Under { above, .. }) => Some(*above),
+            _ => None,
+        };
         if preapproved
             && self.reviewed.contains(&request.resource)
             && self.approvals.values().any(|held| {
                 held.unreviewed
-                    && held.request.worker == request.worker
+                    && (held.request.worker == request.worker
+                        || above.is_some() && held.above() == above)
                     && held.request.resource == request.resource
             })
         {

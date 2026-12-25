@@ -341,6 +341,30 @@ class RustDelegationTests(ChainLab):
                 self.assertIsNone(self.send(message))
                 self.assertEqual((self.issued(), self.counts()), (1, NOTHING))
 
+    def test_a_failure_that_awaits_review_stops_new_grants_for_every_recipient(self):
+        for policy in ("review", "retry"):
+            with self.subTest(policy):
+                self.setUp()
+                self.auth.recovery = {"order-1": policy}
+                allowance, another = self.allow(), self.allow()
+                failing, sibling = (self.delegate(allowance, reads=1, worker=worker) for worker in ("stock", "audit"))
+                self.ask("mode", fails=True)
+                self.assertEqual(self.read(failing, worker=self.stock), "lost")
+                self.ask("mode")
+                if policy == "review":
+                    for worker in ("stock", "audit"):
+                        self.assertIsNone(self.send(self.message(allowance, worker=worker, reads=1)))
+                        self.assertEqual(self.issued(), 2)
+                    self.assertIsNotNone(self.send(self.message(another, worker="audit", reads=1)))
+                    self.assertEqual(self.read(sibling, worker=self.audit), PAID)  # It was issued before.
+                    self.assertEqual(self.counts(), Counts(2, 0, 0, 0, 1))
+                    self.auth.review("ann", failing)
+                for worker in ("stock", "audit"):
+                    grant = self.delegate(allowance, worker=worker, reads=1)
+                    self.assertEqual(self.read(grant, worker=self.host.worker(worker)), PAID)
+                self.assertIsNone(self.send(self.message(allowance, reads=1)))  # The review gives no read back.
+                self.assertEqual(self.counts(), Counts(4, 0, 0, 0, 3) if policy == "review" else Counts(3, 0, 0, 0, 2))
+
     def test_a_delegator_cannot_step_around_a_failure_the_owner_must_review(self):
         self.auth.recovery = {"order-1": "review"}
         allowance = self.allow(REFUND)
@@ -369,10 +393,11 @@ class RustDelegationTests(ChainLab):
 
     def test_a_branch_ending_reports_a_write_that_may_land(self):
         allowance = self.allow(REFUND, effect="refund-1")
-        one, two = (self.delegate(allowance, REFUND, worker=worker) for worker in ("stock", "audit"))
+        one, two = (self.delegate(allowance, REFUND, worker=worker, reads=1) for worker in ("stock", "audit"))
         lost = self.lose_a_refund(one, self.stock)
-        # The grants share the one effect that the owner named, so no other grant repeats it.
-        self.assertEqual(self.refund(two, worker=self.audit), "outcome_unknown")
+        # The grants share the one effect that the owner named, so no other grant repeats it, also a later one.
+        for handle in (two, self.delegate(allowance, REFUND, worker="audit", reads=1)):
+            self.assertEqual(self.refund(handle, worker=self.audit), "outcome_unknown")
         self.settle()
         for _ in range(2):
             with self.assertRaises(Unconfirmed):
