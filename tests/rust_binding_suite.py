@@ -257,6 +257,10 @@ class RustAuthorizationTests(RustCases, LocalWorkerCases, MemoryClockCases, Auth
         # Rust keeps a failed commit as late in one call, which no interrupt can split.
         "test_an_interrupt_as_a_failed_commit_is_kept_cannot_let_a_retirement_outrun_it":
             ("test_an_interrupted_commit_still_keeps_the_failure",),
+        # An interrupt reaches the caller of a Rust ending after its wait, so it cannot leave a grant stopped.
+        "test_an_interrupted_ending_leaves_its_grants_usable":
+            ("test_an_interrupt_reaches_the_caller_after_the_decision",
+             "test_a_refused_ending_leaves_its_grants_usable"),
         "test_an_ending_asks_again_when_an_older_question_fails":
             ("host/src/gate_tests.rs: an_ending_asks_again_when_an_older_question_fails",),
         "test_a_write_started_while_an_ending_waits_is_waited_for_or_quarantined":

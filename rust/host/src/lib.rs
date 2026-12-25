@@ -145,6 +145,8 @@ struct Approval {
     unreviewed: bool,
     /// The field an unpinned approval may release: the host's choice when it was approved.
     projection: Option<String>,
+    /// How many endings that cover it wait for a commit. While one does, it starts nothing new (PFL-254).
+    stopping: u32,
 }
 
 /// One use the host decides.
@@ -607,6 +609,7 @@ impl Host {
             suspensions: 0,
             unreviewed: false,
             projection: self.projection.clone(),
+            stopping: 0,
         };
         self.recorded(&Event {
             adapter: receipt.adapter.clone(),
@@ -750,6 +753,10 @@ impl Host {
         // Both ways: a grant of a task needs its task named, and a grant outside every task takes none.
         if held.task.as_ref().and_then(Task::reference) != ask.task {
             return Err(Denied::Refused("wrong_task"));
+        }
+        // A bind reads nothing, and refusing it would end the run even if the ending is then refused.
+        if held.stopping > 0 && ask.phase != Phase::Bind {
+            return Err(Denied::Unavailable);
         }
         if matches!(ask.phase, Phase::Launch | Phase::Bind) {
             return Ok(());

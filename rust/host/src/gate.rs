@@ -404,12 +404,24 @@ impl Turn<'_> {
 
     /// Wait for the writes of these assignments, so that none lands after the ending that follows. An assignment
     /// can start one meanwhile, so `covered` is read again each time. The host stays locked from here on.
+    /// What was approved before the wait starts nothing new during it, also when the ending is then refused.
     fn drain(&mut self, patience: Duration, covered: impl Fn(&Host) -> HashSet<u64>) {
         let mut asked = HashSet::new();
+        let stopping = covered(self);
+        for serial in &stopping {
+            if let Some(held) = self.approvals.get_mut(serial) {
+                held.stopping += 1;
+            }
+        }
         if !self.wait(patience, |host| host.drained(&covered(host), &mut asked)) {
             let now = (self.gate.clock)();
             let left = covered(self);
             self.abandon(&left, now);
+        }
+        for serial in &stopping {
+            if let Some(held) = self.approvals.get_mut(serial) {
+                held.stopping -= 1;
+            }
         }
     }
 }

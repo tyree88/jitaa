@@ -620,12 +620,12 @@ fn an_ending_that_gives_up_on_its_own_write_leaves_a_peers_write_alone() {
 #[test]
 fn a_write_started_while_an_ending_waits_is_waited_for_too() {
     let lab = lab();
-    let handles = ["one", "two"].map(|key| lab.approve(key, "metadata.write"));
+    let handle = lab.approve("one", "metadata.write");
     let (first, first_entered, first_go) = shelf(&lab, None);
     let (second, second_entered, second_go) = shelf(&lab, None);
     let done = AtomicBool::new(false);
     thread::scope(|scope| {
-        let one = scope.spawn(|| lab.write(&handles[0], &first));
+        let one = scope.spawn(|| lab.write(&handle, &first));
         first_entered.recv_timeout(LONG).unwrap();
         let ending = scope.spawn(|| {
             let narrow = Narrowing::Restrict;
@@ -634,7 +634,7 @@ fn a_write_started_while_an_ending_waits_is_waited_for_too() {
             ended
         });
         thread::sleep(SHORT); // The ending has chosen what to wait for.
-        let two = scope.spawn(|| lab.write(&handles[1], &second));
+        let two = scope.spawn(|| lab.write(&lab.approve("two", "metadata.write"), &second));
         second_entered.recv_timeout(LONG).unwrap();
         first_go.send(Ok(())).unwrap();
         assert_eq!(one.join().unwrap(), Ok(()));

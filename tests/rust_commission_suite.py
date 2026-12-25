@@ -350,7 +350,7 @@ class RustCommissionTests(unittest.TestCase):
 # other function of these classes decides something or is a step of a decision, so one added later is off without a
 # change here.
 PYTHON = (
-    (Authority, {"__new__", "__init__"}),
+    (Authority, {"__new__", "__init__", "_requester"}),  # Its approve checks the shape of a requester with it.
     (Commissioner, {"__init__"}),
     (Review, {"start", "cancel"}),
     (Execution, {"__init__", "_read", "_assess"}),
