@@ -29,6 +29,7 @@ from authorization import Authority, Capability, MetadataTool, Request, Unconfir
 from rust_conversations_suite import *  # Its cases run with this suite. The names below come after, so they win.
 from rust_chain_cases import RustChainTests  # noqa: F401 (collected here)
 from rust_commission_suite import RustApprovalTests, RustCommissionTests, RustLaunchTests  # noqa: F401 (collected here)
+from rust_delegation_cases import RustDelegationTests  # noqa: F401 (collected here)
 from rust_disclosure_cases import (  # noqa: F401 (collected here)
     RustCollaborationTests, RustDeclassificationTests, RustDisclosureTests)
 from rust_nested_cases import RustNestedTaskTests  # noqa: F401 (collected here)
@@ -128,7 +129,7 @@ for name in ("invoked", "committing", "late", "failing", "fences"):
 DECISIONS = {"approve", "read", "write", "authorize", "close", "surrender", "status", "resume", "restrict", "suspend",
              "lift", "review", "settle", "discover", "worker_status", "worker_surrender", "worker_discover",
              "request", "escalate", "offer", "decline", "take", "worker_request", "worker_escalate", "worker_take",
-             "retire"}
+             "retire", "allow_delegation", "worker_delegate"}
 
 
 def python_decided(*_, **__):
@@ -257,6 +258,10 @@ class RustAuthorizationTests(RustCases, LocalWorkerCases, MemoryClockCases, Auth
         # Rust keeps a failed commit as late in one call, which no interrupt can split.
         "test_an_interrupt_as_a_failed_commit_is_kept_cannot_let_a_retirement_outrun_it":
             ("test_an_interrupted_commit_still_keeps_the_failure",),
+        # An interrupt reaches the caller of a Rust ending after its wait, so it cannot leave a grant stopped.
+        "test_an_interrupted_ending_leaves_its_grants_usable":
+            ("test_an_interrupt_reaches_the_caller_after_the_decision",
+             "test_a_refused_ending_leaves_its_grants_usable"),
         "test_an_ending_asks_again_when_an_older_question_fails":
             ("host/src/gate_tests.rs: an_ending_asks_again_when_an_older_question_fails",),
         "test_a_write_started_while_an_ending_waits_is_waited_for_or_quarantined":
@@ -994,8 +999,14 @@ class RustHostTests(unittest.TestCase):
     def test_a_log_or_clock_that_calls_the_host_back_is_refused(self):
         # The host is deciding, so it cannot answer. It must neither wait for itself nor change under the decision.
         auth, handle = self.auth, self.auth.approve(self.owner, **EXAMPLE)
-        own = {"status": {"handle": handle}, "surrender": {"handle": handle}, "discover": {"resource": "alpha"}}
+        own = {"status": {"handle": handle}, "surrender": {"handle": handle}, "discover": {"resource": "alpha"},
+               "delegate": dict(handle=handle, worker="b", action="metadata.read", resource="alpha",
+                                capability=self.REGION.reference, request_key="d", duration=5, reads=1)}
+        allowed = dict(EXAMPLE, capability=self.REGION.reference, reads=1, request_key="allow")
+        allowed["delegator"] = [allowed.pop(name) for name in ("recipient", "worker")][0]
+        task = auth.task(self.owner)
         calls = {
+            "allow": lambda: auth.allow_delegation(self.owner, recipients={"b"}, grants=1, task=task, **allowed),
             "approve": lambda: auth.approve(self.owner, **EXAMPLE),
             "close": lambda: auth.close(self.owner, handle, "cancelled"),
             "restrict": lambda: auth.restrict(*self.STEWARD),
@@ -1079,6 +1090,7 @@ class RustHostTests(unittest.TestCase):
             "fields": lambda: host.fields(handle),
             "state": lambda: host.state(handle),
             "pending": host.pending,
+            "delegated": lambda: host.delegated(self.owner),
         })
         self.assertEqual(host.authorize("invoke", self.a, handle, "metadata.read", "alpha", "call-1"), "approved")
         self.assertEqual(heard, dict.fromkeys(calls, "The host cannot decide"))

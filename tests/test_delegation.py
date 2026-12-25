@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from tempfile import NamedTemporaryFile
-from threading import Event
+from threading import Event, get_ident
 from unittest.mock import Mock, patch
 import unittest
 
+from authorization import MetadataTool
 from examples.delegation.review import (Commissioner, Finding, Proposal, PublicationDenied, Specialist,
                                         UnsupportedFinding, discover)
 from scenario import Scenario
@@ -360,6 +362,87 @@ input()
                     self.assertEqual(review.authority.events[-1]["phase"], "publish")
                     self.assertEqual(review.authority.events[-1]["reason"], reason)
                     self.assertEqual(other.deliver("reviewer"), Finding(False))
+
+    @contextmanager
+    def a_suspension_that_waits_and_is_then_refused(self, review):
+        """The run is covered, and the suspension waits for the held commit of another grant on the resource. In the
+        end the clock fails, so nothing is suspended."""
+        authority, store = review.authority, Scenario()
+        writer = next(worker for _, worker, resource in authority.permissions if resource == "alpha")
+        handle = authority.approve("owner", worker=writer, recipient=writer, action="metadata.write",
+                                   resource="alpha", duration=60, request_key=f"write-{review.alias}")
+        tool = MetadataTool(authority, lambda _: writer, self.lab.metadata, store=store)
+        entered, asked, resume, commit = Event(), Event(), Event(), store.commit
+
+        def held(staged):
+            entered.set()
+            self.assertTrue(resume.wait(15))
+            commit(staged)
+
+        def suspend():
+            self.blind.add(get_ident())
+            try:
+                authority.suspend("steward", "owner", "alpha")
+            finally:
+                self.blind.clear()
+
+        store.commit, store.revoke = held, lambda request_id: asked.set()
+        authority.stewards = {("steward", "owner", "alpha")}
+        with patch("authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
+            try:
+                write = pool.submit(tool.write, None, {"handle": handle, "resource": "alpha", "value": "first"})
+                self.assertTrue(entered.wait(5))
+                suspension = pool.submit(suspend)
+                self.assertTrue(asked.wait(5))
+                yield
+                self.assertFalse(suspension.done())
+            finally:
+                resume.set()
+            self.assertEqual(write.result(timeout=5), {"committed": True})
+            self.assertIsInstance(suspension.exception(timeout=5), (PermissionError, ValueError))
+
+    # principle P07.1 P22 P13
+    def test_a_run_starts_and_publishes_nothing_while_an_ending_that_covers_it_waits(self):
+        self.blind = set()  # The threads for which the clock fails.
+        self.host = self.commissioner(lambda: float("nan") if get_ident() in self.blind else self.now)
+        last = lambda review: [review.authority.events[-1][key] for key in ("phase", "reason")]
+
+        review = self.approve("launch")
+        with self.a_suspension_that_waits_and_is_then_refused(review):
+            with self.assertRaises(PermissionError), review.start("owner", self.lab.metadata, self.fail):
+                self.fail()
+            self.assertEqual(last(review), ["launch", "authority_unavailable"])
+        with review.start("owner", self.lab.metadata) as run:  # The refusal spent nothing.
+            self.assertEqual(run.deliver("reviewer"), Finding(True))
+
+        review = self.approve("publish")
+        with ExitStack() as held, review.start("owner", self.lab.metadata) as run:
+            assess = run._assess
+
+            def then_wait():
+                finding = assess()
+                held.enter_context(self.a_suspension_that_waits_and_is_then_refused(review))
+                return finding
+
+            run._assess = then_wait
+            with self.assertRaises(PublicationDenied):
+                run.deliver("reviewer")
+            self.assertEqual(last(review), ["publish", "authority_unavailable"])
+
+        # A bind reads nothing, and its refusal would end the run although the suspension is refused.
+        review = self.approve("bind")
+        with ExitStack() as held:
+            def launch(alias):
+                held.enter_context(self.a_suspension_that_waits_and_is_then_refused(review))
+                return Specialist(alias)
+
+            with review.start("owner", self.lab.metadata, launch) as run:
+                reads = len(self.lab.calls)
+                with self.assertRaises(PermissionError):
+                    run._read()
+                self.assertEqual(len(self.lab.calls), reads)
+                held.close()
+                self.assertEqual(run.deliver("reviewer"), Finding(True))
 
     def test_exit_and_cleanup_error(self):
         with self.assertRaisesRegex(PermissionError, "Worker exited|Publication denied") as failure:

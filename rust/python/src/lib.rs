@@ -14,7 +14,7 @@ use pyo3::exceptions::{
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyString};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -63,6 +63,23 @@ type Fields<'py> = (
     Option<String>,
     Option<String>,
 );
+
+fn requested(fields: Fields<'_>, effect: Option<String>) -> PyResult<Request> {
+    let (worker, action, resource, recipient, duration, request_key, reads, capability, adapter) =
+        fields;
+    Ok(Request {
+        worker,
+        action,
+        resource,
+        recipient,
+        duration: count(&duration)?,
+        request_key,
+        reads: reads.as_ref().map(count).transpose()?,
+        capability,
+        adapter,
+        effect,
+    })
+}
 
 /// (owner, seconds, reads) that a preapproval gives (worker, resource).
 type Preapproval<'py> = (String, Bound<'py, PyAny>, Bound<'py, PyAny>);
@@ -120,8 +137,12 @@ fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
     entry.set_item("capability", &event.capability)?;
     entry.set_item("adapter", &event.adapter)?;
     entry.set_item("requester", &event.requester)?;
-    // The Python engine has neither, so a record holds only the one that applies.
-    for (name, value) in [("task", &event.task), ("effect", &event.effect)] {
+    // The Python engine has none of these, so a record holds only the ones that apply.
+    for (name, value) in [
+        ("task", &event.task),
+        ("upstream", &event.upstream),
+        ("effect", &event.effect),
+    ] {
         if let Some(value) = value {
             entry.set_item(name, value)?;
         }
@@ -194,6 +215,46 @@ fn admit<const N: usize>(message: &Bound<'_, PyAny>, keys: [&str; N]) -> Option<
         *field = value.extract().ok()?;
     }
     (message.len() == N).then_some(fields)
+}
+
+/// A delegation request: the exact text fields, an adapter or none, and two exact whole numbers.
+fn asked(message: &Bound<'_, PyAny>) -> Option<(String, Request)> {
+    let text = message.cast::<PyDict>().ok()?.copy().ok()?;
+    let number = |key: &str| {
+        let value = count(&text.get_item(key).ok()??).ok()?;
+        text.del_item(key).ok()?;
+        Some(value)
+    };
+    let (duration, reads) = (number("duration")?, number("reads")?);
+    let adapter: Option<String> = match text.get_item("adapter").ok()? {
+        Some(named) if named.is_exact_instance_of::<PyString>() => {
+            text.del_item("adapter").ok()?;
+            Some(named.extract().ok()?)
+        }
+        _ => None, // Anything but text stays in the message, which is then refused.
+    };
+    let keys = [
+        "handle",
+        "worker",
+        "action",
+        "resource",
+        "capability",
+        "request_key",
+    ];
+    let [handle, worker, action, resource, capability, request_key] = admit(&text, keys)?;
+    let request = Request {
+        recipient: worker.clone(),
+        worker,
+        action,
+        resource,
+        duration,
+        request_key,
+        reads: Some(reads),
+        capability: Some(capability),
+        adapter,
+        effect: None,
+    };
+    Some((handle, request))
 }
 
 /// The worker that `verify` names now.
@@ -938,6 +999,57 @@ impl Host {
             .map_err(|refusal| refused(refusal, "Task ending denied"))
     }
 
+    /// The owner lets the worker of this request ask for grants under it. Returns the handle that names the allowance.
+    #[allow(clippy::too_many_arguments)] // The positional call Python makes.
+    fn allow_delegation(
+        &self,
+        py: Python<'_>,
+        owner: &str,
+        request: Fields<'_>,
+        task: &Task,
+        recipients: BTreeSet<String>,
+        grants: Bound<'_, PyAny>,
+        effect: Option<String>,
+    ) -> PyResult<String> {
+        let request = requested(request, effect)?;
+        let (task, grants) = (task.0.clone(), count(&grants)?);
+        self.timed(py, "Approval denied", |host, now| {
+            host.allow_delegation(owner, request, task, recipients, grants, now)
+        })
+        .map(|receipt| receipt.handle)
+    }
+
+    /// The holder of an allowance asks for a grant for another worker. Returns only the grant's public reference.
+    fn worker_delegate(
+        &self,
+        py: Python<'_>,
+        verify: Py<PyAny>,
+        message: &Bound<'_, PyAny>,
+    ) -> PyResult<String> {
+        const PHASE: &str = "delegate";
+        let Some((handle, asked)) = asked(message) else {
+            run(py, || self.gate.malformed(PHASE))?;
+            return Err(denied());
+        };
+        let (worker, id) = self.caller(py, PHASE, &verify)?;
+        let granted = self.given(py, |host, now| {
+            host.delegate(&worker, &handle, asked, &id, now)
+        });
+        worker_hears(py, granted)
+    }
+
+    /// Returns (handle, reference, upstream reference, worker) of each grant under this owner's allowances.
+    fn delegated(
+        &self,
+        py: Python<'_>,
+        owner: &str,
+    ) -> PyResult<Vec<(String, String, String, String)>> {
+        let grants = self.set(py, |host| host.delegated(owner))?.into_iter();
+        Ok(grants
+            .map(|grant| (grant.handle, grant.reference, grant.upstream, grant.worker))
+            .collect())
+    }
+
     /// Returns (handle, reference, deadline, definition). An identical retry reads no clock.
     #[pyo3(signature = (owner, requester, request, preapproved=false, task=None, effect=None))]
     #[allow(clippy::too_many_arguments)] // The positional call Python makes.
@@ -951,29 +1063,7 @@ impl Host {
         task: Option<&Task>,
         effect: Option<String>,
     ) -> PyResult<(String, String, f64, Option<String>)> {
-        let (
-            worker,
-            action,
-            resource,
-            recipient,
-            duration,
-            request_key,
-            reads,
-            capability,
-            adapter,
-        ) = request;
-        let request = Request {
-            worker,
-            action,
-            resource,
-            recipient,
-            duration: count(&duration)?,
-            request_key,
-            reads: reads.as_ref().map(count).transpose()?,
-            capability,
-            adapter,
-            effect,
-        };
+        let request = requested(request, effect)?;
         let receipt = run(py, || {
             self.gate.approve_in(
                 owner,

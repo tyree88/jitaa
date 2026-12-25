@@ -435,6 +435,10 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
 
   run('each assignment ends at its own deadline, at the call and at the release',async t=>{
     const {calls,login,tick,hold}=await setup(t)
+    // Each reading of the clock is later than the last, so two readings never agree by luck.
+    const now=Date.now.bind(Date)
+    let readings=0
+    t.mock.method(Date,'now',()=>now()+readings++)
     const owner=await login()
     const server=await owner.connect('Provider')
     const a=await owner.agent('A',first)

@@ -25,7 +25,7 @@ BUILD = "$Format:%H$"
 COMMIT_WAIT = 2.0
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
-                     "propose", "collect", "recall", "escalate", "take", "write"})
+                     "propose", "collect", "recall", "escalate", "take", "write", "delegate"})
 
 
 def _plain(value, depth=0):
@@ -201,6 +201,7 @@ class Authority:
         self._commits_done = Condition(self._lock)
         self._fences = {}  # request id -> its store's revoke, from the commit check until the outcome is known
         self._asking = set()  # request ids a store is being asked to refuse now
+        self._stopping = {}  # an ending that waits -> references that start nothing new until it is over (PFL-254)
         self._ending = set()  # request ids of commits still running that an ending asked their store to refuse
         self._failing = {}  # request id -> reference of a failed commit whose store is being asked what became of it
         # request id -> reference of a write no longer waited for, outcome still unknown. One with no fence only
@@ -645,6 +646,7 @@ class Authority:
 
         Waiting releases the lock, so a hung store never blocks other decisions, and an assignment can be approved
         and start a commit meanwhile: `covered()` is read again at each wake and at the end, so that commit counts.
+        What was approved before the wait starts nothing new during it (PFL-254), also when the ending is then refused.
         One still running after COMMIT_WAIT is kept as a failure: its effect may land late (P07). Keeping it drops its
         registration, so when it returns `committed` quarantines its receipt (P20.3). Until its store call reports,
         only a retirement still waits for it, also when an interrupt stops this ending while it keeps the failure
@@ -652,7 +654,7 @@ class Authority:
 
         A store that offers `revoke` is asked to refuse each covered write instead of only being waited for, once per
         ending and on a thread, so a hung store holds neither the lock nor the ending."""
-        asked = set()
+        asked, ending = set(), object()
 
         def settled():
             references = covered()
@@ -664,14 +666,18 @@ class Authority:
                     self._ask(request_id)
             return references.isdisjoint(self._committing.values()) and not self._unknown(references)
 
-        if not self._commits_done.wait_for(settled, COMMIT_WAIT):
-            references = covered()
-            for request_id, reference in list(self._committing.items()):
-                if reference in references:
-                    # Kept as late before it leaves `_committing`: `fail` reads the clock and writes a record, and an
-                    # interrupt in either must not leave a write that can still land in neither (PFL-229).
-                    self._late[request_id] = reference  # Its store call has not reported, with a fence or without.
-                    self.fail(self._handles.get(reference), request_id)
+        try:
+            self._stopping[ending] = covered()
+            if not self._commits_done.wait_for(settled, COMMIT_WAIT):
+                references = covered()
+                for request_id, reference in list(self._committing.items()):
+                    if reference in references:
+                        # Kept as late before it leaves `_committing`: `fail` reads the clock and writes a record, and
+                        # an interrupt in either must not leave a write that can still land in neither (PFL-229).
+                        self._late[request_id] = reference  # Its store call has not reported, with a fence or without.
+                        self.fail(self._handles.get(reference), request_id)
+        finally:
+            self._stopping.pop(ending, None)
 
     def _unknown(self, references):
         """Request ids of fenced writes under these assignments whose outcome the store has not confirmed."""
@@ -1310,6 +1316,9 @@ class Authority:
             reason = assignment.state
         elif action != assignment.request.action or resource != assignment.request.resource:
             reason = "outside_assignment"
+        elif phase != "bind" and any(assignment.reference in covered for covered in self._stopping.values()):
+            # A bind reads nothing, and refusing it would end the run even if the ending is then refused.
+            reason = "authority_unavailable"
         else:
             reason = "approved"
         if reason == "approved" and phase in ("invoke", "release"):
@@ -1510,6 +1519,13 @@ class MetadataTool:
         self._admit(message, {"reference", "request_key"}, "take", request_id)
         return self._decide(channel, "take", request_id, lambda worker: self.authority.take(
             worker, message["reference"], message["request_key"], request_id))
+
+    def delegate(self, channel, message):
+        """The verified worker asks for a grant for another worker under its allowance. Only the Rust engine has one."""
+        if mediate := getattr(self.authority, "mediate_delegate", None):
+            return mediate(self, channel, message)
+        self.authority.record_denial("delegate", "not_delegable", secrets.token_hex(12))
+        raise PermissionError("Access denied")
 
     def surrender(self, channel, message):
         """The verified worker gives up its own assignment. The reply never says why."""
