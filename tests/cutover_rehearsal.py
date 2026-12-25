@@ -6,7 +6,8 @@ the Rust extension. From the repository root:
 
     python -B -m unittest discover -s tests -p cutover_rehearsal.py -v
 
-See docs/rust-m10-cutover.md for the procedure and the recorded runs."""
+installed_switch.py runs one case of this file between two installed builds. See docs/rust-m10-cutover.md for the
+procedure and the recorded runs."""
 
 import json
 import unittest
@@ -38,7 +39,7 @@ class Side:
         # The compiled host also decides which worker a channel proves.
         self.host = Host(lambda alias: LocalWorker(), bindings=native and _ephemeral_authorization.Workers())
         self.clients = {alias: self.host.start(alias) for alias in lab.workers}
-        self.tool = MetadataTool(self.authority, self.host.verify, lab.metadata, store=lab)
+        self.tool = MetadataTool(self.authority, self.host.verify, lambda *read: lab.metadata(*read), store=lab)
 
 
 def m7(engine, ends):
@@ -79,7 +80,8 @@ def m7(engine, ends):
     return rows
 
 
-class CutoverCases:
+class Switch:
+    """The switch and its main case. tests/installed_switch.py runs both again between two installed builds."""
     old = new = None
 
     def setUp(self):
@@ -166,7 +168,7 @@ class CutoverCases:
         old, self.lab.now = self.live, 1
         reader, writer = self.approve(old, self.a, "read"), self.approve(old, self.b, "write", "metadata.write")
         first = self.reads(lambda: self.call(old, self.a, reader))
-        in_read, release_read = self.held(old.tool, "provider")
+        in_read, release_read = self.held(self.lab, "metadata")
         in_commit, release_commit = self.held(self.lab, "commit", before=True)
         with ThreadPoolExecutor(2) as pool:
             read = pool.submit(self.call, old, self.a, reader)
@@ -216,6 +218,8 @@ class CutoverCases:
         self.record({"provider reads": [first[1], stale[1], fresh[1], peer[1]],
                      "store": [step for step, _, _ in self.lab.writes], self.old: was, self.new: now})
 
+
+class CutoverCases(Switch):
     def test_a_commit_that_an_earlier_closure_stopped_waiting_for_stops_the_switch_until_its_store_reports(self):
         # Review of PR 242: the closure forgot the slow commit, the retirement was confirmed, the next engine wrote
         # "new", and the old commit then landed "old" over it.

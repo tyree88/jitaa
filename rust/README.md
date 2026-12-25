@@ -177,8 +177,10 @@ The script stops unless all of this holds:
 - None of the three starts on Rust when one installed file is from another build. The script builds `authorization.py`, `_rust_authority.py` and the extension as another commit, one at a time, installs each with the rest of this build, and checks that only that file differs.
 - Going back to a pair, and then to Python alone, works as [below](#go-back-to-an-earlier-build).
 - The [M3 and M7 outcomes](../docs/rust-m9-compatibility.md#the-m3-and-m7-outcomes) hold on the installed pair. The provider reads are `1,0,1,1`, beside `1,1,1,1` for the control that keeps the old permissions. The broken client gets nothing after a cancellation. The commissioned runs read, release and publish `(0,0,0) (1,0,0) (1,1,0) (1,1,1)`. These are 12 cases of the [replay suite](../tests/rust_replay_suite.py) and the [cutover rehearsal](../tests/cutover_rehearsal.py).
+- A host [switches between two installed pairs](../docs/rust-m10-cutover.md#switch-between-two-installed-builds), in both directions, with a stop of its process between them. The second pair is built from the same source with another commit in its three files.
 - The whole [client suite](../tests/rust_client_suite.py) passes for both clients against the packaged service. It includes the M7 outcomes, and a restart after which the old handle is denied without a lookup and a fresh approval works. The environment of the clients has the SDK and no engine, so no Python there could decide.
 - No client starts when the service, the SDK or `client.mjs` is missing, and none when it speaks another version of the protocol than the service.
+- At the end the package still equals the second build, so no step of the rehearsal changed it.
 
 The tests run from the folder `suite`, outside the checkout. It holds the tests, `workers.py`, the SQLite modules that one test file imports and the examples. They come from the same commit and are not in the package. It holds no engine, SDK or service, and its `client.mjs` is the packaged one.
 
@@ -186,7 +188,7 @@ It ends with the versions it used and a SHA-256 hash of each file of the package
 
 The script builds from `git archive`, which writes the commit into `authorization.py`, `_rust_authority.py` and the extension. Those three files hold every rule, limit and compiled class of the Rust engine. Every Rust class loads through `_rust_authority.py`, which compares the three and raises `ImportError` when one differs. An install from a checkout has no commit to compare, so reinstall the extension after each change there. [PFL-198](../PITFALLS.md#reproducibility-and-release) lists what the comparison does not cover.
 
-Run on 2026-12-25 from a clean clone, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1, maturin 1.16.0 and Node 26.7.0: every check passed, with a network and again without one. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records an earlier run, when the package held the first two wheels only. The `rust-python-binding` job in CI runs the script on Linux for each pull request.
+Run on 2026-12-25 from a clean clone, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1, maturin 1.16.0 and Node 26.7.0: every check passed, with a network and again without one. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records an earlier run, when the package held the first two wheels only. The `rust-decisions` job in CI runs the script on Linux for each pull request.
 
 The first two wheels hold `authorization.py` and `_rust_authority.py` in one and the extension in the other. A host with these two alone has the authority with its protected tool, the mediator and the disclosure gate, each on either engine. [Worker processes](../workers.py), the SQLite store and the examples are in no file of the package. The extension fits one Python version and platform, and pip refuses another. The service fits one platform.
 
@@ -261,9 +263,9 @@ NEW_ENV/bin/python -I /tmp/ephemeral-packages/source/rust/rehearse.py
 ```
 
 ```text
-......
+.......
 ----------------------------------------------------------------------
-Ran 6 tests in 0.298s
+Ran 7 tests in 0.298s
 
 OK
 ```
@@ -467,12 +469,13 @@ The host runs the whole protected read ([`Gate::read`](host/src/gate.rs)). It as
 Each decision checks the following from what the host holds, in this order. Each step gives one restricted reason.
 
 1. The [decision contract](#decision-contract): identity, state, time and scope. The asked operation must be the approved one, so a write approval never reads and a read approval never writes.
-2. No suspension since this request's invoke, even if the owner has resumed since. The request ID pairs the two phases.
-3. A pinned definition is still registered, and the named adapter is the one bound at approval and still approved for it.
-4. Policy does not require the narrower operation for this owner's settled commission.
-5. No earlier write of this assignment has an unknown outcome. The host asks its store again each time. For a write with a [named effect](#named-effects), no grant has landed that effect on this resource or may still land it.
-6. At invoke, no provider failure waits for a mandatory review.
-7. At invoke, a read is left. It is charged before the provider call. A failed read, a withheld read and an allowed invoke whose record the log refuses all spend it.
+2. No ending that covers this grant waits for a running commit ([#294](https://github.com/tyree88/ephemeral-agents/issues/294)). Such a grant is refused with `authority_unavailable` until that ending is over.
+3. No suspension since this request's invoke, even if the owner has resumed since. The request ID pairs the two phases.
+4. A pinned definition is still registered, and the named adapter is the one bound at approval and still approved for it.
+5. Policy does not require the narrower operation for this owner's settled commission.
+6. No earlier write of this assignment has an unknown outcome. The host asks its store again each time. For a write with a [named effect](#named-effects), no grant has landed that effect on this resource or may still land it.
+7. At invoke, no provider failure waits for a mandatory review.
+8. At invoke, a read is left. It is charged before the provider call. A failed read, a withheld read and an allowed invoke whose record the log refuses all spend it.
 
 **Writes.** [`Gate::write`](host/src/gate.rs) decides a write in the same order, and a write spends from the same limit. The store stages the value, the host decides again, and only then the store commits. A denied second decision aborts the staged value. An ending waits for a write that was already allowed to commit, for two seconds at most behind the Python API, and asks a store that can refuse it. While it waits, each grant that it covers starts nothing new: a launch, an invoke, a release, a commit and a publication are refused with reason `authority_unavailable`. Only a bind goes on, because it reads nothing and its refusal would end the run. An ending that is then refused, for example because the clock fails, leaves the grant usable again. A grant that is approved during the wait of a restriction or suspension can start a write, and the ending waits for that write too (PFL-254). The worker gets its receipt only when the commit returns to an assignment that is still active before its deadline. Any other commit gets `Access denied` and is kept for review (PFL-152).
 
@@ -530,7 +533,7 @@ A host that hands over to another authority retires this one first ([#142](https
 
 It returns `Ok` only when no admitted call is in flight, every store call that the host allowed has reported, no store that was asked still owes an answer about a write, and no record is owed. `InFlight` means that an admitted call has not returned, `MayLand` that an allowed commit has not reported or its store has not answered, and `Unconfirmed` that a record is owed. A commit that an earlier ending stopped waiting for still counts until its store call returns or fails, also on a store that cannot be asked. Each call asks the store of an unknown write again. The caller names the calls that will never return, and each is kept as a failure. An allowed commit is never given up, because only its store knows whether it landed. `retire` does not wait, so the caller repeats it.
 
-One case is outside what the host can see: a commit whose call failed on a store that cannot be asked is kept as `failed`, or as `commit` / `outcome_unknown` for a named effect, nothing waits for it, and that store may still apply it. The [cutover page](../docs/rust-m10-cutover.md#when-retirement-is-uncertain) has the manual check.
+One case is outside what the host can see: a commit whose call failed on a store that cannot be asked is kept as `failed`, or as `commit` / `outcome_unknown` for a named effect, nothing waits for it, and that store may still apply it. The [cutover page](../docs/rust-m10-cutover.md#when-retirement-is-uncertain) has the manual step: the store finishes or refuses that write before another host starts.
 
 `Authority(..., engine="rust").retire()` and `.unsettled()` pass through to the host, and the Python authority has the same two calls. The [shared cases](../tests/test_authorization.py) run them on both engines and compare answers, states and records: both refuse a `retire` from their own log or clock with `ConnectionError("The host cannot decide")`, and both check `abandon` before anything ends, and refuse one ID as bare text and an ID that is no text, such as a lone surrogate. A repeated `retire` reads the clock once on Rust and not on Python, which changes no answer. The [cutover page](../docs/rust-m10-cutover.md) has the procedure, the recovery steps and the recorded rehearsal in both directions.
 

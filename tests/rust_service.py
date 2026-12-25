@@ -84,6 +84,8 @@ def provide(channel):
                 if order.get("half_close"):  # Say nothing more, and go on listening.
                     reply = None
                     host.shutdown(socket.SHUT_WR)
+                if reply is None:  # This lookup is answered. The next order is for the next one.
+                    break
             try:
                 if reply:
                     host.sendall(json.dumps(reply).encode() + b"\n")
