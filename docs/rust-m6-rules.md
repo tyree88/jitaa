@@ -96,7 +96,7 @@ These checks ran on the tree of `a223772`, from the repository root, with a buil
 | The other Python suites of the repository | **Not run.** Outside the runner, the only Python file that this branch changes is `tests/rust_binding_suite.py`. |
 | `rust/guards.py` in CI | **Not run.** No workflow was changed. |
 
-**CI.** The tests that this branch adds run under two commands that CI already has: `cargo test --manifest-path rust/host/Cargo.toml --locked` and `python3 -B -m unittest discover -s tests -p rust_binding_suite.py -v`. The runner is not in CI. A full run builds the extension about 125 times. A job that runs it would use `python3 rust/guards.py "$RUNNER_TEMP/guards-copy" | tee guards.tsv` and then `! grep -E "SURVIVED|DOES NOT COMPILE|crash" guards.tsv`.
+**CI.** The tests that this branch adds run under two commands that CI already has: `cargo test --manifest-path rust/host/Cargo.toml --locked` and `python3 -B -m unittest discover -s tests -p rust_binding_suite.py -v`. Since [#290](https://github.com/tyree88/ephemeral-agents/pull/290), `rust-decisions` runs the runner for one guard, which also checks that every entry still matches the code. The full list is not in CI. A full run builds the extension about 125 times. A job that runs it would use `python3 rust/guards.py "$RUNNER_TEMP/guards-copy" | tee guards.tsv` and then `! grep -E "SURVIVED|DOES NOT COMPILE|crash" guards.tsv`.
 
 ## Method
 

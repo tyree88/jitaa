@@ -8,15 +8,19 @@ The Unix attestor matches UID 0 to the tool, 10001 to worker A, 10002 to worker 
 
 ## Reproduce the comparison
 
-Run these separately from the repository root. Only the third command uses SPIRE.
+Run these separately from the repository root. Only the SPIRE command uses SPIRE. The two engines run different numbers of the [shared cases](../tests/test_authorization.py), because the [binding suite](../tests/rust_binding_suite.py) replaces 12 of them on Rust and names, for each one, the Rust test of the same rule.
 
-| Command | Tested configuration | Result |
-| --- | --- | --- |
-| `python3 -m unittest discover -s tests -v` | macOS arm64, Python 3.12.3 | 16 shared + 1 host binding |
-| `python3 -m unittest discover -s tests -p docker_suite.py -v` | Docker Engine 29.10.1, BusyBox 1.37.0 | 16 shared + 1 worker exit |
-| `./lab/run.sh` | Docker Engine 29.10.1, Linux arm64, Python 3.12.16, SPIRE 1.16.1 | 16 shared + 4 peer checks + 4 lifecycle checks |
+| Runtime | Command | Python engine | Rust engine |
+| --- | --- | --- | --- |
+| Local processes | `python3 -B -m unittest discover -s tests -v`, or for Rust `-p rust_binding_suite.py` | 175 shared + 20 local | 163 shared + 15 local |
+| Docker | `python3 -B -m unittest discover -s tests -p docker_suite.py -v` | 177: 175 shared + 1 worker exit + 1 engine check | 165: 163 shared + the same 2 |
+| SPIRE | `./lab/run.sh` | 184: 175 shared + 4 peer checks + 4 lifecycle checks + 1 engine check | 172: 163 shared + the same 9 |
 
-All three paths deny a copied handle before storage. The four reads across cancellation make 1, 0, 1, 1 calls. Frozen permissions give 1, 1, 1, 1. The [shared cases](../tests/test_authorization.py) drive the same host policy. No cloud account or cluster is involved.
+Every case in the table ran and passed on 24 December 2026, with none skipped: macOS arm64, Python 3.12.3, Docker Engine 29.10.1, BusyBox 1.37.0 and, in the lab, Linux arm64, Python 3.12.16 and SPIRE 1.16.1. For the Docker and SPIRE runs on Rust, set `EPHEMERAL_ENGINE=rust`. The Docker run then needs the [extension](../rust/README.md#run-the-integration-suites-on-rust). The local row counts `AuthorizationTests` and `RustAuthorizationTests` only. Those commands also run other suites.
+
+Credential renewal exists only for SPIRE. The local and Docker workers have no credential that expires, so their runs say nothing about renewal. A runtime that you did not run stays unverified: a pass on one does not carry over to another.
+
+All three paths deny a copied handle before storage. The four reads across cancellation make 1, 0, 1, 1 calls. Frozen permissions give 1, 1, 1, 1. The shared cases drive the same host policy. No cloud account or cluster is involved.
 
 ## What the lab proves
 

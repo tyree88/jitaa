@@ -118,6 +118,8 @@ cd examples/example-app && npm ci && npm test && npm run postgres && npm run bui
 
 `lab/run.sh` builds the extension inside the lab image. That build downloads Debian's Cargo, maturin and the locked crates.
 
+CI repeats the PostgreSQL suite, `npm test` and `npm run browser` on Rust for each pull request. The Docker and SPIRE suites run on Rust for a pull request into `main`. CI does not run `npm run postgres` or `PLAY_DB=1`.
+
 Each suite proves which engine ran. [The proof](../tests/engine.py) keeps each record that the compiled host itself hands to the log. Every entry in the log must be one of them, and fixed cases list the exact decisions. With Python selected, the extension must not be loaded. The Playground host counts the checks that the compiled host allowed. Its Node and browser tests compare that count with the log.
 
 These suites run fewer cases on Rust:

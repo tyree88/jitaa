@@ -33,7 +33,10 @@ test('the shared Playground cases pass on the Rust host with no Python to be fou
 
 // Everything the browser is told, with request IDs replaced by their order of appearance.
 async function events(engine, example, actions) {
+  const selected = process.env.EPHEMERAL_ENGINE
   process.env.EA_HOST = engine
+  // The comparison host decides in Python, also when this run selects the compiled engine for every other host.
+  if (engine === 'python') delete process.env.EPHEMERAL_ENGINE
   try {
     const run = new Investigation()
     await run.begin({ example })
@@ -51,6 +54,7 @@ async function events(engine, example, actions) {
     })
   } finally {
     delete process.env.EA_HOST
+    if (selected !== undefined) process.env.EPHEMERAL_ENGINE = selected
   }
 }
 

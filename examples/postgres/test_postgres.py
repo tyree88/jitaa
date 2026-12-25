@@ -212,23 +212,27 @@ class DelegationTests(EngineProof, unittest.TestCase):
             def approve(key):
                 return host.decide("owner", key, alpha, allow=True)
 
+            with approve("unchanged").start("owner", reader, launch) as run:
+                self.assertEqual(run.deliver("reviewer"), Finding(True))
+                self.assertEqual(lab.lookups(), 1)
+
             first, peer = approve("first"), approve("peer")
             with first.start("owner", reader, launch) as a, peer.start("owner", reader, launch) as b:
-                self.assertEqual(len(set(launches)), 2)
+                self.assertEqual(len(set(launches)), 3)
                 self.assertNotEqual(a.worker.instance_id, b.worker.instance_id)
                 for run in (a, b):
                     self.assertEqual(docker("inspect", "-f", "{{.HostConfig.NetworkMode}}",
                                             run.worker.instance_id), "none")
                 self.assertEqual(a._read(), {"region": "east"})
-                self.assertEqual(lab.lookups(), 1)
+                self.assertEqual(lab.lookups(), 2)
                 lab.admin("UPDATE records SET region='north' WHERE resource='alpha'")
                 first.cancel("owner")
                 with self.assertRaises(PermissionError):
                     a.deliver("reviewer")
                 self.assertIsNone(a.worker.process.poll())
-                self.assertEqual(lab.lookups(), 1)
-                self.assertEqual(b.deliver("reviewer"), Finding(False))
                 self.assertEqual(lab.lookups(), 2)
+                self.assertEqual(b.deliver("reviewer"), Finding(False))
+                self.assertEqual(lab.lookups(), 3)
 
             race = approve("race")
 
@@ -240,7 +244,7 @@ class DelegationTests(EngineProof, unittest.TestCase):
             with race.start("owner", cancel_after_read, launch) as run:
                 with self.assertRaises(PermissionError):
                     run.deliver("reviewer")
-                self.assertEqual(lab.lookups(), 3)
+                self.assertEqual(lab.lookups(), 4)
                 self.assertEqual(race.authority.events[-1]["phase"], "release")
             self.assert_decided(first.authority, ("invoke", "approved"), ("release", "approved"), ("invoke", "cancelled"),
                                 worker=first.alias)
@@ -251,8 +255,8 @@ class DelegationTests(EngineProof, unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     fresh.tool.invoke(fresh.worker.channel, dict(
                         handle=first._handle, action="metadata.read", resource="alpha"))
-                self.assertEqual(lab.lookups(), 4)
-            self.assertEqual(len(launches), 4)
+                self.assertEqual(lab.lookups(), 5)
+            self.assertEqual(len(launches), 5)
 
 
 if __name__ == "__main__":
