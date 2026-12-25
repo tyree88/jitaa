@@ -26,7 +26,7 @@ jobs:
 
   rust-decisions:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: rust
@@ -58,6 +58,9 @@ jobs:
         with:
           node-version: '26'
       - run: python3 -B -m unittest discover -s ../tests -p rust_client_suite.py -v
+      # The local package built twice from this commit, then installed, rehearsed and rolled back in new environments, with
+      # both clients on its service.
+      - run: ./package.sh "$RUNNER_TEMP/packages"
 
   rust-python-binding:
     runs-on: ubuntu-latest
@@ -81,8 +84,6 @@ jobs:
       - run: PYTHONPATH=. python3 -B tests/rust_coverage.py
       # The engine switch in both directions, through real client processes (#142).
       - run: python3 -B -m unittest discover -s tests -p cutover_rehearsal.py -v
-      # Both packages built twice from this commit, then installed, rehearsed and rolled back in new environments.
-      - run: rust/package.sh "$RUNNER_TEMP/packages"
 
   postgres:
     runs-on: ubuntu-latest

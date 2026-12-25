@@ -302,6 +302,23 @@ class ClientCases:
         self.assertEqual(self.a.ask({"name": "a"}), LOST)
         self.assertEqual(self.b.ask({"name": "b"}), LOST)
 
+    def test_a_restarted_host_denies_the_old_handle_and_takes_a_new_approval(self):
+        self.released(self.a.ask({"name": "a"}))
+        self.lab.service.kill()
+        self.assertEqual(self.a.ask({"name": "a"}), LOST)
+        self.lab = Lab()
+        self.addCleanup(self.lab.close)
+        client = self.client("worker-a")  # The old client stays lost. Its supervisor starts another.
+        client.ask({"name": "old", "handle": self.handle})
+        self.assertEqual(client.ask({"name": "old"}), DENIED)
+        fresh = self.lab.approve("worker-a")["handle"]  # The same request as before the restart
+        client.ask({"name": "fresh", "handle": fresh})
+        self.assertEqual(client.ask({"name": "old"}), DENIED)
+        self.assertEqual(self.lab.calls(), [])
+        self.released(client.ask({"name": "fresh"}))
+        self.assertEqual([reason for phase, *_, reason in self.trace() if phase != "approve"],
+                         ["unknown_assignment"] * 2 + ["approved"] * 2)
+
     def test_a_program_the_worker_starts_does_not_hold_its_channel(self):
         # The program is this interpreter in both clients. It opens no descriptor of its own before it looks.
         self.assertEqual(self.a.ask({"child": sys.executable}), {"child": "refused"})
