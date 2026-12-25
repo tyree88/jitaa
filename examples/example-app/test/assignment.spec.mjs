@@ -274,7 +274,7 @@ test('an end is not confirmed until the authority answers, and a lost reply is n
       // The authority is lost before it answers. Nobody saw that end, and nothing is left to read with.
       process.kill(authority,'SIGSTOP')
       await end('gamma').click()
-      await expect(card.locator('.gwGrant summary')).toContainText('End not confirmed')
+      await expect(card.locator('.gwGrant summary').first()).toContainText('End not confirmed')
       process.kill(authority,'SIGKILL')
       await expect(log).toContainText('End unconfirmed')
       await expect(page.locator('.netSources').getByRole('button',{name:'Reader'})).toContainText('Unavailable')
