@@ -41,7 +41,7 @@
 .gwGrant button { padding:5px 11px; font-size:13px; border-radius:6px }
 .gwGrant details>code { display:block; margin-top:5px; color:var(--ink-dim) }
 .gwResult { padding:10px 0; color:var(--ink-dim); overflow-wrap:anywhere; font-size:14px }
-.gwResult summary { cursor:pointer; color:var(--ink) }
+.gwResult summary { display:block; cursor:pointer; color:var(--ink) }
 .gwResult div { padding:5px 0 }
 .gwReview { display:grid; gap:10px; max-width:620px; overflow-wrap:anywhere }
 .gwReview label { display:grid; gap:6px }
