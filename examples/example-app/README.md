@@ -134,6 +134,22 @@ PLAY_GATEWAY=1 node --test test/gateway-live.test.mjs
 npm run build && PLAY_GATEWAY=1 npm run browser:chrome -- gateway.spec.mjs
 ```
 
+### Reference investigation
+
+The [reference test](test/reference.test.mjs) records what the gateway does today with two workers, as the control for later changes. It needs no cluster, account or model, and no network beyond loopback. `npm test` includes it. To run it alone:
+
+```sh
+node --test test/reference.test.mjs
+```
+
+A worker is a separate process on the [Python SDK](../../sdk/python/README.md). A gets approvals for `alpha` and `beta`, and B gets its own approval for `alpha`. The test acts as the owner through the dashboard's HTTP routes. The provider is a real MCP server in its own process that counts tool calls and directory listings separately. That server is a test instrument with made-up data, not an integration with any provider.
+
+The run prints one table with the execution alias, the route, the decision, the change in provider calls and what the worker received. It holds no key, execution ID or private value. No call reaches the provider before an approval, and each approved request adds exactly one. The test ends A with the control behind **Revoke access**. A then loses both reads with no further provider call, and B still reads `alpha`. A random private value in every provider answer must not reach a worker, the owner's events or a log.
+
+That control ends a whole execution. No operation ends only one assignment today, and the run says so without requiring it, so the test stays valid when [#208](https://github.com/tyree88/ephemeral-agents/issues/208) adds one. The test does not cover a revocation during a provider call, which [the gateway test](test/gateway.test.mjs) checks, or a worker that has another route to the provider.
+
+The gateway cannot name the engine that decides. The test therefore starts its private authority process under a Python profiler, which copies each audit record as an engine writes it, and requires the selected engine to have written all of them. To check Rust, install the extension as in [Developer verification](#developer-verification) and set `EPHEMERAL_ENGINE=rust`.
+
 ## Project research
 
 Open [Project research](http://127.0.0.1:3100/operations?research). Enter a question and select a local model. Inspect each agent's file list, then choose **Approve & run**. **Code** and **Docs** start in parallel in two disposable local Kubernetes pods. Each has a separate in-memory authority and grant. There are no timed pauses. The task continues through a reload or a closed tab while the host and session remain alive.
