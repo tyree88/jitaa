@@ -13,38 +13,48 @@ import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/st
 
 // A real MCP provider on loopback with made-up data, and a plain MCP client as the worker, with an approval for each tool.
 async function investigate(page,origin,tools,run){
-  const calls=Object.fromEntries(tools.map(tool=>[tool,0]))
   let held
-  const provider=createServer(async(req,res)=>{
-    const service=new Server({name:'Counting test server',version:'1'},{capabilities:{tools:{}}})
-    service.setRequestHandler(ListToolsRequestSchema,()=>({tools:Object.keys(calls).map(name=>({name,
-      annotations:{readOnlyHint:true},inputSchema:{type:'object',properties:{}}}))}))
-    service.setRequestHandler(CallToolRequestSchema,async({params:{name}})=>{
-      calls[name]++
-      await held?.promise
-      return {structuredContent:{status:name+' ready'},content:[]}
-    })
-    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
-    res.on('close',()=>service.close())
-    await service.connect(transport)
-    await transport.handleRequest(req,res)
-  }).listen(0,'127.0.0.1')
-  await once(provider,'listening')
+  const providers=[]
+  async function serve(tools){
+    const calls=Object.fromEntries(tools.map(tool=>[tool,0]))
+    const provider=createServer(async(req,res)=>{
+      const service=new Server({name:'Counting test server',version:'1'},{capabilities:{tools:{}}})
+      service.setRequestHandler(ListToolsRequestSchema,()=>({tools:Object.keys(calls).map(name=>({name,
+        annotations:{readOnlyHint:true},inputSchema:{type:'object',properties:{}}}))}))
+      service.setRequestHandler(CallToolRequestSchema,async({params:{name}})=>{
+        calls[name]++
+        await held?.promise
+        return {structuredContent:{status:name+' ready'},content:[]}
+      })
+      const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
+      res.on('close',()=>service.close())
+      await service.connect(transport)
+      await transport.handleRequest(req,res)
+    }).listen(0,'127.0.0.1')
+    providers.push(provider)
+    await once(provider,'listening')
+    return {calls,url:'http://127.0.0.1:'+provider.address().port+'/mcp'}
+  }
   const client=new Client({name:'plain',version:'1'})
   try{
     await page.goto(origin+'/operations?view=live-graph')
     await expect(page.getByRole('button',{name:'Connect agent',exact:true})).toBeEnabled()
     const add=config=>page.evaluate(async config=>(await fetch('/ops/feeds',{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify({action:'add',config})})).json(),config)
-    await add({name:'Provider',type:'mcp',url:'http://127.0.0.1:'+provider.address().port+'/mcp'})
-    await expect(page.locator('.netSources')).toContainText('Synced')
+    async function connect(name,tools){
+      const {calls,url}=await serve(tools)
+      await add({name,type:'mcp',url})
+      await expect(page.locator('.netSources').getByRole('button',{name})).toContainText('Synced')
+      return calls
+    }
+    const calls=await connect('Provider',tools)
     const {credential}=await add({name:'Reader',type:'gateway',route:{local:false}})
     await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),
       {requestInit:{headers:{authorization:'Bearer '+credential}}}))
-    const listed=(await client.listTools()).tools
+    let listed
     const read=title=>client.callTool({name:listed.find(tool=>tool.title===title).name,arguments:{}})
     const card=page.getByRole('article',{name:'Reader gateway'})
-    for(const tool of tools){
+    async function approve(tool){
       const reply=read(tool)
       await expect(card).toContainText('Requested '+tool)
       await card.getByLabel('Allowed output fields',{exact:false}).fill('status')
@@ -52,14 +62,19 @@ async function investigate(page,origin,tools,run){
       await card.getByRole('button',{name:'Approve access'}).click()
       expect((await reply).structuredContent).toEqual({status:tool+' ready'})
     }
+    const list=async()=>{listed=(await client.listTools()).tools}
+    await list()
+    for(const tool of tools) await approve(tool)
     await expect(card.locator('.gwGrant')).toHaveCount(tools.length)
-    await run({calls,card,read,end:tool=>card.getByRole('button',{name:'End assignment · '+tool+' · Provider'}),
+    await run({calls,card,read,connect,list,approve,end:tool=>card.getByRole('button',{name:'End assignment · '+tool+' · Provider'}),
       hold(){held=Promise.withResolvers();return held.resolve}})
   }finally{
     held?.resolve()
     await client.close()
-    provider.closeAllConnections()
-    provider.close()
+    for(const provider of providers){
+      provider.closeAllConnections()
+      provider.close()
+    }
   }
 }
 
@@ -86,6 +101,49 @@ test('the owner ends one of two assignments from the keyboard, and the session k
     await expect(card.locator('.gwGrant')).toHaveCount(0)
     expect(await read('beta').then(reply=>reply.isError,()=>true)).toBe(true)
     expect(calls).toEqual({alpha:1,beta:2})
+  })
+})
+
+test('the owner sees which reads a disconnect ends, and only those end',async({page})=>{
+  await investigate(page,'http://127.0.0.1:3118',['alpha','beta'],async({calls,card,read,connect,list,approve})=>{
+    const second=await connect('Second',['gamma','delta'])
+    await list()
+    await approve('gamma')
+    await page.goto('http://127.0.0.1:3118/operations?view=connections')
+    const waiting=read('delta')
+    await expect(card).toContainText('Requested delta')
+    const rows=page.locator('.netSource')
+    await rows.filter({hasText:'Provider'}).getByRole('button',{name:'Disconnect'}).click()
+    const dialog=page.getByRole('dialog',{name:'Source settings'})
+    await expect(dialog).toContainText('Ends 2 reads in 1 execution. Each execution keeps its session and its reads on other sources.')
+    await expect(dialog.getByRole('listitem')).toHaveText([/^Reader · Provider · alpha · .* · Allowed$/,/^Reader · Provider · beta · .* · Allowed$/])
+    await dialog.getByRole('button',{name:'Cancel'}).click()
+    await rows.filter({hasText:'Reader'}).getByRole('button',{name:'Disconnect'}).click()
+    await expect(dialog).toContainText('Ends this execution with 4 reads. Other executions go on.')
+    await dialog.getByRole('button',{name:'Cancel'}).click()
+    await rows.filter({hasText:'Second'}).getByRole('button',{name:'Disconnect'}).click()
+    await expect(dialog.getByRole('listitem')).toHaveText([/^Reader · Second · gamma · .* · Allowed$/,/^Reader · Second · delta · .* · Waiting for approval$/])
+    await dialog.getByRole('button',{name:'Disconnect source'}).click()
+    await expect(dialog).toHaveCount(0)
+    expect((await waiting).isError).toBe(true)
+    await expect(card.locator('.gwGrant')).toHaveCount(2)
+    await expect(card).not.toContainText('Requested')
+    expect((await read('gamma')).isError).toBe(true)
+    expect((await read('alpha')).structuredContent).toEqual({status:'alpha ready'})
+    expect([calls,second]).toEqual([{alpha:2,beta:1},{gamma:1,delta:0}])
+    // Only a disconnect may say that a source is gone. The text is checked here, the reply in assignment.test.mjs.
+    await page.route('**/ops/feeds',route=>['add','remove'].includes(route.request().postDataJSON()?.action)?
+      route.fulfill({status:503,json:{}}):route.continue())
+    await page.getByRole('button',{name:'Connect source',exact:true}).click()
+    await dialog.getByLabel('Source type').selectOption('mcp')
+    await dialog.getByLabel('Connection name').fill('Third')
+    await dialog.getByLabel('MCP endpoint URL').fill('http://127.0.0.1:9/mcp')
+    await dialog.getByRole('button',{name:'Connect',exact:true}).click()
+    await expect(dialog.getByRole('alert')).toHaveText('Connection update failed. Check the host and reload to reconnect.')
+    await dialog.getByRole('button',{name:'Cancel'}).click()
+    await rows.filter({hasText:'Provider'}).getByRole('button',{name:'Disconnect'}).click()
+    await dialog.getByRole('button',{name:'Disconnect source'}).click()
+    await expect(dialog.getByRole('alert')).toContainText('The engine did not confirm the end.')
   })
 })
 

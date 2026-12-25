@@ -186,5 +186,6 @@ test('dashboard namespace watches and host contexts stay separate even with iden
   assert.equal(view().invoked,1)
   await command({action:'remove',id:first})
   assert.equal((await another).isError,true)
-  assert.equal(view().state,'Revoked')
+  assert.equal(view().state,'Active')
+  assert.deepEqual(view().grants.map(g=>g.source),[second])
 })

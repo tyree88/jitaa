@@ -163,13 +163,15 @@ export class Gateway {
     return key
   }
   matches(key){return this.digest===hash(key)}
-  get closed(){return this.ending || terminal.has(this.state)}
+  get closed(){return this.ending || this.over}
+  // The end is final. Until then it can still turn out that the engine did not confirm it.
+  get over(){return terminal.has(this.state)}
   view(){
     const p=this.pending
     return {execution:this.execution,task:this.task,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
       remote:p?.rule.remote?{server:p.rule.source,tool:p.rule.tool,inputs:p.rule.inputs,outputs:p.rule.outputs}:undefined,model:this.cfg.model,problem:this.problem,sample:this.sample,sampleAt:this.sampleAt,
       sampleTarget:this.sampleTarget,state:this.state,deadline:p?.deadline??this.deadline,calls:this.calls,
-      request:p?.call,requestedTool:p?.rule.tool,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
+      request:p?.call,requestedTool:p?.rule.tool,requestedSource:p?.rule.source,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
       target:p?.target??this.target,uid:p?.uid,closed:this.closed,
       grants:this.closed?[]:[...this.grants.values()].filter(g=>g.assignment&&!g.outcome).map(g=>({ending:g.ending,tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source,
         request:g.call,assignment:g.assignment,input:g.rule.input,fields:g.rule.projection,reads:g.reads,deadline:g.deadline})),
@@ -216,21 +218,18 @@ export class Gateway {
   }
   async decide(action,request,scope){
     if(this.closed) return false
-    if(action==='revoke') return this.finish('Revoked')
+    if(action==='revoke') return await this.finish('Revoked')||{outcome:'unconfirmed'}
     const p=this.requested(request)
-    if(!p||p.denied||p.ending||!p.active&&performance.now()>=p.until) return false
+    if(!p||p.ending||!p.active&&performance.now()>=p.until) return false
     if(action==='deny'){
       if(this.state!=='Needs approval'||p!==this.pending) return false
-      // The denial stands for this execution. The same read is refused without another prompt.
-      p.denied=true
-      this.settle(p,[...this.grants.values()].some(g=>g.active)?'Active':'Connected')
-      p.note('Denied')
+      await this.retire(p,'Denied')
       return true
     }
     if(action!=='approve') return false
     if(!p.active&&!this.current(p.rule)){
       this.problem='The connection or resource changed. Rediscover it in a fresh task.'
-      await this.finish('Unavailable')
+      await this.retire(p,'Request ended')
       return false
     }
     let rule=p.rule
@@ -245,7 +244,10 @@ export class Gateway {
     const started=performance.now()
     this.asked=true
     // A repeat goes to the authority too. It returns the first assignment, or refuses a scope that differs.
-    const {ok,assignment,reads,seconds}=await this.authority.send({phase:'approve',worker:this.execution,request:p.call,route:rule})
+    p.asked=this.authority.send({phase:'approve',worker:this.execution,request:p.call,route:rule})
+    const {ok,assignment,reads,seconds}=await p.asked
+    // Also when the request ended meanwhile: what the engine approved then has to end too.
+    if(ok&&!p.assignment) Object.assign(p,{rule,assignment,reads})
     if(this.closed||p.ending) return false
     if(!ok){
       if(p===this.pending) this.state='Needs approval'
@@ -253,51 +255,72 @@ export class Gateway {
       return false
     }
     if(!p.active){
-      if(performance.now()>=p.until) return false
-      if(!this.current(rule)){
-        await this.finish('Unavailable')
+      const late=performance.now()>=p.until
+      if(late||!this.current(rule)){
+        await this.retire(p,late?'Request expired':'Request ended')
         return false
       }
       const left=seconds*1000-(performance.now()-started)
       // Each assignment has its own deadline, which the authority decides. The execution lasts as long as the last one,
       // so both take it from one reading of the clock.
       this.expire(left)
-      Object.assign(p,{rule,assignment,reads,active:true,deadline:this.deadline,until:this.until})
+      Object.assign(p,{active:true,deadline:this.deadline,until:this.until})
       this.settle(p,'Active')
       p.note('Approved')
     }
     return {assignment:p.assignment,deadline:p.deadline}
   }
-  // Ends one assignment and keeps the session. The command alone stops every use here, before the first wait, and only
-  // the engine's answer says that the assignment ended. The same read then gets no new prompt in this execution.
-  // A request that is at the provider is given up at once: its late result is never offered to the engine for release.
   async end(assignment){
     const p=[...this.grants.values()].find(g=>g.assignment&&g.assignment===assignment)
-    if(!p) return
-    if(!p.outcome){
-      p.active=false
-      p.ending=true
-      for(const request of p.requests) request.abort()
-      p.note('Ending assignment')
-      const {ok,outcome}=await this.authority.send({phase:'end',worker:this.execution,assignment})
-      if(!ok) p.note('End unconfirmed')
-      else if(!p.outcome){
-        p.outcome=outcome
-        const now=performance.now()
-        const left=[...this.grants.values()].filter(g=>g.active&&g.until>now)
-        // The execution lasts as long as the last one that is left. With none left it keeps the time it has.
-        if(!this.closed&&left.length) this.expire(Math.max(...left.map(g=>g.until))-now)
-        if(this.state==='Active'&&!left.length) this.state='Connected'
-        p.note('Assignment ended',{result:outcome})
-      }
+    if(p) return {assignment,outcome:await this.retire(p)}
+  }
+  // The owner removed this source or its listing failed. Ends what waits or is approved on it, and nothing else.
+  // Every source has its own client, but all Kubernetes feeds share one and a local server belongs to its source.
+  async lose(source){
+    if(this.closed) return this.over||this.closing
+    const lost=[...this.grants.values()].filter(g=>g.rule.source===source)
+    const ends=lost.map(p=>this.retire(p,'Request ended'))
+    this.clients.get(source)?.client.close().catch(()=>{})
+    this.clients.delete(source)
+    return !(await Promise.all(ends)).includes('unconfirmed')
+  }
+  // Ends one request, with its assignment if it has one, and keeps the session. The command alone stops every use here,
+  // before the first wait, and only the engine's answer says that the assignment ended. The same read then gets no new
+  // prompt in this execution. A request that is at the provider is given up at once: its late result is never offered to
+  // the engine for release.
+  async retire(p,reason){
+    if(p.outcome) return p.outcome
+    p.active=false
+    p.ending=true
+    for(const request of p.requests) request.abort()
+    if(p===this.pending){
+      this.settle(p,[...this.grants.values()].some(g=>g.active)?'Active':'Connected')
+      p.note(reason)
     }
-    return {assignment,outcome:p.outcome??'unconfirmed'}
+    // The engine can be deciding an approval of it now. Without an answer nobody knows what it approved.
+    if(!p.assignment){
+      await p.asked
+      if(!p.assignment) return p.asked&&this.authority.ended?'unconfirmed':undefined
+    }
+    p.note('Ending assignment')
+    const {ok,outcome}=await this.authority.send({phase:'end',worker:this.execution,assignment:p.assignment})
+    if(!ok) p.note('End unconfirmed')
+    else if(!p.outcome){
+      p.outcome=outcome
+      const now=performance.now()
+      const left=[...this.grants.values()].filter(g=>g.active&&g.until>now)
+      // The execution lasts as long as the last one that is left. With none left it keeps the time it has.
+      if(!this.closed&&left.length) this.expire(Math.max(...left.map(g=>g.until))-now)
+      if(this.state==='Active'&&!left.length) this.state='Connected'
+      p.note('Assignment ended',{result:outcome})
+    }
+    return p.outcome??'unconfirmed'
   }
   settle(p,state){
     clearTimeout(p.timer)
     this.pending=undefined
     this.state=state
-    p.gate.resolve(!p.denied)
+    p.gate.resolve(!p.ending)
   }
   async access(rule,call,note,signal){
     const uid=rule.kubernetes?rule.input.uid:undefined
@@ -318,16 +341,13 @@ export class Gateway {
       const ms=Math.min(45000,this.until-performance.now())
       const p={rule,call,note,uid,requests:new Set(),gate:Promise.withResolvers(),target:uid?label(rule.input):rule.remote?providerName(rule):this.target,
         deadline:Date.now()+ms,until:performance.now()+ms,
-        timer:setTimeout(()=>this.finish('Expired'),ms).unref()}
+        timer:setTimeout(()=>this.retire(p,'Request expired'),ms).unref()}
       this.pending=p
       this.grants.set(key,p)
       this.state='Needs approval'
       note('Waiting for approval')
       return await p.gate.promise?p:null
     }
-  }
-  uses(source){
-    return [...this.grants.values()].some(g=>g.rule.source===source&&!g.denied&&!g.outcome)
   }
   current(rule){
     if(!rule.source) return true
