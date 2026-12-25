@@ -340,6 +340,10 @@ impl Host {
     /// An approval and everything below it, at every level.
     pub(crate) fn branch(&self, serial: u64) -> HashSet<u64> {
         let mut branch = HashSet::from([serial]);
+        // Nothing is below any other approval, so its ending costs the same whatever else the host holds (PFL-263).
+        if !self.approvals.get(&serial).is_some_and(Approval::allows) {
+            return branch;
+        }
         // What is above another has the lower number, so one pass in that order finds all of it.
         for (own, held) in &self.approvals {
             if held.above().is_some_and(|above| branch.contains(&above)) {
@@ -352,6 +356,9 @@ impl Host {
     /// The allowance has ended, so everything open below it ends too, each with a record of its own.
     pub(crate) fn fell(&mut self, serial: u64, principal: &str, now: f64) {
         let branch = self.branch(serial);
+        if branch.len() == 1 {
+            return; // Only the one that has ended.
+        }
         for (own, held) in &mut self.approvals {
             if branch.contains(own) && open(held.state) {
                 held.state = if now >= held.receipt.deadline {
