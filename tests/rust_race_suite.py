@@ -1,7 +1,8 @@
 """Races on the Rust engine, through real client processes (#130).
 
 An event orders every race: the provider or the store waits inside its call until the test has ended the access or
-cut the worker off. Nothing sleeps. The one timed step is the host's own patience for a commit it cannot place.
+cut the worker off. No sleep orders anything. The one timed step is the host's own patience for a commit it cannot
+place.
 
 A client process carries one exchange at a time, so what a worker does while its own read is held (a read under its
 other assignment, a surrender) enters the tool on that worker's verified channel.
@@ -11,6 +12,7 @@ import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from time import monotonic, sleep
 from unittest.mock import patch
 
 import _ephemeral_authorization
@@ -140,6 +142,11 @@ class Races(unittest.TestCase):
             self.assertNotIn(handle, log)
 
     def settled(self, auth):
+        # The store's answer has a thread of its own, which can finish after the write and the ending. One that never
+        # comes still fails below.
+        deadline = monotonic() + WAIT
+        while auth._host.pending()["asking"] and monotonic() < deadline:
+            sleep(0.001)
         pending = auth._host.pending()
         self.assertEqual({what: left for what, left in pending.items() if left and what != "restrictions"}, {})
 

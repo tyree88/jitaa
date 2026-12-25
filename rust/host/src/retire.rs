@@ -16,8 +16,9 @@ impl Host {
     /// only its store knows whether it landed.
     ///
     /// Limit: when a commit fails on a store that cannot be asked, the write is kept as `failed`, or as
-    /// `outcome_unknown` for a named effect, and nothing waits for it, though that store may still apply it. Check the
-    /// store for each such write before another host starts. No code does.
+    /// `outcome_unknown` for a named effect, and nothing waits for it, though that store may still apply it. Before
+    /// another host starts, have the store finish or refuse each such write: a check that finds no effect yet does not
+    /// show that none will come. No code does.
     pub fn retire(&mut self, abandon: &[String], now: Option<f64>) -> Result<(), Refusal> {
         if !self.retired {
             let now = finite(now).ok_or(Refusal::InvalidTime)?;
