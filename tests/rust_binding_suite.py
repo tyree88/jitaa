@@ -4,6 +4,7 @@ import json
 import logging
 import random
 import re
+import sys
 import unittest
 from pathlib import Path
 from collections import Counter
@@ -11,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import astuple, replace
 from inspect import isbuiltin, isfunction
-from itertools import product
+from itertools import combinations, product
 from threading import Barrier, Event, Thread, current_thread
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -846,6 +847,54 @@ class RustHostTests(unittest.TestCase):
             self.assertNotIn("active", states)
             ended = {event["phase"] for event in auth.events if event["assignment"] and event["decision"] == "allow"}
             self.assertEqual(len(ended - {"approve"}), 1)
+
+    def test_all_six_endings_and_every_pair_race_to_one_final_state(self):
+        # The race above, with a suspension and the deadline. A use observes the deadline that the clock has reached.
+        endings = ("cancelled", "completed", "surrender", "restrict", "suspend", "expire")
+
+        def end(ending):
+            start.wait()
+            if ending == "expire":
+                self.lab.now = EXAMPLE["duration"]
+                with self.assertRaises(PermissionError):
+                    auth.authorize(self.a, handle, "metadata.read", "alpha", "late", "invoke")
+            else:
+                self.act(auth, handle, ending)
+            return auth._host.state(handle)
+
+        def ended():
+            return [event["phase"] for event in auth.events
+                    if event["assignment"] and event["decision"] == "allow" and event["phase"] not in ("approve", "suspended")]
+
+        # The last thread at the barrier runs on first. So shuffle them, and let the interpreter switch often.
+        self.addCleanup(sys.setswitchinterval, sys.getswitchinterval())
+        sys.setswitchinterval(1e-6)
+        order = random.Random(127)
+        with ThreadPoolExecutor(len(endings)) as pool:
+            for racers in (endings, *combinations(endings, 2)):
+                for _ in range(100):
+                    racing = order.sample(racers, len(racers))
+                    self.lab.now = 0
+                    auth = self.authority()
+                    handle, start = auth.approve(self.owner, **EXAMPLE), Barrier(len(racing))
+                    seen = dict(zip(racing, pool.map(end, racing)))
+                    final, records = auth._host.state(handle), ended()
+                    with self.subTest(racing=racing, seen=seen, final=final):
+                        self.assertIn(final, {"cancelled", "completed", "surrendered", "revoked", "expired"})
+                        # A suspension ends nothing, so only its own caller may still see it.
+                        self.assertLessEqual({seen.pop("suspend", final)}, {"suspended", final})
+                        self.assertLessEqual(set(seen.values()), {final})
+                        # An expiry that a use observed is on record as the denial of that use.
+                        record = "surrender" if final == "surrendered" else final
+                        self.assertIn(records, ([record], []) if final == "expired" else ([record],))
+                        self.lab.now = 0  # The clock steps back, and every ending repeats.
+                        for ending in endings[:-1]:
+                            self.act(auth, handle, ending)
+                        with self.assertRaises(PermissionError):
+                            auth.resume(self.owner, handle)
+                        with self.assertRaises(PermissionError):
+                            auth.authorize(self.a, handle, "metadata.read", "alpha", "back", "invoke")
+                        self.assertEqual((auth._host.state(handle), ended()), (final, records))
 
     def test_only_the_named_caller_moves_an_assignment(self):
         auth, handle = self.auth, self.auth.approve(self.owner, **EXAMPLE)
