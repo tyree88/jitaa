@@ -13,7 +13,7 @@ from contextlib import suppress
 from dataclasses import astuple, replace
 from inspect import isbuiltin, isfunction
 from itertools import combinations, product
-from threading import Barrier, Event, Thread, current_thread
+from threading import Barrier, Event, Lock, Thread, current_thread
 from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1191,6 +1191,23 @@ class RustHostTests(unittest.TestCase):
                 write.result(timeout=5)
         self.assertEqual(len(asked), 2)
         self.assertIn(("commit", "revoked"), [(event["phase"], event["reason"]) for event in auth.events])
+
+    def test_a_call_that_need_not_wait_keeps_the_interpreter_lock(self):
+        # PFL-207: a thread that lets go of the lock while it holds the host makes every other thread wait for both.
+        host = self.bare([].append)
+        handle = host.approve(self.owner, None, astuple(Request(**EXAMPLE)))[0]
+        self.addCleanup(sys.setswitchinterval, sys.getswitchinterval())
+        sys.setswitchinterval(1000)  # From here on the other thread runs only when this one lets go.
+        ran, go = [], Lock()
+        go.acquire()
+        other = Thread(target=lambda: go.acquire() and ran.append(True))
+        other.start()
+        go.release()
+        for call in range(2000):
+            host.authorize("invoke", self.a, handle, "metadata.read", "alpha", f"call-{call}")
+        self.assertEqual(ran, [])
+        other.join()
+        self.assertEqual(ran, [True])
 
     def test_an_interrupt_reaches_the_caller_after_the_decision(self):
         written, interrupts = [], True
