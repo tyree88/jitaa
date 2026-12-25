@@ -642,6 +642,50 @@ class RustHostTests(unittest.TestCase):
         self.assertEqual([step for step, _, _ in self.lab.writes], ["prepare", "commit"])
         self.assertEqual([self.auth._host.state(h) for h in (read, write)], ["cancelled", "cancelled"])
 
+    def test_a_task_ending_called_from_the_log_or_the_clock_stops_nothing(self):
+        auth, permits = self.auth, {(self.owner, self.a, "peer")}
+        task, other = auth.task(self.owner), auth.task(self.owner)
+        handle = auth.approve(self.owner, task=task, **EXAMPLE)
+        auth.approve(self.owner, task=other, **dict(EXAMPLE, request_key="other"))
+        talk = authorization.Conversations(permits, self.lab.clock, lambda channel: channel, engine="rust")
+        chat = talk.permit(self.owner, self.a, "peer", "region-check", 60, task=task)
+        gate = authorization.Declassifier({(self.a, "peer", "order", "stock", "at-least", 3)}, self.lab.clock,
+                                          lambda channel: channel, engine="rust")
+        evidence = gate.record("stock", 5, self.a, task=task)
+        tool, heard = MetadataTool(auth, lambda channel: channel, self.lab.metadata), []
+
+        def end():
+            try:
+                auth.end_task(self.owner, task)
+                heard.append("ended")
+            except ConnectionError as error:
+                heard.append(str(error))
+
+        class Calling(list):
+            def append(self, event):
+                super().append(event)
+                end()
+
+        def read():
+            self.assertEqual(tool.invoke(self.a, dict(READ, handle=handle)), {"region": "east"})
+
+        auth.events = Calling()
+        read()
+        self.assertEqual(heard, ["The host cannot decide"] * 2)
+        auth.events, auth.clock = [], lambda: end() or 0
+        read()
+        self.assertEqual(heard, ["The host cannot decide"] * 4)
+        auth.events, auth.clock = Calling(), self.lab.clock
+        auth.end_task(self.owner, other)  # The record of another task's ending calls too.
+        self.assertEqual(heard, ["The host cannot decide"] * 5)
+        auth.events = []
+        # The task still gives its grant, its conversation and its evidence.
+        read()
+        self.assertEqual(talk.ask(self.a, dict(conversation=chat, text="still")), {"sent": True})
+        ask = dict(evidence=evidence, transform="at-least", recipient="peer", purpose="order", output="true")
+        self.assertIs(gate.collect("peer", gate.propose(self.a, ask))["output"], True)
+        self.assertEqual(len(self.lab.calls), 3)
+
     def test_the_engine_is_chosen_once_and_never_falls_back(self):
         self.assertIs(type(self.auth), RustAuthority)
         self.assertIs(type(Authority(self.permissions, self.lab.clock)), Authority)
