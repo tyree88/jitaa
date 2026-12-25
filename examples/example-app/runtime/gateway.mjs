@@ -269,12 +269,14 @@ export class Gateway {
   }
   // Ends one assignment and keeps the session. The command alone stops every use here, before the first wait, and only
   // the engine's answer says that the assignment ended. The same read then gets no new prompt in this execution.
+  // A request that is at the provider is given up at once: its late result is never offered to the engine for release.
   async end(assignment){
     const p=[...this.grants.values()].find(g=>g.assignment&&g.assignment===assignment)
     if(!p) return
     if(!p.outcome){
       p.active=false
       p.ending=true
+      for(const request of p.requests) request.abort()
       p.note('Ending assignment')
       const {ok,outcome}=await this.authority.send({phase:'end',worker:this.execution,assignment})
       if(!ok) p.note('End unconfirmed')
@@ -313,7 +315,7 @@ export class Gateway {
       }
       if(this.grants.size>=24) return null
       const ms=Math.min(45000,this.until-performance.now())
-      const p={rule,call,note,uid,gate:Promise.withResolvers(),target:uid?label(rule.input):rule.remote?providerName(rule):this.target,
+      const p={rule,call,note,uid,requests:new Set(),gate:Promise.withResolvers(),target:uid?label(rule.input):rule.remote?providerName(rule):this.target,
         deadline:Date.now()+ms,until:performance.now()+ms,
         timer:setTimeout(()=>this.finish('Expired'),ms).unref()}
       this.pending=p
@@ -470,7 +472,11 @@ export class Gateway {
       this.invoked++
       note('Invoked',{fields:projection.join(', '),provider:rule.kubernetes?rule.provider:providerName(rule),
         argumentNames:Object.keys(input).join(', ')||'None'})
-      const reply=await client.callTool({name:tool,arguments:input},undefined,{signal,timeout:20000})
+      // One for each request and only until it returns. On a shared one the MCP client would cancel finished requests too.
+      const request=new AbortController()
+      grant.requests.add(request)
+      const reply=await client.callTool({name:tool,arguments:input},undefined,
+        {signal:AbortSignal.any([signal,request.signal]),timeout:20000}).finally(()=>grant.requests.delete(request))
       result=project(grant.rule,reply)
       if(rule.kubernetes) sample=measurement(tool,result)
       if(!allowed()) return deny()
@@ -486,7 +492,7 @@ export class Gateway {
       outcome='Released'
       return response(result)
     }catch{
-      outcome=this.closed?'Blocked':'Failed'
+      outcome=this.closed||grant?.ending?'Blocked':'Failed'
       return deny()
     }finally{
       this.inFlight--

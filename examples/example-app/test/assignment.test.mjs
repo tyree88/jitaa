@@ -9,7 +9,7 @@ import {createServer} from 'node:http'
 import {execFileSync,spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {once} from 'node:events'
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+import {appendFileSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {delimiter,join} from 'node:path'
 import {createInterface} from 'node:readline'
@@ -18,7 +18,7 @@ import {fileURLToPath} from 'node:url'
 import {isDeepStrictEqual} from 'node:util'
 import {Server} from '@modelcontextprotocol/sdk/server/index.js'
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js'
+import {CallToolRequestSchema,CancelledNotificationSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {playground} from '../runtime/api.mjs'
@@ -29,17 +29,35 @@ const script=fileURLToPath(new URL('../runtime/gateway_authority.py',import.meta
 const python=execFileSync('python3',['-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim()
 
 // The unchanged gateway_authority.py on a clock that the test sets. The engine reads time.monotonic for every decision.
+// A profiler copies each audit record to the trace as the deciding engine writes it, as in reference.test.mjs. While the
+// file "mute" is there, the answer to an end waits: the engine has decided it and the gateway does not know.
 const clocked=`
-import os, runpy, sys, time
-script, clock = sys.argv[1:]
+import builtins, json, os, runpy, sys, time
+script, folder = sys.argv[1:]
+trace = os.open(folder + "/trace", os.O_WRONLY | os.O_APPEND)
+say = print
 
 def monotonic():
-    with open(clock) as file:
+    with open(folder + "/clock") as file:
         return float(file.read())
 
+def answer(text, **options):
+    while '"outcome"' in text and os.path.exists(folder + "/mute"):
+        time.sleep(0.005)
+    say(text, **options)
+
+def watch(frame, event, _):
+    code = frame.f_code
+    if event == "call" and (os.path.basename(code.co_filename), code.co_name) in (
+            ("_rust_authority.py", "_write"), ("authorization.py", "_logged")):
+        row = frame.f_locals["event"]
+        os.write(trace, (json.dumps(["engine", row["phase"], row["reason"], row["request_id"], row["assignment"]]) + "\\n").encode())
+
 time.monotonic = monotonic
+builtins.print = answer
 sys.argv[:] = [script]
 sys.path[0] = os.path.dirname(script)
+sys.setprofile(watch)
 runpy.run_path(script, run_name="__main__")
 `
 
@@ -125,37 +143,60 @@ async function setup(t){
   const before=process.env.PATH
   const tick=now=>writeFileSync(path('clock'),String(now))
   tick(1000)
-  writeFileSync(path('starts'),'')
+  for(const name of ['starts','trace','stderr']) writeFileSync(path(name),'')
   writeFileSync(path('clocked.py'),clocked)
   // The gateway starts "python3 -B -u gateway_authority.py". Nothing else in these tests starts python3 by name.
-  writeFileSync(path('python3'),`#!/bin/sh\necho $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$3" "${path('clock')}"\n`,{mode:0o700})
+  writeFileSync(path('python3'),`#!/bin/sh\necho $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$3" "${dir}" 2>>"${path('stderr')}"\n`,{mode:0o700})
   process.env.PATH=dir+delimiter+before
   t.after(()=>{process.env.PATH=before;rmSync(dir,{recursive:true})})
   const authorities=()=>readFileSync(path('starts'),'utf8').split('\n').filter(Boolean).map(Number)
 
+  // One file for the engine, the provider, the workers and the owner, so its order is the order in which they wrote.
+  // The owner writes an event when it arrives on the event stream, which can be later than what it caused.
+  const note=(...row)=>appendFileSync(path('trace'),JSON.stringify(row)+'\n')
+  const trace=(...start)=>readFileSync(path('trace'),'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line))
+    .filter(row=>start.every((value,n)=>row[n]===value))
+
   const calls={alpha:0,beta:0,change:0}
-  let held
+  let held,places=0,door,cancelled=0
   const upstream=await listen(t,async(req,res)=>{
+    if(door){
+      door.waiting++
+      await door.promise
+    }
     const service=new Server({name:'Counting test server',version:'1'},{capabilities:{tools:{}}})
     service.setRequestHandler(ListToolsRequestSchema,()=>({tools:Object.keys(calls).map(name=>({name,
       annotations:{readOnlyHint:name!=='change'},inputSchema:{type:'object',properties:{}}}))}))
     service.setRequestHandler(CallToolRequestSchema,async({params:{name}})=>{
-      calls[name]++
-      await held?.promise
-      return {structuredContent:{status:name+' ready',detail:'more',private:'withheld'},content:[]}
+      const number=++calls[name],barrier=places-->0?held:undefined
+      note('provider','called',name,number)
+      await barrier?.promise
+      note('provider','answered',name,number)
+      return {structuredContent:{status:barrier?.status??name+' ready',detail:'more',private:sentinel},content:[]}
     })
+    service.setNotificationHandler(CancelledNotificationSchema,()=>{cancelled++})
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
     res.on('close',()=>service.close())
     await service.connect(transport)
     await transport.handleRequest(req,res)
   })
-  let app
-  const origin=await listen(t,(req,res)=>app.handle(req,res).catch(()=>{
-    if(!res.headersSent) res.writeHead(500)
-    res.end()
-  }))
+  let app,sent=''
+  const origin=await listen(t,(req,res)=>{
+    // Every byte that leaves the gateway, to a worker or to an owner.
+    for(const name of ['write','end']){
+      const send=res[name]
+      res[name]=function(chunk,...rest){
+        if(typeof chunk==='string'||chunk instanceof Uint8Array) sent+=Buffer.from(chunk)
+        return send.call(this,chunk,...rest)
+      }
+    }
+    return app.handle(req,res).catch(()=>{
+      if(!res.headersSent) res.writeHead(500)
+      res.end()
+    })
+  })
   app=playground(origin,undefined,'/ops',path('events'))
-  t.after(async()=>{held?.resolve();await app.close()})
+  t.after(async()=>{held?.resolve();door?.resolve();await app.close()})
 
   async function login(){
     let cookie=''
@@ -167,13 +208,21 @@ async function setup(t){
       return {status:res.status,...await res.json()}
     }
     let sources=[]
+    const events=[]
     const stream=await fetch(origin+'/ops/feeds',{headers:{cookie}})
     ;(async()=>{
       let rest=''
       for await(const chunk of stream.body.pipeThrough(new TextDecoderStream())){
         const parts=(rest+chunk).split('\n\n')
         rest=parts.pop()
-        for(const part of parts) if(part.startsWith('data: ')) sources=JSON.parse(part.slice(6)).sources
+        for(const part of parts) if(part.startsWith('data: ')){
+          const data=JSON.parse(part.slice(6))
+          sources=data.sources
+          for(const event of data.events??data.delta){
+            events.push(event)
+            if(event.kind==='Gateway') note('owner',event.operation,event.actor,event.tool,event.call)
+          }
+        }
       }
     })().catch(()=>{}) // The stream ends with the gateway. Any wait on it then runs out.
     const source=id=>sources.find(s=>s.id===id)
@@ -196,7 +245,18 @@ async function setup(t){
         // The session that the client uses now, after a listing that the gateway answers on it.
         now:async()=>(await client.list())[1],
         // A tool of the source named Provider, unless the route says otherwise.
-        call:(route,args={})=>client.call(names.get(route.includes('/')?route:'Provider/'+route)??route,args),
+        async call(route,args={}){
+          const value=await client.call(names.get(route.includes('/')?route:'Provider/'+route)??route,args)
+          note('worker '+name,value?'received':'refused',route)
+          return value
+        },
+        // What the owner saw of this execution, oldest first. Without a call: every event.
+        seen:call=>events.filter(e=>e.source===id&&(!call||e.call===call)).map(e=>e.operation),
+        // The gateway's ID of the last call that reached the provider.
+        async invoked(count){
+          await settles(()=>view().invoked,count)
+          return until('its event',()=>events.filter(e=>e.source===id&&e.operation==='Invoked')[count-1]?.call)
+        },
         async pending(tool){
           await settles(()=>[view().state,view().requestedTool],['Needs approval',tool])
           return view().request
@@ -213,10 +273,30 @@ async function setup(t){
     }
     return {command,connect,agent}
   }
-  return {calls,login,tick,authorities,
-    hold(){held=Promise.withResolvers();return ()=>{held.resolve();held=undefined}}}
+  return {calls,login,tick,authorities,trace,cancelled:()=>cancelled,
+    // The next calls wait at the provider until the test opens them. A status says what they answer then.
+    hold(count=Infinity,status){
+      const barrier=held={...Promise.withResolvers(),status}
+      places=count
+      return ()=>{places=0;barrier.resolve()}
+    },
+    // Every request waits at the door of the provider, also the first one of a connection.
+    shut(){
+      const shut=door={...Promise.withResolvers(),waiting:0}
+      return {waiting:()=>shut.waiting,open(){door=undefined;shut.resolve()}}
+    },
+    mute(){writeFileSync(path('mute'),'');return ()=>rmSync(path('mute'))},
+    nowhere(...values){
+      const places={'the workers or the owner':sent,events:readFileSync(path('events'),'latin1'),
+        'a log':readFileSync(path('stderr'),'latin1')+readFileSync(path('trace'),'utf8')}
+      assert.ok(sent.includes('alpha ready')) // The instrument sees what was released.
+      for(const [place,text] of Object.entries(places)) for(const value of [sentinel,...values]){
+        assert.ok(!text.includes(value),'A withheld value reached '+place)
+      }
+    }}
 }
 
+const sentinel='private-'+randomUUID()
 const scope=(server,tool,fields=['status'],input={})=>({server,tool,fields,input,trusted:true})
 const ready=tool=>({status:tool+' ready'})
 
@@ -643,6 +723,220 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual([await a.call('beta'),await b.call('alpha')],[ready('beta'),ready('alpha')])
     assert.deepEqual(calls,{alpha:4,beta:2,change:0})
     assert.deepEqual([await a.now(),await b.now()],[a.session,b.session])
+  })
+
+  run('an assignment that ends before the engine admits its call makes no call',async t=>{
+    const {calls,login,trace,shut,authorities}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    const read=a.call('alpha'),request=await a.pending('alpha')
+    // The read is approved. The gateway opens its connection to the provider and has not asked the engine yet.
+    const door=shut()
+    const {status,assignment}=await a.decide('approve',request,scope(server,'alpha'))
+    assert.equal(status,200)
+    await until('the connection',()=>door.waiting()===1)
+    assert.deepEqual(trace('engine').filter(row=>row[1]==='invoke'),[])
+    assert.deepEqual(await a.end(assignment),{status:200,assignment,outcome:'cancelled'})
+    door.open()
+    assert.equal(await read,null)
+    // The engine refused the same call, and the owner sees that it was blocked.
+    await until('the outcome',()=>a.seen(request).includes('Blocked'))
+    assert.ok(!a.seen(request).includes('Invoked'))
+    assert.deepEqual(trace('engine').filter(row=>row[1]==='cancelled').map(row=>row[4]),[assignment])
+    const asked=trace('engine').filter(row=>row[3]===request).map(([,phase,reason])=>[phase,reason==='approved'])
+    assert.deepEqual(asked,[['invoke',false]])
+    assert.deepEqual(calls,{alpha:0,beta:0,change:0})
+    // The connection that it opened serves the other read, and B is approved on its own.
+    await a.approve('beta',server)
+    await b.approve('alpha',server)
+    assert.deepEqual(calls,{alpha:1,beta:1,change:0})
+    assert.equal(authorities().length,1)
+  })
+
+  run('a result that is at the provider when its assignment ends is withheld, and the other reads go on',async t=>{
+    const {calls,login,trace,hold,nowhere}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    const alpha=await a.approve('alpha',server),beta=await a.approve('beta',server)
+    const sibling=await b.approve('alpha',server)
+    const start=trace().length,secret='late-'+randomUUID()
+    const open=hold(1,secret),late=a.call('alpha')
+    await until('the held call',()=>calls.alpha===3)
+    const call=await a.invoked(3)
+    const {assignment}=alpha
+    assert.deepEqual(await a.end(assignment),{status:200,assignment,outcome:'cancelled'})
+    // The barrier is still closed.
+    assert.deepEqual([await a.call('beta'),await b.call('alpha')],[ready('beta'),ready('alpha')])
+    assert.deepEqual(calls,{alpha:4,beta:2,change:0})
+    assert.deepEqual(trace('provider','answered','alpha',3),[])
+    open()
+    assert.equal(await late,null)
+    await until('the late answer',()=>trace('provider','answered','alpha',3).length)
+    assert.deepEqual(await a.call('beta'),ready('beta')) // A round trip after it
+    await settles(()=>a.seen(call),['Requested','Invoked','Withheld'])
+    assert.equal(await a.call('alpha'),null)
+    assert.deepEqual(calls,{alpha:4,beta:3,change:0})
+    nowhere(secret)
+    assert.deepEqual([await a.now(),await b.now()],[a.session,b.session])
+
+    const engine=trace('engine').filter(row=>row[3]===call)
+    assert.deepEqual(engine[0].slice(1,3),['invoke','approved'])
+    assert.ok(!engine.some(([,phase,reason])=>phase==='release'&&reason==='approved'),JSON.stringify(engine))
+    const rows=trace().slice(start)
+    const at=(...start)=>{
+      const n=rows.findIndex(row=>start.every((value,i)=>value===undefined||row[i]===value))
+      assert.ok(n>=0,JSON.stringify(start))
+      return n
+    }
+    const order=[at('engine','invoke','approved',call),at('provider','called','alpha',3),
+      at('engine','cancelled',undefined,undefined,assignment),at('provider','called','beta',2),at('worker A','received','beta'),
+      at('provider','called','alpha',4),at('worker B','received','alpha'),at('provider','answered','alpha',3)]
+    assert.deepEqual(order,order.toSorted((x,y)=>x-y))
+    assert.ok(at('worker A','refused','alpha')>order[2])
+    // The trace, with names for the random references. The calls are numbered as the engine admits them.
+    const names=new Map([[assignment,"A's alpha"],[beta.assignment,"A's beta"],[sibling.assignment,"B's alpha"]])
+    for(const [who,,,id] of rows) if(who==='engine'&&!names.has(id)) names.set(id,'call '+(names.size-2))
+    for(const [,,,,id] of rows) if(id&&!names.has(id)) names.set(id,'call '+(names.size-2))
+    t.diagnostic('Engine '+(process.env.EPHEMERAL_ENGINE??'python')+', worker A '+first+', worker B '+second+'. The held call is '+names.get(call)+'.')
+    rows.forEach((row,n)=>t.diagnostic(String(n+1).padStart(2)+' '+row.filter(value=>value!==null).map(value=>names.get(value)??value).join(' · ')))
+  })
+
+  run('the end of an assignment frees its places at once and stops no other call',async t=>{
+    const {calls,login,trace,hold,cancelled,nowhere}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    const {assignment}=await a.approve('alpha',server)
+    await a.approve('beta',server)
+    await b.approve('alpha',server)
+    // Four calls of A are at the provider, on one connection, and one of B.
+    const open=hold()
+    const ended=[a.call('alpha'),a.call('alpha'),a.call('alpha')],others=[a.call('beta'),b.call('alpha')]
+    await settles(()=>calls,{alpha:6,beta:2,change:0})
+    await settles(()=>[a.view().inFlight,b.view().inFlight],[4,1])
+    assert.equal(await a.call('beta'),null) // No place is free.
+    assert.equal((await a.end(assignment)).outcome,'cancelled')
+    // The workers have their answer while the barrier is closed. Only the calls of this assignment stopped.
+    await settles(()=>[a.view().inFlight,b.view().inFlight],[1,1])
+    assert.deepEqual(await Promise.all(ended),[null,null,null])
+    others.push(a.call('beta'))
+    await settles(()=>calls,{alpha:6,beta:3,change:0})
+    assert.equal(trace('provider','answered').length,3) // Those of the three approvals
+    // The provider hears of the three calls that stopped, and of no call that had ended before.
+    await settles(cancelled,3)
+    open()
+    assert.deepEqual(await Promise.all(others),[ready('beta'),ready('alpha'),ready('beta')])
+    await settles(()=>trace('provider','answered').length,9)
+    assert.deepEqual(await a.call('beta'),ready('beta'))
+    assert.deepEqual(calls,{alpha:6,beta:4,change:0})
+    assert.equal(cancelled(),3)
+    await settles(()=>['Withheld','Failed','Released'].map(what=>a.seen().filter(op=>op===what).length),[3,0,5])
+    assert.equal(b.seen().filter(op=>op==='Released').length,2)
+    nowhere()
+    assert.deepEqual([await a.now(),await b.now()],[a.session,b.session])
+  })
+
+  run('a result that was released before the end stays released',async t=>{
+    const {calls,login,trace}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const a=await owner.agent('A',first),b=await owner.agent('B',second)
+    const {assignment,request}=await a.approve('alpha',server)
+    await b.approve('alpha',server)
+    const before=['Requested','Waiting for approval','Approving','Approved','Invoked','Released']
+    await settles(()=>a.seen(request),before)
+    // The reply names the assignment and its state, and nothing about the result.
+    assert.deepEqual(await a.end(assignment),{status:200,assignment,outcome:'cancelled'})
+    await settles(()=>a.seen(request),[...before,'Ending assignment','Assignment ended'])
+    await settles(()=>[a.view().invoked,a.view().released,a.view().grants],[1,1,[]])
+    const rows=trace('engine')
+    const released=rows.findIndex(row=>row[1]==='release'&&row[2]==='approved'&&row[3]===request)
+    assert.ok(released>=0&&released<rows.findIndex(row=>row[1]==='cancelled'&&row[4]===assignment))
+    assert.deepEqual(rows.filter(row=>row[3]===request).map(row=>row.slice(1,3)),[['invoke','approved'],['release','approved']])
+    assert.deepEqual(calls,{alpha:2,beta:0,change:0})
+  })
+
+  // The engine has closed the assignment in all three, and the gateway does not know that yet.
+  for(const loss of ['late','lost','lost with its process']) run('an end is not confirmed while the answer of the authority is '+loss,async t=>{
+    const {calls,login,trace,hold,mute,authorities,nowhere}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
+    const {assignment,request}=await a.approve('alpha',server)
+    await a.approve('beta',server)
+    await b.approve('alpha',server)
+    const secret='late-'+randomUUID(),open=hold(1,secret),late=a.call('alpha')
+    await until('the held call',()=>calls.alpha===3)
+    const call=await a.invoked(3)
+    const speak=mute()
+    let answered=false
+    const ending=a.end(assignment).finally(()=>{answered=true})
+    await until('the decision',()=>trace('engine','cancelled').length)
+    await until('the command',()=>a.view().grants.find(g=>g.assignment===assignment)?.ending)
+    assert.equal(answered,false)
+    assert.equal(await a.call('alpha'),null)
+    assert.ok(!a.seen().includes('Assignment ended'))
+    const confirmed={status:200,assignment,outcome:'cancelled'},unconfirmed={status:503,assignment,outcome:'unconfirmed'}
+    if(loss==='late'){
+      open()
+      assert.equal(await late,null)
+      assert.equal(answered,false)
+      speak()
+      assert.deepEqual(await ending,confirmed)
+      assert.deepEqual(await a.end(assignment),confirmed)
+      assert.deepEqual([await a.call('beta'),await b.call('alpha')],[ready('beta'),ready('alpha')])
+      assert.deepEqual(calls,{alpha:4,beta:2,change:0})
+    }else{
+      if(loss!=='lost') process.kill(authorities()[0],'SIGKILL')
+      assert.deepEqual(await ending,unconfirmed)
+      // Without an engine nothing is left to read with. That is how the owner's view settles.
+      await settles(()=>[a,b].map(who=>who.view().state),['Unavailable','Unavailable'])
+      speak()
+      open()
+      assert.equal(await late,null)
+      await until('the late answer',()=>trace('provider','answered','alpha',3).length)
+      for(let n=0;n<2;n++) assert.deepEqual(await a.end(assignment),unconfirmed)
+      assert.equal((await a.decide('approve',request,scope(server,'alpha'))).status,409)
+      for(const [who,tool] of [[a,'alpha'],[a,'beta'],[b,'alpha']]) assert.equal(await who.call(tool),null)
+      assert.deepEqual(calls,{alpha:3,beta:1,change:0})
+      assert.equal(authorities().length,1) // Nothing started another one.
+    }
+    const wanted=loss==='late'?['Assignment ended']:['End unconfirmed','End unconfirmed','End unconfirmed']
+    await settles(()=>a.seen().filter(op=>['Assignment ended','End unconfirmed'].includes(op)),wanted)
+    await settles(()=>a.seen(call),['Requested','Invoked','Withheld'])
+    nowhere(secret)
+  })
+
+  run('a result is withheld although the engine refused the end',async t=>{
+    const {calls,login,tick,trace,hold,nowhere}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const a=await owner.agent('A',first),b=await owner.agent('B',second)
+    const {assignment}=await a.approve('alpha',server)
+    await a.approve('beta',server)
+    await b.approve('alpha',server)
+    const secret='late-'+randomUUID(),open=hold(1,secret),late=a.call('alpha')
+    await until('the held call',()=>calls.alpha===3)
+    const call=await a.invoked(3)
+    tick('nan')
+    assert.deepEqual(await a.end(assignment),{status:503,assignment,outcome:'unconfirmed'})
+    tick(1001)
+    open()
+    assert.equal(await late,null)
+    await settles(()=>a.seen(call),['Requested','Invoked','Withheld'])
+    // The assignment is still open in the engine, so its own records must not say that this result went out.
+    assert.deepEqual(trace('engine').filter(row=>row[3]===call&&row[1]==='release'),[])
+    assert.deepEqual([a.view().state,a.view().grants.find(g=>g.assignment===assignment)?.ending],['Active',true])
+    assert.ok(!a.seen().includes('Assignment ended'))
+    assert.deepEqual([await a.call('beta'),await b.call('alpha')],[ready('beta'),ready('alpha')])
+    // The owner asks again and gets the state of the engine.
+    assert.deepEqual(await a.end(assignment),{status:200,assignment,outcome:'cancelled'})
+    await settles(()=>a.view().grants.map(g=>g.tool),['beta'])
+    assert.equal(await a.call('alpha'),null)
+    assert.deepEqual(calls,{alpha:4,beta:2,change:0})
+    nowhere(secret)
   })
 
   run('an end that the authority does not answer or refuses is unconfirmed',async t=>{
