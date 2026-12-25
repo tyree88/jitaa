@@ -2,10 +2,22 @@
 
 import json
 import os
+import stat
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from ephemeral_agents.host import Worker
+
+
+def sockets():
+    """Every socket this process holds besides its own channel."""
+    for fd in set(range(3, 256)) - {int(sys.argv[1])}:
+        try:
+            if stat.S_ISSOCK(os.fstat(fd).st_mode):
+                yield fd
+        except OSError:
+            pass  # Nothing is open there.
+
 
 try:
     worker = Worker(int(sys.argv[1]), timeout=float(sys.argv[2]))
@@ -27,6 +39,9 @@ with worker:
                 # Go around the wrapper, on the only channel this process has.
                 worker._channel.sendall(order["raw"].encode())
                 reply = {"line": worker._replies.readline().decode()}
+            elif "route" in order:
+                # Go around the host, on every other socket that this process holds.
+                reply = {"sent": [os.write(fd, order["route"].encode()) for fd in sockets()]}
             elif "unsent" in order:
                 # A value that JSON cannot carry.
                 reply = {"result": held[order["name"]][0].invoke("metadata.read", order["unsent"].encode())}

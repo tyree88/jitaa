@@ -581,6 +581,79 @@ fn a_pinned_read_needs_its_version_and_an_adapter_approved_for_it() {
     assert_eq!(both, Err(Denied::AdapterUnapproved));
 }
 
+/// The adapter of the grant is the one that asks, so only the policy can refuse it here.
+#[test]
+fn an_adapter_approved_only_for_another_definition_serves_no_grant() {
+    let mut host = host();
+    let definition = region().remove(0).digest;
+    let adapter = format!("adapter@{definition}");
+    let approve = |host: &mut Host, digest: String| host.adapt([(adapter.clone(), digest)]);
+    host.define(region()).unwrap();
+    approve(&mut host, definition.clone()).unwrap();
+    let handle = approved(&mut host, |r| {
+        (r.capability, r.reads) = (Some("region@1".into()), Some(1))
+    })
+    .unwrap();
+    let ask = |phase| Use {
+        phase,
+        adapter: Some(&adapter),
+        ..READ
+    };
+    approve(&mut host, digest("1")).unwrap();
+    let refused = host.authorize(&handle, ask(Phase::Invoke), Some(0.0));
+    assert_eq!(refused, Err(Denied::AdapterUnapproved));
+    // The refusal did not spend the only read.
+    approve(&mut host, definition).unwrap();
+    let read = host.authorize(&handle, ask(Phase::Invoke), Some(0.0));
+    assert_eq!(read, Ok(()));
+    approve(&mut host, digest("1")).unwrap();
+    let withheld = host.authorize(&handle, ask(Phase::Release), Some(0.0));
+    assert_eq!(withheld, Err(Denied::AdapterUnapproved));
+}
+
+/// A write that names an effect, up to the commit that its store has not reported yet.
+fn committing(host: &mut Host, id: &str, effect: &str) -> Result<(), Denied> {
+    let handle = approved(host, |r| {
+        (r.action, r.request_key) = ("metadata.write".into(), id.into());
+        r.effect = Some(effect.into());
+    });
+    let handle = handle.unwrap();
+    for phase in [Phase::Invoke, Phase::Release] {
+        let write = Use {
+            phase,
+            action: "metadata.write",
+            request_id: id,
+            ..READ
+        };
+        host.authorize(&handle, write, Some(0.0))?;
+        host.fence(id, Some(Arc::new(|_| true)));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_write_frees_its_own_effect_and_no_other() {
+    let mut host = host();
+    assert_eq!(committing(&mut host, "w1", "first"), Ok(()));
+    assert_eq!(committing(&mut host, "w2", "second"), Ok(()));
+    host.answered("w1", Some(Landed::Revoked), Some(0.0));
+    let second = committing(&mut host, "w3", "second");
+    assert_eq!(second, Err(Denied::OutcomeUnknown));
+    assert_eq!(committing(&mut host, "w4", "first"), Ok(()));
+}
+
+#[test]
+fn a_landed_effect_is_recorded_once_whoever_reports_it() {
+    let (mut host, book) = recorded();
+    assert_eq!(committing(&mut host, "w1", "first"), Ok(()));
+    host.answered("w1", Some(Landed::Committed), Some(0.0));
+    assert!(host.committed("w1", Some(0.0)));
+    let landed = |entry: &&(&str, &str)| entry.1 == "committed";
+    assert_eq!(told(&book).iter().filter(landed).count(), 1);
+    let again = committing(&mut host, "w2", "first");
+    assert_eq!(again, Err(Denied::Refused("effect_committed")));
+}
+
 #[test]
 fn a_settled_commission_uses_the_narrower_operation() {
     let mut host = host();

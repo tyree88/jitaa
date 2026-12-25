@@ -32,9 +32,9 @@ class ClientCases:
     def client(self, alias):
         return self.run_client(self.lab.channel(alias))
 
-    def run_client(self, channel, *, timeout=WAIT, first={"ready": True}):
+    def run_client(self, channel, *, timeout=WAIT, first={"ready": True}, given=()):
         fd = channel.fileno()
-        child = self.lab.start([*self.command, fd, timeout], [fd],
+        child = self.lab.start([*self.command, fd, timeout], [fd, *given],
                                env={"PATH": os.environ["PATH"], **self.environment})
         channel.close()
         self.assertEqual(child.hear(), first)
@@ -137,6 +137,20 @@ class ClientCases:
         reply = json.loads(self.a.ask({"raw": json.dumps(frame) + "\n"})["line"])
         self.assertEqual(reply.pop("serial"), 90)
         self.released(reply)
+
+    def test_a_worker_holds_no_other_route_to_a_provider(self):
+        lookup = {"route": json.dumps({"serial": 1, "request": "direct", "resource": "alpha"}) + "\n"}
+        # The control: a worker that was given a route finds it, and that provider answers it without the host.
+        route, end = socket.socketpair()
+        with route:
+            provider = self.lab.python("provide", end)
+            holder = self.run_client(self.lab.channel("worker-c"), given=[route.fileno()])
+        self.assertEqual(holder.ask(lookup), {"sent": [len(lookup["route"])]})
+        self.assertEqual(provider.hear()["request"], "direct")
+        for client, name in ((self.a, "a"), (self.b, "b")):
+            self.released(client.ask({"name": name}))
+            self.assertEqual(client.ask(lookup), {"sent": []})
+            self.assertEqual(self.lab.calls(), [])
 
     def test_a_cancellation_during_the_lookup_withholds_the_result(self):
         for order in ({"name": "a"}, {"name": "a", "invoke": ["metadata.read", "alpha"]}):

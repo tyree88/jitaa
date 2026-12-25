@@ -166,6 +166,28 @@ fn a_read_releases_only_the_approved_fields_and_only_while_it_is_live() {
 }
 
 #[test]
+fn a_read_that_asks_for_a_write_is_recorded_and_reaches_no_provider() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    for proof in [proven(), Err(Unavailable)] {
+        let prove = || proof.clone();
+        let provider = |_: &str, _: &str| -> Result<HashMap<String, ()>, ()> { unreachable!() };
+        let (write, alpha) = ("metadata.write", "alpha");
+        let read = lab
+            .gate
+            .read(prove, || None, &handle, write, alpha, None, provider);
+        assert_eq!(read, Err(Failed::Denied));
+    }
+    let events = lab.events.lock().unwrap();
+    let named = |event: &Event| (event.principal.clone(), event.requested_resource.clone());
+    let refused = events.iter().filter(|event| event.phase == "invoke");
+    let refused: Vec<_> = refused.map(|event| (event.reason, named(event))).collect();
+    let worker = (Some("worker-a".into()), Some("alpha".into()));
+    let nobody = ("verifier_unavailable", (None, None));
+    assert_eq!(refused, [("outside_assignment", worker), nobody]);
+}
+
+#[test]
 fn every_provider_failure_is_kept_for_review() {
     let lab = lab();
     let handle = lab.approve("one", "metadata.read");
@@ -460,10 +482,8 @@ fn an_unknown_outcome_blocks_the_next_use_of_that_assignment_only() {
     assert_eq!(lab.write(&handle, &shelf), Ok(()));
 }
 
-#[test]
-fn an_ending_asks_again_when_an_older_question_fails() {
-    let lab = lab();
-    let handle = lab.approve("one", "metadata.write");
+/// Allow the commit of a write "w", whose store has one question open. Returns every question the store gets.
+fn asked_about(lab: &Lab, handle: &str) -> Arc<Mutex<Vec<String>>> {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&asked);
     let ask: Ask = Arc::new(move |id| {
@@ -480,13 +500,21 @@ fn an_ending_asks_again_when_an_older_question_fails() {
         task: None,
     };
     let started = lab.gate.with(|host| {
-        host.authorize(&handle, written(Phase::Invoke), Some(0.0))?;
+        host.authorize(handle, written(Phase::Invoke), Some(0.0))?;
         host.fence("w", Some(ask));
-        host.authorize(&handle, written(Phase::Release), Some(0.0))?;
+        host.authorize(handle, written(Phase::Release), Some(0.0))?;
         host.ask("w"); // An older question is still running.
         Ok::<_, Denied>(())
     });
     assert_eq!(started, Ok(Ok(())));
+    asked
+}
+
+#[test]
+fn an_ending_asks_again_when_an_older_question_fails() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    let asked = asked_about(&lab, &handle);
     let answer = |landed| lab.gate.timed(|host, now| host.answered("w", landed, now));
     thread::scope(|scope| {
         let ending = scope.spawn(|| lab.cancel(&handle, LONG));
@@ -505,6 +533,88 @@ fn an_ending_asks_again_when_an_older_question_fails() {
         assert_eq!(answer(Some(Landed::Revoked)), Ok(()));
         assert_eq!(ending.join().unwrap(), Ok(State::Cancelled));
     });
+}
+
+#[test]
+fn a_failed_commit_asks_again_when_an_older_question_gets_no_answer() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    let asked = asked_about(&lab, &handle);
+    let answer = |landed| lab.gate.timed(|host, now| host.answered("w", landed, now));
+    thread::scope(|scope| {
+        let failed = scope.spawn(|| lab.gate.commit_failed(&handle, "w", LONG));
+        // It keeps the host locked from this entry until it waits.
+        while lab.gate.with(|host| host.writes.failing.is_empty()) != Ok(false) {
+            assert!(!failed.is_finished());
+            thread::yield_now();
+        }
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!(answer(None), Ok(()));
+        while asked.lock().unwrap().len() < 2 {
+            assert!(!failed.is_finished(), "a lost answer was the last word");
+            thread::yield_now();
+        }
+        assert_eq!(answer(Some(Landed::Revoked)), Ok(()));
+        assert!(!failed.join().unwrap(), "nothing ended the assignment");
+    });
+    // The store refused the write, so there is no failure to keep.
+    assert_eq!(lab.told().last(), Some(&("commit", "revoked")));
+    assert_eq!(lab.gate.with(|host| host.undecided(1)), Ok(false));
+}
+
+/// The ending runs on a thread that is joined only after its answer, so a host that waits for itself fails here.
+#[test]
+fn a_log_that_calls_the_host_back_after_an_ending_waited_is_refused() {
+    let lab = lab();
+    let handle = lab.approve("one", "metadata.write");
+    asked_about(&lab, &handle);
+    let (called, heard) = channel();
+    let (gate, ending) = (Arc::clone(&lab.gate), Arc::clone(&lab.gate));
+    let log = move |event: &Event| {
+        if event.phase == "cancelled" {
+            called.send(gate.with(|_| ())).unwrap();
+        }
+        true
+    };
+    let replaced = lab.gate.with(|host| host.audit = Audit::new(Box::new(log)));
+    assert_eq!(replaced, Ok(()));
+    let ended = thread::spawn(move || ending.close("owner", &handle, Ending::Cancel, LONG));
+    // The ending keeps the host locked from this entry until it waits.
+    while lab.gate.with(|host| host.writes.ending.is_empty()) != Ok(false) {
+        assert!(!ended.is_finished());
+        thread::yield_now();
+    }
+    let refused = |host: &mut Host, now| host.answered("w", Some(Landed::Revoked), now);
+    assert_eq!(lab.gate.timed(refused), Ok(()));
+    assert_eq!(heard.recv_timeout(LONG), Ok(Err(Refusal::Unavailable)));
+    assert_eq!(ended.join().unwrap(), Ok(State::Cancelled));
+}
+
+#[test]
+fn an_ending_that_gives_up_on_its_own_write_leaves_a_peers_write_alone() {
+    let lab = lab();
+    let handles = ["one", "two"].map(|key| lab.approve(key, "metadata.write"));
+    let (first, first_entered, first_go) = shelf(&lab, None);
+    let (second, second_entered, second_go) = shelf(&lab, None);
+    thread::scope(|scope| {
+        let one = scope.spawn(|| lab.write(&handles[0], &first));
+        first_entered.recv_timeout(LONG).unwrap();
+        let two = scope.spawn(|| lab.write(&handles[1], &second));
+        second_entered.recv_timeout(LONG).unwrap();
+        // Both commits are held, so this ending can only run out of patience.
+        assert_eq!(lab.cancel(&handles[0], SHORT), Ok(State::Cancelled));
+        second_go.send(Ok(())).unwrap();
+        assert_eq!(two.join().unwrap(), Ok(()));
+        first_go.send(Ok(())).unwrap();
+        assert_eq!(one.join().unwrap(), Err(Failed::Denied));
+    });
+    let admitted = [("invoke", APPROVED), ("release", APPROVED)];
+    let ended = [
+        ("failed", "retry_permitted"),
+        ("cancelled", APPROVED),
+        ("commit", "quarantined"),
+    ];
+    assert_eq!(lab.told(), [&admitted[..], &admitted, &ended].concat());
 }
 
 #[test]

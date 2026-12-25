@@ -9,7 +9,7 @@ The replay, the races and the decision counts have their own records: [replay](r
 
 ## Result
 
-A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 349 since #279 added [the task guards](#the-task-guards-added-by-279) and #286 one more. It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
+A **guard** is one place where the Rust code refuses, withholds, waits or records because a rule says so. This record covers 324 of them: 23 in the evaluator, 235 in the host and 66 in the binding. [The runner](../rust/guards.py) lists 384 since #279 added [the task guards](#the-task-guards-added-by-279), #286 one more, and [35 more](#the-guards-added-since-by-281-and-the-review) followed. It removes or weakens one at a time in a disposable copy and names the first test that fails. The inventory was taken at the code of PR 235 (`a150338`), so the line numbers of its guards refer to that code.
 
 | First check that failed, on the last tree | Guards |
 | --- | ---: |
@@ -18,6 +18,8 @@ A **guard** is one place where the Rust code refuses, withholds, waits or record
 | Only the binding suite, on an extension built from the copy | 125 |
 | None | 0 |
 | All | 324 |
+
+**The zero is that of PR 235's code. It did not last.** A full run of the 348 entries at `6359734` noticed 346. Two listed guards had lost their test: *use: adapter approved for another definition*, because #281 put the comparison with the grant's own adapter in front of it, and *abandon: other assignments' writes*, because only the seeded comparison had noticed it. Each has a test now ([the entries added since](#the-guards-added-since-by-281-and-the-review)). No full run was made after that one.
 
 **43 guards passed every check when they were first removed.** Each has a test now, which fails without the guard and passes with it: [the table](#the-guards-that-no-test-noticed). For one of them, *failed commit: one an ending asked about is not denied*, the first test failed without the guard in some runs only (31 of 60, 14 of 20 and 3 of 12 in the [review of `638c2ad`](https://github.com/tyree88/ephemeral-agents/pull/246#issuecomment-8001363991)): when the ending won the lock, `!live` gave the denial instead. A second test, `a_commit_that_fails_before_its_store_can_tell_shows_the_worker_only_a_denial`, leaves the store unable to tell when the commit fails, so only the guard gives the denial. It failed 20 of 20 runs without the guard and passed 20 of 20 with it. The first test stays: it is the only control of *gate: failed commit does not ask its store*. For 11 of them the test is a Rust unit test, and for 32 it is a case of the binding suite.
 
@@ -39,7 +41,7 @@ Five guards that an earlier review found alive (comment 7969515253 on the same p
 
 **No rule of #126 to #129 is absent from the Rust code.** Parts of three rules are kept outside it, and no guard can be removed for them: [the list](#rules-that-are-not-in-the-rust-code).
 
-**The host crate takes four policies unchecked** that `Authority` refuses on both engines: a steward level, an empty steward actor, a releasable field and a reviewed resource. Under `engine="rust"` only the Python setters refuse them. With an unlisted field set on the compiled host, a read released that field of the provider's record. The lines, and the smallest move into the host crate, are in [the table](#policies-that-the-host-crate-takes-unchecked).
+**The host crate refuses a policy outside the rules of the Python setters itself.** When this record was taken it took four policies unchecked, and only the setters refused them. The rules and their test are in [the policy section](#policies-that-the-host-crate-takes-unchecked).
 
 **Not tried:** the checks that Python makes before or after the Rust call, changes that make Rust refuse more, and the refusals that the Rust type system makes: [the list](#not-tried).
 
@@ -94,7 +96,7 @@ These checks ran on the tree of `a223772`, from the repository root, with a buil
 | The other Python suites of the repository | **Not run.** Outside the runner, the only Python file that this branch changes is `tests/rust_binding_suite.py`. |
 | `rust/guards.py` in CI | **Not run.** No workflow was changed. |
 
-**CI.** The tests that this branch adds run under two commands that CI already has: `cargo test --manifest-path rust/host/Cargo.toml --locked` and `python3 -B -m unittest discover -s tests -p rust_binding_suite.py -v`. The runner is not in CI. A full run builds the extension about 125 times. A job that runs it would use `python3 rust/guards.py "$RUNNER_TEMP/guards-copy" | tee guards.tsv` and then `! grep -E "SURVIVED|DOES NOT COMPILE|crash" guards.tsv`.
+**CI.** The tests that this branch adds run under two commands that CI already has: `cargo test --manifest-path rust/host/Cargo.toml --locked` and `python3 -B -m unittest discover -s tests -p rust_binding_suite.py -v`. Since [#290](https://github.com/tyree88/ephemeral-agents/pull/290), `rust-decisions` runs the runner for one guard, which also checks that every entry still matches the code. The full list is not in CI. A full run builds the extension about 125 times. A job that runs it would use `python3 rust/guards.py "$RUNNER_TEMP/guards-copy" | tee guards.tsv` and then `! grep -E "SURVIVED|DOES NOT COMPILE|crash" guards.tsv`.
 
 ## Method
 
@@ -106,7 +108,7 @@ These checks ran on the tree of `a223772`, from the repository root, with a buil
 6. **Two kinds of entry are not removals** and are named so. An `order:` entry (3) swaps two checks, for the rule that fixes their order. An `added fault:` entry (4) adds one wrong line where a rule holds because no code undoes something: a review gives no reads back because no line does.
 7. **Load.** A test that fails only under load could pass for a test that noticed the change. Runs 2 and 3 ran under different loads, and they name the same first failing check for 282 of the 289 guards that both removed. 6 of the other 7 are the guards that run 2 left alive. The other one is a failure that the change did not cause. *binding write: no store*: in run 2 `test_only_the_owner_resumes_once_every_restriction_clears` failed first. In run 3 that case passed and `test_input_that_is_not_exactly_a_known_one_is_refused` failed. Removed again with only `test_only_the_owner_resumes_once_every_restriction_clears` named, the case passed. So one result of run 2 named a test that does not notice the guard, and no result of run 3 is known to. The inventory uses the results of run 3 and of the last tree only. Of the 35 guards that run 2 did not have, 22 failed a check that existed already, and each was removed a second time: 6 alone before run 3, and 16 with only the failing case named. Each failed the same check again. The other 13 fail the test that was written for them. The other direction went unseen: a test that fails without its guard in some runs only passes for a control in one run. One did (*failed commit: one an ending asked about is not denied*, a race for the host lock in the test, not load). Run a new control several times without its guard before the table names it.
 8. **Not used as checks:** the replay suite, the race suite and the suites of the Python engine. A guard that only they notice would be listed here as alive.
-9. **A weak spot.** 18 guards fail first in the seeded random comparison of the two engines (`test_the_compiled_host_alone_decides_like_python`). Another seed can miss such a guard. That happened once: *order: narrower operation before the adapter* failed there in run 1 and nowhere in run 2, after the #129 branch changed the seed from 127 to 128. It has a test of its own now. The others were not given one: [the list](#guards-that-fail-first-in-the-random-comparison). 17 of them failed the comparison under both seeds, 127 in run 1 and 128 in runs 2 and 3. The other one was not in run 1.
+9. **A weak spot.** 18 guards failed first in the seeded random comparison of the two engines (`test_the_compiled_host_alone_decides_like_python`). Another seed can miss such a guard. That happened once: *order: narrower operation before the adapter* failed there in run 1 and nowhere in run 2, after the #129 branch changed the seed from 127 to 128. It has a test of its own now. One more has a test of its own now, and 17 do not: [the list](#guards-that-fail-first-in-the-random-comparison). 17 of them failed the comparison under both seeds, 127 in run 1 and 128 in runs 2 and 3. The other one was not in run 1.
 
 ## The guards that no test noticed
 
@@ -281,43 +283,34 @@ No rule of the four issues is absent from Rust. These parts are decided or prepa
 | Rule | What is outside Rust | What Rust does |
 | --- | --- | --- |
 | **129.1** "the adapter, named with its configuration digest", and **128.4** "never record configuration values" | `binding()` in `authorization.py` names an adapter by the digest of its configuration. The configuration never reaches Rust. | `Host::decide` compares the name it is given with the approved pairs of name and definition, and each record carries that name. Rust cannot see a configuration that Python named wrongly. |
-| **128.4** "never record escalation questions", and the preapproval policy behind **126.6** | Rust takes no question and no preapproval policy. The Rust engine refuses those calls until #131: see [the coverage record](rust-m6-coverage.md#rules-that-rust-still-lacks). | `Host::approve` keeps the one preapproval rule it has, that a preapproved approval cannot pass a pending review. The runner removes it (*approve: preapproved around a review*). |
-| **126.2**, **126.9** and the policies of **127**: the shape of a request and of a policy | `RustAuthority.approve` builds the Python `Request` first, and each policy setter validates in Python before it pushes to Rust. A shared case with a malformed request or policy sees the Python refusal and never reaches Rust. | Rust has the same checks (`well_formed`, `valid_capability`, `Host::define`, `Host::pool`, `reveal` in the binding), and the runner removes each. Their control is a Rust unit test or a case of `RustHostTests` that calls the compiled host directly. |
+| **128.4** "never record escalation questions", and the preapproval policy behind **126.6** | Nothing since [#131](rust-m6-coverage.md#after-131-no-case-is-refused). When this record was taken, Rust took no question and no preapproval policy and refused those calls. | `Host::preapprove`, `Host::request`, `Host::escalate`, `Host::offer` and `Host::take` decide them (`host/src/requests.rs`). Their guards are not in the runner's list, apart from *approve: preapproved around a review*. |
+| **126.2**, **126.9** and the policies of **127**: the shape of a request and of a policy | `RustAuthority.approve` builds the Python `Request` first, and each policy setter validates in Python before it pushes to Rust. A shared case with a malformed request or policy sees the Python refusal and never reaches Rust. | Rust has the same checks: `well_formed`, `valid_capability`, `Host::define`, `Host::pool`, `reveal` in the binding, and [the policy functions of the host crate](../rust/README.md#policy-in-the-rust-host). Their control is a Rust unit test or a case of `RustHostTests` that calls the compiled host directly. [Why the Python checks stay](#the-python-shape-checks-stay). |
 
 The disclosure policy of **127.3** was in Python when this work started: `RustAuthority.status` chose what to show. The #129 branch moved it into Rust (`Host::reveal`, `Host::told`), and it has guards here.
 
+### The Python shape checks stay
+
+They can only refuse. `RustAuthority.approve` builds a `Request`, which raises or changes nothing, and then the compiled host decides. A policy setter raises, or passes its value on to the compiled host, which checks it again. If Rust refuses, the setter puts the old value back. No answer of a Python check allows a use, a grant or a policy. They stay for the exact error that a developer gets on both engines, such as `Invalid steward policy`.
+
+These tests ask the compiled host with no Python check before it, so each fails if Rust relied on Python:
+
+| Input | Test |
+| --- | --- |
+| Stewards, the releasable field, definitions, reviewed and narrower resources, discovery entries, adapter approvals | `test_the_compiled_host_refuses_the_policy_that_python_refuses` in the [binding suite](../tests/rust_binding_suite.py) |
+| An approval request and its requester | `test_the_compiled_host_alone_decides_approvals_like_python` in the same suite, and `a_malformed_or_unauthorized_request_leaves_no_approval` in the [host tests](../rust/host/src/tests.rs) |
+| Read pools | `a_pool_holds_the_whole_limit_and_gets_back_only_unspent_reads` in the host tests |
+| The endings a worker may be told | `test_input_that_is_not_exactly_a_known_one_is_refused` in the binding suite |
+| Preapprovals | `an_unbounded_preapproval_is_refused_and_the_old_policy_stays` in the [tests of requests](../rust/host/src/requests_tests.rs) |
+
 ### Policies that the host crate takes unchecked
 
-The third row above has a consequence that the Rust host service found (PR 244, PFL-235 there): a caller of the host crate that is not the Python facade gets none of these checks. Four policies that `Authority` refuses on both engines are accepted by the compiled host. Under `engine="rust"` each is refused by the setter of the Python `Authority` in `authorization.py`. `_pushed` in `_rust_authority.py` runs that setter (line 26, `checked.fset`) before it calls the compiled host. The binding checks none of them, and the host crate has no check to share.
+None that a Python setter refuses. This section keeps its name because other pages link to it.
 
-| Policy | The line that refuses it today | What the binding and the host crate do | Smallest move into the host crate |
-| --- | --- | --- | --- |
-| 1. A steward level other than `owner` or `organization` | `authorization.py:442`, in the `stewards` setter: `e[1] in ("owner", "organization")`. The error is "Invalid steward policy" (line 444). | `govern` in the binding (`rust/python/src/lib.rs:288`) passes the triples on. `Host::govern` (`rust/host/src/lib.rs:358`) stores them. | `Host::govern` returns `Result<(), Refusal>` and refuses with `Malformed` unless each actor is not empty, each level is one of the two names and each resource passes `valid_alias`. |
-| 2. An empty steward actor | `authorization.py:441`, the same setter: `type(e[0]) is str and e[0]`. | The same two functions. | The same check. |
-| 3. A releasable field other than `region` or `status` | `authorization.py:790`, in the `projection` setter: `field not in FIELDS`. The error is "Unsupported metadata field". For a pinned definition, `authorization.py:80` in `Capability`: `set(self.fields) <= set(FIELDS)`. | `project` in the binding (line 308) passes the text on. `Host::project` (`lib.rs:296`) stores any text, and `Host::define` (`lib.rs:413`) refuses only an empty list of fields. `Gate::read` then releases the fields of that name. | One list of the two field names in the host crate. `Host::project` and `Host::define` refuse a field outside it. |
-| 4. A reviewed resource that no permission names | `authorization.py:514`, in the `recovery` setter: `resource in self.resources`. The error is "Invalid recovery policy". | `require_review` in the binding (line 300) passes the names on. `Host::require_review` (`lib.rs:373`) stores any name. | `Host::require_review` refuses with `Malformed` a name that `Host::known` does not find, which is the set of resources that the permissions name. |
+At `a223772` the compiled host took four policies that `Authority` refuses on both engines: a steward level other than `owner` or `organization`, an empty steward actor, a releasable field other than `region` or `status`, and a reviewed resource that no permission names. Only the Python setters refused them. After `auth._host.project("private")`, an approved read through `MetadataTool` returned the `private` field of the provider's record. The Rust host service has no Python setter, so it took them too (PFL-235). Reading then found three more with the same shape: the narrower resource, the discovery entry and the adapter approval (PFL-236).
 
-For each move the binding calls the host through `changed`, as `define` and `pool` do today, where it now uses `set`. `changed` turns the refusal into the Python error, so the binding and the service share the one check in the host crate. Each new refusal then needs a line in the runner's list and a test of the host crate.
+`Host::govern`, `Host::project`, `Host::define`, `Host::require_review`, `Host::require_narrower`, `Host::disclose` and `Host::adapt` now refuse each of these with `Malformed` and keep the policy they had. The binding and the service call the same functions. [What each refuses](../rust/README.md#policy-in-the-rust-host), and what the host still accepts as the setters do, is in the README. These refusals are not in the runner's list.
 
-This was run on the extension built from the tree of `a223772`, with the permissions and the provider of `tests/scenario.py`:
-
-```python
-auth = Authority(permissions, clock, engine="rust")
-auth.stewards = {("organization", "team", "alpha")}  # ValueError: Invalid steward policy
-auth.stewards = {("", "organization", "alpha")}      # ValueError: Invalid steward policy
-auth.projection = "private"                          # ValueError: Unsupported metadata field
-auth.recovery = {"nowhere": "review"}                # ValueError: Invalid recovery policy
-
-host = _ephemeral_authorization.Host(permissions, log, clock)
-host.govern({("organization", "team", "alpha")})     # accepted
-host.govern({("", "organization", "alpha")})         # accepted
-host.project("private")                              # accepted
-host.require_review({"nowhere"})                     # accepted
-```
-
-After `auth._host.project("private")`, which goes past the facade as a host service does, an approved read through `MetadataTool` returned `{'private': 'synthetic-private-field'}`. So for the field, the compiled host releases what it was told to, and only the Python setter keeps a field of the provider's record private.
-
-Three more setters have the same shape and were read, not run: the resource of the narrower-operation policy (`authorization.py:526`, `Host::require_narrower`), the discovery policy (`authorization.py:718` to `720`, `Host::disclose`) and the adapter approvals (`authorization.py:750` to `752`, `Host::adapt`). The shared cases of the steward and recovery policies (`test_steward_policy_names_real_actors_and_resources`, `test_recovery_policy_is_validated`, `test_recovery_policy_names_known_resources`) are three of the seven that [the coverage record](rust-m6-coverage.md) lists as uncovered: Rust decides nothing in them. This branch changes none of it.
+The shared cases of the steward and recovery policies (`test_steward_policy_names_real_actors_and_resources`, `test_recovery_policy_is_validated`, `test_recovery_policy_names_known_resources`) are still three of the seven that [the coverage record](rust-m6-coverage.md) lists as uncovered: the Python setter refuses first, so Rust decides nothing in them.
 
 ## Open from the review of PR 235
 
@@ -335,7 +328,7 @@ The final review of [PR 235](https://github.com/tyree88/ephemeral-agents/pull/23
 | Row of [PITFALLS.md](../PITFALLS.md) | What it means for this record |
 | --- | --- |
 | PFL-177, PFL-206 | A green suite can hide a case that Rust never decides, and a proof of that can accept the wrong evidence. The inventory takes the compiled decisions of each shared case from the coverage run. It does not prove that count again. Its two counting rules are still not pinned: see [the open list](#open-from-the-review-of-pr-235). |
-| PFL-200 | Where Python and Rust both check, a case can pass on the Python check alone. Those places are in [the rules that are not in the Rust code](#rules-that-are-not-in-the-rust-code), and their Rust guards have a control that calls the compiled host directly. One more was found after run 3: the binding could drop Rust's refusal of a changed definition, because the Python setter refuses first. Where only Python checks, the host crate takes the policy unchecked: [the table](#policies-that-the-host-crate-takes-unchecked). |
+| PFL-200 | Where Python and Rust both check, a case can pass on the Python check alone. Those places are in [the rules that are not in the Rust code](#rules-that-are-not-in-the-rust-code), and their Rust guards have a control that calls the compiled host directly. One more was found after run 3: the binding could drop Rust's refusal of a changed definition, because the Python setter refuses first. The host crate now checks each policy too: [the policy section](#policies-that-the-host-crate-takes-unchecked). |
 | PFL-220 | A worker's instance is compared as the host compares it. One more guard of that comparison had no test: an instance that cannot be compared now proves nobody in `test_a_worker_that_cannot_be_asked_proves_nothing`. The same case now shows that a worker whose instance cannot be read is not bound. |
 | PFL-226 | A value that Rust copied has no setter on the facade. That is Python code, with no Rust guard to remove. |
 
@@ -344,12 +337,12 @@ This branch adds three rows:
 | New row | Failure | State |
 | --- | --- | --- |
 | PFL-230 | A guard that stands behind another guard has no test of its own when the test accepts either answer, or when the first guard is all that a test reaches. The reason of a refused surrender, status or discovery could reach the host's caller, a worker could hear that the host cannot decide, and 12 calls of the compiled host could answer as if they had run while the host decides, each with every test green. | Guarded: each of these guards has a test. |
-| PFL-231 | A guard that only the seeded random comparison notices loses its test when the seed changes. | Open: one guard has its own test now, and 18 do not. |
+| PFL-231 | A guard that only the seeded random comparison notices loses its test when the seed changes. | Open: two guards have their own test now, and 17 do not. |
 | PFL-232 | A check of the checkout ran a build that had a guard removed, because it shared the runner's build directory. | Resolved: the checks here ran again in a directory of their own. Nothing stops the same mistake. |
 
 ## Guards that fail first in the random comparison
 
-These 18 guards fail a test, so none is alive. The test is `test_the_compiled_host_alone_decides_like_python`, which walks both engines through random calls from a fixed seed. The binding suite stops at its first failure, and this case runs near the end, so no earlier case noticed the change. A new seed, or a change to what the walk generates, can leave any of them without a test (PFL-231).
+These 17 guards fail a test, so none is alive. The test is `test_the_compiled_host_alone_decides_like_python`, which walks both engines through random calls from a fixed seed. The binding suite stops at its first failure, and this case runs near the end, so no earlier case noticed the change. A new seed, or a change to what the walk generates, can leave any of them without a test (PFL-231).
 
 | Guard removed | Where | Rule |
 | --- | --- | --- |
@@ -366,23 +359,26 @@ These 18 guards fail a test, so none is alive. The test is `test_the_compiled_ho
 | writes: unknown outcome without a fence | `host/src/writes.rs:42` | 129.10 |
 | writes: commit in progress blocks the next use | `host/src/writes.rs:55` | 129.3 |
 | writes: questions pile up | `host/src/writes.rs:71` | 129.14 |
-| abandon: other assignments' writes | `host/src/writes.rs:99` | 129.10 |
 | failed commit: one an ending gave up on is not denied | `host/src/writes.rs:179` | 129.14 |
 | gate close: another owner's close waits | `host/src/gate.rs:114` | 129.10 |
 | gate surrender: a peer's surrender waits | `host/src/gate.rs:132` | 129.10 |
 | gate narrow: anyone's restriction waits | `host/src/gate.rs:149` | 129.10 |
 
+An eighteenth, *abandon: other assignments' writes*, now has a test of its own: `an_ending_that_gives_up_on_its_own_write_leaves_a_peers_write_alone` in the [gate tests](../rust/host/src/gate_tests.rs). Its first test had depended on the seed.
+
 ## Guards outside the list, from the review of `638c2ad`
 
-The [review of `638c2ad`](https://github.com/tyree88/ephemeral-agents/pull/246#issuecomment-8001363991) made 33 changes that the runner's list lacks, in `rust/src/lib.rs`, `workers.rs`, `audit.rs`, `gate.rs`, `writes.rs` and `lib.rs`. A test noticed 28. These five have **no failing test**. None is a wrong allow or a leaked value. They are not in the 324, so "every refusal, withheld result, wait and record" in the method holds for the listed guards only.
+The [review of `638c2ad`](https://github.com/tyree88/ephemeral-agents/pull/246#issuecomment-8001363991) made 33 changes that the runner's list lacked, in `rust/src/lib.rs`, `workers.rs`, `audit.rs`, `gate.rs`, `writes.rs` and `lib.rs`. A test noticed 28. These five had no failing test. None is a wrong allow or a leaked value. Each is in the list now and has a test that fails without it. They are not in the 324.
 
-| Guard, at the code of PR 235 | What it does | Test that fails without it |
+| Guard, and its entry in the list | What it does | Test that fails without it |
 | --- | --- | --- |
-| `host/src/gate.rs:268` | The record of a read that is refused because the assignment is a write assignment. | no failing test |
-| `host/src/gate.rs:270` | The same record when the verifier is out. | no failing test |
-| `host/src/gate.rs:174`, `host.wait(patience, answered) &&` | The wait for an open answer before `commit_failed` asks its store again. | no failing test |
-| `host/src/gate.rs:369`, `decides` after a wait | Keeps the host live after a wait, like `Drop for Turn`. | no failing test |
-| `host/src/writes.rs:133`, `committing.remove` in `Host::answered` | A write that its store refused is no longer waited for. | no failing test |
+| `host/src/gate.rs:299`, *gate read: refused write action not recorded* | The record of a read that is refused because the assignment is a write assignment. | host tests: a_read_that_asks_for_a_write_is_recorded_and_reaches_no_provider |
+| `host/src/gate.rs:301`, *gate read: verifier outage at a write action not recorded* | The same record when the verifier is out. | host tests: a_read_that_asks_for_a_write_is_recorded_and_reaches_no_provider |
+| `host/src/gate.rs:201`, *gate: failed commit does not wait for an open question* | The wait for an open answer before `commit_failed` asks its store again. | host tests: a_failed_commit_asks_again_when_an_older_question_gets_no_answer |
+| `host/src/gate.rs:399`, *gate wait: log or clock calls the host back after a wait* | After a wait, the host names its thread as the one that decides again. Without that, a log or clock that calls the host back waits for its own caller for good. | host tests: a_log_that_calls_the_host_back_after_an_ending_waited_is_refused |
+| `host/src/writes.rs:201`, *answer: refused write still waited for* | A write that its store refused is no longer waited for. | host tests: a_retirement_asks_the_store_to_refuse_a_write_until_it_answers |
+
+The two tests of a wait order their steps by what the host and the store say, not by time. Only a build without the guard reaches a time limit, 5 s, and that is the failure. `decides(None)` before the wait, the line that lets other threads in, has no test: with the thread's name left in place a call from another thread still passes, because the check compares names, so its removal changes nothing that a caller can see.
 
 Three of the 28 fail first in the seeded comparison only (`lib.rs:462`, `lib.rs:465`, `writes.rs:146`), so they belong with PFL-231.
 
@@ -394,7 +390,7 @@ Each of the 24 was removed once at `a7a953d`. A Rust unit test of the host notic
 
 The runner had stopped working on `dev`: six binding entries, *a host that cannot decide answers done* for `govern`, `adapt`, `require narrower`, `require review`, `disclose` and `project`, named code that had changed (PFL-244). They name the current code again. Each was removed once in the same run, and `test_the_compiled_host_answers_no_call_while_it_decides` failed each time.
 
-[#281](https://github.com/tyree88/ephemeral-agents/pull/281) then rewrote the code of five host entries: *approve: kept without its record*, *approve: not recorded*, *use: allowed without its record*, *order: narrower operation before the adapter* and *answer: committed taken as refused*. They are repaired too. Each was removed once after `4de3e1a` was merged in, and a Rust unit test of the host noticed each. The guards that #281 added are not in the list.
+[#281](https://github.com/tyree88/ephemeral-agents/pull/281) then rewrote the code of five host entries: *approve: kept without its record*, *approve: not recorded*, *use: allowed without its record*, *order: narrower operation before the adapter* and *answer: committed taken as refused*. They are repaired too. Each was removed once after `4de3e1a` was merged in, and a Rust unit test of the host noticed each. The guards that #281 added were listed later: [the next section](#the-guards-added-since-by-281-and-the-review).
 
 [#286](https://github.com/tyree88/ephemeral-agents/issues/286) added one entry in the host, *task resume: after the task stopped*, so the list has 349. It was removed once, and `test_a_suspended_grant_of_a_stopped_task_does_not_resume` in the binding suite failed.
 
@@ -424,6 +420,54 @@ The runner had stopped working on `dev`: six binding entries, *a host that canno
 | task collect: the host is asked after the task ended | `host/src/disclosure.rs:428` | host tests: a_task_ends_though_its_host_cannot_decide (+1) |
 | task collect: ended during the host's own check | `host/src/disclosure.rs:526` | binding suite: test_a_task_that_ends_during_the_release_check_withholds_its_answer |
 | task recall: from an ended task | `host/src/disclosure.rs:542` | binding suite: test_task_end_stops_recall_of_a_delivered_finding |
+
+## The guards added since, by #281 and the review
+
+The list has 384 entries now: 23 in the evaluator, 293 in the host and 68 in the binding. The 35 added ones are the five of [the review](#guards-outside-the-list-from-the-review-of-638c2ad) and 30 for the bound route and the named effect of [#281](https://github.com/tyree88/ephemeral-agents/pull/281). Each of the 35 was removed once on the tree of this change. Two survived: *effect: any refusal frees every effect* and *effect landed: recorded again*. They have a host test each now, and were removed again. So none is left without a failing test. Of the 30, a Rust unit test of the host noticed 3 and only the binding suite noticed the other 27.
+
+Two older entries were removed in the same run, because a full run at `6359734` had found them alive:
+
+| Guard | Line | First test that fails without it |
+| --- | --- | --- |
+| use: adapter approved for another definition | `host/src/lib.rs:770` | host tests: an_adapter_approved_only_for_another_definition_serves_no_grant |
+| abandon: other assignments' writes | `host/src/writes.rs:164` | host tests: an_ending_that_gives_up_on_its_own_write_leaves_a_peers_write_alone |
+
+These two and the five of the review were removed five more times with the Rust unit tests, because some of their tests race threads. A test failed each time.
+
+The other 347 entries were **not** removed again. The run at `6359734` noticed each of them that was listed then. *task resume: after the task stopped* came later, with #286. `requests.rs`, `commission.rs` and `retire.rs` have no entries, and `conversations.rs` and `disclosure.rs` only those of a task.
+
+| Guard | Line | First test that fails without it |
+| --- | --- | --- |
+| request: adapter without a capability | `host/src/lib.rs:1288` | binding suite: test_the_compiled_host_alone_decides_approvals_like_python |
+| request: malformed adapter | `host/src/lib.rs:1288` | binding suite: test_the_compiled_host_alone_decides_approvals_like_python |
+| request: effect on a read | `host/src/lib.rs:1292` | binding suite: test_an_effect_name_belongs_to_a_write_and_its_request |
+| request: malformed effect | `host/src/lib.rs:1292` | binding suite: test_an_effect_name_belongs_to_a_write_and_its_request |
+| route approve: no adapter approved for the definition | `host/src/lib.rs:635` | binding suite: test_an_adapter_approved_later_serves_no_existing_grant |
+| route approve: takes one of several adapters | `host/src/lib.rs:634` | binding suite: test_an_adapter_approved_later_serves_no_existing_grant |
+| route approve: adapter approved for another definition | `host/src/lib.rs:632` | host tests: a_pinned_read_needs_its_version_and_an_adapter_approved_for_it |
+| route approve: the owner's choice ignored | `host/src/lib.rs:632` | binding suite: test_an_adapter_approved_later_serves_no_existing_grant |
+| route approve record: leaves out the adapter | `host/src/lib.rs:612` | binding suite: test_an_adapter_approved_later_serves_no_existing_grant |
+| route use: another adapter than the approved one | `host/src/lib.rs:771` | binding suite: test_an_adapter_approved_later_serves_no_existing_grant |
+| effect use: attempted before | `host/src/lib.rs:782` | binding suite: test_a_landed_effect_is_not_repeated |
+| effect use: commit check keeps no attempt | `host/src/lib.rs:788` | binding suite: test_a_landed_effect_is_not_repeated |
+| effect use: unrecorded commit check keeps its attempt | `host/src/lib.rs:696` | binding suite: test_a_refused_or_unrecorded_write_leaves_its_effect_free |
+| effect fail: a landed effect may still land | `host/src/lib.rs:835` | binding suite: test_a_lost_reply_still_requires_its_review |
+| effect fail: a lost reply permits a retry | `host/src/lib.rs:837` | binding suite: test_a_lost_reply_still_requires_its_review |
+| effect record: leaves out the effect | `host/src/lib.rs:1257` | binding suite: test_the_records_of_a_chain_join |
+| task record: leaves out the task | `host/src/lib.rs:1245` | binding suite: test_the_records_of_a_chain_join |
+| effect: a landed one is only unknown | `host/src/writes.rs:109` | binding suite: test_a_landed_effect_is_not_repeated |
+| effect: a lost one is attempted again | `host/src/writes.rs:114` | binding suite: test_a_refused_or_unrecorded_write_leaves_its_effect_free |
+| effect: a lost one is not asked about again | `host/src/writes.rs:113` | binding suite: test_a_refused_or_unrecorded_write_leaves_its_effect_free |
+| effect: a running commit is asked about | `host/src/writes.rs:113` | binding suite: test_a_running_commit_is_waited_for_and_not_asked_about |
+| effect: any refusal frees every effect | `host/src/writes.rs:67` | host tests: a_refused_write_frees_its_own_effect_and_no_other |
+| effect landed: recorded again | `host/src/writes.rs:122` | host tests: a_landed_effect_is_recorded_once_whoever_reports_it |
+| effect landed: not kept | `host/src/writes.rs:125` | binding suite: test_a_landed_effect_is_not_repeated |
+| effect landed: not recorded | `host/src/writes.rs:127` | binding suite: test_a_landed_effect_is_not_repeated |
+| effect answer: landed not kept | `host/src/writes.rs:197` | binding suite: test_a_lost_reply_still_requires_its_review |
+| effect answer: refused one stays taken | `host/src/writes.rs:202` | binding suite: test_a_refused_or_unrecorded_write_leaves_its_effect_free |
+| effect commit: landed not kept | `host/src/writes.rs:219` | binding suite: test_a_landed_effect_is_not_repeated |
+| binding record: leaves out the task | `python/src/lib.rs:124` | binding suite: test_the_records_of_a_chain_join |
+| binding record: leaves out the effect | `python/src/lib.rs:124` | binding suite: test_the_records_of_a_chain_join |
 
 ## Not tried
 
