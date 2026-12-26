@@ -9,22 +9,19 @@
 > artifacts do **not** isolate the App key, the publisher, or reviewer provenance
 > from an untrusted builder running as the same OS user or sharing `@tyree88`.
 
-`publish_review.py` is a deterministic, narrow-scope GitHub status publisher for
-the **Ephemeral Agents Reviewer** GitHub App. It enforces GitHub-side token
-minimization and pre-publish PR/workflow checks, **conditioned on an external
-principal/host isolation boundary that is not yet established on a single-user
-workstation**.
+## Current scope
 
-## What `publish_review.py` DOES vs DOES NOT Isolate Today
+`publish_review.py` accepts explicit read-only diagnostics with `--dry-run`.
+It refuses every publication request before key access. The
+[remote prototype](vercel_reviewer_authority/OPTION-A-VERCEL-REVIEWER.md)
+requires independent session provenance even with a valid signature.
+No trusted issuer is connected.
 
-### Enforced today (verified by unit tests and pre-App read-only API checks)
-- **GitHub-side installation-token blast radius:** Any installation token minted
-  by `publish_review.py` is restricted to `REPO_ID=1499025359`
-  (`repository_selection == "selected"`) with narrow permissions (`metadata` +
-  read-only `contents`/`issues`/`pull_requests` for verification, then
-  `metadata: read` + `statuses: write` for publication) and revoked via
-  `DELETE /installation/token` in `finally`. The App cannot push code, merge PRs,
-  edit comments, change rulesets, or access other repositories.
+### Local diagnostic checks
+
+- Read-only installation tokens are restricted to repository 1499025359
+  with metadata, contents, issues and pull request reads, and revoked in
+  `finally`. A successful diagnostic is never an independent review mark.
 - **Cooperative & accidental safety checks:** Rejects non-passing or blocking
   artifacts, matching `author`/`reviewer` names, draft/closed/stale/diverged PRs,
   mismatched test-merge parents, unreviewed `.github/workflows` edits (checked
@@ -58,8 +55,8 @@ workstation**.
      Keychain). Even with an unextractable App key, a builder can post a
      self-authored PR comment as `@tyree88` (`comment.user.id == OWNER_ID`),
      write an unsigned `artifact.json` claiming distinct `"author"` and
-     `"reviewer"` strings, and pass every `publish_review.py` check to obtain a
-     genuine Reviewer-App-signed `agent-review=success`.
+     `"reviewer"` strings, and pass metadata checks. The local tool now refuses
+     publication and the remote prototype requires independent evidence.
 
 ## Required Isolation Architectures Before Key Generation
 

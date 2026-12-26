@@ -1,9 +1,7 @@
 """Vercel Python Function entrypoint for Option A Project 2 remote `ephemeral-agents-reviewer[bot]` authority.
 
-Runs ONLY in its own separate Vercel Production project (`ea-reviewer-authority`,
-deployed strictly from maintainer-protected `main` with locked deployment permissions).
-Zero `dev-merge[bot]` keys, zero controller private signing keys, defaults strictly to
-DRY-RUN (`EA_ALLOW_LIVE_REVIEW_PUBLISH != "1"`).
+Proposed isolated deployment only. No trusted session issuer is connected.
+Neither a live flag nor a valid signature alone grants permission to publish.
 """
 from http.server import BaseHTTPRequestHandler
 import json

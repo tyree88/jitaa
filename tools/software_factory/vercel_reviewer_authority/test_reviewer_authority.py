@@ -208,6 +208,33 @@ class FakeReviewerGitHubClient:
         return data
 
 
+def _sign_test_receipt(receipt, controller_priv_pem):
+    """Test-only signing of arbitrary inputs. No issuer exists in the service."""
+    if not isinstance(controller_priv_pem, (bytes, bytearray)) or not (0 < len(controller_priv_pem) <= pub.MAX_PEM_BYTES):
+        raise ValueError("Controller private key bytes are out of bounds")
+    msg = core.canonical_receipt_bytes(receipt)
+    r_fd, w_fd = os.pipe()
+    try:
+        pub._write_all(w_fd, controller_priv_pem)
+        os.close(w_fd)
+        w_fd = None
+        proc = subprocess.run(
+            [pub.OPENSSL_BIN, "dgst", "-sha256", "-sign", f"/dev/fd/{r_fd}"],
+            input=msg, capture_output=True, check=True, timeout=15, pass_fds=(r_fd,),
+        )
+    finally:
+        os.close(r_fd)
+        if w_fd is not None:
+            os.close(w_fd)
+    if not proc.stdout:
+        raise RuntimeError("Empty receipt signature")
+    return {
+        "receipt": receipt,
+        "signature_alg": "RS256",
+        "signature_b64": base64.b64encode(proc.stdout).decode("ascii"),
+    }
+
+
 class ReviewerAuthorityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -218,6 +245,13 @@ class ReviewerAuthorityTests(unittest.TestCase):
         cls.rogue_priv, _ = _make_rsa_key(2048)
         _, cls.weak_1024_pub = _make_rsa_key(1024)
         cls.weak_1024_pub_b64 = base64.b64encode(cls.weak_1024_pub).decode("ascii")
+
+    def setUp(self):
+        # Exercise downstream protocol with an explicitly simulated independent store.
+        self.records = {}
+        lookup = patch.object(core, "_trusted_session_record", side_effect=self.records.get)
+        lookup.start()
+        self.addCleanup(lookup.stop)
 
     def _env(self, **overrides):
         env = {
@@ -255,6 +289,8 @@ class ReviewerAuthorityTests(unittest.TestCase):
             "verdict": "pass",
             "blocking_findings": [],
             "comment_id": 9001,
+            "comment_body_sha256": hashlib.sha256(
+                FakeReviewerGitHubClient().comment["body"].encode()).hexdigest(),
             "comment_url": f"https://github.com/{pub.REPO}/pull/336#issuecomment-9001",
             "workflow_audit": None,
         }
@@ -263,7 +299,8 @@ class ReviewerAuthorityTests(unittest.TestCase):
 
     def _signed_body(self, receipt=None, *, priv_key=None, mutate_after_sign=None):
         rec = self._receipt() if receipt is None else copy.deepcopy(receipt)
-        envl = core.sign_review_receipt(rec, self.ctrl_priv if priv_key is None else priv_key)
+        self.records[rec["receipt_id"]] = copy.deepcopy(rec)
+        envl = _sign_test_receipt(rec, self.ctrl_priv if priv_key is None else priv_key)
         if mutate_after_sign is not None:
             mutate_after_sign(envl)
         return json.dumps(envl, sort_keys=True).encode("utf-8")

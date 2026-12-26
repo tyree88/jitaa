@@ -148,7 +148,7 @@ class TrustBoundaryNegativeControls(unittest.TestCase):
             after = subprocess.check_output([pub.SECURITY_BIN, "list-keychains"], text=True, timeout=10)
             self.assertEqual(before, after)
 
-    def test_nc3_shared_account_builder_forges_provenance_even_with_unextractable_key(self):
+    def test_nc3_shared_account_forgery_cannot_reach_signer(self):
         state_dir = self.base / "pub_state"
         state_dir.mkdir(mode=0o700)
         head = "e" * 40
@@ -231,20 +231,14 @@ class TrustBoundaryNegativeControls(unittest.TestCase):
                     return [{"filename": ".github/workflows/offline.yml"}]
                 raise AssertionError(path)
 
-        priv, _ = _gen_synthetic_rsa_pair(self.base)
-        pem_bytes = priv.read_bytes()
-        priv.unlink()
-
-        # Even if the key is never readable by the builder (opaque signer), forged artifact + shared-account comment passes!
-        with patch.object(pub, "load_private_key", return_value=pem_bytes):
-            res = pub.publish_review(
-                forged_artifact, app_id=999, installation_id=77, key_spec="hsm:opaque",
-                client=MockGitHub(), state_dir=state_dir, dry_run=False, now=1_700_000_000,
-            )
-        self.assertEqual(res["status_id"], 999999)
-        self.assertEqual(len(posted), 1)
-        self.assertEqual(posted[0]["context"], "agent-review")
-        self.assertEqual(posted[0]["state"], "success")
+        with patch.object(pub, "load_private_key") as load:
+            with self.assertRaisesRegex(pub.PublishError, "attestation"):
+                pub.publish_review(
+                    forged_artifact, app_id=999, installation_id=77, key_spec="unused",
+                    client=MockGitHub(), state_dir=state_dir, dry_run=False, now=1_700_000_000,
+                )
+            load.assert_not_called()
+        self.assertEqual(posted, [])
 
     def test_nc3b_forged_distinct_strings_and_shared_owner_comment_pass_verify_live_pr_without_key_or_publish(self):
         """Zero-key, zero-publish proof against validate_artifact + verify_live_pr comment checks.

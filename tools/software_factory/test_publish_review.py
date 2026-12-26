@@ -307,35 +307,24 @@ class PublisherBoundaryTests(unittest.TestCase):
                 with self.assertRaises(pub.PublishError):
                     pub.publish_review(
                         bad, app_id=10, installation_id=20,
-                        key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
+                        key_spec=f"file:{self.key_file}", state_dir=self.state_dir, dry_run=True,
                         client=client, now=1_700_000_000,
                     )
                 self.assertEqual(client.minted, [])
 
-    def test_publish_uses_separate_read_and_statuses_write_tokens_and_revokes_both(self):
-        client = FakeGitHubClient()
-        record = pub.publish_review(
-            self.artifact, app_id=10, installation_id=20,
-            key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
-            client=client, now=1_700_000_000,
-        )
-        self.assertEqual(record["state"], "success")
-        self.assertEqual(record["status_id"], 777)
-        self.assertTrue(record["token_revoked"])
-        self.assertEqual(len(client.minted), 2)
-        self.assertEqual(client.minted[0][1], {"repository_ids": [pub.REPO_ID], "permissions": pub.READ_PERMISSIONS})
-        self.assertEqual(client.minted[1][1], {"repository_ids": [pub.REPO_ID], "permissions": pub.WRITE_PERMISSIONS})
-        self.assertEqual(client.revoked, [client.minted[0][0], client.minted[1][0]])
-        audit_text = (self.state_dir / "audit.jsonl").read_text()
-        self.assertNotIn("ghs_synthetic_tok", audit_text)
-        self.assertNotIn("PRIVATE KEY", audit_text)
+    def test_unsigned_publish_refused_before_credentials(self):
+        with patch.object(pub, "load_private_key") as key:
+            with self.assertRaisesRegex(pub.PublishError, "attestation"):
+                pub.publish_review(self.artifact, app_id=10, installation_id=20,
+                                   key_spec="unused", state_dir=self.state_dir)
+            key.assert_not_called()
 
     def test_dry_run_never_mints_write_token_or_posts_status(self):
         client = FakeGitHubClient()
         record = pub.publish_review(
             self.artifact, app_id=10, installation_id=20,
-            key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
-            client=client, dry_run=True, now=1_700_000_000,
+            key_spec=f"file:{self.key_file}", state_dir=self.state_dir, dry_run=True,
+            client=client, now=1_700_000_000,
         )
         self.assertEqual(record["state"], "dry-run")
         self.assertEqual(len(client.minted), 1)
@@ -380,7 +369,7 @@ class PublisherBoundaryTests(unittest.TestCase):
                 with self.assertRaises(pub.PublishError):
                     pub.publish_review(
                         self.artifact, app_id=10, installation_id=20,
-                        key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
+                        key_spec=f"file:{self.key_file}", state_dir=self.state_dir, dry_run=True,
                         client=client, now=1_700_000_000,
                     )
                 self.assertEqual(len(client.minted), 1)
@@ -399,7 +388,7 @@ class PublisherBoundaryTests(unittest.TestCase):
         with self.assertRaises(pub.PublishError):
             pub.publish_review(
                 self.artifact, app_id=10, installation_id=20,
-                key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
+                key_spec=f"file:{self.key_file}", state_dir=self.state_dir, dry_run=True,
                 client=client, now=1_700_000_000,
             )
         # 2. Symlink replacing .github/workflows itself (type=blob, mode=120000) is caught
@@ -410,7 +399,7 @@ class PublisherBoundaryTests(unittest.TestCase):
         with self.assertRaises(pub.PublishError):
             pub.publish_review(
                 self.artifact, app_id=10, installation_id=20,
-                key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
+                key_spec=f"file:{self.key_file}", state_dir=self.state_dir, dry_run=True,
                 client=client_sym, now=1_700_000_000,
             )
         # 3. Caught via renamed previous_filename
@@ -419,7 +408,7 @@ class PublisherBoundaryTests(unittest.TestCase):
         with self.assertRaises(pub.PublishError):
             pub.publish_review(
                 self.artifact, app_id=10, installation_id=20,
-                key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
+                key_spec=f"file:{self.key_file}", state_dir=self.state_dir, dry_run=True,
                 client=client_ren, now=1_700_000_000,
             )
         # 4. Passes with exact attestation despite rolling .github/workflows tree SHA
@@ -433,12 +422,12 @@ class PublisherBoundaryTests(unittest.TestCase):
         client2 = FakeGitHubClient(files=[{"filename": ".github/workflows/offline.yml"}], head_tree=head_tree)
         rec = pub.publish_review(
             attested, app_id=10, installation_id=20,
-            key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
+            key_spec=f"file:{self.key_file}", state_dir=self.state_dir, dry_run=True,
             client=client2, now=1_700_000_000,
         )
         self.assertEqual(rec["changed_workflows"], [".github/workflows/offline.yml"])
 
-    def test_broader_scope_wrong_selection_and_post_write_revocation_audit(self):
+    def test_broader_scope_and_wrong_selection_refused(self):
         # Broader permissions + dual revocation error preserves primary cause
         client = FakeGitHubClient(
             returned_perms={**pub.READ_PERMISSIONS, "contents": "write"},
@@ -447,7 +436,7 @@ class PublisherBoundaryTests(unittest.TestCase):
         with self.assertRaises(pub.PublishError) as cm:
             pub.publish_review(
                 self.artifact, app_id=10, installation_id=20,
-                key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
+                key_spec=f"file:{self.key_file}", state_dir=self.state_dir, dry_run=True,
                 client=client, now=1_700_000_000,
             )
         self.assertIn("permissions", str(cm.exception))
@@ -458,23 +447,10 @@ class PublisherBoundaryTests(unittest.TestCase):
         with self.assertRaises(pub.PublishError):
             pub.publish_review(
                 self.artifact, app_id=10, installation_id=20,
-                key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
+                key_spec=f"file:{self.key_file}", state_dir=self.state_dir, dry_run=True,
                 client=client2, now=1_700_000_000,
             )
         self.assertEqual(client2.revoked, [client2.minted[0][0]])
-
-        # Post-write revocation failure STILL records audit entry with token_revoked=False
-        client3 = FakeGitHubClient(revoke_statuses=[204, 500])
-        with self.assertRaises(pub.PublishError):
-            pub.publish_review(
-                self.artifact, app_id=10, installation_id=20,
-                key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
-                client=client3, now=1_700_000_000,
-            )
-        lines = [json.loads(l) for l in (self.state_dir / "audit.jsonl").read_text().splitlines()]
-        self.assertEqual(len(lines), 1)
-        self.assertEqual(lines[0]["status_id"], 777)
-        self.assertFalse(lines[0]["token_revoked"])
 
     def test_github_client_refuses_redirects_proxies_and_foreign_hosts_and_paginates(self):
         with self.assertRaises(pub.PublishError):

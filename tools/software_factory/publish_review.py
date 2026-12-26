@@ -1,17 +1,7 @@
-"""Publisher-only credential boundary for the Ephemeral Agents Reviewer GitHub App.
+"""Read-only diagnostic for unsigned review artifacts. Never issues a status.
 
-Narrow-scope deterministic publisher that verifies a review artifact, key
-hygiene, live PR freshness, immutable workflow trees, and PR comment using a
-single-repository read-only installation token, then posts `agent-review` with
-a separate single-repository (`metadata: read` + `statuses: write`) token and
-revokes every token in `finally`.
-
-Trust-boundary prerequisite: isolating the App key, publisher execution, and
-reviewer provenance from an untrusted builder requires an external OS-principal,
-VM, or remote service boundary (see `README.md` and `ACTIVATION-PROPOSAL.md`
-Step 0); on a single shared OS user or shared `@tyree88` GitHub account, local
-file/Keychain controls alone do not block same-UID key theft or provenance
-forgery.
+Different names and a shared GitHub comment cannot attest independent sessions.
+The remote prototype requires separate, trusted session evidence.
 """
 import argparse
 import base64
@@ -704,7 +694,9 @@ def _publisher_lock(state_dir):
 
 def publish_review(artifact, *, app_id, installation_id, key_spec, dry_run=False,
                    state_dir=DEFAULT_STATE, client=None, local_ci_state=None, now=None):
-    """Validate artifact & live PR, then publish exact-head `agent-review` status."""
+    """Only an explicit diagnostic may use a read token. Refuse writes before key access."""
+    if dry_run is not True:
+        raise PublishError("Unsigned review cannot publish without trusted session attestation")
     validate_artifact(artifact)
     pem_bytes = load_private_key(key_spec, local_ci_state=local_ci_state)
     gh = client or GitHubClient()
@@ -714,37 +706,6 @@ def publish_review(artifact, *, app_id, installation_id, key_spec, dry_run=False
             pem_bytes=pem_bytes, permissions=READ_PERMISSIONS, now=now,
         ) as read_token:
             live = verify_live_pr(gh, read_token, artifact)
-
-        description = f"Reviewed by {artifact['reviewer']}, not the author"[:140]
-        status_id = None
-        write_revocation = {"revoked": True}
-        write_error = None
-        if not dry_run:
-            write_revocation["revoked"] = False
-            try:
-                with scoped_installation_token(
-                    gh, app_id=app_id, installation_id=installation_id,
-                    pem_bytes=pem_bytes, permissions=WRITE_PERMISSIONS, now=now,
-                    revocation_state=write_revocation,
-                ) as write_token:
-                    code, _, created = gh.request(
-                        "POST", f"repos/{REPO}/statuses/{artifact['head_sha']}",
-                        token=write_token,
-                        body={
-                            "state": "success",
-                            "context": STATUS_CONTEXT,
-                            "description": description,
-                            "target_url": artifact["comment_url"],
-                        },
-                    )
-                    if (code != 201 or not isinstance(created, dict)
-                            or created.get("context") != STATUS_CONTEXT):
-                        raise PublishError("Unexpected response while publishing commit status")
-                    status_id = created.get("id")
-            except BaseException as exc:
-                write_error = exc
-                if status_id is None:
-                    raise
 
         record = {
             "timestamp": int(time.time() if now is None else now),
@@ -758,13 +719,11 @@ def publish_review(artifact, *, app_id, installation_id, key_spec, dry_run=False
             "comment_id": artifact["comment_id"],
             "changed_workflows": live["changed_workflows"],
             "context": STATUS_CONTEXT,
-            "state": "dry-run" if dry_run else "success",
-            "status_id": status_id,
-            "token_revoked": bool(write_revocation["revoked"]),
+            "state": "dry-run",
+            "status_id": None,
+            "token_revoked": True,
         }
         _append_audit_locked(dir_fd, record)
-        if write_error is not None:
-            raise write_error
         return record
 
 

@@ -8,7 +8,7 @@ Implements ONLY the isolated remote `ephemeral-agents-reviewer[bot]` authority b
    `MERGE_APP_ID`, `GITHUB_WEBHOOK_SECRET`, `EA_MERGE_TOKEN`, `UPSTASH_REDIS_REST_*`) or the
    controller's private signing key (`REVIEW_CONTROLLER_PRIVATE_KEY_B64`) is present.
 2. Consumes a cryptographically signed, single-use, time-bounded **controller-attested
-   independent review receipt** (`ea-review-receipt/v1`) tying an independent reviewer
+   independent review receipt** (`ea-review-receipt/v2`) tying an independent reviewer
    session (`reviewer_session_id != author_session_id`, `reviewer_principal != author_principal`)
    to exact `(pr_number, head_sha, base_sha, reviewed_checkout_tree_sha, workflow_audit, comment_id)`.
    Agent-authored PR comments are verified solely as an audit/transparency link (`AGENTS.md`
@@ -17,8 +17,8 @@ Implements ONLY the isolated remote `ephemeral-agents-reviewer[bot]` authority b
    base SHA, `head_sha` commit's actual git `tree.sha == reviewed_checkout_tree_sha`, test-merge
    parents `[base_sha, head_sha]`, immutable `.github/workflows/` trees, and review comment via
    a narrow single-repo read-only installation token (revoked `204` in `finally`).
-4. Defaults strictly to DRY-RUN (`EA_ALLOW_LIVE_REVIEW_PUBLISH != "1"`), minting ZERO
-   `statuses: write` tokens until live negative controls pass.
+4. Requires a separate trusted session record before any token. No issuer is connected.
+   An environment flag cannot enable publication.
 5. In live mode, persists a crash-safe durable global `"publishing"` fence (`SET ... NX`) BEFORE
    minting the narrow (`metadata: read` + `statuses: write`) installation token and clears it
    via atomic compare-and-delete ONLY after `POST /statuses` (`201`) + `DELETE /installation/token`
@@ -52,8 +52,8 @@ REPO_ID = pub.REPO_ID
 OWNER_ID = pub.OWNER_ID
 API_BASE = pub.API_BASE
 STATUS_CONTEXT = pub.STATUS_CONTEXT
-SCHEMA_VERSION = "ea-review-receipt/v1"
-SIGNATURE_DOMAIN_PREFIX = b"ea-review-receipt/v1\n"
+SCHEMA_VERSION = "ea-review-receipt/v2"
+SIGNATURE_DOMAIN_PREFIX = b"ea-review-receipt/v2\n"
 MAX_REQUEST_BYTES = 65536  # 64 KiB cap on signed receipt envelopes
 MAX_STORE_RESPONSE_BYTES = 65536
 MAX_RECEIPT_TTL_SECONDS = 900  # 15 min max receipt lifetime (P11 freshness)
@@ -112,6 +112,7 @@ RECEIPT_KEYS = frozenset({
     "blocking_findings",
     "comment_id",
     "comment_url",
+    "comment_body_sha256",
     "workflow_audit",
 })
 VALID_PUBLISH_STATES = frozenset({"publishing", "published", "uncertain", "reconciled"})
@@ -429,31 +430,21 @@ def canonical_receipt_bytes(receipt):
     return SIGNATURE_DOMAIN_PREFIX + encoded
 
 
-def sign_review_receipt(receipt, controller_priv_pem):
-    """Controller-side RS256 receipt signing helper (NEVER called by handle_review_publish)."""
-    if not isinstance(controller_priv_pem, (bytes, bytearray)) or not (0 < len(controller_priv_pem) <= pub.MAX_PEM_BYTES):
-        raise ValueError("Controller private key bytes are out of bounds")
-    msg = canonical_receipt_bytes(receipt)
-    r_fd, w_fd = os.pipe()
-    try:
-        pub._write_all(w_fd, controller_priv_pem)
-        os.close(w_fd)
-        w_fd = None
-        proc = subprocess.run(
-            [pub.OPENSSL_BIN, "dgst", "-sha256", "-sign", f"/dev/fd/{r_fd}"],
-            input=msg, capture_output=True, check=True, timeout=15, pass_fds=(r_fd,),
-        )
-    finally:
-        os.close(r_fd)
-        if w_fd is not None:
-            os.close(w_fd)
-    if not proc.stdout:
-        raise RuntimeError("Empty receipt signature")
-    return {
-        "receipt": receipt,
-        "signature_alg": "RS256",
-        "signature_b64": base64.b64encode(proc.stdout).decode("ascii"),
-    }
+def _trusted_session_record(receipt_id):
+    """No issuer is connected. Never resolve records from the request or configuration.
+
+    A future isolated supervisor must derive the complete record from authenticated
+    launch, authorship, checkout and review events under its own one-use ID.
+    """
+    raise ReviewerAuthorityError(503, "session_issuer_unavailable", "No trusted session issuer")
+
+
+def require_session_attestation(receipt):
+    """Require an exact match with an independently obtained, active issuer record."""
+    record = _trusted_session_record(receipt["receipt_id"])
+    if not isinstance(record, dict) or canonical_receipt_bytes(record) != canonical_receipt_bytes(receipt):
+        raise ReviewerAuthorityError(403, "session_attestation_mismatch", "Review does not match issuer")
+    return record
 
 
 def verify_receipt_signature(receipt, signature_alg, signature_b64, controller_pub_pem):
@@ -599,7 +590,7 @@ def _trusted_now(now=None):
 
 
 def validate_review_receipt(receipt, *, expected_controller_id, now_ts):
-    """Fail-closed validation of schema, distinct independent sessions/principals, verdict & freshness."""
+    """Validate the signed claims. Distinct labels alone cannot establish independence."""
     if not isinstance(receipt, dict) or set(receipt.keys()) != RECEIPT_KEYS:
         raise ReviewerAuthorityError(422, "invalid_receipt_schema", "Review receipt does not match required schema")
     if receipt["schema_version"] != SCHEMA_VERSION:
@@ -608,7 +599,8 @@ def validate_review_receipt(receipt, *, expected_controller_id, now_ts):
         raise ReviewerAuthorityError(422, "invalid_receipt_schema", "Invalid receipt_id format")
     if receipt["controller_id"] != expected_controller_id:
         raise ReviewerAuthorityError(403, "wrong_controller", "Receipt controller_id does not match pinned controller")
-    if receipt["repository"] != REPO or receipt["repository_id"] != REPO_ID:
+    if (receipt["repository"] != REPO or not pub._is_positive_int(receipt["repository_id"])
+            or receipt["repository_id"] != REPO_ID):
         raise ReviewerAuthorityError(403, "wrong_repository", "Receipt repository does not match approved repository")
     pr_number = receipt["pr_number"]
     if not pub._is_positive_int(pr_number):
@@ -650,6 +642,9 @@ def validate_review_receipt(receipt, *, expected_controller_id, now_ts):
     if receipt["blocking_findings"] != []:
         raise ReviewerAuthorityError(422, "blocking_findings_present", "Blocking findings must be empty")
 
+    digest = receipt["comment_body_sha256"]
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ReviewerAuthorityError(422, "invalid_receipt_schema", "Invalid review body digest")
     comment_id = receipt["comment_id"]
     if not pub._is_positive_int(comment_id):
         raise ReviewerAuthorityError(422, "invalid_receipt_schema", "comment_id must be a positive integer")
@@ -809,7 +804,7 @@ def verify_live_pr_for_receipt(client, read_token, receipt, *, allowed_pr_author
         client.get_json(f"repos/{REPO}/git/commits/{merge_sha}", token=read_token),
         "merge commit",
     )
-    parents = [p.get("sha") for p in (merge_commit.get("parents") or []) if isinstance(p, dict)]
+    parents = [pub._expect_dict(p, "merge parent").get("sha") for p in (merge_commit.get("parents") or [])]
     if merge_commit.get("sha") != merge_sha or parents != [dev_sha, head_sha]:
         raise pub.PublishError("Pull request test-merge parents do not match live dev and head")
 
@@ -818,7 +813,9 @@ def verify_live_pr_for_receipt(client, read_token, receipt, *, allowed_pr_author
     if len(files) != changed_files_count:
         raise pub.PublishError("Pull request files listing count did not match PR changed_files")
     pr_after = pub._expect_dict(client.get_json(f"repos/{REPO}/pulls/{pr_num}", token=read_token), "pull request recheck")
-    if (pub._expect_dict(pr_after.get("head"), "pr recheck head").get("sha") != head_sha
+    if (pr_after.get("number") != pr_num or pr_after.get("state") != "open"
+            or pr_after.get("draft") is not False or pr_after.get("mergeable") is False
+            or pub._expect_dict(pr_after.get("head"), "pr recheck head").get("sha") != head_sha
             or pub._expect_dict(pr_after.get("base"), "pr recheck base").get("sha") != dev_sha
             or pr_after.get("merge_commit_sha") != merge_sha):
         raise pub.PublishError("Pull request moved during workflow file verification")
@@ -857,6 +854,7 @@ def verify_live_pr_for_receipt(client, read_token, receipt, *, allowed_pr_author
             or comment.get("issue_url") != expected_issue_url
             or comment.get("html_url") != receipt["comment_url"]
             or not isinstance(body, str)
+            or hashlib.sha256(body.encode("utf-8")).hexdigest() != receipt["comment_body_sha256"]
             or not sha_pat.search(body)
             or not rev_pat.search(body)):
         raise pub.PublishError("Review comment does not match PR, allowed author, exact head SHA, and reviewer")
@@ -945,6 +943,13 @@ def handle_review_publish(
     except ReviewerAuthorityError as exc:
         return exc.status_code, {"ok": False, "error": exc.error_code}
 
+    # A valid controller signature authenticates only the assertion. Resolve by ID
+    # alone so no caller-supplied names or fields become the source of identity.
+    try:
+        receipt = require_session_attestation(receipt)
+    except ReviewerAuthorityError as exc:
+        return exc.status_code, {"ok": False, "error": exc.error_code}
+
     receipt_id = receipt["receipt_id"]
     publish_key = f"{receipt['pr_number']}:{receipt['head_sha']}:{receipt['base_sha']}"
     lock_key = f"pr:{receipt['pr_number']}"
@@ -1020,6 +1025,11 @@ def handle_review_publish(
         if read_rev.get("revoked") is not True:
             return 503, {"ok": False, "error": "read_token_revocation_unconfirmed"}
 
+        # Recheck issuer revocation after the live read. No trusted issuer ships here.
+        try:
+            require_session_attestation(receipt)
+        except ReviewerAuthorityError as exc:
+            return exc.status_code, {"ok": False, "error": exc.error_code}
         # Re-check receipt freshness before Phase 2 (P06 / P11).
         try:
             now_phase2 = _trusted_now(now)
@@ -1028,7 +1038,6 @@ def handle_review_publish(
         if int(now_phase2) >= receipt["expires_at"]:
             return 422, {"ok": False, "error": "receipt_expired"}
 
-        # Default strictly to DRY-RUN unless EA_ALLOW_LIVE_REVIEW_PUBLISH == "1".
         if not cfg["allow_live_publish"]:
             return 200, {
                 "ok": True,
@@ -1135,6 +1144,7 @@ def handle_review_publish(
                     "author_session_id": receipt["author_session_id"],
                     "author_principal": receipt["author_principal"],
                     "comment_id": receipt["comment_id"],
+                    "comment_body_sha256": receipt["comment_body_sha256"],
                     "status_id": status_id,
                     "write_token_revoked": True,
                 })
