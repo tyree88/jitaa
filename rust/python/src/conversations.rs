@@ -1,6 +1,6 @@
 //! The compiled mediator for messages between workers. No Python rule stands behind it.
 
-use crate::{ask, count, readings, refused, run};
+use crate::{ask, count, gate, refused, run};
 use ephemeral_host::conversations::{Exchange, Kind, Terms};
 use ephemeral_host::{Gate, Refusal};
 use pyo3::exceptions::{PyPermissionError, PyValueError};
@@ -120,7 +120,7 @@ impl Conversations {
         let log = Box::new(move |event: &Exchange| {
             ask(|py| log.call1(py, (entry(py, event)?,))).is_some()
         });
-        let talk = Gate::new(Talk::new(log), readings(clock));
+        let talk = gate(Talk::new(log), clock);
         Conversations { talk }
     }
 

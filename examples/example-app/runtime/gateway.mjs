@@ -5,9 +5,11 @@ import {createInterface} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {Server} from '@modelcontextprotocol/sdk/server/index.js'
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js'
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
+import {z} from 'zod'
 import {checks,descriptors,validDiscovery,measurement} from './gateway-tools.mjs'
 import {upstream} from './sources.mjs'
 
@@ -23,6 +25,8 @@ const endings=new Set(['cancelled','completed','expired','surrendered','revoked'
 const label=t=>t.namespace+'/'+t.name
 // The read that a grant is for, in every execution.
 const route=rule=>JSON.stringify([rule.source,rule.tool,rule.kubernetes?rule.input.uid:undefined,rule.digest])
+// What a worker asks for on its own channel when it is done. Over HTTP this is the DELETE of the session.
+const Close=z.object({method:z.literal('close')})
 const response=result=>({structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}]})
 
 export function agentEnv(){
@@ -132,8 +136,8 @@ function project(rule,reply){
   return result
 }
 
-// A gateway belongs to one owner-created execution. Only the registration
-// credential reaches the client. Never accept caller-supplied routes or handles.
+// A gateway belongs to one owner-created execution. Its worker is the process that the host started, on the channel that
+// this process inherited, or whoever holds the registration credential. Never accept caller-supplied routes or handles.
 export class Gateway {
   constructor(cfg,record,inventory,syncing,shared=authority()){
     this.authority=shared
@@ -156,21 +160,39 @@ export class Gateway {
     this.stop=new AbortController()
     this.expire(300000)
   }
-  launch(origin,key,task){
+  launch(task){
     this.task=task
+    // Descriptor 3 of the new process is the other end of this channel, and nobody else gets one. So the channel is the
+    // worker, and this execution has no key that somebody could copy, show or send again.
     const child=spawn('python3',['-B','-u',script('gateway_agent.py')],{
-      env:agentEnv(),stdio:['pipe','ignore','ignore']})
+      env:agentEnv(),stdio:['pipe','ignore','ignore','pipe']})
+    const channel=this.channel=child.stdio[3]
     child.stdin.on('error',()=>{})
-    child.stdin.end(JSON.stringify([origin+'/ops/mcp',key,{id:this.cfg.modelId,name:this.cfg.model},task])+'\n')
+    child.stdin.end(JSON.stringify([{id:this.cfg.modelId,name:this.cfg.model},task])+'\n')
+    // As much as one HTTP request can have. A longer frame, or one without an end, closes the transport.
+    this.serve(new StdioServerTransport(channel,channel,{maxBufferSize:32768}))
+    this.server.setRequestHandler(Close,async()=>{await this.finish('Ended');return {}})
+    let lost // The channel ended before the exit code came.
+    const gone=()=>{
+      if(this.closed) return
+      lost=true
+      if(this.state==='Loading model')
+        this.problem='Model failed to load. Check the configured GGUF file, SHA-256 and llama-server.'
+      this.finish('Unavailable')
+    }
+    this.server.onclose=gone
+    channel.on('error',()=>{}).once('end',gone).once('close',gone).on('data',()=>{
+      if(channel.writableLength>16*1024*1024) channel.destroy() // It asks on and reads no reply.
+    })
     child.on('error',()=>this.finish('Unavailable'))
-    child.once('close',code=>{
-      if(this.closed&&this.state!=='Ended') return
+    // Not 'close', which waits for every process that still holds a copy of the channel.
+    child.once('exit',code=>{
+      if(this.closed&&!lost&&this.state!=='Ended') return
       if(code===3) this.problem='No supported read matched the task. Check the synced workload kinds and MCP tool names.'
       if(code===4) this.problem='No exact match or too many matches. Check the connected sources or narrow the task.'
       if(code===2) this.problem='A read was refused, so the task stopped. Check the gateway events.'
-      if(code===1 && this.state==='Loading model'){
-        this.problem='Model failed to load. Check the configured GGUF file, SHA-256 and llama-server.'
-      }else if(code===1) this.problem='Could not complete this task. Check the model and gateway events.'
+      if(code===1 && this.state==='Loading model') return gone()
+      if(code===1) this.problem??='Could not complete this task. Check the model and gateway events.'
       if(this.closed && this.problem) this.emit('Task incomplete')
       else if(!this.closed) this.finish(code===0?'Ended':'Unavailable')
     })
@@ -182,6 +204,8 @@ export class Gateway {
     return key
   }
   matches(key){return this.digest===hash(key)}
+  // Only the host sets this, when it starts the process. No name, key, session or message of a client does.
+  get supervised(){return !!this.channel}
   get closed(){return this.ending || this.over}
   // The end is final. Until then it can still turn out that the engine did not confirm it.
   get over(){return terminal.has(this.state)}
@@ -190,7 +214,7 @@ export class Gateway {
     const open=this.closed?[]:[...this.grants.values()].filter(g=>g.assignment&&!g.outcome)
     const shown=g=>({ending:g.ending,tool:g.rule.tool,target:g.target,uid:g.uid,connection:g.rule.connection,source:g.rule.source,
       assignment:g.assignment,reads:g.reads,deadline:g.deadline})
-    return {execution:this.execution,engineTask:this.engineTask,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
+    return {execution:this.execution,supervised:this.supervised,engineTask:this.engineTask,context:p?.rule.kubernetes?p.rule.provider:undefined,connection:p?.rule.connection??this.cfg.connection,
       remote:p?.rule.remote?{server:p.rule.source,tool:p.rule.tool,inputs:p.rule.inputs,outputs:p.rule.outputs}:undefined,model:this.cfg.model,problem:this.problem,sample:this.sample,sampleAt:this.sampleAt,
       sampleTarget:this.sampleTarget,state:this.state,deadline:p?.deadline??this.deadline,calls:this.calls,
       request:p?.call,requestedTool:p?.rule.tool,requestedSource:p?.rule.source,invoked:this.invoked,released:this.released,inFlight:this.inFlight,
@@ -255,7 +279,7 @@ export class Gateway {
     for(const {client} of this.clients.values()) client.close().catch(()=>{})
     this.pending=undefined
   }
-  async finish(state){
+  async finish(state,principal){
     if(this.closed) return this.closing
     this.ending=true
     this.state=state==='Revoked'?'Revoking':'Closing'
@@ -266,7 +290,8 @@ export class Gateway {
         outcome:state==='Ended'?'completed':'cancelled'}):{ok:true}
       this.authority.leave(this)
       this.state=ok?state:'Unavailable'
-      this.emit(this.state)
+      this.emit(this.state,principal?{principal}:{})
+      this.channel?.destroy()
       return ok
     })()
     return this.closing
@@ -276,20 +301,21 @@ export class Gateway {
     if(request===undefined) return this.cfg.dynamic?undefined:this.pending
     return [...this.grants.values()].find(p=>p.call===request)
   }
-  async decide(action,request,scope){
+  async decide(action,request,scope,principal){
+    const by=principal?{principal}:{}
     if(this.closed) return false
-    if(action==='revoke') return await this.finish('Revoked')||{outcome:'unconfirmed'}
+    if(action==='revoke') return await this.finish('Revoked',principal)||{outcome:'unconfirmed'}
     const p=this.requested(request)
     if(!p||p.ending||!p.active&&performance.now()>=p.until) return false
     if(action==='deny'){
       if(this.state!=='Needs approval'||p!==this.pending) return false
-      await this.retire(p,'Denied')
+      await this.retire(p,'Denied',principal)
       return true
     }
     if(action!=='approve') return false
     if(!p.active&&!this.current(p.rule)){
       this.problem='The connection or resource changed. Rediscover it in a fresh task.'
-      await this.retire(p,'Request ended')
+      await this.retire(p,'Request ended',principal)
       return false
     }
     let rule=p.rule
@@ -299,7 +325,7 @@ export class Gateway {
     }
     if(this.state==='Needs approval'&&p===this.pending){
       this.state='Approving'
-      p.note('Approving')
+      p.note('Approving',by)
     }
     const started=performance.now()
     this.asked=true
@@ -311,13 +337,13 @@ export class Gateway {
     if(this.closed||p.ending) return false
     if(!ok){
       if(p===this.pending) this.state='Needs approval'
-      p.note('Approval refused')
+      p.note('Approval refused',by)
       return false
     }
     if(!p.active){
       const late=performance.now()>=p.until
       if(late||!this.current(rule)){
-        await this.retire(p,late?'Request expired':'Request ended')
+        await this.retire(p,late?'Request expired':'Request ended',principal)
         return false
       }
       const left=seconds*1000-(performance.now()-started)
@@ -326,18 +352,18 @@ export class Gateway {
       this.expire(left)
       Object.assign(p,{active:true,deadline:this.deadline,until:this.until})
       this.settle(p,'Active')
-      p.note('Approved')
+      p.note('Approved',by)
     }
     return {assignment:p.assignment,deadline:p.deadline}
   }
-  async end(assignment){
+  async end(assignment,principal){
     const p=this.holding(assignment)
-    if(p) return {assignment,outcome:await this.retire(p)}
+    if(p) return {assignment,outcome:await this.retire(p,undefined,principal)}
   }
   // The owner lets this agent ask for grants of one approved read for other executions. The engine decides whom it can
   // name, how many, how much and until when. A read that came by delegation is not passed on: the new branch would not
   // end with the allowance above it.
-  async delegate(assignment,{recipients,grants:limit,reads,seconds}){
+  async delegate(assignment,{recipients,grants:limit,reads,seconds},principal){
     const from=this.holding(assignment),key='delegate/'+assignment
     if(this.closed||!from?.active||from.recipients||from.upstream||this.grants.has(key)) return
     const {rule,target,uid}=from,started=performance.now()
@@ -349,7 +375,7 @@ export class Gateway {
     else p.assignment=reply.assignment
     if(!reply.ok||this.closed||p.ending) return
     this.begin(p,started+seconds*1000)
-    p.note('Delegation allowed')
+    p.note('Delegation allowed',principal?{principal}:{})
     return {assignment:p.assignment,deadline:p.deadline}
   }
   // This agent asks for one of those grants. All agents of the owner share the engine's process, so only a recipient of
@@ -358,6 +384,8 @@ export class Gateway {
     const p=this.holding(allowance),started=performance.now()
     if(!p?.recipients?.includes(worker)||!p.active||started>=p.until) return
     if(![reads,seconds].every(n=>Number.isSafeInteger(n)&&n>0)) return
+    // Not to an execution that the owner does not let read there itself.
+    if(!this.authority.execution(worker)?.current(p.rule)) return
     let grant
     await this.authority.send({phase:'delegate',worker:this.execution,assignment:allowance,recipient:worker,reads,seconds},({ok,assignment})=>{
       if(!ok) return
@@ -401,21 +429,22 @@ export class Gateway {
   // before the first wait, and only the engine's answer says that the assignment ended. The same read then gets no new
   // prompt in this execution. A request that is at the provider is given up at once: its late result is never offered to
   // the engine for release.
-  async retire(p,reason){
+  async retire(p,reason,principal){
+    const by=principal?{principal}:{}
     if(p.outcome) return p.outcome
     for(const each of [p,...this.authority.below(p)]) halt(each)
     if(p===this.pending){
       this.settle(p,[...this.grants.values()].some(g=>g.active)?'Active':'Connected')
-      p.note(reason)
+      p.note(reason,by)
     }
     // The engine can be deciding an approval of it now. Without an answer nobody knows what it approved.
     if(!p.assignment){
       await p.asked
       if(!p.assignment) return p.asked&&this.authority.ended?'unconfirmed':undefined
     }
-    p.note('Ending assignment')
+    p.note('Ending assignment',by)
     const {ok,outcome}=await this.authority.send({phase:'end',worker:this.execution,assignment:p.assignment})
-    if(!ok) p.note('End unconfirmed')
+    if(!ok) p.note('End unconfirmed',by)
     else if(!p.outcome) this.ended(p,outcome)
     return p.outcome??'unconfirmed'
   }
@@ -454,10 +483,11 @@ export class Gateway {
       return p
     }
   }
+  // Asked before the owner, before the provider and before the release, of a direct, a repeated and a delegated read.
   current(rule){
     if(!rule.source) return true
     const feed=this.inventory().find(s=>s.id===rule.source)
-    if(!feed) return false
+    if(!feed||feed.verified&&!this.supervised) return false
     if(rule.remote||rule.fixed) return feed.type==='mcp' && feed.url===rule.provider &&
       feed.items.some(t=>t.name===rule.tool && t.detail==='Read-only hint' && t.digest===rule.digest)
     return feed.type==='k8s' && feed.context===rule.input.context && feed.cluster===rule.provider &&
@@ -649,25 +679,28 @@ export class Gateway {
         ...(outcome==='Released'?{fields:grant.rule.projection.join(', '),measurement:sample}:{})})
     }
   }
+  serve(transport){
+    this.server=new Server({name:'Ephemeral Agents gateway',version:'0.1.0'},{capabilities:{tools:{}}})
+    this.server.oninitialized=()=>{
+      if(this.state!=='Waiting for agent' && this.state!=='Loading model') return
+      this.state='Connected'
+      this.emit('Connected')
+    }
+    this.server.setRequestHandler(ListToolsRequestSchema,async()=>{
+      const pending=this.cfg.dynamic&&this.syncing?.()
+      if(pending) await pending.catch(()=>{})
+      this.emit('tools/list')
+      return {tools:this.tools().map(t=>({...t,annotations:t.annotations||{readOnlyHint:true,destructiveHint:false}}))}
+    })
+    this.server.setRequestHandler(CallToolRequestSchema,(req,extra)=>this.call(req.params,extra))
+    return this.server.connect(transport)
+  }
   async http(req,res,body,reply){
     if(!this.transport){
       if(this.closed||body?.method!=='initialize'||req.headers['mcp-session-id']) return reply(403)
-      this.server=new Server({name:'Ephemeral Agents gateway',version:'0.1.0'},{capabilities:{tools:{}}})
       this.transport=new StreamableHTTPServerTransport({sessionIdGenerator:()=>randomUUID(),enableJsonResponse:true,
         onsessionclosed:()=>this.finish('Ended')})
-      this.server.oninitialized=()=>{
-        if(this.state!=='Waiting for agent' && this.state!=='Loading model') return
-        this.state='Connected'
-        this.emit('Connected')
-      }
-      this.server.setRequestHandler(ListToolsRequestSchema,async()=>{
-        const pending=this.cfg.dynamic&&this.syncing?.()
-        if(pending) await pending.catch(()=>{})
-        this.emit('tools/list')
-        return {tools:this.tools().map(t=>({...t,annotations:t.annotations||{readOnlyHint:true,destructiveHint:false}}))}
-      })
-      this.server.setRequestHandler(CallToolRequestSchema,(req,extra)=>this.call(req.params,extra))
-      await this.server.connect(this.transport)
+      await this.serve(this.transport)
     }else if(!this.transport.sessionId || req.headers['mcp-session-id']!==this.transport.sessionId ||
         body?.method==='initialize') return reply(403)
     return this.transport.handleRequest(req,res,body)
@@ -678,6 +711,7 @@ export class Gateway {
     this.stopCalls()
     if(this.asked) this.authority.send({phase:'close',worker:this.execution,outcome:'cancelled'})
     this.authority.leave(this)
+    this.channel?.destroy()
     this.server?.close().catch(()=>{})
   }
 }

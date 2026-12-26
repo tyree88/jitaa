@@ -113,7 +113,7 @@ SPIRE also passed the cases that only it has: a worker with a renewed certificat
 
 ## What still runs on Python only
 
-- **The default.** `Authority`, `Conversations` and `Declassifier` without `engine="rust"`, and every example without `EPHEMERAL_ENGINE=rust` except [`examples/task/demo.py`](../examples/task/demo.py), which always selects Rust. The guide in [docs/python.md](python.md) uses the default.
+- **The default.** `Authority`, `Conversations` and `Declassifier` without `engine="rust"`, and every example without `EPHEMERAL_ENGINE=rust` except [`examples/task/demo.py`](../examples/task/demo.py) and [`examples/task/first_tool.py`](../examples/task/first_tool.py), which always select Rust. The guide in [docs/python.md](python.md) uses the default.
 - **[`quickstart.py`](../quickstart.py).** It names no engine and does not read the setting, so it always uses Python.
 - **SQLite**, also the Playground's recovery page. Before it can move, SQLite needs its own recovery proof on Rust. That is [#139](https://github.com/tyree88/ephemeral-agents/issues/139), which the maintainer deferred in [#125](https://github.com/tyree88/ephemeral-agents/issues/125). No result on this page replaces that proof.
 - **`examples.delegation.live`**, the live model walkthrough.

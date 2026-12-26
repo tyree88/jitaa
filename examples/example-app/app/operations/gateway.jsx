@@ -92,13 +92,13 @@ function Register({session,inventory,feeds,close,created,discover}){
         <button type="button" aria-pressed={local} disabled={busy} onClick={()=>{setMode('local');setProvider('connected');fail('')}}>Run locally</button>
       </div>
       <p>{local?'Describe the task. The agent can request workload checks and read-only MCP tools from your connected sources.':
-        'Keep your agent and model in your application. Route calls through this gateway with the Python SDK or an MCP client.'}</p>
+        'Keep your agent and model in your application. Route calls through this gateway with the Python SDK or an MCP client. A key does not prove which process uses it, so this execution is session only.'}</p>
       <label>Agent name<input name="name" autoComplete="off" required maxLength={64}/></label>
       {local && <label>Task<textarea name="task" rows={3} maxLength={500} required placeholder="What should the agent investigate?"/></label>}
       {local && model.picker}
       {!local && servers.length>0 && <label>Discovery scope<select value={provider} onChange={e=>setProvider(e.target.value)}>
         <option value="connected">All connected Kubernetes and MCP sources</option>
-        {servers.map(s=><option key={s.id} value={s.id}>Fixed tool · {s.name} · {s.address}</option>)}
+        {servers.filter(s=>!s.verified).map(s=><option key={s.id} value={s.id}>Fixed tool · {s.name} · {s.address}</option>)}
       </select></label>}
       {provider==='connected'?<>
         <code>{clusters.size} Kubernetes {clusters.size===1?'context':'contexts'} · {servers.length} synced MCP {servers.length===1?'server':'servers'}</code>
@@ -312,6 +312,9 @@ function Access({session,source,feeds,selection={},select,hold}){
         fields:form.get('fields').split(',').map(s=>s.trim()),trusted:form.get('trusted')==='on'}:undefined
       await session.send('feeds',{action:'decision',decision,id:source.id,execution:g.execution,request,assignment,scope,...terms})
     }catch(err){fail(err.status===400||err instanceof SyntaxError?'Check the inputs and allowed fields.':
+      err.status===401?'Operator session expired. Sign in again. Existing grants were not revoked.':
+      err.status===403?'Principal not authorized for this workspace. Existing grants were not revoked.':
+      err.status===503&&err.revoked===false?(err.message||'Principal verifier unavailable. Existing grants were not revoked.'):
       err.status===409?'Refused. It is over or changed, or the engine did not allow it. Nothing else was affected.':
       'Decision unconfirmed. Check the latest gateway state.')}
     finally{wait('')}
@@ -321,7 +324,7 @@ function Access({session,source,feeds,selection={},select,hold}){
     <div className="opRow">
       <div className="gwName">
         <b>{name}</b><span>{unknown??state}</span>{chosen&&<b>Selected</b>}
-        <code>{g.model?'Local · '+g.model:'External agent'}</code>
+        <code>{(g.model?'Local · '+g.model:'External agent')+(g.supervised?' · Supervised':' · Session only')}</code>
         {g.deadline&&!unknown&&<Countdown deadline={g.deadline}/>}
       </div>
       <div className="opButtons">

@@ -1,5 +1,5 @@
-import {Machine,ReviewServer,connectionName} from './machine'
-import {called,cut,direct,ending,evidence,merge,reach,stamp} from './network.mjs'
+import {Machine,ReviewServer,Verified,connectionName} from './machine'
+import {called,cut,direct,ending,evidence,label,merge,reach,stamp} from './network.mjs'
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState,useEffect,useRef} from 'react'
 import './network.css'
@@ -23,7 +23,8 @@ export function useFeeds(ready){
       const message=JSON.parse(data)
       setData(previous=>({...merge(previous,message),state:'Connected',at:Date.now()}))
     }
-    stream.onerror=()=>setData(previous=>({...previous,state:'Disconnected'}))
+    // The browser tries again by itself, but not after a refusal: a new host does not know this session.
+    stream.onerror=()=>setData(previous=>({...previous,state:'Disconnected',closed:stream.readyState===EventSource.CLOSED}))
     return ()=>stream.close()
   },[ready])
   return data
@@ -91,6 +92,7 @@ function Dialog({intent,session,feeds,close}){
     fail('')
     try{
       const config=action==='add'?Object.fromEntries(new FormData(e.currentTarget)):undefined
+      if(config?.verified) config.verified=true
       const result=await session.send('feeds',{action,id:source?.id,config})
       if(result.token) show(result.token)
       else close()
@@ -133,6 +135,7 @@ function Dialog({intent,session,feeds,close}){
           <label>Region<input name="region" required autoComplete="off"/></label>
           <p>Grant the named profile bedrock-agentcore:ListAgentRuntimes. Credentials stay on the host.</p>
         </>}
+        {['k8s','mcp'].includes(type)&&<Verified/>}
         <p>Saved locally for this browser. Collection continues while the host runs, including when this tab is closed.</p>
       </>:<>
         <h2>{action==='remove'?'Disconnect ':action==='retry'?'Retry ':'Issue a trace key for '}{source.name}?</h2>
@@ -165,7 +168,7 @@ export function Registry({session,feeds,focus,inventory}){
     <GatewayAccess {...{session,feeds}}/>
     {feeds.sources.map(s=><article className="netSource" key={s.id} data-type={s.type}>
       <div className="opRow">
-        <div><strong>{s.name}</strong> <code>{reach[s.type].label}</code><small>{s.gateway?'MCP gateway · '+s.gateway.target+(s.gateway.model?' · '+s.gateway.model:''):types[s.type][0]+' · '+(s.context?s.context+' / ':'')+s.address}</small></div>
+        <div><strong>{s.name}</strong> <code>{label(s)}</code><small>{s.gateway?'MCP gateway · '+s.gateway.target+(s.gateway.model?' · '+s.gateway.model:''):types[s.type][0]+' · '+(s.context?s.context+' / ':'')+s.address}</small></div>
         <div><b data-failed={!!s.problem}>{s.state}</b>
           <small>{s.gateway?s.gateway.execution?.slice(0,8):evidence(s).join(' · ')}</small></div>
         <div className="opButtons">
@@ -175,6 +178,7 @@ export function Registry({session,feeds,focus,inventory}){
         </div>
       </div>
       <Reach source={s}/>
+      {s.verified&&<p>Only a supervised execution can read here.</p>}
       {s.state==='Paused'&&<p>Review this server under On this machine to reconnect after a restart.</p>}
       {s.problem&&<p role="alert">{s.problem}</p>}
       {s.records && <details><summary>{s.records.length} {({mcp:'tools',a2a:'skills',aws:'runtimes',k8s:'objects'})[s.type]} · Inspect inventory</summary>

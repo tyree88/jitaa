@@ -1,0 +1,29 @@
+# Local dev CI
+
+The five existing required suites in `offline.yml` use a local ephemeral Linux ARM64 runner for pull requests into `dev` and pushes to `dev`. Main still uses GitHub-hosted runners, and `release.yml` is unchanged. A missing runner leaves a job queued; it never fabricates or bypasses a required check.
+
+## Controller boundary
+
+Run `python3 tools/local_ci/controller.py --watch` on the maintainer's Mac from a **reviewed, frozen checkout**, outside iCloud. It requires Python 3.12, GitHub CLI with the maintainer's existing repo administration access, Lima 2.0+ with VZ, and enough space for one isolated 4-CPU/8-GiB VM. It uses the existing login on the Mac, never sends that login to the guest. No project dependencies, data migrations or application changes. A single instance owns the private local state directory and polls for authorized queued jobs. Use `--run-id RUN_ID` for a bounded validation of one workflow run. It refuses changed repository visibility, other repositories, actors, events, main, stale PR heads/bases and unmatched labels, and workflow bytes that differ from the reviewed controller snapshot. An authorized workflow change requires a new review and an operator update of that snapshot.
+
+Each VM is fresh, with no host mounts, forwarded SSH agent, host Docker socket or long-lived credentials. Its runner operates as non-root, with private-network egress blocked and ephemeral registration scoped to one unique run/attempt/job label. The PostgreSQL job uses guest rootless Docker. Provisioning uses the pinned Ubuntu image, runner and Rust versions. A failed or interrupted attempt is recorded and never automatically retried. The controller collects logs and destroys the guest and runner registration; cleanup failures stop the queue. Inspect the exact run, fix the cause and explicitly request a new attempt. A stopped or sleeping Mac means jobs wait.
+
+## Runtime identity (local pilot finding)
+
+The actions/setup-python release binary for 3.12.16 contains an absolute loader path under `/opt/hostedtoolcache/Python/3.12.16/arm64/lib`. The former local cache under the runner home allowed subprocesses that strip the environment to load Ubuntu's 3.12.3 library instead. On a fresh ARM64 guest, the actual Python SDK worker segfaulted on both malformed-frame cases 10/10 each; the same binary and source passed 20/20 with the correct library. The official cache path fixes this without changing application code, tests or restricted subprocess environments. Each local workflow job now checks the interpreter and linker in an empty environment before the original suite.
+
+## Acceptance and rollback
+
+Run the controller policy tests: `python3 -m unittest discover -s tools/local_ci -v`. Unit tests are not delivery proof. On the routing PR, confirm all five original required jobs executed on different disposable local runners, exact checkout SHA, full results, zero remaining VMs/registrations, and independent review of the workflow changes. Compare main workflow routing with the preceding commit; do not run a release or change branch rules. After merge, repeat the five jobs on the dev push. If the controller is unavailable, leave checks queued; a reviewed revert of the routing commit is the rollback, subject to hosted quota availability.
+
+## Current-base and ownership scope
+
+For PR jobs, the run association and PR API base SHAs must match the freshly fetched
+dev ref. The GitHub compare response for the exact dev and head SHAs must show
+dev as the merge base with an ahead or identical status. The checkout commit
+must also have exactly those dev and head SHAs as ordered parents. Missing or unavailable
+evidence does not authorize the job. Authorization is repeated before registration
+and before the runner listens. This is routing protection, not a merge gate: dev
+can advance after the last read. Merge-time freshness still needs independent enforcement.
+
+The local flock serializes cooperating controllers using the same state directory for this user on this host. It does not coordinate other users, hosts, alternative harnesses or merge writers. Do not enable unattended merging until exclusive repository-level authority and fresh merge-time checks are independently verified.

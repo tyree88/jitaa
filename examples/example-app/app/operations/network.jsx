@@ -1,7 +1,7 @@
 import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState} from 'react'
 import {Reach} from './registry'
-import {assignments,called,calls,cut,evidence,localRows,paths,reach,record,selected,stamp} from './network.mjs'
+import {assignments,called,calls,cut,evidence,label,localRows,paths,record,selected,stamp} from './network.mjs'
 
 const hues=['#9bc1ff','#e8a0ec','#7ce1bf','#ffc483','#c3a8ff','#78dce8']
 function color(value){
@@ -99,7 +99,8 @@ function Calls({rows,names,call,follow,feeds}){
       {c.call===call&&<ol className="netSteps">{steps.map(r=><li key={r.id}><b>{r.operation==='Provider answered'?'Provider':r.kind}</b>
         {' · '+[r.operation,r.decision,r.result].filter(Boolean).join(' · ')} <code>{stamp(r.at)}</code></li>)}</ol>}
       {c.call===call&&<p>{c.incomplete&&'Older steps of this call are gone. '}{c.receipt?'The gateway does not see whether the agent received the result.':
-        c.outcome==='unknown'?'Nobody recorded an outcome yet.':
+        c.outcome==='unknown'?c.phases.some(p=>p.operation==='Invoked')&&(cut(feeds)||feeds.sources.find(s=>s.id===c.source)?.gateway?.closed)?
+          'Nobody recorded an outcome. The provider may have got this call. Check there before you repeat it.':'Nobody recorded an outcome yet.':
           c.outcome==='Withheld'?'The provider got this call. The end of the access does not undo what it did.':''}</p>}
     </div>)}
     {all.length>limit&&<button className="ivUse" onClick={()=>expand(limit+12)}>Show more calls · {all.length-limit} remaining</button>}
@@ -154,7 +155,7 @@ export function Network({session,roles,feeds,inventory,focus,panel,selection,sel
         <ConnectAgent {...{session,feeds,inventory}} focus={view=>{if(view!==panel) focus(view);if(view!=='Connections'){reset();freeze(null)}}}/>
       </div>
     </div>
-    {feeds.state==='Disconnected' && <p role="alert">Source stream disconnected. Showing previous data. Reconnecting…</p>}
+    {feeds.state==='Disconnected' && <p role="alert">Source stream {feeds.closed?'closed. Showing previous data. Reload the page to connect to the host again.':'disconnected. Showing previous data. Reconnecting…'}</p>}
     {(failed.length>0||inventory.error) && <p role="alert">Check connections · {[...failed.map(s=>s.name),...(inventory.error?['Local inventory']:[])].join(', ')} unavailable</p>}
     {gaps.length>0 && <p role="status" className="netGap">Gap · Older rows are gone · {gaps.map(s=>s.name+' · '+[
       s.dropped&&s.dropped+' events',s.type==='gateway'&&(s.decisions?s.decisions.dropped&&s.decisions.dropped+' engine records':'engine records from before the host restarted'),
@@ -166,7 +167,7 @@ export function Network({session,roles,feeds,inventory,focus,panel,selection,sel
     <div className="netSources"  aria-label="Connection activity">
       {feeds.sources.map(s=><button key={s.id} aria-pressed={s.id===source} onClick={()=>choose(source===s.id?{}:{source:s.id})}>
         <i data-active={!s.problem && (s.records||s.lastTrace||s.state==='Active')?'yes':'no'}/><b>{s.name}</b>
-        <small>{reach[s.type].label} · {feeds.state!=='Connected'&&'Last known '}{s.state}{s.records?' · '+s.records.length:''}</small></button>)}
+        <small>{label(s)} · {feeds.state!=='Connected'&&'Last known '}{s.state}{s.records?' · '+s.records.length:''}</small></button>)}
     </div>
     {chosen&&<><Reach source={chosen}/>{!chosen.gateway&&<p>{evidence(chosen).join(' · ')}</p>}</>}
     {replay&&chain.length>0&&<div className="dbScrub">

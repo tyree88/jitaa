@@ -278,8 +278,9 @@ GUARDS = [
     ("K", "workers: two proofs name the first", "                if proven.is_some() {\n                    return Ok(None);\n                }\n", ""),
     ("K", "workers: unbound while asked still proves", "let held = current.get(&alias)?.as_ref()?;\n            Arc::ptr_eq(held, &entry).then_some(alias)", "let _ = (&current, &entry);\n            Some(alias)"),
 
+    ("K", "workers: the last hold on a worker goes under the lock", "        Ok(proven.and_then(|(alias, entry)| {\n            // `entry` may be the last hold on the worker. It goes after the lock, as in `unbind`.\n            let current = self.bound();\n", "        let current = self.bound();\n        Ok(proven.and_then(|(alias, entry)| {\n"),
     ("G", "gate: log or clock calls the host back", "        if self.decider() == Some(thread::current().id()) {\n            return Err(Refusal::Unavailable);\n        }\n", ""),
-    ("G", "gate: decides after a decision was cut short", "let host = self.host.lock().map_err(|_| Refusal::Unavailable)?;", "let host = self.host.lock().unwrap_or_else(PoisonError::into_inner);"),
+    ("G", "gate: decides after a decision was cut short", "self.host.lock().map_err(|_| Refusal::Unavailable)?", "self.host.lock().unwrap_or_else(PoisonError::into_inner)"),
     ("G", "gate close: does not wait for a commit", "        host.drain(patience, |host| {\n            host.serial(handle, |held| held.owner == owner)\n        });\n", ""),
     ("G", "gate close: another owner's close waits", "host.serial(handle, |held| held.owner == owner)", "host.serial(handle, |_| true)"),
     ("G", "gate surrender: does not wait for a commit", "        host.drain(patience, |host| {\n            host.serial(handle, |held| held.request.worker == worker)\n        });\n", ""),
@@ -312,7 +313,11 @@ GUARDS = [
     ("G", "gate write: store error reaches an ended worker", "return Err(if self.commit_failed(handle, &id, patience) {", "return Err(if self.commit_failed(handle, &id, patience) && false {"),
     ("G", "gate write: receipt for any commit", "let receipt = self.committed(&id).then_some(());", "let receipt = Some(self.committed(&id)).map(drop);"),
     ("G", "gate wait: never gives up", "            if left.is_zero() {\n                return false;\n            }\n", ""),
-    ("G", "gate wait: log or clock calls the host back after a wait", ".0);\n            self.gate.decides(Some(thread::current().id()));\n", ".0);\n"),
+    ("G", "gate wait: log or clock calls the host back after a wait", "gate.take(woken.unwrap_or_else(PoisonError::into_inner).0);", "drop(woken);"),
+    ("G", "gate wait: a decision wakes no ending", "        turns.over += 1;\n", ""),
+    ("G", "gate: waits for its turn outside idle", "self.block(&|| self.take(self.turns()));", "self.take(self.turns());"),
+    # Only macOS shows this one.
+    ("G", "gate: a thread that a signal passed over waits on", "wait_timeout(turns, PASSED_OVER)", "wait_timeout(turns, Duration::MAX)"),
     ("G", "gate drain: abandoned write not kept", "            self.abandon(&left, now);\n", ""),
     ("G", "gate drain: what it covers is not stopped", "let stopping = covered(self);", "let stopping: HashSet<u64> = HashSet::new();"),
     ("G", "gate drain: what it stopped stays stopped", "held.stopping -= 1;", "let _ = &held;"),
@@ -472,7 +477,8 @@ GUARDS = [
     ("B", "binding clock: a clock that raises reads 0", "ask(|py| Ok(reading(clock.bind(py).call0()?.as_any())))?", "ask(|py| Ok(reading(clock.bind(py).call0()?.as_any()))).unwrap_or(Some(0.0))"),
     ("B", "binding abort: a failed abort counts as done", ".map(drop)\n            .ok_or_else(denied)", ".map(drop)\n            .or(Some(()))\n            .ok_or_else(denied)"),
     ("B", "binding ask: a question that cannot start counts as asked", "ask(|py| question.call1(py, (id,))).is_some()", "ask(|py| question.call1(py, (id,))).is_some() || true"),
-    ("B", "binding: host locked with the interpreter", "let answer = py.detach(call);", "let _ = py;\n    let answer = call();"),
+    ("B", "binding: waits with the interpreter lock", "Python::attach(|py| py.detach(step))", "step()"),
+    ("B", "binding: lets go of the interpreter lock without a wait", "fn run<T>(_py: Python<'_>, call: impl FnOnce() -> T) -> PyResult<T> {\n    let answer = call();", "fn run<T: Send>(py: Python<'_>, call: impl FnOnce() -> T + Send) -> PyResult<T> {\n    let answer = py.detach(call);"),
     # An allowance to delegate (#262).
     ("L", "delegation allow: the owner is the delegator", "request.worker != owner\n            && ", ""),
     ("L", "delegation allow: the owner is a recipient", "\n            && !recipients.contains(owner)", ""),

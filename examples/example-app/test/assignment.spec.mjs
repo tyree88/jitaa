@@ -155,8 +155,12 @@ test('the owner sees which reads a disconnect ends, and only those end',async({p
     await dialog.getByLabel('Source type').selectOption('mcp')
     await dialog.getByLabel('Connection name').fill('Third')
     await dialog.getByLabel('MCP endpoint URL').fill('http://127.0.0.1:9/mcp')
-    await dialog.getByRole('button',{name:'Connect',exact:true}).click()
+    const sent=()=>page.waitForRequest(r=>r.url().endsWith('/ops/feeds')&&r.postDataJSON()?.action==='add').then(r=>r.postDataJSON().config)
+    const third={type:'mcp',name:'Third',url:'http://127.0.0.1:9/mcp'},submit=dialog.getByRole('button',{name:'Connect',exact:true})
+    expect((await Promise.all([sent(),submit.click()]))[0]).toEqual(third)
     await expect(dialog.getByRole('alert')).toHaveText('Connection update failed. Check the host and reload to reconnect.')
+    await dialog.getByRole('checkbox',{name:'Only a supervised execution can read here'}).check()
+    expect((await Promise.all([sent(),submit.click()]))[0]).toEqual({...third,verified:true})
     await dialog.getByRole('button',{name:'Cancel'}).click()
     await rows.filter({hasText:'Provider'}).getByRole('button',{name:'Disconnect'}).click()
     await dialog.getByRole('button',{name:'Disconnect source'}).click()
@@ -180,7 +184,7 @@ test('each connection says what can be seen and stopped there, and shows no cont
     const row=name=>page.locator('.netSource').filter({has:page.getByText(name,{exact:true})})
     const nothing='Nothing to approve or end. No call goes through the gateway on this connection.'
     const unknown='No reports received, activity unknown'
-    for(const [name,...said] of [['Provider','Mediated reads',/Last data \d\d:/,unknown,aside],['Reader','Mediated',aside],
+    for(const [name,...said] of [['Provider','Mediated reads',/Last data \d\d:/,unknown,aside],['Reader','Mediated · Session only',aside],
       ['Card','Directory only',/Last data \d\d:/,unknown,nothing],
       ['Runtimes','Directory only · Proved with a fixture only','Listing failed',unknown,nothing],['Traces','Reported only',unknown,nothing]]){
       for(const text of said) await expect(row(name)).toContainText(text)
@@ -313,10 +317,14 @@ test('the page hides the task text, shows the gap and exports the record of the 
         body:JSON.stringify({action:'add',config})}),{name:'Local',type:'gateway',route:{local:true,modelId,task}})
       const local=page.getByRole('article',{name:'Local gateway'})
       await expect(local).toContainText('Loading model')
+      await expect(local).toContainText('Local · Made up · Supervised')
+      await expect(card).toContainText('External agent · Session only')
       await expect(body).not.toContainText(task)
       await local.getByRole('button',{name:'Show task and input values'}).click()
       await expect(local).toContainText(task)
-      expect(await save()).not.toContain(task) // Also while the owner reads it
+      const saved=await save()
+      expect(saved).not.toContain(task) // Also while the owner reads it
+      expect(JSON.parse(saved).sources.map(s=>s.label)).toEqual(['Mediated reads','Mediated · Session only','Mediated · Supervised'])
       await local.getByRole('button',{name:'Hide task and input values'}).click()
       await expect(body).not.toContainText(task)
       await expect(page.getByText('Gap · ')).toHaveCount(0)
