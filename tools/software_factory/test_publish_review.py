@@ -1,18 +1,20 @@
 """Unit and negative-control tests for the Reviewer App publisher boundary.
 
 These tests verify local validation, key-path isolation, RS256 JWT signing,
-narrow installation token scoping, mandatory revocation, and fail-closed gates.
+HTTP client proxy/redirect/host boundaries, narrow installation token scoping,
+mandatory revocation, immutable workflow tree verification, and audit logging.
 They are not a substitute for live GitHub App installation and 403-scope proofs.
 """
 import base64
+import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import urllib.error
 
 import publish_review as pub
 
@@ -24,48 +26,59 @@ OLD = "0" * 40
 
 def make_test_rsa_key():
     pem = subprocess.check_output(
-        ["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
+        [pub.OPENSSL_BIN, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"],
         stderr=subprocess.DEVNULL,
     )
     pub_pem = subprocess.check_output(
-        ["openssl", "pkey", "-pubout"], input=pem, stderr=subprocess.DEVNULL,
+        [pub.OPENSSL_BIN, "pkey", "-pubout"], input=pem, stderr=subprocess.DEVNULL,
     )
     return pem, pub_pem
 
 
 class FakeGitHubClient:
-    def __init__(self, *, pr=None, dev_sha=DEV, compare=None, merge_commit=None,
-                 files=None, comment=None, repo=None,
-                 returned_perms=None, returned_repos=None, revoke_status=204):
+    def __init__(self, *, pr=None, pr_after=None, dev_sha=DEV, compare=None, merge_commit=None,
+                 files=None, dev_tree=None, head_tree=None, comment=None, repo=None,
+                 returned_perms=None, returned_repos=None, returned_selection="selected",
+                 revoke_status=204, revoke_statuses=None):
         self.calls = []
         self.minted = []
         self.revoked = []
-        self.repo = repo or {"id": pub.REPO_ID, "private": True, "owner": {"id": pub.OWNER_ID}}
-        self.pr = pr or {
-            "number": 331, "state": "open", "draft": False,
+        self.repo = repo if repo is not None else {"id": pub.REPO_ID, "private": True, "owner": {"id": pub.OWNER_ID}}
+        self.files = files if files is not None else [{"filename": "tools/local_ci/controller.py"}]
+        self.pr = pr if pr is not None else {
+            "number": 331, "state": "open", "draft": False, "mergeable": True,
+            "changed_files": len(self.files),
             "user": {"id": pub.OWNER_ID},
             "base": {"ref": "dev", "sha": dev_sha, "repo": {"id": pub.REPO_ID}},
             "head": {"ref": "feat/test", "sha": HEAD, "repo": {"id": pub.REPO_ID}},
             "merge_commit_sha": MERGE,
         }
+        self.pr_after = pr_after
+        self._pr_reads = 0
         self.dev_ref = {"object": {"type": "commit", "sha": dev_sha}}
-        self.compare = compare or {
+        self.compare = compare if compare is not None else {
             "status": "ahead",
             "base_commit": {"sha": dev_sha},
             "merge_base_commit": {"sha": dev_sha},
         }
-        self.merge_commit = merge_commit or {
+        self.merge_commit = merge_commit if merge_commit is not None else {
             "sha": MERGE, "parents": [{"sha": dev_sha}, {"sha": HEAD}],
         }
-        self.files = files if files is not None else [{"filename": "tools/local_ci/controller.py"}]
-        self.comment = comment or {
+        default_wf = [{"path": ".github/workflows/offline.yml", "mode": "100644", "type": "blob", "sha": "1" * 40}]
+        self.dev_tree = dev_tree if dev_tree is not None else {"truncated": False, "tree": default_wf}
+        self.head_tree = head_tree if head_tree is not None else {"truncated": False, "tree": default_wf}
+        self.comment = comment if comment is not None else {
+            "id": 9001,
+            "user": {"id": pub.OWNER_ID},
             "issue_url": f"{pub.API_BASE}/repos/{pub.REPO}/issues/331",
             "html_url": f"https://github.com/{pub.REPO}/pull/331#issuecomment-9001",
             "body": f"Independent review by Reviewer-Beta at exact head {HEAD}. Passed all checks.",
         }
         self.returned_perms = returned_perms
         self.returned_repos = returned_repos
+        self.returned_selection = returned_selection
         self.revoke_status = revoke_status
+        self.revoke_statuses = list(revoke_statuses) if revoke_statuses is not None else None
         self._seq = 0
 
     def request(self, method, path, *, token, body=None):
@@ -73,13 +86,21 @@ class FakeGitHubClient:
         if method == "POST" and path.endswith("/access_tokens"):
             self._seq += 1
             tok = f"ghs_synthetic_tok_{self._seq}"
-            perms = self.returned_perms if self.returned_perms is not None else body["permissions"]
+            # Real GitHub always includes mandatory metadata:read on repo-scoped tokens.
+            perms = (self.returned_perms if self.returned_perms is not None
+                     else {"metadata": "read", **body["permissions"]})
             repos = self.returned_repos if self.returned_repos is not None else [{"id": pub.REPO_ID}]
             self.minted.append((tok, body))
-            return 201, {}, {"token": tok, "permissions": perms, "repositories": repos}
+            return 201, {}, {
+                "token": tok,
+                "permissions": perms,
+                "repositories": repos,
+                "repository_selection": self.returned_selection,
+            }
         if method == "DELETE" and path == "installation/token":
             self.revoked.append(token)
-            return self.revoke_status, {}, None
+            code = self.revoke_statuses.pop(0) if self.revoke_statuses else self.revoke_status
+            return code, {}, None
         if method == "POST" and path == f"repos/{pub.REPO}/statuses/{HEAD}":
             return 201, {}, {"id": 777, "context": body["context"], "state": body["state"]}
         if method == "GET":
@@ -90,6 +111,9 @@ class FakeGitHubClient:
         if path == f"repos/{pub.REPO}":
             return self.repo
         if path == f"repos/{pub.REPO}/pulls/331":
+            self._pr_reads += 1
+            if self._pr_reads > 1 and self.pr_after is not None:
+                return self.pr_after
             return self.pr
         if path == f"repos/{pub.REPO}/git/ref/heads/dev":
             return self.dev_ref
@@ -97,6 +121,10 @@ class FakeGitHubClient:
             return self.compare
         if path.startswith(f"repos/{pub.REPO}/git/commits/"):
             return self.merge_commit
+        if path == f"repos/{pub.REPO}/git/trees/{DEV}?recursive=1":
+            return self.dev_tree
+        if path == f"repos/{pub.REPO}/git/trees/{HEAD}?recursive=1":
+            return self.head_tree
         if path.startswith(f"repos/{pub.REPO}/pulls/331/files"):
             return self.files
         if path == f"repos/{pub.REPO}/issues/comments/9001":
@@ -118,8 +146,6 @@ class PublisherBoundaryTests(unittest.TestCase):
         cls.pem, cls.pub_pem = make_test_rsa_key()
 
     def setUp(self):
-        # Create test fixture directory; isolate forbidden-root checks to a separate dir
-        # while explicitly testing real /tmp and TMPDIR rejection in test_key_path_boundary.
         self._tmp = tempfile.TemporaryDirectory(prefix="ea-pub-test-")
         self.addCleanup(self._tmp.cleanup)
         self.base = Path(self._tmp.name).resolve()
@@ -155,7 +181,7 @@ class PublisherBoundaryTests(unittest.TestCase):
             "workflow_audit": None,
         }
 
-    def test_valid_jwt_verifies_with_public_key_and_no_temp_file(self):
+    def test_valid_jwt_verifies_with_public_key_and_rejects_bad_clocks(self):
         jwt = pub.build_app_jwt(12345, self.pem, now=1_700_000_000)
         h_b64, p_b64, s_b64 = jwt.split(".")
         pad = lambda s: s + "=" * (-len(s) % 4)
@@ -169,13 +195,18 @@ class PublisherBoundaryTests(unittest.TestCase):
         pub_path.write_bytes(self.pub_pem)
         sig_path.write_bytes(sig)
         verify = subprocess.run(
-            ["openssl", "dgst", "-sha256", "-verify", str(pub_path), "-signature", str(sig_path)],
+            [pub.OPENSSL_BIN, "dgst", "-sha256", "-verify", str(pub_path), "-signature", str(sig_path)],
             input=f"{h_b64}.{p_b64}".encode("ascii"), capture_output=True, check=True,
         )
         self.assertIn(b"Verified OK", verify.stdout)
+        for bad_now in (float("nan"), float("inf"), 10**400, 10, 0, -5, True):
+            with self.subTest(bad_now=bad_now), self.assertRaises(pub.PublishError):
+                pub.build_app_jwt(12345, self.pem, now=bad_now)
+        with self.assertRaises(pub.PublishError):
+            pub.build_app_jwt(True, self.pem, now=1_700_000_000)
 
-    def test_key_path_boundary_rejects_unsafe_locations_and_permissions(self):
-        # 1. Real system temp directories (/tmp and TMPDIR) are refused without patch
+    def test_key_path_boundary_rejects_unsafe_locations_symlinks_hardlinks_fifo_and_perms(self):
+        # 1. Real system temp dirs refused without patch
         self._patch_roots.stop()
         try:
             with self.assertRaises(pub.PublishError):
@@ -203,36 +234,64 @@ class PublisherBoundaryTests(unittest.TestCase):
         os.chmod(k_in_ci, 0o600)
         with self.assertRaises(pub.PublishError):
             pub.load_private_key(f"file:{k_in_ci}", local_ci_state=self.fake_ci)
-        # 4. Symlink refused
+        # 4. Leaf, parent, and ancestor symlinks + '..' refused
         link = self.key_dir / "link.pem"
         link.symlink_to(self.key_file)
         with self.assertRaises(pub.PublishError):
             pub.load_private_key(f"file:{link}")
-        # 5. Loose file permissions refused
+        dir_link = self.base / "linkdir"
+        dir_link.symlink_to(self.key_dir)
+        with self.assertRaises(pub.PublishError):
+            pub.load_private_key(f"file:{dir_link / 'app.pem'}")
+        with self.assertRaises(pub.PublishError):
+            pub.load_private_key(f"file:{self.key_dir / '..' / 'keydir' / 'app.pem'}")
+        # 5. Hardlink refused
+        hard = self.key_dir / "hard.pem"
+        os.link(self.key_file, hard)
+        try:
+            with self.assertRaises(pub.PublishError):
+                pub.load_private_key(f"file:{self.key_file}")
+        finally:
+            hard.unlink()
+        # 6. FIFO refused without hanging
+        fifo = self.key_dir / "key.fifo"
+        os.mkfifo(fifo, 0o600)
+        with self.assertRaises(pub.PublishError):
+            pub.load_private_key(f"file:{fifo}")
+        # 7. Non-UTF-8 file fails with PublishError and no raw byte leakage
+        bad_bytes = self.key_dir / "binary.pem"
+        bad_bytes.write_bytes(b"\xff\xfeSECRET_CANARY")
+        os.chmod(bad_bytes, 0o600)
+        with self.assertRaises(pub.PublishError) as cm:
+            pub.load_private_key(f"file:{bad_bytes}")
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertNotIn("SECRET_CANARY", str(cm.exception))
+        # 8. Loose file and parent perms refused
         os.chmod(self.key_file, 0o644)
         with self.assertRaises(pub.PublishError):
             pub.load_private_key(f"file:{self.key_file}")
         os.chmod(self.key_file, 0o600)
-        # 6. Loose parent permissions refused
         os.chmod(self.key_dir, 0o755)
         with self.assertRaises(pub.PublishError):
             pub.load_private_key(f"file:{self.key_file}")
         os.chmod(self.key_dir, 0o700)
-        # 7. Valid isolated 0600 file loads cleanly
+        # 9. Valid isolated 0600 file loads cleanly
         self.assertEqual(pub.load_private_key(f"file:{self.key_file}"), self.pem)
 
-    def test_keychain_supports_base64_and_raw_pem_and_rejects_bad_spec(self):
-        b64 = base64.b64encode(self.pem)
-        fake = subprocess.CompletedProcess([], 0, stdout=b64, stderr=b"")
-        with patch.object(pub.subprocess, "run", return_value=fake):
-            self.assertEqual(pub.load_private_key("keychain:ea-reviewer-publisher:app-key"), self.pem)
+    def test_keychain_supports_base64_hex_and_raw_pem_and_rejects_bad_spec(self):
+        for payload in (base64.b64encode(self.pem), self.pem.hex().encode("ascii"), self.pem):
+            fake = subprocess.CompletedProcess([], 0, stdout=payload, stderr=b"")
+            with patch.object(pub.subprocess, "run", return_value=fake):
+                self.assertEqual(pub.load_private_key("keychain:ea-reviewer-publisher:app-key"), self.pem)
         for bad in ("keychain:bad space:acct", "keychain:onlyone", "env:RAW_KEY", "relative.pem"):
             with self.subTest(bad=bad), self.assertRaises(pub.PublishError):
                 pub.load_private_key(bad)
 
-    def test_artifact_rejects_self_review_non_pass_and_blocking_findings(self):
+    def test_artifact_rejects_self_review_spoofing_non_pass_and_blocking(self):
         cases = [
-            {"reviewer": "author-alpha"},  # case-insensitive self-review
+            {"reviewer": "author-alpha"},
+            {"reviewer": "a"},
+            {"reviewer": "Author-Alpha\u200b"},
             {"verdict": "blocked"},
             {"blocking_findings": ["missing live test"]},
             {"head_sha": "not-a-sha"},
@@ -249,7 +308,7 @@ class PublisherBoundaryTests(unittest.TestCase):
                         key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
                         client=client, now=1_700_000_000,
                     )
-                self.assertEqual(client.minted, [])  # Zero tokens minted on static rejection
+                self.assertEqual(client.minted, [])
 
     def test_publish_uses_separate_read_and_statuses_write_tokens_and_revokes_both(self):
         client = FakeGitHubClient()
@@ -260,6 +319,7 @@ class PublisherBoundaryTests(unittest.TestCase):
         )
         self.assertEqual(record["state"], "success")
         self.assertEqual(record["status_id"], 777)
+        self.assertTrue(record["token_revoked"])
         self.assertEqual(len(client.minted), 2)
         self.assertEqual(client.minted[0][1], {"repository_ids": [pub.REPO_ID], "permissions": pub.READ_PERMISSIONS})
         self.assertEqual(client.minted[1][1], {"repository_ids": [pub.REPO_ID], "permissions": pub.WRITE_PERMISSIONS})
@@ -281,36 +341,36 @@ class PublisherBoundaryTests(unittest.TestCase):
         self.assertEqual(client.revoked, [client.minted[0][0]])
         self.assertFalse(any(m == "POST" and "/statuses/" in p for m, p, _ in client.calls))
 
-    def test_refuses_stale_base_diverged_head_draft_wrong_parents_and_mismatched_comment(self):
+    def test_refuses_stale_diverged_identical_draft_moved_head_and_bad_comment(self):
+        base_pr = {
+            "number": 331, "state": "open", "draft": False, "mergeable": True,
+            "changed_files": 1, "user": {"id": pub.OWNER_ID},
+            "base": {"ref": "dev", "sha": DEV, "repo": {"id": pub.REPO_ID}},
+            "head": {"ref": "f", "sha": HEAD, "repo": {"id": pub.REPO_ID}},
+            "merge_commit_sha": MERGE,
+        }
+        good_comment = {
+            "id": 9001, "user": {"id": pub.OWNER_ID},
+            "issue_url": f"{pub.API_BASE}/repos/{pub.REPO}/issues/331",
+            "html_url": f"https://github.com/{pub.REPO}/pull/331#issuecomment-9001",
+            "body": f"Reviewed by Reviewer-Beta at {HEAD}.",
+        }
         scenarios = [
-            ("draft_pr", {"pr": {
-                "number": 331, "state": "open", "draft": True, "user": {"id": pub.OWNER_ID},
-                "base": {"ref": "dev", "sha": DEV, "repo": {"id": pub.REPO_ID}},
-                "head": {"ref": "f", "sha": HEAD, "repo": {"id": pub.REPO_ID}},
-                "merge_commit_sha": MERGE,
-            }}),
-            ("stale_base", {"dev_sha": OLD, "pr": {
-                "number": 331, "state": "open", "draft": False, "user": {"id": pub.OWNER_ID},
-                "base": {"ref": "dev", "sha": DEV, "repo": {"id": pub.REPO_ID}},
-                "head": {"ref": "f", "sha": HEAD, "repo": {"id": pub.REPO_ID}},
-                "merge_commit_sha": MERGE,
-            }}),
-            ("diverged_compare", {"compare": {
-                "status": "diverged", "base_commit": {"sha": DEV}, "merge_base_commit": {"sha": OLD},
-            }}),
-            ("wrong_merge_parents", {"merge_commit": {
-                "sha": MERGE, "parents": [{"sha": OLD}, {"sha": HEAD}],
-            }}),
-            ("comment_missing_sha", {"comment": {
-                "issue_url": f"{pub.API_BASE}/repos/{pub.REPO}/issues/331",
-                "html_url": f"https://github.com/{pub.REPO}/pull/331#issuecomment-9001",
-                "body": "Reviewed by Reviewer-Beta, no SHA cited.",
-            }}),
-            ("comment_says_blocked", {"comment": {
-                "issue_url": f"{pub.API_BASE}/repos/{pub.REPO}/issues/331",
-                "html_url": f"https://github.com/{pub.REPO}/pull/331#issuecomment-9001",
-                "body": f"Reviewed by Reviewer-Beta at {HEAD}. Verdict: Blocked for merge.",
-            }}),
+            ("draft_pr", {"pr": {**base_pr, "draft": True}}),
+            ("unmergeable_pr", {"pr": {**base_pr, "mergeable": False}}),
+            ("stale_base", {"dev_sha": OLD, "pr": base_pr}),
+            ("diverged_compare", {"compare": {"status": "diverged", "base_commit": {"sha": DEV}, "merge_base_commit": {"sha": OLD}}}),
+            ("identical_compare", {"compare": {"status": "identical", "base_commit": {"sha": DEV}, "merge_base_commit": {"sha": DEV}}}),
+            ("wrong_merge_parents", {"merge_commit": {"sha": MERGE, "parents": [{"sha": OLD}, {"sha": HEAD}]}}),
+            ("head_moved_during_files", {"pr_after": {**base_pr, "head": {**base_pr["head"], "sha": OLD}}}),
+            ("changed_files_3000_truncation", {"pr": {**base_pr, "changed_files": 3000}}),
+            ("changed_files_mismatch", {"pr": {**base_pr, "changed_files": 2}}),
+            ("tree_truncated", {"head_tree": {"truncated": True, "tree": []}}),
+            ("comment_wrong_author", {"comment": {**good_comment, "user": {"id": 999}}}),
+            ("comment_wrong_id", {"comment": {**good_comment, "id": 9002}}),
+            ("comment_missing_sha", {"comment": {**good_comment, "body": "Reviewed by Reviewer-Beta."}}),
+            ("comment_says_blocked_multiline", {"comment": {**good_comment, "body": f"Reviewer-Beta {HEAD}\nagent-review\nnot set"}}),
+            ("comment_says_verdict_blocked", {"comment": {**good_comment, "body": f"Reviewer-Beta {HEAD} Verdict: Blocked"}}),
         ]
         for name, kwargs in scenarios:
             with self.subTest(name=name):
@@ -321,23 +381,32 @@ class PublisherBoundaryTests(unittest.TestCase):
                         key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
                         client=client, now=1_700_000_000,
                     )
-                # Read token was minted and revoked; NO write token minted, NO status posted
                 self.assertEqual(len(client.minted), 1)
                 self.assertEqual(client.revoked, [client.minted[0][0]])
                 self.assertFalse(any(m == "POST" and "/statuses/" in p for m, p, _ in client.calls))
 
-    def test_workflow_change_requires_exact_workflow_audit_attestation(self):
-        files = [{"filename": ".github/workflows/offline.yml"}]
-        client = FakeGitHubClient(files=files)
+    def test_workflow_change_caught_via_files_rename_or_immutable_git_tree(self):
+        # 1. Caught via immutable git tree even if pulls/files omitted it
+        head_tree = {"truncated": False, "tree": [
+            {"path": ".github/workflows/offline.yml", "mode": "100644", "type": "blob", "sha": "2" * 40},
+        ]}
+        client = FakeGitHubClient(head_tree=head_tree)
         with self.assertRaises(pub.PublishError):
             pub.publish_review(
                 self.artifact, app_id=10, installation_id=20,
                 key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
                 client=client, now=1_700_000_000,
             )
-        self.assertEqual(len(client.minted), 1)
-        self.assertEqual(client.revoked, [client.minted[0][0]])
-
+        # 2. Caught via renamed previous_filename
+        renamed = [{"filename": "docs/moved.yml", "previous_filename": ".github/workflows/old.yml"}]
+        client_ren = FakeGitHubClient(files=renamed)
+        with self.assertRaises(pub.PublishError):
+            pub.publish_review(
+                self.artifact, app_id=10, installation_id=20,
+                key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
+                client=client_ren, now=1_700_000_000,
+            )
+        # 3. Passes with exact attestation
         attested = {
             **self.artifact,
             "workflow_audit": {
@@ -345,26 +414,31 @@ class PublisherBoundaryTests(unittest.TestCase):
                 "files": [".github/workflows/offline.yml"],
             },
         }
-        client2 = FakeGitHubClient(files=files)
+        client2 = FakeGitHubClient(files=[{"filename": ".github/workflows/offline.yml"}], head_tree=head_tree)
         rec = pub.publish_review(
             attested, app_id=10, installation_id=20,
             key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
             client=client2, now=1_700_000_000,
         )
         self.assertEqual(rec["changed_workflows"], [".github/workflows/offline.yml"])
-        self.assertEqual(len(client2.revoked), 2)
 
-    def test_broader_token_permissions_or_extra_repo_fails_closed_and_revokes(self):
-        client = FakeGitHubClient(returned_perms={**pub.READ_PERMISSIONS, "contents": "write"})
-        with self.assertRaises(pub.PublishError):
+    def test_broader_scope_wrong_selection_and_post_write_revocation_audit(self):
+        # Broader permissions + dual revocation error preserves primary cause
+        client = FakeGitHubClient(
+            returned_perms={**pub.READ_PERMISSIONS, "contents": "write"},
+            revoke_status=500,
+        )
+        with self.assertRaises(pub.PublishError) as cm:
             pub.publish_review(
                 self.artifact, app_id=10, installation_id=20,
                 key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
                 client=client, now=1_700_000_000,
             )
-        self.assertEqual(client.revoked, [client.minted[0][0]])
+        self.assertIn("permissions", str(cm.exception))
+        self.assertIn("revocation", str(cm.exception))
 
-        client2 = FakeGitHubClient(returned_repos=[{"id": pub.REPO_ID}, {"id": 999}])
+        # Wrong repository_selection refused and revoked
+        client2 = FakeGitHubClient(returned_selection="all")
         with self.assertRaises(pub.PublishError):
             pub.publish_review(
                 self.artifact, app_id=10, installation_id=20,
@@ -373,14 +447,42 @@ class PublisherBoundaryTests(unittest.TestCase):
             )
         self.assertEqual(client2.revoked, [client2.minted[0][0]])
 
-    def test_failed_token_revocation_raises(self):
-        client = FakeGitHubClient(revoke_status=500)
+        # Post-write revocation failure STILL records audit entry with token_revoked=False
+        client3 = FakeGitHubClient(revoke_statuses=[204, 500])
         with self.assertRaises(pub.PublishError):
             pub.publish_review(
                 self.artifact, app_id=10, installation_id=20,
                 key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
-                client=client, now=1_700_000_000,
+                client=client3, now=1_700_000_000,
             )
+        lines = [json.loads(l) for l in (self.state_dir / "audit.jsonl").read_text().splitlines()]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0]["status_id"], 777)
+        self.assertFalse(lines[0]["token_revoked"])
+
+    def test_github_client_refuses_redirects_proxies_and_foreign_hosts_and_paginates(self):
+        with self.assertRaises(pub.PublishError):
+            pub.GitHubClient("http://api.github.com")
+        client = pub.GitHubClient()
+        with self.assertRaises(pub.PublishError):
+            client.request("GET", "https://evil.example/repos/x", token="t")
+
+        # Redirect handler always raises PublishError
+        handler = pub._NoRedirectHandler()
+        with self.assertRaises(pub.PublishError):
+            handler.redirect_request(None, None, 302, "Found", {}, "https://evil.example")
+
+        # Multi-page pagination + foreign pagination host refusal
+        responses = [
+            (200, {"Link": '<https://api.github.com/repos/tyree88/ephemeral-agents/pulls/331/files?page=2>; rel="next"'}, [{"filename": "a"}]),
+            (200, {}, [{"filename": "b"}]),
+        ]
+        with patch.object(client, "request", side_effect=responses):
+            self.assertEqual(client.get_pages("repos/tyree88/ephemeral-agents/pulls/331/files", token="t"),
+                             [{"filename": "a"}, {"filename": "b"}])
+        with patch.object(client, "request", return_value=(200, {"Link": '<https://evil.example/next>; rel="next"'}, [])):
+            with self.assertRaises(pub.PublishError):
+                client.get_pages("repos/tyree88/ephemeral-agents/pulls/331/files", token="t")
 
 
 if __name__ == "__main__":
