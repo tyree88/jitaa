@@ -79,6 +79,16 @@ flowchart LR
 
 Agents build, test, review and merge into `dev`. Only the maintainer authorizes an issue and merges a release. [Rules](CLAUDE.md)
 
+### Planned: the line feeds itself
+
+```mermaid
+flowchart LR
+    A["👤 Maintainer<br/>authorizes an issue"] --> B["⚡ A trigger<br/>starts an agent"]:::plan --> C["🏭 The line runs"] --> D["📓 A failure is logged<br/>in PITFALLS.md"] --> E["📝 An agent opens<br/>an issue for it"]:::plan --> A
+    classDef plan stroke-dasharray: 5 5
+```
+
+This loop is a proposal. The dashed steps are not built. The maintainer still decides which issues agents take, and what is released.
+
 ## Start here
 
 | You are | Go to |
