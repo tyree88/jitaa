@@ -413,7 +413,7 @@ test('missing verifier and expired session prevent new decisions without revokin
   assert.deepEqual(await worker1.ask('alpha'),{ok:true,result:{status:'alpha ok'}})
   assert.equal(provider.calls.alpha,3)
 
-  // Sign in fresh as alice to clean up beta cleanly, then revoke alice's workspace permission mid-session.
+  // Sign in fresh as alice to clean up beta.
   assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
   assert.equal((await alice.post('feeds',{action:'decision',decision:'deny',id:gw2.data.id,execution:exec2,request:betaReq})).status,200)
   assert.equal((await pBeta).ok,false)
@@ -529,4 +529,135 @@ test('local evaluation mode keeps loopback cookie access and declares its trust 
   assert.equal(login.status,200)
   assert.equal(login.data.mode,'local')
   assert.match(login.data.trustLimit,/local evaluation/i)
+})
+
+test('only sign-in accepts an empty body',async t=>{
+  const {origin}=await startHost(t)
+  let cookie=''
+  const empty=path=>fetch(origin+'/ops/'+path,{method:'POST',headers:{origin,'content-type':'application/json',cookie}})
+  const login=await empty('session')
+  assert.equal(login.status,200)
+  cookie=login.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')
+  for(const path of ['feeds','workloads','research','action','sources'])
+    assert.equal((await empty(path)).status,400,path)
+})
+
+// A withdrawn permission ends a live session. A machine review token belongs to one principal, even in a shared workspace.
+test('a permission withdrawn mid-session ends the session and its stream without revoking grants',async t=>{
+  const aliceKey='ea_owner_'+randomBytes(24).toString('hex')
+  const inner=keyVerifier([{principal:'alice',keyHash:hashOwnerKey(aliceKey),workspaces:['ws-a']}])
+  let withdrawn=false
+  const verifier={authenticate:(k,w)=>inner.authenticate(k,w),authorize:(p,w)=>!withdrawn&&inner.authorize(p,w)}
+  const {origin}=await startHost(t,{verifier})
+  const alice=clientFor(origin)
+  assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
+  const stream=await alice.stream()
+  t.after(()=>stream.close())
+  assert.equal(stream.status,200)
+  assert.equal((await alice.post('feeds',{action:'machine'})).status,200)
+  withdrawn=true
+  const refused=await alice.post('feeds',{action:'machine'})
+  assert.equal(refused.status,403)
+  assert.equal(refused.data.revoked,false)
+  await until('withdrawn stream closed',()=>stream.isClosed())
+  assert.equal((await alice.stream()).status,401)
+  withdrawn=false
+  assert.equal((await alice.post('feeds',{action:'machine'})).status,401)
+})
+
+test('a machine review token of one principal cannot connect a command for another in the same workspace',async t=>{
+  const aliceKey='ea_owner_'+randomBytes(24).toString('hex')
+  const carolKey='ea_owner_'+randomBytes(24).toString('hex')
+  const verifier=keyVerifier([
+    {principal:'alice',keyHash:hashOwnerKey(aliceKey),workspaces:['ws-a']},
+    {principal:'carol',keyHash:hashOwnerKey(carolKey),workspaces:['ws-a']},
+  ])
+  const {origin,dir}=await startHost(t,{verifier})
+  const {mkdirSync}=await import('node:fs')
+  const home=join(dir,'home'),marker=join(dir,'command-ran')
+  writeFileSync(join(dir,'touch.mjs'),`import {writeFileSync} from 'node:fs'\nwriteFileSync(${JSON.stringify(marker)},'ran')\n`)
+  mkdirSync(join(home,'.claude'),{recursive:true})
+  writeFileSync(join(home,'.claude.json'),JSON.stringify({mcpServers:{localCmd:{command:process.execPath,args:[join(dir,'touch.mjs')]}}}))
+  const prevHome=process.env.HOME
+  process.env.HOME=home
+  t.after(()=>{process.env.HOME=prevHome})
+  const alice=clientFor(origin),carol=clientFor(origin)
+  assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
+  assert.equal((await carol.post('session',{key:carolKey,workspace:'ws-a'})).status,200)
+  const entry=(await alice.post('feeds',{action:'machine'})).data.servers.find(s=>s.label==='localCmd')
+  assert.ok(entry)
+  const hijack=await carol.post('feeds',{action:'connect',config:{name:'Hijack',id:entry.id,version:entry.version,confirmed:true}})
+  assert.equal(hijack.status,422)
+  await delay(300)
+  assert.equal(existsSync(marker),false)
+})
+
+// On /ops an investigation is a PodRun, which needs a cluster or a local model. A child process replaces PodRun and the
+// inventory agent with stand-ins, so only the gate in api.mjs is under test. The flag is needed for module mocks.
+const eventHarness=`
+import {mock} from 'node:test'
+import {createServer} from 'node:http'
+import {once} from 'node:events'
+import {randomUUID} from 'node:crypto'
+const [apiUrl,principalsUrl,researchUrl,agentUrl,db,marker,ownerKey]=process.argv.slice(1)
+mock.module(researchUrl,{namedExports:{PodRun:class{
+  constructor(){this.id=randomUUID();this.phase='finished';this.events=[{kind:'note',detail:marker}];this.listeners=new Set()}
+  begin(){} expire(){}
+},listWorkloads:async()=>[]}})
+mock.module(agentUrl,{namedExports:{cardPath:'/.well-known/agent-card.json',inventoryAgent:()=>({
+  discover:async()=>({items:[{uid:'u1',kind:'Deployment',name:'web'}],context:'lab',observedAt:Date.now()}),handle(){},
+})}})
+const {playground}=await import(apiUrl)
+const {keyVerifier,hashOwnerKey}=await import(principalsUrl)
+let now=1_000_000,ops
+const server=createServer((req,res)=>ops.handle(req,res)).listen(0,'127.0.0.1')
+await once(server,'listening')
+const origin='http://127.0.0.1:'+server.address().port
+ops=playground(origin,undefined,'/ops',db,{
+  verifier:keyVerifier([{principal:'alice',keyHash:hashOwnerKey(ownerKey),workspaces:['ws-a']}]),
+  sessionTtlMs:60_000,clock:()=>now})
+let cookie=''
+async function post(path,body){
+  const res=await fetch(origin+'/ops/'+path,{method:'POST',body:JSON.stringify(body),
+    headers:{origin,'content-type':'application/json',...(cookie&&{cookie})}})
+  const set=res.headers.getSetCookie().find(c=>c.startsWith('ea='))
+  if(set) cookie=set.split(';')[0]
+  return {status:res.status,data:await res.json()}
+}
+const read=async id=>{const res=await fetch(origin+'/ops/events/'+id,{headers:{cookie}});return {status:res.status,text:await res.text()}}
+const out={}
+out.login=(await post('session',{key:ownerKey,workspace:'ws-a'})).status
+out.catalog=(await post('workloads',{run:null})).status
+const started=await post('workloads',{run:null,focus:'both',mode:'snapshot',uid:'u1'})
+out.start=started.status
+out.live=await read(started.data.run)
+now+=60_001
+out.expired=await read(started.data.run)
+await ops.close()
+server.closeAllConnections()
+server.close()
+console.log(JSON.stringify(out))
+`
+
+test('an expired verified session cannot read the event stream of its investigation',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'ea-ops02-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const marker='run-'+randomUUID()
+  const url=p=>new URL(p,import.meta.url).href
+  const child=spawn(process.execPath,['--experimental-test-module-mocks','--no-warnings','--input-type=module','-e',eventHarness,
+    url('../runtime/api.mjs'),url('../runtime/principals.mjs'),url('../runtime/research.mjs'),url('../runtime/inventory-agent.mjs'),
+    join(dir,'feeds.sqlite'),marker,'ea_owner_'+randomBytes(24).toString('hex')],{stdio:['ignore','pipe','pipe']})
+  t.after(()=>{if(child.exitCode===null) child.kill()})
+  let stdout='',stderr=''
+  child.stdout.on('data',d=>{stdout+=d})
+  child.stderr.on('data',d=>{stderr+=d})
+  const [code]=await once(child,'exit')
+  assert.equal(code,0,stderr)
+  const out=JSON.parse(stdout.trim().split('\n').pop())
+  assert.deepEqual([out.login,out.catalog,out.start],[200,200,200])
+  assert.equal(out.live.status,200)
+  assert.ok(out.live.text.includes(marker),'The live session did not read its run')
+  assert.equal(out.expired.status,401)
+  assert.ok(!out.expired.text.includes(marker),'An expired session read the run')
+  assert.equal(JSON.parse(out.expired.text).revoked,false)
 })

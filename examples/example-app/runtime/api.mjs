@@ -105,7 +105,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
     }
     return { ok: true, owner: owners.get(sid), ...info }
   }
-  function readJson(req, limit) {
+  function readJson(req, limit, optional = false) {
     return new Promise((resolve, reject) => {
       let text = ''
       req.setEncoding('utf8')
@@ -114,7 +114,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
         if (text.length > limit) reject({ status: 413 })
       })
       req.on('end', () => {
-        if (!text.trim()) return resolve({})
+        if (optional && !text) return resolve({})
         try { resolve(JSON.parse(text)) } catch { reject({ status: 400 }) }
       })
       req.on('error', () => reject({ status: 400 }))
@@ -158,7 +158,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
     if (path === '/session') {
       if (verified) {
         let input
-        try { input = await readJson(req, 1024) } catch (err) { return reply(err.status || 400) }
+        try { input = await readJson(req, 1024, true) } catch (err) { return reply(err.status || 400) }
         if (!input || typeof input !== 'object' || Array.isArray(input)) return reply(400)
         if (input.action === 'logout') {
           if (sid && sessions.has(sid)) evict(sid)
