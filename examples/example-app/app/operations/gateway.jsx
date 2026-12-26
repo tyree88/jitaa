@@ -60,16 +60,18 @@ function Register({session,inventory,feeds,close,created,discover}){
   const servers=feeds.sources.filter(s=>s.type==='mcp'&&s.state==='Synced')
   const watches=feeds.sources.filter(s=>s.type==='k8s'&&['Watching','Listed'].includes(s.state))
   const clusters=new Set(watches.map(s=>s.context))
-  if(inventory.catalog&&!inventory.error) clusters.add('lab')
+  const lab=inventory.catalog&&!inventory.error
+  if(lab) clusters.add('lab')
+  const choices=[...servers,...watches,...(lab?[{id:'lab',name:'Local cluster',context:'lab'}]:[])]
   const tools=servers.find(s=>s.id===provider)?.records?.filter(t=>t.detail==='Read-only hint')||[]
   useEffect(()=>{dialog.current.showModal()},[])
   async function submit(e){
     e.preventDefault()
-    const form=Object.fromEntries(new FormData(e.currentTarget))
+    const data=new FormData(e.currentTarget),form=Object.fromEntries(data)
     fail('')
     wait(true)
     try{
-      const route=provider==='connected'?{local,...(local&&{modelId:model.id,task:form.task})}:{
+      const route=provider==='connected'?{local,discover:data.getAll('discover'),...(local&&{modelId:model.id,task:form.task})}:{
         server:provider,tool:form.tool,input:JSON.parse(form.args),
         fields:form.fields.split(',').map(v=>v.trim()),trusted:form.trusted==='on',
       }
@@ -98,13 +100,17 @@ function Register({session,inventory,feeds,close,created,discover}){
       {local && <label>Task<textarea name="task" rows={3} maxLength={500} required placeholder="What should the agent investigate?"/></label>}
       {local && model.picker}
       {!local && servers.length>0 && <label>Discovery scope<select value={provider} onChange={e=>setProvider(e.target.value)}>
-        <option value="connected">All connected Kubernetes and MCP sources</option>
+        <option value="connected">The connections I choose</option>
         {servers.filter(s=>!s.verified).map(s=><option key={s.id} value={s.id}>Fixed tool · {s.name} · {s.address}</option>)}
       </select></label>}
       {provider==='connected'?<>
         <code>{clusters.size} Kubernetes {clusters.size===1?'context':'contexts'} · {servers.length} synced MCP {servers.length===1?'server':'servers'}</code>
         {configured&&<p>{configured.count!==undefined&&<>{configured.count} MCP {configured.count===1?'entry':'entries'} configured on this machine. </>}
-          {configured.partial&&'Some settings could not be read. '}Only synced servers are available to this agent.</p>}
+          {configured.partial&&'Some settings could not be read. '}Only synced servers can be chosen.</p>}
+        <fieldset className="gwFind"><legend>What this agent can find</legend>
+          {choices.map(s=><label className="gwTrust" key={s.id}><input type="checkbox" name="discover" value={s.id}/>{s.name} · {s.address||s.context}</label>)}
+          <p>It sees the names in the connections that you choose here, and nothing of the others. The choice cannot change later.</p>
+        </fieldset>
         <div className="opButtons"><button type="button" disabled={busy} onClick={discover}>Find configured servers and contexts ↗</button></div>
         <p>{!local&&'Give the agent its task in your application. '}Discovery uses synced workload identities and tool listings. You approve each new read scope before a live call.</p>
       </>:<>

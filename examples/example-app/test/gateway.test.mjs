@@ -49,7 +49,7 @@ async function setup(t,tool='read_status'){
   const route={server:up,tool,fields:['ready'],input:{},trusted:true}
   const register=(name,owner)=>send({action:'add',config:{name,type:'gateway',route}},owner)
   const open=async (name,dynamic=false,server=up)=>{
-    const {id,credential}=dynamic?await send({action:'add',config:{name,type:'gateway',route:{local:false}}}):
+    const {id,credential}=dynamic?await send({action:'add',config:{name,type:'gateway',route:{local:false,discover:hub.snapshot('a').sources.filter(s=>['mcp','k8s'].includes(s.type)).map(s=>s.id)}}}):
       await send({action:'add',config:{name,type:'gateway',route:{...route,server}}})
     const transport=new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{
       headers:{authorization:'Bearer '+credential}}})
@@ -254,7 +254,7 @@ test('local agent selects the connected MCP listing from a task and waits for ow
   const {send,source,up,requests}=await setup(t)
   const {planner:modelId}=await send({action:'models'})
   const {id,status}=await send({action:'add',config:{name:'Local',type:'gateway',
-    route:{local:true,modelId,task:'Use the read_status tool from the Provider MCP server to check readiness.'}}})
+    route:{local:true,discover:[up],modelId,task:'Use the read_status tool from the Provider MCP server to check readiness.'}}})
   assert.equal(status,201)
   for(let n=0;n<500&&!source(id).gateway.request&&!source(id).gateway.closed;n++) await delay(40)
   const g=source(id).gateway

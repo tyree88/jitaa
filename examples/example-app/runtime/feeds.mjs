@@ -30,10 +30,12 @@ const external=z.strictObject({server:z.uuid(),tool:z.string().regex(/^[\w.-]{1,
 // The engine sets the limits. This is only their shape.
 const amount=z.int().min(1).max(1000)
 const terms=z.strictObject({recipients:z.array(z.uuid()).min(1).max(255),grants:amount,reads:amount,seconds:amount})
+// The connections that the owner lets a worker find, by ID. Without the list it finds none.
+const discover=z.array(z.union([z.uuid(),z.literal('lab')])).max(17).default([])
 const config=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('gateway'),name,route:z.union([external,
-    z.strictObject({local:z.literal(false)}),
-    z.strictObject({task:z.string().trim().min(1).max(500),local:z.literal(true),modelId:z.string().regex(/^[0-9a-f]{64}$/)})])}),
+    z.strictObject({local:z.literal(false),discover}),
+    z.strictObject({task:z.string().trim().min(1).max(500),local:z.literal(true),discover,modelId:z.string().regex(/^[0-9a-f]{64}$/)})])}),
   z.strictObject({type:z.literal('k8s'),name,verified,context:z.string().max(512),kind:z.string(),
     namespace:z.string().max(63).regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)}),
   z.strictObject({type:z.literal('aws'),name,profile:z.string().regex(/^[\w@.+-]{1,128}$/),
@@ -314,6 +316,7 @@ export function feeds(file=':memory:',origin){
         delete cfg.route
         if('local' in route){
           cfg.dynamic=true
+          cfg.discover=route.discover
           launch=route.local
           if(launch){
             let selected
@@ -351,7 +354,9 @@ export function feeds(file=':memory:',origin){
       }else db.prepare('INSERT INTO sources VALUES(?,?,?,?)').run(id,owner,JSON.stringify(cfg),token?digest(token):null)
       const source=attach(owner,id,cfg,entry)
       if(cfg.type==='gateway'){
-        const gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),()=>inventory(owner,local),syncing,shared)
+        // All that the worker finds, asks for, calls and gets back goes through this one view.
+        const found=cfg.dynamic?cfg.discover:[cfg.server]
+        const gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),()=>inventory(owner,local).filter(s=>found.includes(s.id)),syncing,shared)
         source.gateway=gateway
         const credential=launch?undefined:gateway.issue()
         if(launch) gateway.launch(input.config.route.task.trim())
