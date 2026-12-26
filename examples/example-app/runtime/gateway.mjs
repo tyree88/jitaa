@@ -188,8 +188,8 @@ export class Gateway {
     // Not 'close', which waits for every process that still holds a copy of the channel.
     child.once('exit',code=>{
       if(this.closed&&!lost&&this.state!=='Ended') return
-      if(code===3) this.problem='No supported read matched the task. Check the synced workload kinds and MCP tool names.'
-      if(code===4) this.problem='No exact match or too many matches. Check the connected sources or narrow the task.'
+      if(code===3) this.problem='No supported read matched the task. Check which connections this agent can find, their workload kinds and MCP tool names.'
+      if(code===4) this.problem='No exact match or too many matches. Check which connections this agent can find, or narrow the task.'
       if(code===2) this.problem='A read was refused, so the task stopped. Check the gateway events.'
       if(code===1 && this.state==='Loading model') return gone()
       if(code===1) this.problem??='Could not complete this task. Check the model and gateway events.'
