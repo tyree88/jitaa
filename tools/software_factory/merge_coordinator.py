@@ -1,14 +1,21 @@
-"""Single serialized dev-only merge coordinator for the ephemeral-agents factory.
+"""Single serialized dev-only merge coordinator and trusted-workflow gate.
 
-Enforces AGENTS.md branch rules and merge-time freshness:
+Enforces AGENTS.md branch rules, merge-time freshness, and trusted workflow
+execution provenance:
 - Agents never merge into `main`; only PRs targeting `dev` are eligible.
-- A host kill-switch file (`STOP`) halts all merge work before any API call.
+- A host kill-switch file (`STOP`) halts all merge work before any API call and
+  again immediately before `PUT /merge`.
 - A private host lock (`0700` dir, `flock`) serializes cooperating coordinators.
 - Every candidate is re-verified live at merge time: repo identity, open
   non-draft clean PR, exact head SHA, live `dev` base, strictly ahead compare,
-  exact `[dev, head]` test-merge parents, all five GitHub Actions required
-  checks (`app.id == 15368`), `agent-review=success` status (with optional
-  pinned reviewer App identity), and immutable Git Tree workflow-change audit.
+  exact `[dev, head]` test-merge parents, exact immutable `.github/workflows/offline.yml`
+  bytes at `dev`, `head`, and `merge_commit_sha` (cross-checked against Git blob
+  SHA-1 and optional frozen `--trusted-snapshot` / `--approved-workflow-sha256`),
+  end-to-end provenance of all 5 required checks (`check-runs` -> `actions/jobs`
+  -> single `actions/runs` on `.github/workflows/offline.yml`, 5 distinct
+  ephemeral local-CI runners, zero shadow-workflow collisions, optional local
+  controller receipts), `agent-review=success` status (with optional pinned
+  Reviewer App bot identity), and immutable Git Tree workflow-change audit.
 - Writes durable `fsync`-backed state (`merging` -> `merged`/`merge-error`/
   `uncertain`). Any `merging` or `uncertain` record fences all future runs
   until an operator reconciles it; duplicate `(pr, head, dev)` retries are
@@ -51,6 +58,7 @@ REQUIRED_CHECKS = (
 )
 DEFAULT_STATE = Path.home() / ".local/share/ea-merge-coordinator"
 MAX_PR_FILES = 3000
+MAX_PRIVATE_FILE_BYTES = 1024 * 1024
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 VALID_STATES = frozenset({
@@ -445,19 +453,25 @@ def _sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _read_private_regular_bytes(path, *, exact_mode=None, max_mode_mask=0o077):
+def _git_blob_sha1(data):
+    return hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data).hexdigest()
+
+
+def _read_private_regular_bytes(path, *, dir_fd=None, exact_mode=None, max_mode_mask=0o077):
     flags = (
         os.O_RDONLY | os.O_NOFOLLOW
         | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     )
     try:
-        fd = os.open(path, flags)
+        fd = os.open(path, flags, dir_fd=dir_fd)
     except OSError:
         raise MergeRefusedError(f"Unable to open private file safely: {Path(path).name}") from None
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
             raise MergeRefusedError("Private file must be a single-link regular file owned by this user")
+        if info.st_size > MAX_PRIVATE_FILE_BYTES:
+            raise MergeRefusedError("Private file exceeds size bound")
         if exact_mode is not None:
             if stat.S_IMODE(info.st_mode) != exact_mode:
                 raise MergeRefusedError(f"Snapshot file must have exact mode {oct(exact_mode)}")
@@ -467,7 +481,10 @@ def _read_private_regular_bytes(path, *, exact_mode=None, max_mode_mask=0o077):
         fd = None
         try:
             with fh:
-                return fh.read()
+                raw = fh.read(MAX_PRIVATE_FILE_BYTES + 1)
+                if len(raw) > MAX_PRIVATE_FILE_BYTES:
+                    raise MergeRefusedError("Private file exceeds size bound")
+                return raw
         except OSError:
             raise MergeRefusedError("Unable to read private file safely") from None
     finally:
@@ -475,57 +492,62 @@ def _read_private_regular_bytes(path, *, exact_mode=None, max_mode_mask=0o077):
             os.close(fd)
 
 
+def _open_strict_0500_dir(name, *, dir_fd=None):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    except OSError:
+        raise MergeRefusedError("Unable to open trusted snapshot directory safely") from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o500:
+            raise MergeRefusedError("Trusted snapshot directories must be 0500 owned by this user")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def _load_trusted_snapshot_offline_sha256(snapshot_dir):
-    """Verify frozen snapshot root, MANIFEST.json, and offline.yml bytes; return exact SHA-256."""
+    """Verify frozen snapshot root, MANIFEST.json, and offline.yml via dir_fd; return exact SHA-256."""
     root = Path(snapshot_dir)
     if not root.is_absolute() or ".." in root.parts:
         raise MergeRefusedError("Trusted snapshot path must be a canonical absolute path")
     if any(p.is_symlink() for p in (root, *root.parents)):
         raise MergeRefusedError("Trusted snapshot path and ancestors must not be symlinks")
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    root_fd = _open_strict_0500_dir(root)
+    gh_fd = wf_fd = None
     try:
-        root_fd = os.open(root, flags)
-    except OSError:
-        raise MergeRefusedError("Unable to open trusted snapshot directory safely") from None
-    try:
-        rinfo = os.fstat(root_fd)
-        if not stat.S_ISDIR(rinfo.st_mode) or rinfo.st_uid != os.getuid() or stat.S_IMODE(rinfo.st_mode) != 0o500:
-            raise MergeRefusedError("Trusted snapshot root must be a 0500 directory owned by this user")
-    finally:
-        os.close(root_fd)
-
-    raw_manifest = _read_private_regular_bytes(root / "MANIFEST.json", exact_mode=0o400)
-    try:
-        manifest = json.loads(raw_manifest.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise MergeRefusedError("Corrupted MANIFEST.json in trusted snapshot") from None
-    if (not isinstance(manifest, dict)
-            or manifest.get("repo") != REPO
-            or type(manifest.get("repo_id")) is not int
-            or manifest.get("repo_id") != REPO_ID
-            or not isinstance(manifest.get("commit_sha"), str)
-            or not HEX40.fullmatch(manifest["commit_sha"])
-            or not isinstance(manifest.get("files"), dict)):
-        raise MergeRefusedError("Invalid MANIFEST.json in trusted snapshot")
-    expected_sha256 = manifest["files"].get(REQUIRED_WORKFLOW_PATH)
-    if not isinstance(expected_sha256, str) or not HEX64.fullmatch(expected_sha256):
-        raise MergeRefusedError("Trusted snapshot MANIFEST.json missing offline.yml SHA-256")
-    wf_path = root / REQUIRED_WORKFLOW_PATH
-    for ancestor in (wf_path.parent, wf_path.parent.parent):
+        raw_manifest = _read_private_regular_bytes("MANIFEST.json", dir_fd=root_fd, exact_mode=0o400)
         try:
-            st = os.lstat(ancestor)
-        except OSError:
-            raise MergeRefusedError("Trusted snapshot workflow parent missing") from None
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o500:
-            raise MergeRefusedError("Trusted snapshot workflow directories must be 0500 without symlinks")
-    wf_bytes = _read_private_regular_bytes(wf_path, exact_mode=0o400)
-    if _sha256_bytes(wf_bytes) != expected_sha256:
-        raise MergeRefusedError("Trusted snapshot offline.yml SHA-256 does not match MANIFEST.json")
-    return expected_sha256
+            manifest = json.loads(raw_manifest.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise MergeRefusedError("Corrupted MANIFEST.json in trusted snapshot") from None
+        if (not isinstance(manifest, dict)
+                or manifest.get("repo") != REPO
+                or type(manifest.get("repo_id")) is not int
+                or manifest.get("repo_id") != REPO_ID
+                or not isinstance(manifest.get("commit_sha"), str)
+                or not HEX40.fullmatch(manifest["commit_sha"])
+                or not isinstance(manifest.get("files"), dict)):
+            raise MergeRefusedError("Invalid MANIFEST.json in trusted snapshot")
+        expected_sha256 = manifest["files"].get(REQUIRED_WORKFLOW_PATH)
+        if not isinstance(expected_sha256, str) or not HEX64.fullmatch(expected_sha256):
+            raise MergeRefusedError("Trusted snapshot MANIFEST.json missing offline.yml SHA-256")
+        gh_fd = _open_strict_0500_dir(".github", dir_fd=root_fd)
+        wf_fd = _open_strict_0500_dir("workflows", dir_fd=gh_fd)
+        wf_bytes = _read_private_regular_bytes("offline.yml", dir_fd=wf_fd, exact_mode=0o400)
+        if _sha256_bytes(wf_bytes) != expected_sha256:
+            raise MergeRefusedError("Trusted snapshot offline.yml SHA-256 does not match MANIFEST.json")
+        return expected_sha256
+    finally:
+        for fd in (wf_fd, gh_fd, root_fd):
+            if fd is not None:
+                os.close(fd)
 
 
 def _fetch_workflow_blob_sha256(client, commit_sha, tree_entries, path=REQUIRED_WORKFLOW_PATH):
-    """Fetch exact immutable workflow file bytes at commit_sha and cross-check against Git Tree."""
+    """Fetch exact immutable workflow file bytes at commit_sha and verify Git Tree blob SHA-1."""
     entry = tree_entries.get(path)
     if not isinstance(entry, tuple) or len(entry) != 3:
         raise MergeRefusedError(f"Required workflow {path} is missing at {commit_sha}")
@@ -544,42 +566,43 @@ def _fetch_workflow_blob_sha256(client, commit_sha, tree_entries, path=REQUIRED_
         raw = base64.b64decode("".join(resp["content"].splitlines()), validate=True)
     except (binascii.Error, ValueError):
         raise MergeRefusedError(f"Invalid base64 encoding for {path}@{commit_sha}") from None
+    if _git_blob_sha1(raw) != blob_sha:
+        raise MergeRefusedError(f"Decoded bytes for {path}@{commit_sha} do not match Git blob SHA-1")
     return _sha256_bytes(raw)
 
 
 def _verify_local_ci_receipts(local_ci_state, *, run_id, run_attempt, head_sha, verified_jobs):
-    """Optional cross-check against local controller receipt JSON files (read-only)."""
+    """Optional cross-check against local controller receipt JSON files via dir_fd (read-only)."""
     root = Path(local_ci_state)
     if not root.is_absolute() or ".." in root.parts or any(p.is_symlink() for p in (root, *root.parents)):
         raise MergeRefusedError("local_ci_state must be a canonical symlink-free absolute path")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     try:
-        fd = os.open(root, flags)
+        dir_fd = os.open(root, flags)
     except OSError:
         raise MergeRefusedError("Unable to open local_ci_state directory safely") from None
     try:
-        info = os.fstat(fd)
+        info = os.fstat(dir_fd)
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or (info.st_mode & 0o077):
             raise MergeRefusedError("local_ci_state must be a private (0700) directory owned by this user")
+        for name, job in verified_jobs.items():
+            raw = _read_private_regular_bytes(f"{run_id}-{run_attempt}-{job['id']}.json", dir_fd=dir_fd)
+            try:
+                rec = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                raise MergeRefusedError(f"Corrupted local CI receipt for {name}") from None
+            if (not isinstance(rec, dict)
+                    or rec.get("state") != "success"
+                    or type(rec.get("run")) is not int or rec.get("run") != run_id
+                    or type(rec.get("attempt")) is not int or rec.get("attempt") != run_attempt
+                    or type(rec.get("job")) is not int or rec.get("job") != job["id"]
+                    or rec.get("head") != head_sha
+                    or rec.get("name") != name
+                    or rec.get("vm") != job["runner_name"]
+                    or type(rec.get("runner_id")) is not int or rec.get("runner_id") != job["runner_id"]):
+                raise MergeRefusedError(f"Local CI receipt mismatch for required check {name!r}")
     finally:
-        os.close(fd)
-    for name, job in verified_jobs.items():
-        rec_path = root / f"{run_id}-{run_attempt}-{job['id']}.json"
-        raw = _read_private_regular_bytes(rec_path)
-        try:
-            rec = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            raise MergeRefusedError(f"Corrupted local CI receipt for {name}") from None
-        if (not isinstance(rec, dict)
-                or rec.get("state") != "success"
-                or rec.get("run") != run_id
-                or rec.get("attempt") != run_attempt
-                or rec.get("job") != job["id"]
-                or rec.get("head") != head_sha
-                or rec.get("name") != name
-                or rec.get("vm") != job["runner_name"]
-                or rec.get("runner_id") != job["runner_id"]):
-            raise MergeRefusedError(f"Local CI receipt mismatch for required check {name!r}")
+        os.close(dir_fd)
 
 
 def _verify_required_workflow_provenance(
@@ -678,6 +701,9 @@ def _verify_required_workflow_provenance(
         verified_jobs[name] = job
     if len(run_keys) != 1:
         raise MergeRefusedError("Required checks did not belong to a single offline.yml workflow run/attempt")
+    if (len({j["runner_id"] for j in verified_jobs.values()}) != len(REQUIRED_CHECKS)
+            or len({j["runner_name"] for j in verified_jobs.values()}) != len(REQUIRED_CHECKS)):
+        raise MergeRefusedError("Required checks did not execute on distinct disposable runners")
     run_id, run_attempt = next(iter(run_keys))
 
     # 4. Verify the parent Actions workflow run executed .github/workflows/offline.yml on this PR & live dev base.
@@ -688,6 +714,7 @@ def _verify_required_workflow_provenance(
     assoc_base = _expect_dict(assoc.get("base"), "run assoc base") if assoc else {}
     assoc_head = _expect_dict(assoc.get("head"), "run assoc head") if assoc else {}
     if (wf_run.get("id") != run_id or wf_run.get("run_attempt") != run_attempt
+            or wf_run.get("check_suite_id") != trusted_suite_id
             or wf_run.get("path") != REQUIRED_WORKFLOW_PATH
             or wf_run.get("event") != "pull_request"
             or wf_run.get("status") != "completed" or wf_run.get("conclusion") != "success"

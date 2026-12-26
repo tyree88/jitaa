@@ -41,7 +41,12 @@ context name — **not** that trusted workflow content ran:
      `rust-python-binding`, `postgres`, `playground`) from
      `commits/{head_sha}/check-runs` -> `actions/jobs/{id}` ->
      `actions/runs/{run_id}` -> `actions/runs/{run_id}/attempts/{attempt}/jobs`:
-     - All 5 must belong to a **single `check_suite.id` and single `(run_id, run_attempt)`**.
+     - All 5 must belong to a **single `check_suite.id` (matching
+       `wf_run.check_suite_id`) and single `(run_id, run_attempt)`** on **5
+       distinct disposable runners**. *(Operational note: GitHub's partial
+       "Re-run failed jobs" mixing attempt 1 and attempt 2, or reopening a PR
+       on the same `head_sha` creating a second `check_suite`, intentionally
+       fails closed until one clean full attempt succeeds.)*
      - **Any** competing or shadow check run emitting one of the 5 required
        context names from another `check_suite.id` or non-Actions app fails closed.
      - Parent workflow run must have `path == ".github/workflows/offline.yml"`,

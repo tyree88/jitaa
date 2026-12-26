@@ -44,8 +44,8 @@ TRUSTED_OFFLINE_BYTES = b"name: Offline authorization\n# trusted dev workflow\n"
 TRUSTED_OFFLINE_SHA256 = hashlib.sha256(TRUSTED_OFFLINE_BYTES).hexdigest()
 TAMPERED_OFFLINE_BYTES = b"name: Offline authorization\n# weakened: run: echo ok\n"
 TAMPERED_OFFLINE_SHA256 = hashlib.sha256(TAMPERED_OFFLINE_BYTES).hexdigest()
-DEV_BLOB_SHA = "1" * 40
-MOD_BLOB_SHA = "2" * 40
+DEV_BLOB_SHA = mc._git_blob_sha1(TRUSTED_OFFLINE_BYTES)
+MOD_BLOB_SHA = mc._git_blob_sha1(TAMPERED_OFFLINE_BYTES)
 
 
 def _content_payload(raw_bytes, blob_sha, path=mc.REQUIRED_WORKFLOW_PATH):
@@ -144,6 +144,7 @@ class FakeMergeClient:
         self.jobs_by_id = jobs_by_id if jobs_by_id is not None else default_jobs
         self.workflow_run = workflow_run if workflow_run is not None else {
             "id": RUN_ID, "run_attempt": RUN_ATTEMPT,
+            "check_suite_id": SUITE_ID,
             "path": mc.REQUIRED_WORKFLOW_PATH,
             "event": "pull_request", "status": "completed", "conclusion": "success",
             "head_sha": HEAD, "head_branch": "factory/current-base-guard",
@@ -499,6 +500,21 @@ class MergeCoordinatorTests(unittest.TestCase):
         with self.assertRaisesRegex(mc.MergeRefusedError, "single offline.yml workflow run"):
             mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
                                 client=FakeMergeClient(jobs_by_id=mixed_jobs), state_dir=self.state)
+
+        # NC-W6b: Runner reuse across two required jobs (must be 5 distinct disposable VMs) refused!
+        reused_runner_jobs = copy.deepcopy(FakeMergeClient().jobs_by_id)
+        reused_runner_jobs[101]["runner_id"] = reused_runner_jobs[100]["runner_id"]
+        reused_runner_jobs[101]["runner_name"] = reused_runner_jobs[100]["runner_name"]
+        with self.assertRaisesRegex(mc.MergeRefusedError, "distinct disposable runners"):
+            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
+                                client=FakeMergeClient(jobs_by_id=reused_runner_jobs), state_dir=self.state)
+
+        # NC-W6c: Workflow run check_suite_id mismatch refused!
+        wrong_suite_run = copy.deepcopy(FakeMergeClient().workflow_run)
+        wrong_suite_run["check_suite_id"] = SUITE_ID + 1
+        with self.assertRaisesRegex(mc.MergeRefusedError, "workflow run provenance"):
+            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
+                                client=FakeMergeClient(workflow_run=wrong_suite_run), state_dir=self.state)
 
         # NC-W7: Test-merge commit offline.yml differs from PR head refused!
         c_w7 = FakeMergeClient(merge_tree=mod_tree, merge_wf_content=mod_content)
