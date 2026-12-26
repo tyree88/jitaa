@@ -15,3 +15,15 @@ The actions/setup-python release binary for 3.12.16 contains an absolute loader 
 ## Acceptance and rollback
 
 Run the controller policy tests: `python3 -m unittest discover -s tools/local_ci -v`. Unit tests are not delivery proof. On the routing PR, confirm all five original required jobs executed on different disposable local runners, exact checkout SHA, full results, zero remaining VMs/registrations, and independent review of the workflow changes. Compare main workflow routing with the preceding commit; do not run a release or change branch rules. After merge, repeat the five jobs on the dev push. If the controller is unavailable, leave checks queued; a reviewed revert of the routing commit is the rollback, subject to hosted quota availability.
+
+## Current-base and ownership scope
+
+For PR jobs, the run association and PR API base SHAs must match the freshly fetched
+dev ref. The GitHub compare response for the exact dev and head SHAs must show
+dev as the merge base with an ahead or identical status. The checkout commit
+must also have exactly those dev and head SHAs as ordered parents. Missing or unavailable
+evidence does not authorize the job. Authorization is repeated before registration
+and before the runner listens. This is routing protection, not a merge gate: dev
+can advance after the last read. Merge-time freshness still needs independent enforcement.
+
+The local flock serializes cooperating controllers using the same state directory for this user on this host. It does not coordinate other users, hosts, alternative harnesses or merge writers. Do not enable unattended merging until exclusive repository-level authority and fresh merge-time checks are independently verified.

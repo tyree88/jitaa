@@ -73,6 +73,7 @@ def eligible(run, job, pr=None, dev_sha=None):
         and pr["user"]["id"] == OWNER_ID
         and pr["base"]["ref"] == association["base"]["ref"] == "dev"
         and pr["base"]["sha"] == association["base"]["sha"]
+        and bool(dev_sha) and pr["base"]["sha"] == dev_sha
         and pr["head"]["ref"] == association["head"]["ref"] == run["head_branch"]
         and pr["head"]["sha"] == association["head"]["sha"] == run["head_sha"]
     )
@@ -83,13 +84,24 @@ def authorize(run, job):
     pr = dev_sha = None
     if run["event"] == "pull_request" and len(run.get("pull_requests", [])) == 1:
         pr = api(repo_path(f"pulls/{run['pull_requests'][0]['number']}"))
-    elif run["event"] == "push":
+    if run["event"] in ("pull_request", "push"):
         dev_sha = api(repo_path("git/ref/heads/dev"))["object"]["sha"]
     if not eligible(run, job, pr, dev_sha):
         return None
+    if pr:
+        comparison = api(repo_path(f"compare/{dev_sha}...{run['head_sha']}"))
+        if (comparison.get("status") not in ("ahead", "identical")
+                or (comparison.get("base_commit") or {}).get("sha") != dev_sha
+                or (comparison.get("merge_base_commit") or {}).get("sha") != dev_sha):
+            return None
     checkout = pr["merge_commit_sha"] if pr else dev_sha
     if not checkout:
         return None
+    if pr:
+        commit = api(repo_path(f"git/commits/{checkout}"))
+        if (commit.get("sha") != checkout
+                or [parent.get("sha") for parent in commit.get("parents", [])] != [dev_sha, run["head_sha"]]):
+            return None
     workflow = (HERE.parent.parent / ".github/workflows/offline.yml").read_bytes()
     for ref in {run["head_sha"], checkout}:
         actual = api(repo_path(f"contents/.github/workflows/offline.yml?ref={ref}"))
