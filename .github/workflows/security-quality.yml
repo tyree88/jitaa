@@ -1,0 +1,160 @@
+name: Security and quality
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-opengrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan with OpenGrep (no account or source egress)
+        shell: bash
+        run: |
+          set -euo pipefail
+          scan="$(mktemp -d)"
+          mkdir "$scan/source" "$scan/output" "$scan/rules"
+          curl -fsSL --max-time 90 https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86 -o "$scan/opengrep"
+          printf 'c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74  %s\n' "$scan/opengrep" | sha256sum -c -
+          chmod 755 "$scan/opengrep"
+          # Rules are public; log their digest. Scan only the tracked candidate,
+          # not repository metadata, runner credentials or untracked files.
+          curl -fsSL --max-time 45 https://semgrep.dev/c/p/security-audit -o "$scan/rules/security-audit.yml"
+          sha256sum "$scan/rules/security-audit.yml"
+          git archive HEAD | tar -xf - -C "$scan/source"
+          set +e
+          docker run --rm --platform linux/amd64 --network none --cpus 4 --memory 4g \
+            --cap-drop ALL --security-opt no-new-privileges --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=512m --env HOME=/tmp \
+            --user "$(id -u):$(id -g)" --entrypoint /opt/opengrep \
+            --volume "$scan/opengrep:/opt/opengrep:ro" \
+            --volume "$scan/source:/src:ro" --volume "$scan/rules:/rules:ro" \
+            --volume "$scan/output:/out" --workdir /src \
+            ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
+            scan --config /rules/security-audit.yml --enable-interfile --no-git-ignore \
+            --jobs 4 --strict --error --json --output /out/findings.json . >"$scan/output/run.log" 2>&1
+          code=$?
+          set -e
+          bash tools/security/opengrep-report-guard.sh "$scan/output/findings.json" "$code"
+          python3 - "$scan/output/findings.json" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          results = d.get("results", [])
+          errors = d.get("errors", [])
+          paths = d.get("paths", {}).get("scanned", [])
+          print(f"OpenGrep {d.get('version')}: {len(results)} findings; {len(errors)} errors; {len(paths)} scanned files")
+          print("Cross-file languages:", d.get("interfile_languages_used", []))
+          for row in results:
+              # Do not print matching source text, credentials or snippets.
+              print(json.dumps({"rule": row["check_id"], "path": row["path"], "line": row["start"]["line"],
+                                "severity": row["extra"].get("severity")}))
+          if d.get("version") != "2.2.0" or errors or not paths:
+              raise SystemExit("Incomplete or unexpected scan")
+          if results:
+              raise SystemExit("Security findings need triage")
+          PY
+          exit "$code"
+
+  security-secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install verified Gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$d"
+          curl -fsSL --max-time 60 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$d/tool.tar.gz"
+          printf '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  %s\n' "$d/tool.tar.gz" | sha256sum -c -
+          tar -xzf "$d/tool.tar.gz" -C "$d" gitleaks
+      - name: Scan candidate and introduced commits with redaction
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/gitleaks"
+          set +e
+          "$d/gitleaks" dir --redact=100 --no-banner --report-format json --report-path "$d/tree.json" . >"$d/tree.log" 2>&1
+          tree=$?
+          "$d/gitleaks" git --log-opts="$BASE_SHA..$HEAD_SHA" --redact=100 --no-banner --report-format json --report-path "$d/history.json" . >"$d/history.log" 2>&1
+          hist=$?
+          set -e
+          python3 - "$d/tree.json" "$d/history.json" <<'PY'
+          import json, sys
+          for path in sys.argv[1:]:
+              rows = json.load(open(path)) or []
+              print(f"{path.rsplit('/', 1)[-1]}: {len(rows)} redacted findings")
+              for row in rows:
+                  print(json.dumps({"rule": row.get("RuleID"), "path": row.get("File"),
+                                    "line": row.get("StartLine")}))
+          PY
+          test "$tree" -eq 0 && test "$hist" -eq 0
+
+  security-dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify OSV-Scanner release asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/osv-scanner"
+          curl -fsSL --max-time 60 https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64 -o "$file"
+          printf '57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  %s\n' "$file" | sha256sum -c -
+          chmod +x "$file"
+      - name: Scan all tracked lockfiles against downloaded advisory databases
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=()
+          while IFS= read -r -d '' path; do
+            case "${path##*/}" in
+              Cargo.lock|package-lock.json|uv.lock|poetry.lock|Pipfile.lock|pnpm-lock.yaml|yarn.lock|requirements*.txt)
+                files+=(-L "$path")
+                printf 'Scanning %s\n' "$path"
+                ;;
+            esac
+          done < <(git ls-files -z)
+          test "${#files[@]}" -ge 2
+          # Download public advisory databases; offline matching sends no lockfile to OSV.
+          "$RUNNER_TEMP/osv-scanner" scan source --offline --download-offline-databases "${files[@]}"
+
+  security-workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify zizmor release asset and audit CI offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/zizmor"
+          mkdir -p "$d"
+          curl -fsSL --max-time 60 https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz -o "$d/tool.tar.gz"
+          printf '3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43  %s\n' "$d/tool.tar.gz" | sha256sum -c -
+          tar -xzf "$d/tool.tar.gz" -C "$d" zizmor
+          "$d/zizmor" --offline .github/workflows
