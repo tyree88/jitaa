@@ -22,6 +22,10 @@ HERE = Path(__file__).resolve().parent
 STATE = Path.home() / ".local/share/ea-local-ci"
 
 
+class JobStaleError(RuntimeError):
+    """Raised when a queued job loses eligibility before runner execution."""
+
+
 def command(*args, data=None, timeout=120):
     return subprocess.run(args, input=data, capture_output=True, check=True, timeout=timeout).stdout
 
@@ -100,7 +104,7 @@ def authorize(run, job):
     if pr:
         commit = api(repo_path(f"git/commits/{checkout}"))
         if (commit.get("sha") != checkout
-                or [parent.get("sha") for parent in commit.get("parents", [])] != [dev_sha, run["head_sha"]]):
+                or [parent.get("sha") for parent in (commit.get("parents") or [])] != [dev_sha, run["head_sha"]]):
             return None
     workflow = (HERE.parent.parent / ".github/workflows/offline.yml").read_bytes()
     for ref in {run["head_sha"], checkout}:
@@ -143,7 +147,7 @@ def lifecycle(vm, run, job, log):
     current = api(repo_path(f"actions/jobs/{job['id']}"))
     expected = authorize(latest, current)
     if not expected or latest["run_attempt"] != run["run_attempt"]:
-        raise RuntimeError("Queued job no longer matches the approved run")
+        raise JobStaleError("Queued job no longer matches the approved run")
     guest(vm, "sudo", "install", "-m", "644", "/dev/null", "/etc/ea-ci-job.json")
     guest(vm, "sudo", "tee", "/etc/ea-ci-job.json", data=json.dumps(expected).encode())
     # Negative control: exercise the installed hook with no GitHub identity.
@@ -169,7 +173,7 @@ def lifecycle(vm, run, job, log):
     # inside the runner before checkout or candidate steps.
     if authorize(api(repo_path(f"actions/runs/{run['id']}")),
                  api(repo_path(f"actions/jobs/{job['id']}"))) != expected:
-        raise RuntimeError("Job changed after registration")
+        raise JobStaleError("Job changed after registration")
     guest(vm, "sudo", "systemd-run", "--unit=ea-ci-job", "--property=RuntimeMaxSec=30min",
           "--property=TimeoutStopSec=15s", "/bin/bash", "/root/ea-ci-job.sh", "run", job["name"], vm, label)
     deadline = time.monotonic() + 33 * 60
@@ -199,15 +203,18 @@ def cleanup(vm, log):
         pass
     names = command("limactl", "list", "-q").decode().split()
     if vm in names:
-        command("limactl", "stop", "--force", vm, timeout=120)
+        try:
+            command("limactl", "stop", "--force", vm, timeout=120)
+        except subprocess.SubprocessError:
+            pass
         command("limactl", "delete", "--force", vm, timeout=120)
+    if vm in command("limactl", "list", "-q").decode().split():
+        raise RuntimeError("Temporary VM still listed after deletion")
     for runner in pages(repo_path("actions/runners?per_page=100"), "runners"):
         if runner["name"] == vm:
             if runner["busy"] or runner["status"] != "offline":
                 raise RuntimeError("Temporary runner still appears online or busy; inspect before continuing")
             command("gh", "api", "--method", "DELETE", repo_path(f"actions/runners/{runner['id']}"))
-    if vm in command("limactl", "list", "-q").decode().split():
-        raise RuntimeError("Temporary VM still listed after deletion")
     if any(runner["name"] == vm for runner in pages(repo_path("actions/runners?per_page=100"), "runners")):
         raise RuntimeError("Temporary runner still listed after deletion")
 
@@ -225,6 +232,8 @@ def run_job(run, job):
     print(f"Starting {job['name']} on {vm} at {run['head_sha']}", flush=True)
     try:
         state["state"], state["runner_id"] = lifecycle(vm, run, job, record.with_suffix(".log"))
+    except JobStaleError:
+        state["state"] = "stale-before-run"
     except BaseException:
         state["state"] = "controller-error"
         raise

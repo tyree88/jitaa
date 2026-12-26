@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,17 +21,101 @@ class CleanupGate(unittest.TestCase):
             record = json.loads((state / "10-1-20.json").read_text())
             self.assertEqual(record["state"], "cleanup-error")
 
+    def test_stale_job_cleans_up_without_halting_watch(self):
+        run = {"id": 11, "run_attempt": 1, "head_sha": "head"}
+        job = {"id": 21, "name": "acceptance"}
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            with patch.object(controller, "STATE", state), \
+                 patch.object(controller, "lifecycle", side_effect=controller.JobStaleError("stale")), \
+                 patch.object(controller, "cleanup") as mock_cleanup:
+                self.assertTrue(controller.run_job(run, job))
+                mock_cleanup.assert_called_once()
+            record = json.loads((state / "11-1-21.json").read_text())
+            self.assertEqual(record["state"], "stale-before-run")
+
+    def test_stale_job_cleanup_failure_still_halts(self):
+        run = {"id": 12, "run_attempt": 1, "head_sha": "head"}
+        job = {"id": 22, "name": "acceptance"}
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            with patch.object(controller, "STATE", state), \
+                 patch.object(controller, "lifecycle", side_effect=controller.JobStaleError("stale")), \
+                 patch.object(controller, "cleanup", side_effect=RuntimeError("cleanup failed")):
+                with self.assertRaises(RuntimeError):
+                    controller.run_job(run, job)
+            record = json.loads((state / "12-1-22.json").read_text())
+            self.assertEqual(record["state"], "cleanup-error")
+
+
+class LifecycleRecheckTests(unittest.TestCase):
+    def test_preregistration_stale_refuses_token(self):
+        run = {"id": 10, "run_attempt": 1, "head_sha": "head"}
+        job = {"id": 20, "name": "acceptance"}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(controller, "command", return_value=b"") as cmd, \
+             patch.object(controller, "guest", return_value=b""), \
+             patch.object(controller, "api", side_effect=[run, job]), \
+             patch.object(controller, "authorize", return_value=None):
+            with self.assertRaises(controller.JobStaleError):
+                controller.lifecycle("ea-test", run, job, Path(directory) / "log")
+            self.assertFalse(any("registration-token" in " ".join(c.args) for c in cmd.call_args_list))
+
+    def test_prelisten_stale_refuses_runner_start(self):
+        run = {"id": 10, "run_attempt": 1, "head_sha": "head"}
+        job = {"id": 20, "name": "acceptance"}
+        expected = {"GITHUB_REPOSITORY_ID": str(controller.REPO_ID)}
+        label = controller.label_for(run, job["name"])
+        guest_calls = []
+
+        def fake_guest(vm, *args, **kwargs):
+            guest_calls.append(args)
+            if args == ("sudo", "-u", "ea-ci", "env", "-i", "/usr/local/bin/ea-ci-prejob.sh"):
+                raise subprocess.CalledProcessError(1, args, stderr=b"mismatched GITHUB_REPOSITORY_ID")
+            return b""
+
+        runner = {"name": "ea-test", "id": 9, "busy": False, "labels": [{"name": label}]}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(controller, "command", return_value=b"tok\n"), \
+             patch.object(controller, "guest", side_effect=fake_guest), \
+             patch.object(controller, "api", side_effect=[run, job, run, job]), \
+             patch.object(controller, "pages", return_value=[runner]), \
+             patch.object(controller, "authorize", side_effect=[expected, None]):
+            with self.assertRaises(controller.JobStaleError):
+                controller.lifecycle("ea-test", run, job, Path(directory) / "log")
+            self.assertFalse(any("ea-ci-job" in " ".join(a) and "run" in a for a in guest_calls))
+
 
 class CleanupVerification(unittest.TestCase):
-    def test_vm_still_listed_after_delete_fails_closed(self):
+    def test_vm_still_listed_after_delete_fails_before_runner_delete(self):
         def command(*args, **kwargs):
             return b"ea-test\n" if args[:2] == ("limactl", "list") else b""
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(controller, "guest", return_value=b""), \
              patch.object(controller, "command", side_effect=command), \
-             patch.object(controller, "pages", return_value=[]):
+             patch.object(controller, "pages") as pages:
             with self.assertRaises(RuntimeError):
                 controller.cleanup("ea-test", Path(directory) / "log")
+            pages.assert_not_called()
+
+    def test_stopped_vm_stop_error_still_runs_force_delete(self):
+        lists = iter([b"ea-test\n", b""])
+        seen = []
+
+        def command(*args, **kwargs):
+            seen.append(args[:3])
+            if args[:2] == ("limactl", "list"):
+                return next(lists)
+            if args[:2] == ("limactl", "stop"):
+                raise subprocess.CalledProcessError(1, args)
+            return b""
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(controller, "guest", return_value=b""), \
+             patch.object(controller, "command", side_effect=command), \
+             patch.object(controller, "pages", return_value=[]):
+            controller.cleanup("ea-test", Path(directory) / "log")
+        self.assertIn(("limactl", "delete", "--force"), seen)
 
     def test_runner_still_listed_after_delete_fails_closed(self):
         runner = {"name": "ea-test", "id": 7, "status": "offline", "busy": False}
