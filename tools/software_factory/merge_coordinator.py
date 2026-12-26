@@ -18,9 +18,11 @@ import argparse
 import contextlib
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -45,6 +47,17 @@ REQUIRED_CHECKS = (
 DEFAULT_STATE = Path.home() / ".local/share/ea-merge-coordinator"
 MAX_PR_FILES = 3000
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+VALID_STATES = frozenset({
+    "dry-run-eligible",
+    "merging",
+    "merged",
+    "merge-error",
+    "uncertain",
+    "reconciled",
+})
+WORKFLOW_NON_WEAKENED_RE = re.compile(
+    r"\bno\s+checks?\s+(?:were\s+|became\s+)?weaken(?:ed|s|er)\b", re.I,
+)
 BLOCKED_COMMENT_PATTERNS = (
     re.compile(r"\bblocked\s+for\s+merge\b", re.I),
     re.compile(r"\bverdict\b[^\n]{0,40}\bblocked\b", re.I),
@@ -129,7 +142,9 @@ class GitHubHttpsClient:
         except MergeRefusedError:
             raise
         except urllib.error.HTTPError as exc:
-            return exc.code, {}, None
+            code = exc.code
+            exc.close()
+            return code, {}, None
         except (urllib.error.URLError, OSError, json.JSONDecodeError, UnicodeDecodeError):
             raise MergeRefusedError(f"GitHub API {method} request failed") from None
 
@@ -166,13 +181,25 @@ class GitHubHttpsClient:
 class ReadOnlyGhClient:
     """Read-only `gh api` transport for `--dry-run` verification; refuses all writes."""
 
+    def __init__(self, *, gh_bin=None):
+        self._gh_bin = gh_bin or shutil.which("gh")
+
+    def _require_gh(self):
+        if not self._gh_bin:
+            raise MergeRefusedError("gh CLI binary not found for read-only dry-run")
+        return self._gh_bin
+
     def request(self, method, path, *, body=None):
         if method != "GET":
             raise MergeRefusedError("ReadOnlyGhClient refuses non-GET methods")
+        gh_bin = self._require_gh()
         try:
-            out = subprocess.check_output(["gh", "api", path.lstrip("/")], stderr=subprocess.DEVNULL, timeout=30)
+            out = subprocess.check_output(
+                [gh_bin, "api", "--method", "GET", "--", path.lstrip("/")],
+                stderr=subprocess.DEVNULL, timeout=30,
+            )
             return 200, {}, json.loads(out.decode("utf-8"))
-        except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
+        except (subprocess.SubprocessError, OSError, json.JSONDecodeError, UnicodeDecodeError):
             raise MergeRefusedError("Read-only gh api lookup failed") from None
 
     def get_json(self, path):
@@ -180,14 +207,17 @@ class ReadOnlyGhClient:
         return data
 
     def get_pages(self, path, *, items_key=None):
+        gh_bin = self._require_gh()
         try:
             out = subprocess.check_output(
-                ["gh", "api", "--paginate", "--slurp", path.lstrip("/")],
+                [gh_bin, "api", "--method", "GET", "--paginate", "--slurp", "--", path.lstrip("/")],
                 stderr=subprocess.DEVNULL, timeout=60,
             )
             pages = json.loads(out.decode("utf-8"))
-        except (subprocess.SubprocessError, OSError, json.JSONDecodeError):
+        except (subprocess.SubprocessError, OSError, json.JSONDecodeError, UnicodeDecodeError):
             raise MergeRefusedError("Read-only gh api paginated lookup failed") from None
+        if not isinstance(pages, list):
+            raise MergeRefusedError("Expected JSON array of pages from gh api --slurp")
         items = []
         for page in pages:
             chunk = _expect_dict(page, f"page.{items_key}").get(items_key) if items_key else page
@@ -195,6 +225,19 @@ class ReadOnlyGhClient:
                 raise MergeRefusedError("Expected list payload from gh api paginated response")
             items.extend(chunk)
         return items
+
+
+def _validate_timestamp(now):
+    ts = time.time() if now is None else now
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        raise MergeRefusedError("Trusted clock timestamp is invalid")
+    try:
+        finite = math.isfinite(ts)
+    except OverflowError:
+        finite = False
+    if not finite or ts < 0 or ts > 2**53:
+        raise MergeRefusedError("Trusted clock timestamp is out of bounds")
+    return int(ts)
 
 
 def _write_all(fd, data):
@@ -207,10 +250,21 @@ def _write_all(fd, data):
         written += n
 
 
-def _check_kill_switch(state_dir, kill_switch=None):
-    targets = [Path(state_dir) / "STOP"]
-    if kill_switch is not None:
-        targets.append(Path(kill_switch))
+def _check_kill_switch(state_dir, kill_switch=None, *, dir_fd=None):
+    if dir_fd is not None:
+        try:
+            os.lstat("STOP", dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise MergeRefusedError("Unable to verify kill-switch absence; failing closed") from None
+        else:
+            raise MergeRefusedError("Merge coordinator halted by kill switch: STOP")
+        targets = [Path(kill_switch)] if kill_switch is not None else []
+    else:
+        targets = [Path(state_dir) / "STOP"]
+        if kill_switch is not None:
+            targets.append(Path(kill_switch))
     for target in targets:
         try:
             os.lstat(target)
@@ -296,8 +350,11 @@ def _load_records_locked(dir_fd):
             raise MergeRefusedError("Coordinator state log must be a single-link private (0600) regular file")
         fh = os.fdopen(fd, "r", encoding="utf-8")
         fd = None
-        with fh:
-            raw = fh.read()
+        try:
+            with fh:
+                raw = fh.read()
+        except (OSError, UnicodeDecodeError):
+            raise MergeRefusedError("Unable to decode coordinator state log safely") from None
     finally:
         if fd is not None:
             os.close(fd)
@@ -336,11 +393,19 @@ def _append_record_locked(dir_fd, entry):
 
 
 def _check_prior_records(records, *, pr_number=None, head_sha=None, dev_sha=None):
-    # Track latest state per (pr, head, dev) attempt key; any unresolved merging/uncertain fences all work.
+    # Track latest validated state per (pr, head, dev) attempt key; unknown states fail closed.
     latest_by_key = {}
     for row in records:
-        key = (row.get("pr_number"), row.get("head_sha"), row.get("dev_sha"))
-        latest_by_key[key] = row.get("state")
+        state = row.get("state")
+        row_pr = row.get("pr_number")
+        row_head = row.get("head_sha")
+        row_dev = row.get("dev_sha")
+        if (state not in VALID_STATES
+                or not _is_positive_int(row_pr)
+                or not isinstance(row_head, str) or not HEX40.fullmatch(row_head)
+                or not isinstance(row_dev, str) or not HEX40.fullmatch(row_dev)):
+            raise MergeRefusedError("Invalid or unknown state record in coordinator log; reconcile before continuing")
+        latest_by_key[(row_pr, row_head, row_dev)] = state
     for key, state in latest_by_key.items():
         if state in ("merging", "uncertain"):
             raise MergeRefusedError(f"Unreconciled {state} merge record blocks coordinator: {key}")
@@ -432,6 +497,8 @@ def verify_merge_candidate(client, *, pr_number, head_sha, reviewer_bot_id=None,
         app = run.get("app") if isinstance(run.get("app"), dict) else {}
         if app.get("id") != ACTIONS_APP_ID:
             continue
+        if run.get("head_sha") != head_sha:
+            continue
         name = run.get("name")
         rid = run.get("id")
         if name in REQUIRED_CHECKS and _is_positive_int(rid):
@@ -502,12 +569,20 @@ def verify_merge_candidate(client, *, pr_number, head_sha, reviewer_bot_id=None,
             "workflow review comment",
         )
         body = comment.get("body")
+        expected_html_url = f"https://github.com/{REPO}/pull/{pr_number}#issuecomment-{workflow_review_comment_id}"
+        target_url = review_status.get("target_url")
+        pr_comment_prefix = f"https://github.com/{REPO}/pull/{pr_number}#issuecomment-"
         sha_pat = re.compile(rf"(?<![0-9a-fA-F]){re.escape(head_sha)}(?![0-9a-fA-F])")
         if (comment.get("id") != workflow_review_comment_id
                 or _expect_dict(comment.get("user"), "comment user").get("id") != OWNER_ID
                 or comment.get("issue_url") != f"{API_BASE}/repos/{REPO}/issues/{pr_number}"
+                or comment.get("html_url") != expected_html_url
+                or (isinstance(target_url, str) and target_url.startswith(pr_comment_prefix)
+                    and target_url != expected_html_url)
                 or not isinstance(body, str)
                 or not sha_pat.search(body)
+                or not all(wf_path in body for wf_path in changed_workflows)
+                or not WORKFLOW_NON_WEAKENED_RE.search(body)
                 or any(p.search(body) for p in BLOCKED_COMMENT_PATTERNS)):
             raise MergeRefusedError("Workflow review comment failed verification")
 
@@ -527,15 +602,15 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
                      reviewer_bot_id=None, reviewer_bot_login=None,
                      workflow_review_comment_id=None, now=None):
     """Run serialized merge verification and (only if execute=True) merge PR into dev."""
+    ts = _validate_timestamp(now)
     _check_kill_switch(state_dir, kill_switch=kill_switch)
     if client is None:
         if execute:
             raise MergeRefusedError("An explicit authenticated HTTPS client is required for --execute")
         client = ReadOnlyGhClient()
 
-    ts = int(time.time() if now is None else now)
     with _coordinator_lock(state_dir) as dir_fd:
-        _check_kill_switch(state_dir, kill_switch=kill_switch)
+        _check_kill_switch(state_dir, kill_switch=kill_switch, dir_fd=dir_fd)
         prior_records = _load_records_locked(dir_fd)
         _check_prior_records(prior_records)
 
@@ -554,13 +629,26 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
             _append_record_locked(dir_fd, record)
             return record
 
-        # Final dev freshness recheck immediately before recording intent & sending PUT /merge.
+        # Final kill-switch, dev-ref, and PR target/state recheck immediately before PUT /merge.
+        _check_kill_switch(state_dir, kill_switch=kill_switch, dir_fd=dir_fd)
         live_dev = _expect_dict(
             _expect_dict(client.get_json(f"repos/{REPO}/git/ref/heads/dev"), "final dev ref").get("object"),
             "final dev ref object",
         ).get("sha")
         if live_dev != verified["dev_sha"]:
             raise MergeRefusedError("dev advanced before merge request; aborting safely")
+        pr_final = _expect_dict(client.get_json(f"repos/{REPO}/pulls/{pr_number}"), "final pull request recheck")
+        base_final = _expect_dict(pr_final.get("base"), "final pr base")
+        head_final = _expect_dict(pr_final.get("head"), "final pr head")
+        if (pr_final.get("number") != pr_number or pr_final.get("state") != "open"
+                or pr_final.get("draft") is not False or pr_final.get("mergeable") is not True
+                or pr_final.get("mergeable_state") != "clean"
+                or base_final.get("ref") != "dev" or base_final.get("sha") != verified["dev_sha"]
+                or _expect_dict(base_final.get("repo"), "final base repo").get("id") != REPO_ID
+                or head_final.get("sha") != head_sha
+                or _expect_dict(head_final.get("repo"), "final head repo").get("id") != REPO_ID
+                or pr_final.get("merge_commit_sha") != verified["merge_commit_sha"]):
+            raise MergeRefusedError("PR target, state, or head changed before merge request; aborting safely")
 
         _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "merging", "merged_sha": None})
         try:
