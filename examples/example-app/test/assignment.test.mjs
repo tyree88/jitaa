@@ -276,7 +276,8 @@ echo $$ >>"${path('starts')}"\nexec "${python}" -B -u "${path('clocked.py')}" "$
       await until('the listing of '+name,()=>source(id)?.state==='Synced')
       return id
     }
-    async function agent(name,kind,route={local:false}){
+    // The owner lets it find the connections that are there now, unless the route says otherwise.
+    async function agent(name,kind,route={local:false,discover:sources.filter(s=>s.type==='mcp').map(s=>s.id)}){
       const {id,credential,status}=await command({action:'add',config:{name,type:'gateway',route}})
       assert.equal(status,201)
       const client=await clients[kind](t,origin+'/ops/mcp',credential)
@@ -1390,16 +1391,22 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     await again(left)
     const total=[4+made('Provider'),4+made('Second')+2*left.length,beta]
     assert.deepEqual(counts(),total)
-    // A new listing offers the new source. Its first read needs its own approval.
+    // The owner did not name the new source for B, so a new listing does not offer it. An execution for which the owner
+    // names it finds it, and its first read needs its own approval.
+    const old=b.names.get('Provider/alpha')
     assert.equal(await b.now(),b.session)
-    const fresh=b.call('alpha'),next=await b.pending('alpha')
+    assert.equal(b.names.get('Provider/alpha'),old)
+    const c=await owner.agent('C',second)
+    assert.notEqual(c.names.get('Provider/alpha'),old)
+    assert.equal(await b.call(c.names.get('Provider/alpha')),null)
+    const fresh=c.call('alpha'),next=await c.pending('alpha')
     assert.deepEqual(counts(),total)
-    assert.equal((await b.decide('approve',next,scope(source.Provider,'alpha'))).status,409)
-    assert.equal((await b.decide('approve',next,scope(back,'alpha'))).status,200)
+    assert.equal((await c.decide('approve',next,scope(source.Provider,'alpha'))).status,409)
+    assert.equal((await c.decide('approve',next,scope(back,'alpha'))).status,200)
     assert.deepEqual(await fresh,ready('alpha'))
     assert.deepEqual(counts(),[total[0]+1,...total.slice(1)])
     // The engine recorded one release for each result that a worker got, and none for the others.
-    assert.equal(trace('engine','release','approved').length,trace('worker A','received').length+trace('worker B','received').length)
+    assert.equal(trace('engine','release','approved').length,['A','B','C'].flatMap(name=>trace('worker '+name,'received')).length)
     nowhere()
     const list=rows=>rows.length?rows.join(', '):'none'
     t.diagnostic([process.env.EPHEMERAL_ENGINE??'python',control,'target: '+target,'withheld: '+list(withheld),'survived: '+list(survived),
@@ -1525,7 +1532,7 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
   run('a control says so when the engine did not confirm the end',async t=>{
     const {calls,others,login,tick,authorities}=await setup(t)
     const owner=await login()
-    const server=await owner.connect('Provider'),other=await owner.connect('Second','second')
+    const server=await owner.connect('Provider'),other=await owner.connect('Second','second'),spare=await owner.connect('Spare')
     const [a,b,c]=[await owner.agent('A',first),await owner.agent('B',second),await owner.agent('C',first)]
     const unconfirmed={status:503,outcome:'unconfirmed'}
     const {assignment}=await a.approve('alpha',server)
@@ -1539,13 +1546,11 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     for(const tool of ['alpha','Second/alpha']) assert.equal(await a.call(tool),null)
     for(const who of [b,c]) assert.deepEqual(await who.call('Second/alpha'),ready('alpha'))
     // The same after a disconnect with a session that stays: the owner can ask again.
-    const back=await owner.connect('Provider')
-    await b.now()
-    const kept=await b.approve('alpha',back)
+    const kept=await b.approve('Spare/alpha',spare)
     tick('nan')
-    assert.deepEqual(await owner.command({action:'remove',id:back}),unconfirmed)
+    assert.deepEqual(await owner.command({action:'remove',id:spare}),unconfirmed)
     tick(1001)
-    assert.equal(await b.call('alpha'),null)
+    assert.equal(await b.call('Spare/alpha'),null)
     await settles(()=>b.view().grants.map(g=>[g.assignment===kept.assignment,g.ending??false]),[[false,false],[true,true]])
     assert.deepEqual(await b.end(kept.assignment),{status:200,assignment:kept.assignment,outcome:'cancelled'})
     assert.deepEqual(await b.call('Second/alpha'),ready('alpha'))
@@ -1852,6 +1857,18 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.ok(await ask({reads:5}))
     for(let i=0;i<5;i++) assert.deepEqual(await b.call('alpha'),ready('alpha'))
     assert.deepEqual(calls,{alpha:3+Math.floor(n/2)+5,beta:1+Math.ceil(n/2),change:0})
+  })
+
+  if(rust) run('a read is not passed on to an agent that the owner does not let find its connection',async t=>{
+    const {calls,login}=await setup(t),owner=await login(),server=await owner.connect('Provider')
+    const a=await owner.agent('A',first),b=await owner.agent('B',second,{local:false,discover:[]}),c=await owner.agent('C',second)
+    const {assignment}=await a.approve('alpha',server),allowed=await a.delegate(assignment,[b.execution,c.execution])
+    assert.equal(allowed.status,200)
+    await a.now()
+    const pass=worker=>a.call('delegate_read',{allowance:allowed.assignment,worker:worker.execution,reads:1,seconds:10})
+    assert.equal(await pass(b),null)
+    assert.deepEqual([b.view().grants,calls.alpha],[[],1])
+    assert.ok((await pass(c)).grant)
   })
 
   if(rust) run('nobody gets more than the owner allowed, and a refusal changes nothing',async t=>{

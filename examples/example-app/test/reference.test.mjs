@@ -200,7 +200,7 @@ async function investigation(t){
   await until('the directory listing',()=>sources.find(s=>s.id===server)?.state==='Synced')
 
   async function execution(alias){
-    const {id,credential}=await command({action:'add',config:{name:alias,type:'gateway',route:{local:false}}},201)
+    const {id,credential}=await command({action:'add',config:{name:alias,type:'gateway',route:{local:false,discover:[server]}}},201)
     const {child,next}=start('workers','python3',['-B','-u','-c',worker],
       {PYTHONPATH:sdk,EA_MCP_GATEWAY:origin+'/ops/mcp',EA_MCP_KEY:credential})
     const hello=await next()

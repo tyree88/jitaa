@@ -3,7 +3,7 @@
 This package connects one Python execution to the local [MCP gateway](../../examples/example-app/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
 
 1. From the repository root install into your agent's environment with `python3 -m pip install ./sdk/python`.
-2. Open the [live graph](http://127.0.0.1:3100/operations?view=live-graph). Choose **Connect agent → Bring my own agent**, give this execution a name and keep the default discovery scope across connected Kubernetes and MCP sources. No workload selection is required.
+2. Open the [live graph](http://127.0.0.1:3100/operations?view=live-graph). Choose **Connect agent → Bring my own agent**, give this execution a name and choose under **What this agent can find** the connections that it may discover. It finds nothing in the others. No workload selection is required.
 3. Choose **Create connection key**. Pass `EA_MCP_GATEWAY` and `EA_MCP_KEY` to the agent through its private environment or use the constructor below. The endpoint defaults to the value shown in the dashboard. The connection must originate on the dashboard host.
 4. Start the agent within five minutes. Each new tool and UID pair waits up to 45 seconds for **Approve access**. Keep the graph open during approval.
 

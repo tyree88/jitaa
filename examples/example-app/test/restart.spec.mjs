@@ -42,9 +42,9 @@ test('a page whose host was replaced shows no access, an open outcome and the wa
     await expect(page.getByRole('button',{name:'Connect agent',exact:true})).toBeEnabled()
     const add=config=>page.evaluate(async config=>(await fetch('/ops/feeds',{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify({action:'add',config})})).json(),config)
-    await add({name:'Provider',type:'mcp',url:'http://127.0.0.1:'+provider.address().port+'/mcp'})
+    const {id}=await add({name:'Provider',type:'mcp',url:'http://127.0.0.1:'+provider.address().port+'/mcp'})
     await expect(page.locator('.netSources').getByRole('button',{name:'Provider'})).toContainText('Synced')
-    const {credential}=await add({name:'Reader',type:'gateway',route:{local:false}})
+    const {credential}=await add({name:'Reader',type:'gateway',route:{local:false,discover:[id]}})
     client=new Client({name:'plain',version:'1'})
     await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),
       {requestInit:{headers:{authorization:'Bearer '+credential}}}))

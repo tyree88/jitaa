@@ -77,7 +77,7 @@ test('local configuration is inert, reviewed per owner and bound to one gateway 
   await until(()=>source().state==='Synced')
   assert.equal((await connect(fresh)).status,409)
   assert.deepEqual(hub.snapshot('b').sources,[])
-  const {id:agent,credential}=await send({action:'add',config:{name:'Agent',type:'gateway',route:{local:false}}})
+  const {id:agent,credential}=await send({action:'add',config:{name:'Agent',type:'gateway',route:{local:false,discover:[id]}}})
   const client=new Client({name:'Test client',version:'1'})
   await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{headers:{authorization:'Bearer '+credential}}}))
   const {tools}=await client.listTools()
