@@ -460,14 +460,18 @@ class MergeCoordinatorTests(unittest.TestCase):
 
         # 2. Dangling symlink STOP and custom --kill-switch both fail closed before API calls
         stop.symlink_to("/nonexistent/state-stop-target")
+        client_sym = FakeMergeClient()
         with self.assertRaisesRegex(mc.MergeRefusedError, "kill switch"):
-            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient())
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client_sym)
+        self.assertEqual(client_sym.calls, [])
         stop.unlink()
 
         custom_stop = self.state.parent / "ext-stop"
         custom_stop.symlink_to("/nonexistent/stop-target")
+        client_c = FakeMergeClient()
         with self.assertRaisesRegex(mc.MergeRefusedError, "kill switch"):
-            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient(), kill_switch=custom_stop)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client_c, kill_switch=custom_stop)
+        self.assertEqual(client_c.calls, [])
         custom_stop.unlink()
 
         # 3. STOP created mid-verification (pr_after), during live_dev recheck, AND during pr_final read
@@ -546,6 +550,12 @@ class MergeCoordinatorTests(unittest.TestCase):
                     pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient(),
                     state_dir=sdir, now=1_700_000_001, **PINNED,
                 )
+            # A distinct (pr, head, new_dev_sha) tuple is NOT fenced by a clean 405/409/422 merge-error:
+            other_res = mc.coordinate_merge(
+                pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(dev_sha="9" * 40),
+                state_dir=sdir, now=1_700_000_002, **PINNED,
+            )
+            self.assertEqual(other_res["state"], "dry-run-eligible")
 
         # 3. When a platform branch/permission gate denies a post-recheck retarget with HTTP 403,
         # coordinator records 'uncertain' and FENCES ALL subsequent runs (even other PRs).

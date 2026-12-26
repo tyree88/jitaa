@@ -22,8 +22,9 @@
 
 `merge_coordinator.py` enforces `AGENTS.md` merge-time ownership, freshness,
 and **trusted workflow execution provenance** for PRs targeting `dev`. It
-**never** merges into `main` (which remains maintainer-only per `AGENTS.md`
-Rule 4).
+refuses any PR targeting `main` (atomic exclusion on a post-recheck retarget
+race remains **unresolved** pending a verified platform gate; `main` remains
+maintainer-only per `AGENTS.md` Rule 4).
 
 ## Why GitHub Actions Source Pinning Alone Is Not Enough
 
