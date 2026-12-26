@@ -96,6 +96,57 @@ class LifecycleRecheckTests(unittest.TestCase):
                 controller.lifecycle("ea-test", run, claimed, Path(directory) / "log")
             self.assertNotIsInstance(cm.exception, controller.JobStaleError)
 
+    def test_prelisten_unexpected_runner_claim_halts_with_runtime_error_not_stale(self):
+        run = {"id": 10, "run_attempt": 1, "head_sha": "head"}
+        queued = {"id": 20, "name": "acceptance"}
+        claimed = {"id": 20, "name": "acceptance", "runner_id": 999, "runner_name": "rogue"}
+        expected = {"GITHUB_REPOSITORY_ID": str(controller.REPO_ID)}
+        label = controller.label_for(run, queued["name"])
+
+        def fake_guest(vm, *args, **kwargs):
+            if args == ("sudo", "-u", "ea-ci", "env", "-i", "/usr/local/bin/ea-ci-prejob.sh"):
+                raise subprocess.CalledProcessError(1, args, stderr=b"mismatched GITHUB_REPOSITORY_ID")
+            return b""
+
+        runner = {"name": "ea-test", "id": 9, "busy": False, "labels": [{"name": label}]}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(controller, "command", return_value=b"tok\n"), \
+             patch.object(controller, "guest", side_effect=fake_guest), \
+             patch.object(controller, "api", side_effect=[run, queued, run, claimed]), \
+             patch.object(controller, "pages", return_value=[runner]), \
+             patch.object(controller, "authorize", return_value=expected):
+            with self.assertRaises(RuntimeError) as cm:
+                controller.lifecycle("ea-test", run, queued, Path(directory) / "log")
+            self.assertNotIsInstance(cm.exception, controller.JobStaleError)
+
+    def test_workflow_mismatch_at_recheck_halts_not_stale(self):
+        import base64
+        import test_controller
+        fixture = test_controller.Eligibility("test_current_owner_pr")
+        fixture.setUp()
+        pr = {**fixture.pr, "merge_commit_sha": "merge"}
+
+        def api(path):
+            if path.endswith("/pulls/1"):
+                return pr
+            if path.endswith("/git/ref/heads/dev"):
+                return {"object": {"sha": "def"}}
+            if path.endswith("/compare/def...abc"):
+                return {"status": "ahead", "base_commit": {"sha": "def"}, "merge_base_commit": {"sha": "def"}}
+            if path.endswith("/git/commits/merge"):
+                return {"sha": "merge", "parents": [{"sha": "def"}, {"sha": "abc"}]}
+            if "/contents/" in path:
+                return {"encoding": "base64", "content": base64.b64encode(b"tampered workflow").decode()}
+            raise AssertionError(path)
+
+        with patch.object(controller, "trusted_repo"), patch.object(controller, "api", side_effect=api):
+            # Discovery mode returns None cleanly
+            self.assertIsNone(controller.authorize(fixture.run, fixture.job))
+            # Recheck mode raises plain RuntimeError (not JobStaleError)
+            with self.assertRaises(RuntimeError) as cm:
+                controller.authorize(fixture.run, fixture.job, fail_on_workflow_mismatch=True)
+            self.assertNotIsInstance(cm.exception, controller.JobStaleError)
+
     def test_stop_timeout_is_not_swallowed(self):
         def command(*args, **kwargs):
             if args[:2] == ("limactl", "list"):
