@@ -188,8 +188,8 @@ export class Gateway {
     // Not 'close', which waits for every process that still holds a copy of the channel.
     child.once('exit',code=>{
       if(this.closed&&!lost&&this.state!=='Ended') return
-      if(code===3) this.problem='No supported read matched the task. Check the synced workload kinds and MCP tool names.'
-      if(code===4) this.problem='No exact match or too many matches. Check the connected sources or narrow the task.'
+      if(code===3) this.problem='No supported read matched the task. Check which connections this agent can find, their workload kinds and MCP tool names.'
+      if(code===4) this.problem='No exact match or too many matches. Check which connections this agent can find, or narrow the task.'
       if(code===2) this.problem='A read was refused, so the task stopped. Check the gateway events.'
       if(code===1 && this.state==='Loading model') return gone()
       if(code===1) this.problem??='Could not complete this task. Check the model and gateway events.'
@@ -279,7 +279,7 @@ export class Gateway {
     for(const {client} of this.clients.values()) client.close().catch(()=>{})
     this.pending=undefined
   }
-  async finish(state){
+  async finish(state,principal){
     if(this.closed) return this.closing
     this.ending=true
     this.state=state==='Revoked'?'Revoking':'Closing'
@@ -290,7 +290,7 @@ export class Gateway {
         outcome:state==='Ended'?'completed':'cancelled'}):{ok:true}
       this.authority.leave(this)
       this.state=ok?state:'Unavailable'
-      this.emit(this.state)
+      this.emit(this.state,principal?{principal}:{})
       this.channel?.destroy()
       return ok
     })()
@@ -301,20 +301,21 @@ export class Gateway {
     if(request===undefined) return this.cfg.dynamic?undefined:this.pending
     return [...this.grants.values()].find(p=>p.call===request)
   }
-  async decide(action,request,scope){
+  async decide(action,request,scope,principal){
+    const by=principal?{principal}:{}
     if(this.closed) return false
-    if(action==='revoke') return await this.finish('Revoked')||{outcome:'unconfirmed'}
+    if(action==='revoke') return await this.finish('Revoked',principal)||{outcome:'unconfirmed'}
     const p=this.requested(request)
     if(!p||p.ending||!p.active&&performance.now()>=p.until) return false
     if(action==='deny'){
       if(this.state!=='Needs approval'||p!==this.pending) return false
-      await this.retire(p,'Denied')
+      await this.retire(p,'Denied',principal)
       return true
     }
     if(action!=='approve') return false
     if(!p.active&&!this.current(p.rule)){
       this.problem='The connection or resource changed. Rediscover it in a fresh task.'
-      await this.retire(p,'Request ended')
+      await this.retire(p,'Request ended',principal)
       return false
     }
     let rule=p.rule
@@ -324,7 +325,7 @@ export class Gateway {
     }
     if(this.state==='Needs approval'&&p===this.pending){
       this.state='Approving'
-      p.note('Approving')
+      p.note('Approving',by)
     }
     const started=performance.now()
     this.asked=true
@@ -336,13 +337,13 @@ export class Gateway {
     if(this.closed||p.ending) return false
     if(!ok){
       if(p===this.pending) this.state='Needs approval'
-      p.note('Approval refused')
+      p.note('Approval refused',by)
       return false
     }
     if(!p.active){
       const late=performance.now()>=p.until
       if(late||!this.current(rule)){
-        await this.retire(p,late?'Request expired':'Request ended')
+        await this.retire(p,late?'Request expired':'Request ended',principal)
         return false
       }
       const left=seconds*1000-(performance.now()-started)
@@ -351,18 +352,18 @@ export class Gateway {
       this.expire(left)
       Object.assign(p,{active:true,deadline:this.deadline,until:this.until})
       this.settle(p,'Active')
-      p.note('Approved')
+      p.note('Approved',by)
     }
     return {assignment:p.assignment,deadline:p.deadline}
   }
-  async end(assignment){
+  async end(assignment,principal){
     const p=this.holding(assignment)
-    if(p) return {assignment,outcome:await this.retire(p)}
+    if(p) return {assignment,outcome:await this.retire(p,undefined,principal)}
   }
   // The owner lets this agent ask for grants of one approved read for other executions. The engine decides whom it can
   // name, how many, how much and until when. A read that came by delegation is not passed on: the new branch would not
   // end with the allowance above it.
-  async delegate(assignment,{recipients,grants:limit,reads,seconds}){
+  async delegate(assignment,{recipients,grants:limit,reads,seconds},principal){
     const from=this.holding(assignment),key='delegate/'+assignment
     if(this.closed||!from?.active||from.recipients||from.upstream||this.grants.has(key)) return
     const {rule,target,uid}=from,started=performance.now()
@@ -374,7 +375,7 @@ export class Gateway {
     else p.assignment=reply.assignment
     if(!reply.ok||this.closed||p.ending) return
     this.begin(p,started+seconds*1000)
-    p.note('Delegation allowed')
+    p.note('Delegation allowed',principal?{principal}:{})
     return {assignment:p.assignment,deadline:p.deadline}
   }
   // This agent asks for one of those grants. All agents of the owner share the engine's process, so only a recipient of
@@ -428,21 +429,22 @@ export class Gateway {
   // before the first wait, and only the engine's answer says that the assignment ended. The same read then gets no new
   // prompt in this execution. A request that is at the provider is given up at once: its late result is never offered to
   // the engine for release.
-  async retire(p,reason){
+  async retire(p,reason,principal){
+    const by=principal?{principal}:{}
     if(p.outcome) return p.outcome
     for(const each of [p,...this.authority.below(p)]) halt(each)
     if(p===this.pending){
       this.settle(p,[...this.grants.values()].some(g=>g.active)?'Active':'Connected')
-      p.note(reason)
+      p.note(reason,by)
     }
     // The engine can be deciding an approval of it now. Without an answer nobody knows what it approved.
     if(!p.assignment){
       await p.asked
       if(!p.assignment) return p.asked&&this.authority.ended?'unconfirmed':undefined
     }
-    p.note('Ending assignment')
+    p.note('Ending assignment',by)
     const {ok,outcome}=await this.authority.send({phase:'end',worker:this.execution,assignment:p.assignment})
-    if(!ok) p.note('End unconfirmed')
+    if(!ok) p.note('End unconfirmed',by)
     else if(!p.outcome) this.ended(p,outcome)
     return p.outcome??'unconfirmed'
   }
