@@ -4,13 +4,15 @@ async function post(path, body) {
   const reply = await fetch(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   })
-  if (!reply.ok) throw Object.assign(new Error('Command rejected'), { status:reply.status })
-  return reply.json()
+  const data = await reply.json().catch(() => ({}))
+  if (!reply.ok) throw Object.assign(new Error(data.error || 'Command rejected'), { status: reply.status, data, revoked: data.revoked })
+  return data
 }
 
 export function useRun(base='/play') {
   const send = useCallback((path,body)=>post(base+'/'+path,body),[base])
   const [run, setRun] = useState()
+  const [auth, setAuth] = useState()
   const [events, setEvents] = useState([])
   const [reconnect, setReconnect] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -19,10 +21,49 @@ export function useRun(base='/play') {
   useEffect(() => {
     let active = true
     send('session', {}).then(result => {
-      if (active) setRun(result.run)
-    }).catch(() => setError('Could not reach the local host. Reload to reconnect.'))
+      if (!active) return
+      setRun(result.run)
+      setAuth({
+        mode: result.mode || 'local',
+        authenticated: result.authenticated !== false,
+        principal: result.principal ?? null,
+        workspace: result.workspace ?? null,
+        workspaces: result.workspaces || [],
+        trustLimit: result.trustLimit || '',
+      })
+    }).catch(err => {
+      if (!active) return
+      if (err.data?.mode === 'verified') {
+        setRun(null)
+        setAuth({ mode: 'verified', authenticated: false, unavailable: err.status === 503,
+          error: err.status === 503 ? err.message : '' })
+      } else {
+        setError('Could not reach the local host. Reload to reconnect.')
+      }
+    })
     return () => { active = false }
   }, [])
+  const login = useCallback(async (key, workspace) => {
+    const body = { key, ...(workspace ? { workspace } : {}) }
+    const result = await send('session', body)
+    setRun(result.run)
+    setAuth({
+      mode: result.mode || 'verified',
+      authenticated: true,
+      principal: result.principal ?? null,
+      workspace: result.workspace ?? null,
+      workspaces: result.workspaces || [],
+      trustLimit: '',
+    })
+    setError('')
+    return result
+  }, [send])
+  const logout = useCallback(async () => {
+    await send('session', { action: 'logout' }).catch(() => {})
+    setEvents([])
+    setRun(null)
+    setAuth({ mode: 'verified', authenticated: false, principal: null, workspace: null, workspaces: [], trustLimit: '' })
+  }, [send])
   useEffect(() => {
     if (!run) return
     const connection = new EventSource(base+'/events/' + run)
@@ -89,5 +130,5 @@ export function useRun(base='/play') {
     }
   }
   const waiting = run === undefined || (run && !['checkpoint', 'proposed'].includes(latest?.kind))
-  return { send, run, events, latest, act, interrupt, decide, error, pending: busy, busy: busy || waiting || Boolean(error) }
+  return { send, run, auth, login, logout, events, latest, act, interrupt, decide, error, pending: busy, busy: busy || waiting || Boolean(error) }
 }

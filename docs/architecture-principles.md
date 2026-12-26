@@ -118,6 +118,8 @@ Bind one owner, worker, operation, canonical resource, recipient and deadline to
 
 The owner approves scope under policy. The trusted host enforces it independently of the requesting agent. The [Playground bridge](../examples/example-app/runtime/bridge.mjs) separates control commands from worker requests and the [host](../examples/example-app/runtime/host.py) retains handles. Other adapters must preserve the [trust boundary](../ARD.md) even when handle delivery differs.
 
+The Operations page can require an owner to sign in with a key that the host keeps only as a hash. The host then checks the owner's workspace again on each command, and a worker key cannot act as an owner ([owner checks](../examples/example-app/test/principals.test.mjs), [#203](https://github.com/tyree88/ephemeral-agents/issues/203)). Without a configured verifier the page runs in local evaluation mode, where the owner is not verified.
+
 **Test.**
 
 - <a id="p05-1"></a>**P05.1** Only an owner whose policy names the worker and resource can approve. Another owner and the requesting agent cannot.
