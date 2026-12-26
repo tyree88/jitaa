@@ -20,6 +20,7 @@ Covers:
 - ReadOnlyGhClient write refusal, and HTTPS client security boundaries.
 """
 import base64
+import contextlib
 import copy
 import fcntl
 import hashlib
@@ -27,6 +28,8 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -37,6 +40,9 @@ HEAD = "b" * 40
 DEV = "d" * 40
 MERGE = "a" * 40
 LANDED = "c" * 40
+BOT_ID = 99901
+BOT_LOGIN = "ephemeral-agents-reviewer[bot]"
+PINNED = {"reviewer_bot_id": BOT_ID, "reviewer_bot_login": BOT_LOGIN}
 RUN_ID = 51879889547
 RUN_ATTEMPT = 1
 SUITE_ID = 140230984499
@@ -261,18 +267,123 @@ class MergeCoordinatorTests(unittest.TestCase):
                 _unlock_tree(child)
         self._tmp.cleanup()
 
+    def _coord(self, **kwargs):
+        merged = {**PINNED, "state_dir": self.state, **kwargs}
+        return mc.coordinate_merge(**merged)
+
+    def test_every_merge_path_refuses_omitted_partial_invalid_and_wrong_reviewer_identity(self):
+        # 1. Omitted both, partial ID-only, partial login-only fail closed BEFORE any API call on execute=True, execute=False, and verify_merge_candidate
+        for bad_pair in (
+            (None, None),
+            (BOT_ID, None),
+            (None, BOT_LOGIN),
+        ):
+            for execute in (True, False):
+                client = FakeMergeClient()
+                with self.assertRaisesRegex(mc.MergeRefusedError, "required"):
+                    mc.coordinate_merge(
+                        pr_number=336, head_sha=HEAD, execute=execute, client=client,
+                        state_dir=self.state, reviewer_bot_id=bad_pair[0], reviewer_bot_login=bad_pair[1],
+                    )
+                self.assertEqual(client.calls, [])
+            client_v = FakeMergeClient()
+            with self.assertRaisesRegex(mc.MergeRefusedError, "required"):
+                mc.verify_merge_candidate(
+                    client_v, pr_number=336, head_sha=HEAD,
+                    reviewer_bot_id=bad_pair[0], reviewer_bot_login=bad_pair[1],
+                )
+            self.assertEqual(client_v.calls, [])
+
+        # 2. Invalid reviewer identity configs (owner ID, zero, negative, bool, non-[bot], malformed login) refused before API calls
+        for bad_id, bad_login in (
+            (mc.OWNER_ID, BOT_LOGIN),
+            (0, BOT_LOGIN),
+            (-5, BOT_LOGIN),
+            (True, BOT_LOGIN),
+            (BOT_ID, ""),
+            (BOT_ID, "[bot]"),
+            (BOT_ID, "tyree88"),
+            (BOT_ID, "UPPER[bot]"),
+            (BOT_ID, "bad space[bot]"),
+        ):
+            client = FakeMergeClient()
+            with self.assertRaises(mc.MergeRefusedError):
+                mc.coordinate_merge(
+                    pr_number=336, head_sha=HEAD, execute=True, client=client,
+                    state_dir=self.state, reviewer_bot_id=bad_id, reviewer_bot_login=bad_login,
+                )
+            self.assertEqual(client.calls, [])
+
+        # 3. CLI main() fails closed on omitted or partial --reviewer-bot-id / --reviewer-bot-login (never executes)
+        for bad_argv in (
+            ["--pr", "336", "--head-sha", HEAD, "--execute"],
+            ["--pr", "336", "--head-sha", HEAD, "--reviewer-bot-id", str(BOT_ID), "--execute"],
+            ["--pr", "336", "--head-sha", HEAD, "--reviewer-bot-login", BOT_LOGIN, "--execute"],
+            ["--pr", "336", "--head-sha", HEAD],
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                with self.assertRaises(SystemExit) as cm:
+                    mc.main(bad_argv)
+            self.assertNotEqual(cm.exception.code, 0)
+            self.assertIn("required", buf.getvalue())
+
+        # CLI main() with invalid owner ID or non-bot login raises MergeRefusedError before opening HTTPS client
+        with self.assertRaisesRegex(mc.MergeRefusedError, "non-owner"):
+            mc.main(["--pr", "336", "--head-sha", HEAD,
+                     "--reviewer-bot-id", str(mc.OWNER_ID), "--reviewer-bot-login", BOT_LOGIN, "--execute"])
+        with self.assertRaisesRegex(mc.MergeRefusedError, r"\[bot\]"):
+            mc.main(["--pr", "336", "--head-sha", HEAD,
+                     "--reviewer-bot-id", str(BOT_ID), "--reviewer-bot-login", "tyree88", "--execute"])
+
+        # Subprocess CLI entrypoint fails closed with non-zero exit on omitted, partial, and owner IDs
+        script = str(Path(mc.__file__).resolve())
+        for cli_args in (
+            ["--pr", "336", "--head-sha", HEAD, "--execute"],
+            ["--pr", "336", "--head-sha", HEAD, "--reviewer-bot-id", str(BOT_ID), "--execute"],
+            ["--pr", "336", "--head-sha", HEAD, "--reviewer-bot-login", BOT_LOGIN, "--execute"],
+            ["--pr", "336", "--head-sha", HEAD, "--reviewer-bot-id", str(mc.OWNER_ID), "--reviewer-bot-login", BOT_LOGIN, "--execute"],
+        ):
+            proc = subprocess.run(
+                [sys.executable, script, *cli_args],
+                env={"PATH": "/usr/bin:/bin", "EA_MERGE_TOKEN": "synthetic-never-used"},
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(proc.returncode, 0, msg=f"CLI unexpectedly exited 0 for {cli_args}")
+
+        # 4. Status published with missing creator, bool creator.id, wrong type/ID/login refused on execute=True with 0 PUTs
+        for bad_statuses, expected_re in (
+            ([{"id": 62571724102, "context": mc.STATUS_CONTEXT, "state": "success", "description": "ok"}], "creator"),
+            ([{"id": 62571724102, "context": mc.STATUS_CONTEXT, "state": "success", "description": "ok",
+               "creator": {"id": True, "login": BOT_LOGIN, "type": "Bot"}}], "bot ID"),
+            ([{"id": 62571724102, "context": mc.STATUS_CONTEXT, "state": "success", "description": "ok",
+               "creator": {"id": BOT_ID, "login": "tyree88", "type": "User"}}], "GitHub App bot"),
+            ([{"id": 62571724102, "context": mc.STATUS_CONTEXT, "state": "success", "description": "ok",
+               "creator": {"id": 12345, "login": BOT_LOGIN, "type": "Bot"}}], "bot ID"),
+            ([{"id": 62571724102, "context": mc.STATUS_CONTEXT, "state": "success", "description": "ok",
+               "creator": {"id": BOT_ID, "login": "other-app[bot]", "type": "Bot"}}], "bot login"),
+        ):
+            client = FakeMergeClient(statuses=bad_statuses)
+            with self.assertRaisesRegex(mc.MergeRefusedError, expected_re):
+                mc.coordinate_merge(
+                    pr_number=336, head_sha=HEAD, execute=True, client=client,
+                    state_dir=self.state, reviewer_bot_id=1 if bad_statuses[0].get("creator", {}).get("id") is True else BOT_ID,
+                    reviewer_bot_login=BOT_LOGIN,
+                )
+            self.assertFalse(any(m == "PUT" for m, _, _ in client.calls))
+
     def test_refuses_main_target_and_pre_put_retarget_to_main(self):
         client = FakeMergeClient()
         client.pr["base"]["ref"] = "main"
         with self.assertRaisesRegex(mc.MergeRefusedError, "dev"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=client, state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client)
         self.assertFalse(any(m == "PUT" for m, _, _ in client.calls))
 
         retargeted = copy.deepcopy(FakeMergeClient().pr)
         retargeted["base"]["ref"] = "main"
         client2 = FakeMergeClient(pr_final=retargeted)
         with self.assertRaisesRegex(mc.MergeRefusedError, "PR target, state, or head changed"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=client2, state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client2)
         self.assertFalse(any(m == "PUT" for m, _, _ in client2.calls))
 
     def test_kill_switch_stops_before_api_and_before_put_including_symlink(self):
@@ -280,15 +391,14 @@ class MergeCoordinatorTests(unittest.TestCase):
         stop.write_text("halted\n", encoding="utf-8")
         client = FakeMergeClient()
         with self.assertRaisesRegex(mc.MergeRefusedError, "kill switch"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=client, state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client)
         self.assertEqual(client.calls, [])
         stop.unlink()
 
         custom_stop = self.state.parent / "ext-stop"
         custom_stop.symlink_to("/nonexistent/stop-target")
         with self.assertRaisesRegex(mc.MergeRefusedError, "kill switch"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient(),
-                                state_dir=self.state, kill_switch=custom_stop)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient(), kill_switch=custom_stop)
         custom_stop.unlink()
 
         def create_stop_on_second_read(n):
@@ -296,7 +406,7 @@ class MergeCoordinatorTests(unittest.TestCase):
                 (self.state / "STOP").write_text("late-stop\n", encoding="utf-8")
         client3 = FakeMergeClient(on_pr_read=create_stop_on_second_read)
         with self.assertRaisesRegex(mc.MergeRefusedError, "kill switch"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=client3, state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client3)
         self.assertFalse(any(m == "PUT" for m, _, _ in client3.calls))
 
     def test_competing_host_lock_and_unsafe_state_files_refused(self):
@@ -307,27 +417,27 @@ class MergeCoordinatorTests(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             client = FakeMergeClient()
             with self.assertRaisesRegex(mc.MergeRefusedError, "lock"):
-                mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=client, state_dir=self.state)
+                self._coord(pr_number=336, head_sha=HEAD, execute=False, client=client)
             self.assertEqual(client.calls, [])
         lock_file.unlink()
 
         link_state = self.state.parent / "state-link"
         link_state.symlink_to(self.state)
         with self.assertRaisesRegex(mc.MergeRefusedError, "symlink"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), state_dir=link_state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), state_dir=link_state)
 
         loose = self.state.parent / "loose-state"
         loose.mkdir(mode=0o755)
         os.chmod(loose, 0o755)
         with self.assertRaisesRegex(mc.MergeRefusedError, "0700"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), state_dir=loose)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), state_dir=loose)
 
         target = self.state.parent / "other.jsonl"
         target.write_text("", encoding="utf-8")
         os.chmod(target, 0o600)
         os.link(target, self.state / "merges.jsonl")
         with self.assertRaisesRegex(mc.MergeRefusedError, "single-link"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient())
 
     def test_dry_run_verifies_all_gates_including_snapshot_and_local_ci_receipts(self):
         snap = _make_frozen_snapshot(self.base, TRUSTED_OFFLINE_BYTES)
@@ -342,21 +452,22 @@ class MergeCoordinatorTests(unittest.TestCase):
                 "vm": job["runner_name"], "runner_id": job["runner_id"],
             }), encoding="utf-8")
             os.chmod(rec, 0o600)
-        res = mc.coordinate_merge(
-            pr_number=336, head_sha=HEAD, execute=False, client=client, state_dir=self.state,
+        res = self._coord(
+            pr_number=336, head_sha=HEAD, execute=False, client=client,
             trusted_snapshot=snap, local_ci_state=ci_state, now=1_700_000_000,
         )
         self.assertEqual(res["state"], "dry-run-eligible")
         self.assertEqual(res["workflow_run_id"], RUN_ID)
         self.assertEqual(res["offline_workflow_sha256"], TRUSTED_OFFLINE_SHA256)
+        self.assertEqual(res["reviewer_bot_id"], BOT_ID)
+        self.assertEqual(res["reviewer_bot_login"], BOT_LOGIN)
         self.assertIsNone(res["merged_sha"])
         self.assertFalse(any(m == "PUT" for m, _, _ in client.calls))
 
     def test_execute_merges_once_and_blocks_duplicate_retry(self):
         client = FakeMergeClient()
-        res = mc.coordinate_merge(
-            pr_number=336, head_sha=HEAD, execute=True, client=client, state_dir=self.state,
-            reviewer_bot_id=99901, reviewer_bot_login="ephemeral-agents-reviewer[bot]",
+        res = self._coord(
+            pr_number=336, head_sha=HEAD, execute=True, client=client,
             now=1_700_000_000,
         )
         self.assertEqual(res["state"], "merged")
@@ -365,54 +476,53 @@ class MergeCoordinatorTests(unittest.TestCase):
         self.assertEqual(put_calls, [(f"repos/{mc.REPO}/pulls/336/merge", {"sha": HEAD, "merge_method": "merge"})])
         client2 = FakeMergeClient()
         with self.assertRaisesRegex(mc.MergeRefusedError, "duplicate"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=client2, state_dir=self.state, now=1_700_000_001)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client2, now=1_700_000_001)
         self.assertFalse(any(m == "PUT" for m, _, _ in client2.calls))
 
     def test_dev_advancing_before_put_aborts_without_merging(self):
         client = FakeMergeClient(final_dev_sha="9" * 40)
         with self.assertRaisesRegex(mc.MergeRefusedError, "dev advanced"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=client, state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client)
         self.assertFalse(any(m == "PUT" for m, _, _ in client.calls))
 
     def test_uncertain_merging_unknown_and_corrupted_records_fence_all_runs(self):
         client = FakeMergeClient(merge_response=mc.MergeRefusedError("network timeout"))
         with self.assertRaises(mc.MergeRefusedError):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=client, state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client)
         client2 = FakeMergeClient()
         with self.assertRaisesRegex(mc.MergeRefusedError, "Unreconciled uncertain"):
-            mc.coordinate_merge(pr_number=337, head_sha="e" * 40, execute=False, client=client2, state_dir=self.state)
+            self._coord(pr_number=337, head_sha="e" * 40, execute=False, client=client2)
         self.assertEqual(client2.calls, [])
 
         log = self.state / "merges.jsonl"
         with log.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"pr_number": 336, "head_sha": HEAD, "dev_sha": DEV, "state": "reconcild"}) + "\n")
         with self.assertRaisesRegex(mc.MergeRefusedError, "Invalid or unknown state"):
-            mc.coordinate_merge(pr_number=337, head_sha="e" * 40, execute=False, client=FakeMergeClient(), state_dir=self.state)
+            self._coord(pr_number=337, head_sha="e" * 40, execute=False, client=FakeMergeClient())
 
         log.write_text(json.dumps({"pr_number": 336, "head_sha": HEAD, "dev_sha": DEV, "state": "reconciled"}) + "\n", encoding="utf-8")
         os.chmod(log, 0o600)
         with self.assertRaisesRegex(mc.MergeRefusedError, "HTTP 500"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient(merge_response=(500, {}, None)), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient(merge_response=(500, {}, None)))
         with self.assertRaisesRegex(mc.MergeRefusedError, "Unreconciled uncertain"):
-            mc.coordinate_merge(pr_number=337, head_sha="e" * 40, execute=False, client=FakeMergeClient(), state_dir=self.state)
+            self._coord(pr_number=337, head_sha="e" * 40, execute=False, client=FakeMergeClient())
 
         log.write_text(json.dumps({"pr_number": 336, "head_sha": HEAD, "dev_sha": DEV, "state": "merging"}) + "\n", encoding="utf-8")
         with self.assertRaisesRegex(mc.MergeRefusedError, "Unreconciled merging"):
-            mc.coordinate_merge(pr_number=337, head_sha="e" * 40, execute=False, client=FakeMergeClient(), state_dir=self.state)
+            self._coord(pr_number=337, head_sha="e" * 40, execute=False, client=FakeMergeClient())
         log.write_bytes(b"\xff\xfe\xfd")
         with self.assertRaisesRegex(mc.MergeRefusedError, "decode"):
-            mc.coordinate_merge(pr_number=337, head_sha="e" * 40, execute=False, client=FakeMergeClient(), state_dir=self.state)
+            self._coord(pr_number=337, head_sha="e" * 40, execute=False, client=FakeMergeClient())
 
     def test_clean_409_refusal_records_merge_error_and_blocks_blind_retry(self):
         client = FakeMergeClient(merge_response=(409, {}, None))
         with self.assertRaisesRegex(mc.MergeRefusedError, "HTTP 409"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=client, state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client)
         client2 = FakeMergeClient()
         with self.assertRaisesRegex(mc.MergeRefusedError, "merge-error"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=True, client=client2, state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client2)
 
     def test_workflow_spoofing_alteration_removal_and_runner_escape_negative_controls(self):
-        # NC-W1: PR alters offline.yml while retaining all 5 context names & GitHub Actions app.id 15368
         mod_tree = {"truncated": False, "tree": [
             {"path": ".github/workflows", "mode": "040000", "type": "tree", "sha": "7" * 40},
             {"path": mc.REQUIRED_WORKFLOW_PATH, "mode": "100644", "type": "blob", "sha": MOD_BLOB_SHA},
@@ -423,12 +533,9 @@ class MergeCoordinatorTests(unittest.TestCase):
             head_tree=mod_tree, merge_tree=mod_tree,
             head_wf_content=mod_content, merge_wf_content=mod_content,
         )
-        # Even WITH a workflow review comment, refuses without explicit pinned workflow digest / snapshot!
         with self.assertRaisesRegex(mc.MergeRefusedError, "explicit --trusted-snapshot or --approved-workflow-sha256"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=c_w1,
-                                state_dir=self.state, workflow_review_comment_id=8001)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=c_w1, workflow_review_comment_id=8001)
 
-        # NC-W2: PR deletes offline.yml and replaces with shadow workflow emitting all 5 context names
         deleted_tree = {"truncated": False, "tree": [
             {"path": ".github/workflows", "mode": "040000", "type": "tree", "sha": "6" * 40},
             {"path": ".github/workflows/spoof.yml", "mode": "100644", "type": "blob", "sha": MOD_BLOB_SHA},
@@ -438,108 +545,83 @@ class MergeCoordinatorTests(unittest.TestCase):
             head_tree=deleted_tree, merge_tree=deleted_tree,
         )
         with self.assertRaisesRegex(mc.MergeRefusedError, "missing"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=c_w2,
-                                state_dir=self.state, workflow_review_comment_id=8001)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=c_w2, workflow_review_comment_id=8001)
 
-        # NC-W2b: Even if offline.yml exists, workflow run executed .github/workflows/spoof.yml -> refused!
         spoof_run = copy.deepcopy(FakeMergeClient().workflow_run)
         spoof_run["path"] = ".github/workflows/spoof.yml"
         with self.assertRaisesRegex(mc.MergeRefusedError, "workflow run provenance"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(workflow_run=spoof_run), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(workflow_run=spoof_run))
 
-        # NC-W3: Unchanged offline.yml + shadow workflow adds a second `acceptance` check_run in another check_suite
         shadow_checks = list(FakeMergeClient().check_runs) + [{
             "id": 999999, "name": "acceptance", "head_sha": HEAD, "status": "completed", "conclusion": "success",
             "app": {"id": mc.ACTIONS_APP_ID}, "check_suite": {"id": 999999999},
         }]
         with self.assertRaisesRegex(mc.MergeRefusedError, "single workflow check_suite|Shadow"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(check_runs=shadow_checks), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(check_runs=shadow_checks))
 
-        # NC-W3b: Shadow check_run with LOWER id (so latest_by_name stays in trusted suite) still refused!
         shadow_lower = [{
             "id": 1, "name": "acceptance", "head_sha": HEAD, "status": "completed", "conclusion": "success",
             "app": {"id": mc.ACTIONS_APP_ID}, "check_suite": {"id": 999999999},
         }] + list(FakeMergeClient().check_runs)
         with self.assertRaisesRegex(mc.MergeRefusedError, "Shadow or competing workflow"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(check_runs=shadow_lower), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(check_runs=shadow_lower))
 
-        # NC-W4a: Runner label escape to ubuntu-latest (even with matching runner_name) refused!
         hosted_label_jobs = copy.deepcopy(FakeMergeClient().jobs_by_id)
         hosted_label_jobs[100]["labels"] = ["ubuntu-latest"]
         with self.assertRaisesRegex(mc.MergeRefusedError, "ephemeral local-CI runner"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(jobs_by_id=hosted_label_jobs), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(jobs_by_id=hosted_label_jobs))
 
-        # NC-W4b: Non-ephemeral runner_name (even with matching label) refused!
         hosted_name_jobs = copy.deepcopy(FakeMergeClient().jobs_by_id)
         hosted_name_jobs[100]["runner_name"] = "GitHub Actions 42"
         with self.assertRaisesRegex(mc.MergeRefusedError, "ephemeral local-CI runner"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(jobs_by_id=hosted_name_jobs), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(jobs_by_id=hosted_name_jobs))
 
-        # NC-W5: Spoofed workflow event (`push`) or stale PR `base.sha` on workflow run refused!
         push_run = copy.deepcopy(FakeMergeClient().workflow_run)
         push_run["event"] = "push"
         with self.assertRaisesRegex(mc.MergeRefusedError, "workflow run provenance"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(workflow_run=push_run), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(workflow_run=push_run))
         stale_base_run = copy.deepcopy(FakeMergeClient().workflow_run)
         stale_base_run["pull_requests"][0]["base"]["sha"] = "0" * 40
         with self.assertRaisesRegex(mc.MergeRefusedError, "workflow run provenance"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(workflow_run=stale_base_run), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(workflow_run=stale_base_run))
 
-        # NC-W6: Mixed workflow runs across the 5 checks refused!
         mixed_jobs = copy.deepcopy(FakeMergeClient().jobs_by_id)
         mixed_jobs[104]["run_id"] = RUN_ID + 1
         mixed_jobs[104]["labels"] = [f"ea-dev-{RUN_ID + 1}-{RUN_ATTEMPT}-playground"]
         mixed_jobs[104]["runner_name"] = f"ea-dev-{RUN_ID + 1}-{RUN_ATTEMPT}-a0b1c204"
         with self.assertRaisesRegex(mc.MergeRefusedError, "single offline.yml workflow run"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(jobs_by_id=mixed_jobs), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(jobs_by_id=mixed_jobs))
 
-        # NC-W6b: Runner reuse across two required jobs (must be 5 distinct disposable VMs) refused!
         reused_runner_jobs = copy.deepcopy(FakeMergeClient().jobs_by_id)
         reused_runner_jobs[101]["runner_id"] = reused_runner_jobs[100]["runner_id"]
         reused_runner_jobs[101]["runner_name"] = reused_runner_jobs[100]["runner_name"]
         with self.assertRaisesRegex(mc.MergeRefusedError, "distinct disposable runners"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(jobs_by_id=reused_runner_jobs), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(jobs_by_id=reused_runner_jobs))
 
-        # NC-W6c: Workflow run check_suite_id mismatch refused!
         wrong_suite_run = copy.deepcopy(FakeMergeClient().workflow_run)
         wrong_suite_run["check_suite_id"] = SUITE_ID + 1
         with self.assertRaisesRegex(mc.MergeRefusedError, "workflow run provenance"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(workflow_run=wrong_suite_run), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(workflow_run=wrong_suite_run))
 
-        # NC-W7: Test-merge commit offline.yml differs from PR head refused!
         c_w7 = FakeMergeClient(merge_tree=mod_tree, merge_wf_content=mod_content)
         with self.assertRaisesRegex(mc.MergeRefusedError, "Test-merge offline.yml digest differs"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=c_w7, state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=c_w7)
 
-        # NC-W8: Frozen trusted snapshot mismatch & tampered local CI receipt refused!
         wrong_snap = _make_frozen_snapshot(self.base, TAMPERED_OFFLINE_BYTES)
         with self.assertRaisesRegex(mc.MergeRefusedError, "frozen trusted snapshot"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(), state_dir=self.state, trusted_snapshot=wrong_snap)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), trusted_snapshot=wrong_snap)
         bad_ci_state = self.base / "bad-ci-state"
         bad_ci_state.mkdir(mode=0o700)
         with self.assertRaisesRegex(mc.MergeRefusedError, "Unable to open private file"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(), state_dir=self.state, local_ci_state=bad_ci_state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), local_ci_state=bad_ci_state)
 
-        # Positive control: explicitly approved workflow digest + verified review comment passes
         c_ok = FakeMergeClient(
             files=[{"filename": mc.REQUIRED_WORKFLOW_PATH}],
             head_tree=mod_tree, merge_tree=mod_tree,
             head_wf_content=mod_content, merge_wf_content=mod_content,
         )
-        res = mc.coordinate_merge(
-            pr_number=336, head_sha=HEAD, execute=False, client=c_ok, state_dir=self.state,
+        res = self._coord(
+            pr_number=336, head_sha=HEAD, execute=False, client=c_ok,
             workflow_review_comment_id=8001, approved_workflow_sha256=TAMPERED_OFFLINE_SHA256,
         )
         self.assertEqual(res["offline_workflow_sha256"], TAMPERED_OFFLINE_SHA256)
@@ -547,17 +629,16 @@ class MergeCoordinatorTests(unittest.TestCase):
     def test_rejects_bad_clocks_repo_pr_state_checks_and_review_status(self):
         for bad_now in (True, False, float("inf"), float("nan"), -1, 10**400, "now"):
             with self.assertRaisesRegex(mc.MergeRefusedError, "clock"):
-                mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), state_dir=self.state, now=bad_now)
+                self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), now=bad_now)
 
         with self.assertRaisesRegex(mc.MergeRefusedError, "Repository"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(repo={"id": mc.REPO_ID, "private": False, "owner": {"id": mc.OWNER_ID}}),
-                                state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False,
+                        client=FakeMergeClient(repo={"id": mc.REPO_ID, "private": False, "owner": {"id": mc.OWNER_ID}}))
 
         dirty = FakeMergeClient()
         dirty.pr["mergeable_state"] = "unstable"
         with self.assertRaisesRegex(mc.MergeRefusedError, "clean"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=dirty, state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=dirty)
 
         bad_runs = [
             {"id": 100 + i, "name": name, "head_sha": HEAD, "status": "completed", "conclusion": "success",
@@ -565,7 +646,7 @@ class MergeCoordinatorTests(unittest.TestCase):
             for i, name in enumerate(mc.REQUIRED_CHECKS)
         ]
         with self.assertRaisesRegex(mc.MergeRefusedError, "acceptance"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(check_runs=bad_runs), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(check_runs=bad_runs))
 
         wrong_sha_runs = [
             {"id": 100 + i, "name": name, "head_sha": "0" * 40 if name == "playground" else HEAD,
@@ -573,7 +654,7 @@ class MergeCoordinatorTests(unittest.TestCase):
             for i, name in enumerate(mc.REQUIRED_CHECKS)
         ]
         with self.assertRaisesRegex(mc.MergeRefusedError, "playground"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(check_runs=wrong_sha_runs), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(check_runs=wrong_sha_runs))
 
         rerun_fail = [
             *[{"id": 100 + i, "name": name, "head_sha": HEAD, "status": "completed", "conclusion": "success",
@@ -583,28 +664,28 @@ class MergeCoordinatorTests(unittest.TestCase):
              "app": {"id": mc.ACTIONS_APP_ID}, "check_suite": {"id": SUITE_ID}},
         ]
         with self.assertRaisesRegex(mc.MergeRefusedError, "postgres"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(check_runs=rerun_fail), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(check_runs=rerun_fail))
 
         with self.assertRaisesRegex(mc.MergeRefusedError, "agent-review"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(statuses=[]), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(statuses=[]))
         with self.assertRaisesRegex(mc.MergeRefusedError, "bot ID"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), state_dir=self.state, reviewer_bot_id=12345)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), reviewer_bot_id=12345)
         with self.assertRaisesRegex(mc.MergeRefusedError, "bot login"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), state_dir=self.state, reviewer_bot_login="other-app[bot]")
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(), reviewer_bot_login="other-app[bot]")
         human_status = [{
             "id": 62571724102, "context": mc.STATUS_CONTEXT, "state": "success",
-            "description": "Reviewed by human", "creator": {"id": 99901, "login": "tyree88", "type": "User"},
+            "description": "Reviewed by human", "creator": {"id": BOT_ID, "login": "tyree88", "type": "User"},
         }]
         with self.assertRaisesRegex(mc.MergeRefusedError, "GitHub App bot"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(statuses=human_status), state_dir=self.state, reviewer_bot_id=99901)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(statuses=human_status))
         superseded_status = [
             {"id": 62571724102, "context": mc.STATUS_CONTEXT, "state": "success",
-             "description": "ok", "creator": {"id": 99901, "login": "ephemeral-agents-reviewer[bot]", "type": "Bot"}},
+             "description": "ok", "creator": {"id": BOT_ID, "login": BOT_LOGIN, "type": "Bot"}},
             {"id": 62571724999, "context": mc.STATUS_CONTEXT, "state": "failure",
-             "description": "blocked", "creator": {"id": 99901, "login": "ephemeral-agents-reviewer[bot]", "type": "Bot"}},
+             "description": "blocked", "creator": {"id": BOT_ID, "login": BOT_LOGIN, "type": "Bot"}},
         ]
         with self.assertRaisesRegex(mc.MergeRefusedError, "agent-review"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(statuses=superseded_status), state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(statuses=superseded_status))
 
     def test_workflow_change_requires_specific_verified_review_comment(self):
         head_tree = {"truncated": False, "tree": [
@@ -615,9 +696,9 @@ class MergeCoordinatorTests(unittest.TestCase):
         mod_content = _content_payload(TAMPERED_OFFLINE_BYTES, MOD_BLOB_SHA)
         files = [{"filename": mc.REQUIRED_WORKFLOW_PATH}]
         with self.assertRaisesRegex(mc.MergeRefusedError, "workflow_review_comment_id"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(files=files, head_tree=head_tree, head_wf_content=mod_content),
-                                state_dir=self.state, approved_workflow_sha256=TAMPERED_OFFLINE_SHA256)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False,
+                        client=FakeMergeClient(files=files, head_tree=head_tree, head_wf_content=mod_content),
+                        approved_workflow_sha256=TAMPERED_OFFLINE_SHA256)
 
         no_path_comment = {
             "id": 8001, "user": {"id": mc.OWNER_ID},
@@ -626,10 +707,9 @@ class MergeCoordinatorTests(unittest.TestCase):
             "body": f"Reviewed PR at {HEAD}. No check weakened.",
         }
         with self.assertRaisesRegex(mc.MergeRefusedError, "Workflow review comment"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(files=files, head_tree=head_tree, head_wf_content=mod_content, comment=no_path_comment),
-                                state_dir=self.state, workflow_review_comment_id=8001,
-                                approved_workflow_sha256=TAMPERED_OFFLINE_SHA256)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False,
+                        client=FakeMergeClient(files=files, head_tree=head_tree, head_wf_content=mod_content, comment=no_path_comment),
+                        workflow_review_comment_id=8001, approved_workflow_sha256=TAMPERED_OFFLINE_SHA256)
 
         no_attest_comment = {
             "id": 8001, "user": {"id": mc.OWNER_ID},
@@ -638,10 +718,9 @@ class MergeCoordinatorTests(unittest.TestCase):
             "body": f"Touched .github/workflows/offline.yml at {HEAD}.",
         }
         with self.assertRaisesRegex(mc.MergeRefusedError, "Workflow review comment"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(files=files, head_tree=head_tree, head_wf_content=mod_content, comment=no_attest_comment),
-                                state_dir=self.state, workflow_review_comment_id=8001,
-                                approved_workflow_sha256=TAMPERED_OFFLINE_SHA256)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False,
+                        client=FakeMergeClient(files=files, head_tree=head_tree, head_wf_content=mod_content, comment=no_attest_comment),
+                        workflow_review_comment_id=8001, approved_workflow_sha256=TAMPERED_OFFLINE_SHA256)
 
         bad_url_comment = {
             "id": 8001, "user": {"id": mc.OWNER_ID},
@@ -650,20 +729,17 @@ class MergeCoordinatorTests(unittest.TestCase):
             "body": f"Reviewed .github/workflows/offline.yml at {HEAD}. No check weakened.",
         }
         with self.assertRaisesRegex(mc.MergeRefusedError, "Workflow review comment"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(files=files, head_tree=head_tree, head_wf_content=mod_content, comment=bad_url_comment),
-                                state_dir=self.state, workflow_review_comment_id=8001,
-                                approved_workflow_sha256=TAMPERED_OFFLINE_SHA256)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False,
+                        client=FakeMergeClient(files=files, head_tree=head_tree, head_wf_content=mod_content, comment=bad_url_comment),
+                        workflow_review_comment_id=8001, approved_workflow_sha256=TAMPERED_OFFLINE_SHA256)
 
         with self.assertRaisesRegex(mc.MergeRefusedError, "truncated"):
-            mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                client=FakeMergeClient(head_tree={"truncated": True, "tree": []}),
-                                state_dir=self.state)
+            self._coord(pr_number=336, head_sha=HEAD, execute=False,
+                        client=FakeMergeClient(head_tree={"truncated": True, "tree": []}))
 
-        res = mc.coordinate_merge(pr_number=336, head_sha=HEAD, execute=False,
-                                  client=FakeMergeClient(files=files, head_tree=head_tree, head_wf_content=mod_content),
-                                  state_dir=self.state, workflow_review_comment_id=8001,
-                                  approved_workflow_sha256=TAMPERED_OFFLINE_SHA256)
+        res = self._coord(pr_number=336, head_sha=HEAD, execute=False,
+                          client=FakeMergeClient(files=files, head_tree=head_tree, head_wf_content=mod_content),
+                          workflow_review_comment_id=8001, approved_workflow_sha256=TAMPERED_OFFLINE_SHA256)
         self.assertEqual(res["changed_workflows"], [mc.REQUIRED_WORKFLOW_PATH])
 
     def test_clients_refuse_writes_redirects_foreign_hosts_and_redact_token(self):

@@ -14,8 +14,9 @@ execution provenance:
   end-to-end provenance of all 5 required checks (`check-runs` -> `actions/jobs`
   -> single `actions/runs` on `.github/workflows/offline.yml`, 5 distinct
   ephemeral local-CI runners, zero shadow-workflow collisions, optional local
-  controller receipts), `agent-review=success` status (with optional pinned
-  Reviewer App bot identity), and immutable Git Tree workflow-change audit.
+  controller receipts), `agent-review=success` status from the mandatory pinned
+  Reviewer App bot identity (`reviewer_bot_id` + `reviewer_bot_login`), and
+  immutable Git Tree workflow-change audit.
 - Writes durable `fsync`-backed state (`merging` -> `merged`/`merge-error`/
   `uncertain`). Any `merging` or `uncertain` record fences all future runs
   until an operator reconciles it; duplicate `(pr, head, dev)` retries are
@@ -61,6 +62,7 @@ MAX_PR_FILES = 3000
 MAX_PRIVATE_FILE_BYTES = 1024 * 1024
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+BOT_LOGIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\[bot\]$")
 VALID_STATES = frozenset({
     "dry-run-eligible",
     "merging",
@@ -88,6 +90,18 @@ class MergeRefusedError(RuntimeError):
 
 def _is_positive_int(value):
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _validate_reviewer_identity(reviewer_bot_id, reviewer_bot_login):
+    """Unconditionally require a complete, valid trusted Reviewer App bot identity."""
+    if reviewer_bot_id is None or reviewer_bot_login is None:
+        raise MergeRefusedError(
+            "Both reviewer_bot_id and reviewer_bot_login are required; refusing unpinned or partial reviewer identity"
+        )
+    if not _is_positive_int(reviewer_bot_id) or reviewer_bot_id == OWNER_ID:
+        raise MergeRefusedError("Configured reviewer_bot_id must be a positive non-owner integer")
+    if not isinstance(reviewer_bot_login, str) or not BOT_LOGIN_RE.fullmatch(reviewer_bot_login):
+        raise MergeRefusedError("Configured reviewer_bot_login must be a valid GitHub App [bot] login")
 
 
 def _expect_dict(value, label):
@@ -773,6 +787,7 @@ def verify_merge_candidate(client, *, pr_number, head_sha, reviewer_bot_id=None,
         raise MergeRefusedError("PR number must be a positive integer")
     if not isinstance(head_sha, str) or not HEX40.fullmatch(head_sha):
         raise MergeRefusedError("Expected head SHA must be a 40-char lowercase hex digest")
+    _validate_reviewer_identity(reviewer_bot_id, reviewer_bot_login)
 
     repo = _expect_dict(client.get_json(f"repos/{REPO}"), "repository")
     if (repo.get("id") != REPO_ID or repo.get("private") is not True
@@ -860,20 +875,14 @@ def verify_merge_candidate(client, *, pr_number, head_sha, reviewer_bot_id=None,
             or not isinstance(review_status.get("description"), str)
             or not review_status["description"].strip()):
         raise MergeRefusedError("Required agent-review status is missing or not success on head_sha")
-    if reviewer_bot_id is not None or reviewer_bot_login is not None:
-        creator = _expect_dict(review_status.get("creator"), "agent-review status creator")
-        if creator.get("type") != "Bot":
-            raise MergeRefusedError("agent-review status was not published by a GitHub App bot")
-        if reviewer_bot_id is not None:
-            if not _is_positive_int(reviewer_bot_id):
-                raise MergeRefusedError("Configured reviewer_bot_id must be a positive integer")
-            if creator.get("id") != reviewer_bot_id:
-                raise MergeRefusedError("agent-review status was not published by the pinned Reviewer App bot ID")
-        if reviewer_bot_login is not None:
-            if not isinstance(reviewer_bot_login, str) or not reviewer_bot_login.endswith("[bot]"):
-                raise MergeRefusedError("Configured reviewer_bot_login must be a [bot] login")
-            if creator.get("login") != reviewer_bot_login:
-                raise MergeRefusedError("agent-review status was not published by the pinned Reviewer App bot login")
+    # Unconditionally verify agent-review status was published by the pinned Reviewer App bot.
+    creator = _expect_dict(review_status.get("creator"), "agent-review status creator")
+    if creator.get("type") != "Bot":
+        raise MergeRefusedError("agent-review status was not published by a GitHub App bot")
+    if type(creator.get("id")) is not int or creator.get("id") != reviewer_bot_id:
+        raise MergeRefusedError("agent-review status was not published by the pinned Reviewer App bot ID")
+    if creator.get("login") != reviewer_bot_login:
+        raise MergeRefusedError("agent-review status was not published by the pinned Reviewer App bot login")
 
     tree_changed_wf = {
         p for p in (set(dev_wf) | set(head_wf) | set(merge_wf))
@@ -920,6 +929,8 @@ def verify_merge_candidate(client, *, pr_number, head_sha, reviewer_bot_id=None,
         "workflow_run_attempt": wf_provenance["workflow_run_attempt"],
         "offline_workflow_sha256": wf_provenance["offline_workflow_sha256"],
         "required_checks": wf_provenance["required_checks"],
+        "reviewer_bot_id": reviewer_bot_id,
+        "reviewer_bot_login": reviewer_bot_login,
         "review_description": review_status["description"],
     }
 
@@ -932,6 +943,7 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
     """Run serialized merge verification and (only if execute=True) merge PR into dev."""
     ts = _validate_timestamp(now)
     _check_kill_switch(state_dir, kill_switch=kill_switch)
+    _validate_reviewer_identity(reviewer_bot_id, reviewer_bot_login)
     if client is None:
         if execute:
             raise MergeRefusedError("An explicit authenticated HTTPS client is required for --execute")
@@ -1008,10 +1020,10 @@ def main(argv=None):
     parser.add_argument("--head-sha", required=True, help="Exact 40-char PR head commit SHA")
     parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE)
     parser.add_argument("--kill-switch", type=Path, default=None)
-    parser.add_argument("--reviewer-bot-id", type=int, default=None,
-                        help="Pin expected GitHub App bot creator.id on agent-review commit status")
-    parser.add_argument("--reviewer-bot-login", default=None,
-                        help="Pin expected GitHub App bot creator.login (e.g. ephemeral-agents-reviewer[bot])")
+    parser.add_argument("--reviewer-bot-id", type=int, required=True,
+                        help="Mandatory pinned GitHub App bot creator.id on agent-review commit status")
+    parser.add_argument("--reviewer-bot-login", required=True,
+                        help="Mandatory pinned GitHub App bot creator.login (e.g. ephemeral-agents-reviewer[bot])")
     parser.add_argument("--workflow-review-comment-id", type=int, default=None)
     parser.add_argument("--trusted-snapshot", type=Path, default=None,
                         help="Path to frozen 0500/0400 local-CI snapshot (MANIFEST.json + offline.yml) to pin executed workflow bytes")
@@ -1023,6 +1035,7 @@ def main(argv=None):
                         help="Perform actual PUT /merge (requires EA_MERGE_TOKEN env var; default is read-only dry-run)")
     args = parser.parse_args(argv)
     os.umask(0o077)
+    _validate_reviewer_identity(args.reviewer_bot_id, args.reviewer_bot_login)
     client = None
     if args.execute:
         token = os.environ.get("EA_MERGE_TOKEN", "")

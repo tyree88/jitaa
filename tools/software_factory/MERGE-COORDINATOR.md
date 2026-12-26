@@ -1,5 +1,14 @@
 # Single Serialized `dev` Merge Coordinator & Trusted-Workflow Gate
 
+> [!CAUTION]
+> **Status: BLOCKED FOR LIVE EXECUTION — NOT PROOF OF PRODUCTION READINESS.**
+>
+> Live merge execution remains blocked behind: (1) Step 0 cross-boundary
+> isolation and live Reviewer GitHub App installation (required to supply a
+> real, verified `(reviewer_bot_id, reviewer_bot_login)` — every executable and
+> library path now refuses omitted, partial, owner, or invalid identities fail
+> closed), and (2) separate human review of `dev` ruleset `30180626` hardening.
+
 `merge_coordinator.py` enforces `AGENTS.md` merge-time ownership, freshness,
 and **trusted workflow execution provenance** for PRs targeting `dev`. It
 **never** merges into `main` (which remains maintainer-only per `AGENTS.md`
@@ -65,11 +74,16 @@ context name — **not** that trusted workflow content ran:
    Acquires `fcntl.flock(LOCK_EX | LOCK_NB)` on a private `0700` state directory
    (`~/.local/share/ea-merge-coordinator`, `O_DIRECTORY | O_NOFOLLOW`, no
    ancestor symlinks, single-link `0600` `lock` and `merges.jsonl`).
-4. **Reviewer status & workflow-tree audit:** Verifies newest `agent-review=success`
-   from `/commits/{sha}/statuses` (with optional `--reviewer-bot-id` /
-   `--reviewer-bot-login` enforcing `creator.type == "Bot"`) and audits all
-   `.github/workflows/` changes across `pulls/files` and the Git Trees of `dev`,
-   `head`, and `merge_commit_sha`.
+4. **Mandatory trusted Reviewer App bot identity & workflow-tree audit:**
+   **Unconditionally** requires BOTH `--reviewer-bot-id` (positive non-owner
+   integer) AND `--reviewer-bot-login` (strict `<slug>[bot]`) on every CLI,
+   `coordinate_merge()`, and `verify_merge_candidate()` path — omitted, partial,
+   human/owner, or wrong identities fail closed before any merge request.
+   Verifies newest `agent-review=success` from `/commits/{sha}/statuses` has
+   `creator.type == "Bot"`, exact `creator.id == reviewer_bot_id`, and exact
+   `creator.login == reviewer_bot_login`, and audits all `.github/workflows/`
+   changes across `pulls/files` and the Git Trees of `dev`, `head`, and
+   `merge_commit_sha`.
 5. **Strict state log, deduplication & uncertain-merge fence:** Appends
    `fsync`-backed JSONL records with validated timestamps and a strict state
    allowlist (`dry-run-eligible`, `merging`, `merged`, `merge-error`,
