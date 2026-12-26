@@ -12,6 +12,7 @@ from engine import EngineProof
 from workloads import Monitor, Stopped
 from pod import delete_worker, NAMESPACE
 from gateway_agent import workloads as run_workloads
+from workers import ENGINE, bindings
 
 
 TARGET = dict(kind="Deployment", namespace="default", name="reports", uid="abc-123")
@@ -185,6 +186,117 @@ class WorkloadTests(EngineProof, unittest.TestCase):
             obj = {"kind":kind,"status":{"readyReplicas":1,"updatedReplicas":2},"spec":{"replicas":3}}
             self.assertEqual(project(obj,"a"), {"count":1,"desired":3})
             self.assertEqual(project(obj,"b"), {"count":2,"desired":3})
+
+
+class PodWorkerProofTests(EngineProof, unittest.TestCase):
+    def _pair(self):
+        shared = bindings()
+        a = Monitor("a", TARGET, "watch")
+        b = Monitor("b", TARGET, "watch")
+        a._bindings = b._bindings = shared
+        chan_a = SimpleNamespace(stdin=StringIO(), stdout=StringIO(), poll=lambda: None, wait=lambda timeout=3: 0)
+        chan_b = SimpleNamespace(stdin=StringIO(), stdout=StringIO(), poll=lambda: None, wait=lambda timeout=3: 0)
+        a.channel = chan_a
+        b.channel = chan_b
+        a.api = b.api = Mock()
+        a.emit = lambda kind, **details: None
+        b.emit = lambda kind, **details: None
+        handle = a.auth.approve("owner", requester="a", worker="a", resource=TARGET["uid"],
+                                action="metadata.read", recipient="a", request_key="a-1",
+                                reads=4, duration=120, capability=a.cap.reference)
+        a.handle = handle
+        return a, b, chan_a, chan_b, handle
+
+    @unittest.skipIf(ENGINE != "rust", "Compiled Workers runs when Rust is selected (#329)")
+    def test_wrong_python_lookup_denies_with_zero_provider_calls_and_correct_call_passes(self):
+        a, b, chan_a, chan_b, handle = self._pair()
+        message = {"action": "metadata.read", "handle": handle, "resource": TARGET["uid"]}
+        with patch("workloads.read_status", return_value=({"count": 1, "desired": 1}, "1")) as provider:
+            # Positive control: bound worker passes on its own channel.
+            result = a.tool.invoke(chan_a, message)
+            self.assertEqual(result, {"status": {"count": 1, "desired": 1}})
+            self.assertEqual(provider.call_count, 1)
+
+            # Corrupt Python's stored channel on A to point to B's channel.
+            a.channel = chan_b
+            with self.assertRaises(PermissionError):
+                a.tool.invoke(chan_b, message)
+            self.assertEqual(provider.call_count, 1)
+            self.assertEqual(a.auth.events[-1]["reason"], "wrong_worker")
+            self.assertEqual(a.verify(chan_b), "b")
+
+            # Corrupt Python's alias attribute on B to claim it is A.
+            b.alias = "a"
+            a.tool.verify = b.verify
+            with self.assertRaises(PermissionError):
+                a.tool.invoke(chan_b, message)
+            self.assertEqual(provider.call_count, 1)
+            self.assertEqual(a.auth.events[-1]["reason"], "wrong_worker")
+            self.assertEqual(b.verify(chan_b), "b")
+
+    @unittest.skipIf(ENGINE != "rust", "Compiled Workers runs when Rust is selected (#329)")
+    def test_replaced_closed_and_missing_pod_channels_prove_nobody_at_call_and_release(self):
+        # Missing channel (None) proves nobody.
+        a, _, chan_a, _, handle = self._pair()
+        message = {"action": "metadata.read", "handle": handle, "resource": TARGET["uid"]}
+        with patch("workloads.read_status", return_value=({"count": 1, "desired": 1}, "1")) as provider:
+            self.assertIsNone(a.verify(None))
+            with self.assertRaises(PermissionError):
+                a.tool.invoke(None, message)
+            provider.assert_not_called()
+            self.assertEqual(a.auth.events[-1]["reason"], "wrong_worker")
+
+        # Replaced worker proves nobody at invoke and again before release.
+        a, _, chan_a, _, handle = self._pair()
+        message = {"action": "metadata.read", "handle": handle, "resource": TARGET["uid"]}
+        a._worker.instance_id = "replacement-uid"
+        with patch("workloads.read_status", return_value=({"count": 1, "desired": 1}, "1")) as provider:
+            self.assertIsNone(a.verify(chan_a))
+            with self.assertRaises(PermissionError):
+                a.tool.invoke(chan_a, message)
+            provider.assert_not_called()
+            self.assertEqual(a.auth.events[-1]["reason"], "wrong_worker")
+
+        a, _, chan_a, _, handle = self._pair()
+        message = {"action": "metadata.read", "handle": handle, "resource": TARGET["uid"]}
+        def replace_during_lookup(*_args):
+            a._worker.instance_id = "replacement-uid"
+            return {"count": 1, "desired": 1}, "1"
+        with patch("workloads.read_status", side_effect=replace_during_lookup) as provider:
+            with self.assertRaises(PermissionError):
+                a.tool.invoke(chan_a, message)
+            self.assertEqual(provider.call_count, 1)
+            self.assertEqual(a.auth.events[-1]["phase"], "release")
+            self.assertEqual(a.auth.events[-1]["reason"], "wrong_recipient")
+
+        # Closed channel proves nobody at invoke and again before release.
+        a, _, chan_a, _, handle = self._pair()
+        message = {"action": "metadata.read", "handle": handle, "resource": TARGET["uid"]}
+        chan_a.poll = lambda: 0
+        with patch("workloads.read_status", return_value=({"count": 1, "desired": 1}, "1")) as provider:
+            self.assertIsNone(a.verify(chan_a))
+            with self.assertRaises(PermissionError):
+                a.tool.invoke(chan_a, message)
+            provider.assert_not_called()
+            self.assertEqual(a.auth.events[-1]["reason"], "wrong_worker")
+
+        a, _, chan_a, _, handle = self._pair()
+        message = {"action": "metadata.read", "handle": handle, "resource": TARGET["uid"]}
+        def close_during_lookup(*_args):
+            chan_a.poll = lambda: 0
+            return {"count": 1, "desired": 1}, "1"
+        with patch("workloads.read_status", side_effect=close_during_lookup) as provider:
+            with self.assertRaises(PermissionError):
+                a.tool.invoke(chan_a, message)
+            self.assertEqual(provider.call_count, 1)
+            self.assertEqual(a.auth.events[-1]["phase"], "release")
+            self.assertEqual(a.auth.events[-1]["reason"], "wrong_recipient")
+
+        # Stopping a pod unbinds it in Rust even if a fake channel still reports alive.
+        a, _, chan_a, _, _ = self._pair()
+        self.assertEqual(a.verify(chan_a), "a")
+        a.stop()
+        self.assertIsNone(a.verify(chan_a))
 
 
 if __name__ == "__main__":

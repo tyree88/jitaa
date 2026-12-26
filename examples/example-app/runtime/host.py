@@ -19,7 +19,7 @@ from examples.delegation.review import publishable
 from examples.postgres.agent import unique_fields
 from examples.postgres.fixture import fixture
 from storage import MeasuredStorage
-from workers import ENGINE
+from workers import ENGINE, bindings
 import live
 import release
 
@@ -70,6 +70,34 @@ if ENGINE == "rust":
 INVENTORIES = {"release": ["build", "backup"], "order": ["stock", "pickup"]}
 
 
+class _SocketWorker:
+    """One bound Playground socket for the compiled Workers table."""
+
+    def __init__(self, host, channel, instance_id):
+        self._host = host
+        self._channel = channel
+        self.instance_id = instance_id
+
+    def proves(self, channel):
+        if self._host.fault == "verifier":
+            raise OSError("Verifier unavailable")
+        if channel is None or channel is not self._channel:
+            return False
+        return channel.fileno() >= 0 and not select.select([channel], [], [], 0)[0]
+
+
+class _Channels(dict):
+    """Maps alias -> socket for Python I/O. First bind registers the worker in Rust."""
+
+    def __init__(self, on_bind):
+        super().__init__()
+        self._on_bind = on_bind
+
+    def __setitem__(self, alias, channel):
+        self._on_bind(alias, channel)
+        super().__setitem__(alias, channel)
+
+
 class Host:
     def __init__(self, listener, cleanup, postgres=False, example="storage", preset="standard"):
         if example != "storage" and postgres:
@@ -93,7 +121,9 @@ class Host:
         self.listener = listener
         self.cleanup = cleanup
         self.port = None
-        self.channels = {}
+        self._bindings = bindings()
+        self._workers = {}
+        self.channels = _Channels(self._bind_worker)
         self.handles = {}
         self.deadlines = {}
         self.evidence = {}
@@ -138,6 +168,15 @@ class Host:
             self.handles["receipt"] = row[0]
             return {"reference": row[0], "cancelled": True}
 
+    def _bind_worker(self, alias, channel, instance_id=None):
+        if channel is None or alias in self._workers:
+            return False
+        worker = _SocketWorker(self, channel, object() if instance_id is None else instance_id)
+        if self._bindings is not None and not self._bindings.bind(alias, worker):
+            return False
+        self._workers[alias] = worker
+        return True
+
     def bind(self, alias, pid):
         channel, _ = self.listener.accept()
         self.cleanup.callback(channel.close)
@@ -145,14 +184,19 @@ class Host:
         if alias in self.channels or peer(channel) != (pid, os.getuid()):
             channel.close()
             raise PermissionError
-        self.channels[alias] = channel
+        if not self._bind_worker(alias, channel):
+            channel.close()
+            raise PermissionError
+        dict.__setitem__(self.channels, alias, channel)
         return {"bound": True}
 
     def verify(self, channel):
         # A closed stream or extra pipelined bytes make this turn ambiguous.
         if self.fault == "verifier":
             raise OSError("Verifier unavailable")
-        if channel.fileno() < 0 or select.select([channel], [], [], 0)[0]:
+        if self._bindings is not None:
+            return self._bindings.verify(channel)
+        if channel is None or channel.fileno() < 0 or select.select([channel], [], [], 0)[0]:
             return None
         return next((alias for alias, sock in self.channels.items() if sock is channel), None)
 
@@ -403,7 +447,10 @@ class Host:
         if op == "cancel":
             return {"state": self.authority.close(params.get("owner", "owner"), self.handles[params["key"]], "cancelled")}
         if op == "retire":
-            self.channels[params["alias"]].close()
+            alias = params["alias"]
+            if self._bindings is not None:
+                self._bindings.unbind(alias)
+            self.channels[alias].close()
             return {"retired": True}
         actions = {"bind": self.bind, "approve": self.approve, "read": self.read, "publish": self.publish,
                    "experiment": self.experiment, "surrender": self.surrender, "report": self.report}
