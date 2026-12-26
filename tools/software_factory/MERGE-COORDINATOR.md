@@ -61,10 +61,16 @@ maintainer-only per `AGENTS.md` Rule 4).
   `@tyree88`'s `gh` token (`repo`, `workflow`). Unattended `--execute` requires
   the same real principal/VM/remote isolation boundary as PR #335's Step 0 gate
   before granting any automated merge credential.
-- Host-local `flock` serializes cooperating coordinators on one host;
-  repository-wide merge freshness atomicity still requires enabling
-  `strict_required_status_checks_policy: true` on GitHub `dev` ruleset
-  `30180626` (human ruleset gate).
+- **Live `dev` ruleset `30180626` baseline (distinct reviewer & merge-time freshness UNPROVEN):**
+  Read-only inspection of ruleset `30180626` confirms `required_approving_review_count: 0`,
+  `strict_required_status_checks_policy: false` (up-to-date before merging
+  unchecked), five CI contexts pinned to GitHub Actions (`integration_id: 15368`),
+  and `agent-review` set to `Any source` (no `integration_id`). Host-local
+  `flock` only serializes cooperating coordinators on one host; **both distinct
+  reviewer enforcement and repository-wide merge-time freshness remain UNPROVEN**
+  until the isolated publisher boundary (PR #335 Step 0 + live App proofs) is
+  proven and a concrete ruleset `30180626` change (`strict_required_status_checks_policy: true`
+  and `agent-review` `integration_id` pinning) is separately reviewed and applied.
 - Pinning `--reviewer-bot-id` / `--reviewer-bot-login` enforces the Reviewer
   GitHub App's bot creator identity (`creator.type == "Bot"`) from
   `/commits/{sha}/statuses` at coordinator time (GitHub's commit status REST
