@@ -51,8 +51,16 @@ maintainer-only per `AGENTS.md` Rule 4).
    **never** hold `main`-branch bypass privileges, because GitHub's
    `PUT /pulls/{n}/merge` API cannot atomically assert `base.ref`.
 
-## Known limits
+## Known limits & trust-boundary prerequisite
 
+- **Same-OS-user / shared-GitHub-account blocker (matches PR #335):**
+  `0700`/`0600` host state (`lock`, `merges.jsonl`, `STOP`), `EA_MERGE_TOKEN`,
+  and `comment.user.id == OWNER_ID` enforce cooperative serialization and
+  accidental-error prevention only; they do **not** isolate the merge
+  coordinator from an untrusted builder running as the same OS user or sharing
+  `@tyree88`'s `gh` token (`repo`, `workflow`). Unattended `--execute` requires
+  the same real principal/VM/remote isolation boundary as PR #335's Step 0 gate
+  before granting any automated merge credential.
 - Host-local `flock` serializes cooperating coordinators on one host;
   repository-wide merge freshness atomicity still requires enabling
   `strict_required_status_checks_policy: true` on GitHub `dev` ruleset
