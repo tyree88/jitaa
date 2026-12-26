@@ -150,7 +150,7 @@ export function feeds(file=':memory:',origin){
     s.child?.kill()
   }
   function later(s,delay){
-    if(active(s)) s.timer=setTimeout(()=>start(s),delay).unref()
+    if(active(s)) s.timer=setTimeout(function refreshFeed(){return start(s)},delay).unref()
   }
   function fail(s){
     if(!active(s)) return
@@ -242,11 +242,11 @@ export function feeds(file=':memory:',origin){
         }
         for(const target of prev.keys()) rows.push({kind:'Inventory',actor:data.name,operation:'Removed',target,at})
       }
-      // A changed listing invalidates the old approval even if a later sync
-      // brings back the original tool definition. Identical refreshes do not.
-      if(s.cfg.type==='mcp' && s.records && rows.length>1){
-        s.revision=crypto.randomUUID()
-        for(const child of forOwner(s.owner)) child.gateway?.lose(s.id)
+      // Do not revive an old grant when a definition changes back. An unrelated
+      // change in the same directory must leave the other tools running.
+      if(s.cfg.type==='mcp' && s.records){
+        const lost=new Set(rows.filter(r=>r.operation==='Changed'||r.operation==='Removed').map(r=>r.target))
+        if(lost.size) for(const child of forOwner(s.owner)) child.gateway?.lose(s.id,lost)
       }
       Object.assign(s,{state:'Synced',records:data.rows,updated:at,problem:undefined})
       publish(s.owner,s.id,rows)

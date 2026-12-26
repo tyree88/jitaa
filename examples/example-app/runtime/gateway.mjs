@@ -420,12 +420,14 @@ export class Gateway {
   }
   // The owner removed this source or its listing failed. Ends what waits or is approved on it, and nothing else.
   // Every source has its own client, but all Kubernetes feeds share one and a local server belongs to its source.
-  async lose(source){
+  async lose(source,tools){
     if(this.closed) return this.over||this.closing
-    const lost=[...this.grants.values()].filter(g=>g.rule.source===source)
+    const lost=[...this.grants.values()].filter(g=>g.rule.source===source&&(!tools||tools.has(g.rule.tool)))
     const ends=lost.map(p=>this.retire(p,'Request ended'))
-    this.clients.get(source)?.client.close().catch(()=>{})
-    this.clients.delete(source)
+    if(!tools){
+      this.clients.get(source)?.client.close().catch(()=>{})
+      this.clients.delete(source)
+    }
     return !(await Promise.all(ends)).includes('unconfirmed')
   }
   // Ends one request, with its assignment if it has one, and keeps the session. The command alone stops every use here,

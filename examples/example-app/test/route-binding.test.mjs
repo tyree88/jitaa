@@ -1,3 +1,10 @@
+import {createServer} from 'node:http'
+import {once} from 'node:events'
+import {setTimeout as delay} from 'node:timers/promises'
+import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import {feeds} from '../runtime/feeds.mjs'
+
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
@@ -130,4 +137,67 @@ test('a changed binding cannot deliver a held workload response or use a replace
   feed.items=[{...job,uid:'replacement'}]
   assert.equal((await call(g,'job_completions',args)).isError,true)
   assert.equal(calls,1)
+})
+
+test('refresh retires the changed tool only, even when its old definition returns',{timeout:12000},async t=>{
+  let refresh,version=1
+  const timer=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
+    if(ms===60000 && fn.name==='refreshFeed') refresh=fn
+    return timer(fn,ms,...args)
+  })
+  const calls=[]
+  const server=createServer(async(req,res)=>{
+    if(req.url!=='/provider') return hub.mcp(req,res,status=>{res.writeHead(status);res.end()})
+    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
+    const service=new McpServer({name:'Directory',version:'1'})
+    for(const tool of ['stable','changing']){
+      const description=tool==='stable'?'stable':'version '+version
+      service.registerTool(tool,{description,annotations:{readOnlyHint:true}},async()=>{
+        calls.push(tool)
+        return {content:[],structuredContent:{ready:true}}
+      })
+    }
+    res.on('close',()=>service.close())
+    await service.connect(transport)
+    await transport.handleRequest(req,res)
+  }).listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const origin='http://127.0.0.1:'+server.address().port
+  const hub=feeds(':memory:',origin)
+  t.after(()=>{hub.close();server.closeAllConnections();server.close()})
+  const send=input=>hub.command('owner',input,(status,data)=>({status,...data}))
+  const source=id=>hub.snapshot('owner').sources.find(s=>s.id===id)
+  async function until(fn){
+    for(let i=0;i<200;i++){if(fn()) return;await delay(10)}
+    assert.fail('timed out waiting for feed')
+  }
+  const {id}=await send({action:'add',config:{name:'Directory',type:'mcp',url:origin+'/provider'}})
+  await until(()=>source(id)?.state==='Synced')
+  async function open(tool){
+    const route={server:id,tool,fields:['ready'],input:{},trusted:true}
+    const reg=await send({action:'add',config:{name:tool,type:'gateway',route}})
+    const c=new Client({name:tool,version:'1'})
+    await c.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{
+      headers:{authorization:'Bearer '+reg.credential}}}))
+    t.after(()=>c.close())
+    const read=()=>c.callTool({name:tool,arguments:{}})
+    const first=read()
+    await until(()=>source(reg.id).state==='Needs approval')
+    const execution=source(reg.id).gateway.execution
+    assert.equal((await send({action:'decision',decision:'approve',execution,id:reg.id})).status,200)
+    assert.equal((await first).structuredContent.ready,true)
+    return read
+  }
+  const stable=await open('stable'),changed=await open('changing')
+  for(version of [2,1]){
+    const before=source(id).updated
+    const sync=refresh
+    refresh=undefined
+    await sync()
+    await until(()=>source(id).updated!==before)
+    assert.equal((await changed()).isError,true)
+    assert.equal((await stable()).structuredContent.ready,true)
+  }
+  assert.deepEqual(calls,['stable','changing','stable','stable'])
 })
