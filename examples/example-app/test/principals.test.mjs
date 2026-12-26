@@ -7,7 +7,7 @@
 // worker processes, a real counting MCP provider on loopback, and a real local stdio command.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {createServer} from 'node:http'
+import {createServer,request} from 'node:http'
 import {spawn} from 'node:child_process'
 import {randomBytes,randomUUID} from 'node:crypto'
 import {once} from 'node:events'
@@ -563,6 +563,76 @@ test('a permission withdrawn mid-session ends the session and its stream without
   assert.equal((await alice.stream()).status,401)
   withdrawn=false
   assert.equal((await alice.post('feeds',{action:'machine'})).status,401)
+})
+
+// A request that sends its head and the first part of its body, and the rest when the test says so.
+function slow(origin,path,cookie,first){
+  const req=request(origin+'/ops/'+path,{method:'POST',headers:{origin,'content-type':'application/json',...(cookie&&{cookie})}})
+  req.on('error',()=>{}).write(first)
+  return {req,reply:once(req,'response').then(([res])=>res.resume().statusCode)}
+}
+
+test('a permission withdrawn while a request body arrives stops the command',async t=>{
+  const aliceKey='ea_owner_'+randomBytes(24).toString('hex')
+  const inner=keyVerifier([{principal:'alice',keyHash:hashOwnerKey(aliceKey),workspaces:['ws-a']}])
+  let withdrawn=false
+  const verifier={authenticate:(k,w)=>inner.authenticate(k,w),authorize:(p,w)=>!withdrawn&&inner.authorize(p,w)}
+  const {origin}=await startHost(t,{verifier})
+  const alice=clientFor(origin)
+  assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
+  const body=JSON.stringify({action:'add',config:{name:'Late',type:'platform'}})
+  const {req,reply}=slow(origin,'feeds',alice.cookie(),body.slice(0,20))
+  await delay(200) // The host has the head of the request and waits for the rest.
+  withdrawn=true
+  req.end(body.slice(20))
+  assert.equal(await reply,403)
+  withdrawn=false
+  assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
+  const stream=await alice.stream()
+  t.after(()=>stream.close())
+  await until('the sources',()=>stream.latest().events)
+  assert.deepEqual(stream.latest().sources,[])
+})
+
+test('a permission withdrawn with no later request closes an open stream',async t=>{
+  const interval=globalThis.setInterval
+  t.mock.method(globalThis,'setInterval',(fn,ms)=>interval(fn,ms===15000?50:ms)) // Real timers, only faster
+  const aliceKey='ea_owner_'+randomBytes(24).toString('hex')
+  const inner=keyVerifier([{principal:'alice',keyHash:hashOwnerKey(aliceKey),workspaces:['ws-a']}])
+  let withdrawn=false
+  const verifier={authenticate:(k,w)=>inner.authenticate(k,w),authorize:(p,w)=>!withdrawn&&inner.authorize(p,w)}
+  const {origin}=await startHost(t,{verifier})
+  const alice=clientFor(origin)
+  assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
+  const stream=await alice.stream()
+  t.after(()=>stream.close())
+  await delay(300)
+  assert.equal(stream.isClosed(),false)
+  withdrawn=true
+  await until('the stream to close',()=>stream.isClosed(),5000)
+})
+
+test('a session ends after its time also when the clock of the host stands still',async t=>{
+  const aliceKey='ea_owner_'+randomBytes(24).toString('hex')
+  const verifier=keyVerifier([{principal:'alice',keyHash:hashOwnerKey(aliceKey),workspaces:['ws-a']}])
+  const {origin}=await startHost(t,{verifier,sessionTtlMs:500,clock:()=>0})
+  const alice=clientFor(origin)
+  assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
+  const stream=await alice.stream()
+  t.after(()=>stream.close())
+  assert.equal(stream.status,200)
+  await until('the stream to close',()=>stream.isClosed(),5000)
+  assert.equal((await alice.stream()).status,401)
+})
+
+test('a body over the limit is refused and the host reads no more of it',async t=>{
+  const {origin}=await startHost(t,{verifier:{}}) // Nobody can sign in here.
+  const {req,reply}=slow(origin,'session','',' '.repeat(1025)) // Before any sign-in
+  assert.equal(await reply,413)
+  req.write(Buffer.alloc(32*1024*1024,' '))
+  await delay(500)
+  assert.ok(req.socket.destroyed||req.writableLength>16*1024*1024,'The host went on reading')
+  req.destroy()
 })
 
 test('a machine review token of one principal cannot connect a command for another in the same workspace',async t=>{
