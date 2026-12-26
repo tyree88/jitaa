@@ -173,8 +173,8 @@ exec "${python}" "$@"\n`,{mode:0o700})
       await until('the listing',async()=>(await source(id)).state==='Synced')
       return id
     }
-    async function agent(name,kind,server){
-      const {id,credential}=await command({action:'add',config:{name,type:'gateway',route:{local:false}}})
+    async function agent(name,kind,server,discover=[server]){
+      const {id,credential}=await command({action:'add',config:{name,type:'gateway',route:{local:false,discover}}})
       const endpoint=origin+'/ops/mcp',client=await clients[kind](t,endpoint,credential)
       const names=new Map((await client.list()).map(tool=>[tool.title,tool.name]))
       const view=async()=>(await source(id)).gateway,{execution}=await view()
@@ -370,7 +370,7 @@ test('a page that connects again shows what the host confirms now, and after a n
   const local=await owner.command({action:'connect',config:{name:'Local',id,version,confirmed:true}})
   assert.equal(local.status,201)
   await until('the listing of the command',async()=>(await owner.source(local.id)).state==='Synced')
-  const a=await owner.agent('A','plain MCP client',server)
+  const a=await owner.agent('A','plain MCP client',server,[server,local.id])
   assert.ok(a.names.has('read_status'))
   const alpha=await a.approve('alpha'),beta=await a.approve('beta')
   const live=file=>Object.fromEntries(file.assignments.map(row=>[row.assignment,[row.confirmed.phase,row.live]]))

@@ -30,10 +30,12 @@ const external=z.strictObject({server:z.uuid(),tool:z.string().regex(/^[\w.-]{1,
 // The engine sets the limits. This is only their shape.
 const amount=z.int().min(1).max(1000)
 const terms=z.strictObject({recipients:z.array(z.uuid()).min(1).max(255),grants:amount,reads:amount,seconds:amount})
+// The connections that the owner lets a worker find, by ID. Without the list it finds none.
+const discover=z.array(z.union([z.uuid(),z.literal('lab')])).max(17).default([])
 const config=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('gateway'),name,route:z.union([external,
-    z.strictObject({local:z.literal(false)}),
-    z.strictObject({task:z.string().trim().min(1).max(500),local:z.literal(true),modelId:z.string().regex(/^[0-9a-f]{64}$/)})])}),
+    z.strictObject({local:z.literal(false),discover}),
+    z.strictObject({task:z.string().trim().min(1).max(500),local:z.literal(true),discover,modelId:z.string().regex(/^[0-9a-f]{64}$/)})])}),
   z.strictObject({type:z.literal('k8s'),name,verified,context:z.string().max(512),kind:z.string(),
     namespace:z.string().max(63).regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)}),
   z.strictObject({type:z.literal('aws'),name,profile:z.string().regex(/^[\w@.+-]{1,128}$/),
@@ -280,8 +282,10 @@ export function feeds(file=':memory:',origin){
     }
     return current
   }
-  async function command(owner,input,reply,local,syncing){
+  async function command(owner,input,reply,local,syncing,actor={}){
     if(!input || typeof input!=='object') return reply(400)
+    const principal=actor?.principal||undefined
+    const machineScope=principal?owner+':'+principal:owner
     if(input.action==='models'){
       try{return reply(200,await localModels())}catch{return reply(503)}
     }
@@ -290,7 +294,7 @@ export function feeds(file=':memory:',origin){
     }
     if(input.action==='machine'){
       const [m,k]=await Promise.all([
-        machine(owner).catch(()=>({servers:[],issues:['MCP configuration']})),
+        machine(machineScope).catch(()=>({servers:[],issues:['MCP configuration']})),
         contexts().catch(()=>({contexts:{},kinds:[],issue:'Kubernetes client'})),
       ])
       return reply(200,{servers:m.servers,issues:m.issues,...k})
@@ -301,7 +305,7 @@ export function feeds(file=':memory:',origin){
       if(!parsed.success) return reply(400)
       let cfg=parsed.data,entry
       if(connecting){
-        try{entry=(await machine(owner)).select(cfg.id,cfg.version)}catch{return reply(503)}
+        try{entry=(await machine(machineScope)).select(cfg.id,cfg.version)}catch{return reply(503)}
         if(!entry) return reply(422)
         const {app,transport,address}=entry.review
         cfg={type:'mcp',name:cfg.name,verified:cfg.verified,machine:cfg.id,address:[app,transport,address].join(' · ')}
@@ -312,6 +316,7 @@ export function feeds(file=':memory:',origin){
         delete cfg.route
         if('local' in route){
           cfg.dynamic=true
+          cfg.discover=route.discover
           launch=route.local
           if(launch){
             let selected
@@ -349,7 +354,9 @@ export function feeds(file=':memory:',origin){
       }else db.prepare('INSERT INTO sources VALUES(?,?,?,?)').run(id,owner,JSON.stringify(cfg),token?digest(token):null)
       const source=attach(owner,id,cfg,entry)
       if(cfg.type==='gateway'){
-        const gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),()=>inventory(owner,local),syncing,shared)
+        // All that the worker finds, asks for, calls and gets back goes through this one view.
+        const found=cfg.dynamic?cfg.discover:[cfg.server]
+        const gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),()=>inventory(owner,local).filter(s=>found.includes(s.id)),syncing,shared)
         source.gateway=gateway
         const credential=launch?undefined:gateway.issue()
         if(launch) gateway.launch(input.config.route.task.trim())
@@ -364,14 +371,15 @@ export function feeds(file=':memory:',origin){
     if(['decision','reveal'].includes(input.action)&&(!s.gateway||input.execution!==s.gateway.execution)) return reply(409)
     if(input.action==='reveal') return reply(200,s.gateway.reveal())
     if(input.action==='decision'){
+      if(actor?.verified&&['approve','deny'].includes(input.decision)&&typeof input.request!=='string') return reply(400)
       if(input.decision==='end'){
-        const ended=await s.gateway.end(input.assignment)
+        const ended=await s.gateway.end(input.assignment,principal)
         return ended?reply(ended.outcome==='unconfirmed'?503:200,ended):reply(409)
       }
       if(input.decision==='delegate'){
         const {recipients,grants,reads,seconds}=input,asked=terms.safeParse({recipients,grants,reads,seconds})
         if(!asked.success) return reply(400)
-        const allowed=await s.gateway.delegate(input.assignment,asked.data)
+        const allowed=await s.gateway.delegate(input.assignment,asked.data,principal)
         return allowed?reply(200,allowed):reply(409)
       }
       let scope
@@ -380,7 +388,7 @@ export function feeds(file=':memory:',origin){
         if(!parsed.success) return reply(400)
         scope=parsed.data
       }
-      const done=await s.gateway.decide(input.decision,input.request,scope)
+      const done=await s.gateway.decide(input.decision,input.request,scope,principal)
       if(!done) return reply(409)
       return reply(done.outcome==='unconfirmed'?503:200,done===true?{}:done)
     }
@@ -397,7 +405,7 @@ export function feeds(file=':memory:',origin){
     }else if(input.action==='remove'){
       const ended=[]
       // An execution stays listed until its end is known, so that the disconnect of a source still finds it and waits too.
-      if(s.gateway?.over===false) ended.push(await s.gateway.finish('Revoked'))
+      if(s.gateway?.over===false) ended.push(await s.gateway.finish('Revoked',principal))
       // Before the wait below, so that no other command finds the source or opens it again while the engine answers.
       sources.delete(s.id)
       stop(s)
