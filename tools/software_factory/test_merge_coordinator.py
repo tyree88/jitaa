@@ -19,6 +19,10 @@ Covers:
   - NC-W7: Test-merge commit offline.yml differs from PR head
   - NC-W8: Frozen `--trusted-snapshot` mismatch / tampered snapshot & `--local-ci-state` receipt mismatch
 - pinned reviewer bot identity, workflow review comment verification,
+- fail-closed U10 merge error handling (corroborated benign 405/409 vs fencing
+  uncertain on 422, 403, missing/malformed/oversized/ambiguous/ruleset/in-progress
+  bodies, malformed 200, post-error retarget/merged/contradiction/read-failure,
+  and zero credential leakage in diagnostics or merges.jsonl),
 - unknown-state / corrupted-log / merging / uncertain fencing, bad clocks,
 - ReadOnlyGhClient write refusal, and HTTPS client security boundaries.
 """
@@ -99,9 +103,9 @@ def _unlock_tree(root: Path):
 
 
 class FakeMergeClient:
-    def __init__(self, *, pr=None, pr_after=None, pr_final=None, dev_sha=DEV,
-                 final_dev_sha=None, compare=None, merge_commit=None,
-                 check_runs=None, jobs_by_id=None, workflow_run=None,
+    def __init__(self, *, pr=None, pr_after=None, pr_final=None, pr_post=None,
+                 dev_sha=DEV, final_dev_sha=None, post_dev_sha=None, compare=None,
+                 merge_commit=None, check_runs=None, jobs_by_id=None, workflow_run=None,
                  attempt_jobs=None, statuses=None, files=None,
                  dev_tree=None, head_tree=None, merge_tree=None,
                  dev_wf_content=None, head_wf_content=None, merge_wf_content=None,
@@ -113,6 +117,7 @@ class FakeMergeClient:
         self.files = files if files is not None else [{"filename": "tools/local_ci/controller.py"}]
         self.pr = pr if pr is not None else {
             "number": 336, "state": "open", "draft": False,
+            "merged": False, "merged_at": None,
             "mergeable": True, "mergeable_state": "clean",
             "changed_files": len(self.files),
             "user": {"id": mc.OWNER_ID},
@@ -122,12 +127,14 @@ class FakeMergeClient:
         }
         self.pr_after = pr_after
         self.pr_final = pr_final
+        self.pr_post = pr_post
         self._pr_reads = 0
         self.on_pr_read = on_pr_read
         self.on_dev_read = on_dev_read
         self.on_merge_put = on_merge_put
         self.dev_sha = dev_sha
         self.final_dev_sha = final_dev_sha if final_dev_sha is not None else dev_sha
+        self.post_dev_sha = post_dev_sha if post_dev_sha is not None else self.final_dev_sha
         self._dev_reads = 0
         self.compare = compare if compare is not None else {
             "status": "ahead",
@@ -218,14 +225,25 @@ class FakeMergeClient:
                 self.on_pr_read(self._pr_reads)
             if self._pr_reads == 2 and self.pr_after is not None:
                 return self.pr_after
-            if self._pr_reads >= 3 and self.pr_final is not None:
+            if self._pr_reads == 3 and self.pr_final is not None:
                 return self.pr_final
+            if self._pr_reads >= 4 and self.pr_post is not None:
+                if isinstance(self.pr_post, BaseException):
+                    raise self.pr_post
+                return self.pr_post
             return self.pr
         if path == f"repos/{mc.REPO}/git/ref/heads/dev":
             self._dev_reads += 1
             if self.on_dev_read is not None:
                 self.on_dev_read(self._dev_reads)
-            sha = self.final_dev_sha if self._dev_reads > 1 else self.dev_sha
+            if self._dev_reads >= 3:
+                if isinstance(self.post_dev_sha, BaseException):
+                    raise self.post_dev_sha
+                sha = self.post_dev_sha
+            elif self._dev_reads == 2:
+                sha = self.final_dev_sha
+            else:
+                sha = self.dev_sha
             return {"object": {"type": "commit", "sha": sha}}
         if path.startswith(f"repos/{mc.REPO}/compare/"):
             return self.compare
@@ -531,31 +549,49 @@ class MergeCoordinatorTests(unittest.TestCase):
             self.assertNotIn("base_sha", observed["body"])
             self.assertEqual(observed["landed_on"], server_state)
 
-        # 2. When a platform gate DOES reject post-pr_final draft/conflict (405/409/422),
-        # coordinator records merge-error, refuses blind retry for the same tuple, and does not fence other tuples.
-        for status_code in (405, 409, 422):
-            sdir = self.base / f"gate-{status_code}"
+        # 2. Corroborated benign post-pr_final draft/conflict/head-moved/base-moved (405/409):
+        # records merge-error with safe diagnostics, refuses same-tuple retry, and does not fence other tuples.
+        pr_draft_post = copy.deepcopy(FakeMergeClient().pr)
+        pr_draft_post["draft"] = True
+        pr_head_post = copy.deepcopy(FakeMergeClient().pr)
+        pr_head_post["head"]["sha"] = "e" * 40
+        pr_dirty_post = copy.deepcopy(FakeMergeClient().pr)
+        pr_dirty_post["mergeable"] = False
+        pr_dirty_post["mergeable_state"] = "dirty"
+        for label, status_code, msg, extra_client_kw, expected_class in (
+            ("draft-405", 405, "Pull Request is still a draft", {"pr_post": pr_draft_post}, "pr_draft"),
+            ("head-409", 409, "Head branch was modified. Review and try the merge again.", {"pr_post": pr_head_post}, "head_sha_mismatch"),
+            ("base-405", 405, "Base branch was modified. Review and try the merge again.", {"post_dev_sha": "9" * 40}, "base_branch_modified"),
+            ("conflict-405", 405, "Pull Request is not mergeable", {"pr_post": pr_dirty_post}, "merge_conflict"),
+        ):
+            sdir = self.base / f"gate-{label}"
             sdir.mkdir(mode=0o700)
-            client_g = FakeMergeClient(merge_response=(status_code, {}, None))
-            with self.assertRaisesRegex(mc.MergeRefusedError, f"HTTP {status_code}"):
+            client_g = FakeMergeClient(
+                merge_response=(status_code, {"X-GitHub-Request-Id": f"REQ:{label}"}, {"message": msg}),
+                **extra_client_kw,
+            )
+            with self.assertRaisesRegex(mc.MergeRefusedError, f"HTTP {status_code}", msg=label):
                 mc.coordinate_merge(
                     pr_number=336, head_sha=HEAD, execute=True, client=client_g,
                     state_dir=sdir, now=1_700_000_000, **PINNED,
                 )
             rows = [json.loads(line) for line in (sdir / "merges.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
-            self.assertEqual([r["state"] for r in rows], ["merging", "merge-error"])
-            self.assertEqual(rows[-1]["http_status"], status_code)
-            with self.assertRaisesRegex(mc.MergeRefusedError, "merge-error"):
+            self.assertEqual([r["state"] for r in rows], ["merging", "merge-error"], msg=label)
+            self.assertEqual(rows[-1]["http_status"], status_code, msg=label)
+            self.assertEqual(rows[-1]["error_class"], expected_class, msg=label)
+            self.assertEqual(rows[-1]["github_request_id"], f"REQ:{label}", msg=label)
+            self.assertEqual(rows[-1]["post_error_base_ref"], "dev", msg=label)
+            with self.assertRaisesRegex(mc.MergeRefusedError, "merge-error", msg=label):
                 mc.coordinate_merge(
                     pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient(),
                     state_dir=sdir, now=1_700_000_001, **PINNED,
                 )
-            # A distinct (pr, head, new_dev_sha) tuple is NOT fenced by a clean 405/409/422 merge-error:
+            # A distinct (pr, head, new_dev_sha) tuple is NOT fenced by a corroborated benign merge-error:
             other_res = mc.coordinate_merge(
                 pr_number=336, head_sha=HEAD, execute=False, client=FakeMergeClient(dev_sha="9" * 40),
                 state_dir=sdir, now=1_700_000_002, **PINNED,
             )
-            self.assertEqual(other_res["state"], "dry-run-eligible")
+            self.assertEqual(other_res["state"], "dry-run-eligible", msg=label)
 
         # 3. When a platform branch/permission gate denies a post-recheck retarget with HTTP 403,
         # coordinator records 'uncertain' and FENCES ALL subsequent runs (even other PRs).
@@ -707,13 +743,262 @@ class MergeCoordinatorTests(unittest.TestCase):
         with self.assertRaisesRegex(mc.MergeRefusedError, "decode"):
             self._coord(pr_number=337, head_sha="e" * 40, execute=False, client=FakeMergeClient())
 
-    def test_clean_409_refusal_records_merge_error_and_blocks_blind_retry(self):
-        client = FakeMergeClient(merge_response=(409, {}, None))
+    def test_corroborated_409_records_merge_error_while_missing_body_409_fences(self):
+        pr_head_post = copy.deepcopy(FakeMergeClient().pr)
+        pr_head_post["head"]["sha"] = "e" * 40
+        client = FakeMergeClient(
+            merge_response=(409, {}, {"message": "Head branch was modified. Review and try the merge again."}),
+            pr_post=pr_head_post,
+        )
         with self.assertRaisesRegex(mc.MergeRefusedError, "HTTP 409"):
             self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client)
         client2 = FakeMergeClient()
         with self.assertRaisesRegex(mc.MergeRefusedError, "merge-error"):
             self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client2)
+
+        # Bare 409 with missing body MUST fail closed to fencing 'uncertain' (U10):
+        sdir = self.base / "bare-409"
+        sdir.mkdir(mode=0o700)
+        with self.assertRaisesRegex(mc.MergeRefusedError, "fenced"):
+            mc.coordinate_merge(
+                pr_number=336, head_sha=HEAD, execute=True,
+                client=FakeMergeClient(merge_response=(409, {}, None)),
+                state_dir=sdir, now=1_700_000_000, **PINNED,
+            )
+        down = FakeMergeClient()
+        with self.assertRaisesRegex(mc.MergeRefusedError, "Unreconciled uncertain"):
+            mc.coordinate_merge(
+                pr_number=337, head_sha="e" * 40, execute=False, client=down,
+                state_dir=sdir, now=1_700_000_001, **PINNED,
+            )
+        self.assertEqual(down.calls, [])
+
+    def _assert_fenced_all_subsequent_runs(self, sdir, *, label):
+        for pr_num, sha, exec_flag in ((336, HEAD, True), (337, "e" * 40, False), (337, "e" * 40, True)):
+            nxt = FakeMergeClient()
+            with self.assertRaisesRegex(mc.MergeRefusedError, "Unreconciled uncertain", msg=label):
+                mc.coordinate_merge(
+                    pr_number=pr_num, head_sha=sha, execute=exec_flag, client=nxt,
+                    state_dir=sdir, now=1_700_000_010, **PINNED,
+                )
+            self.assertEqual(nxt.calls, [], msg=label)
+
+    def test_u10_ambiguous_missing_malformed_and_retarget_merge_errors_fail_closed_and_fence(self):
+        # 1. Missing, empty, malformed, ruleset/update, in-progress, ambiguous 405/409, ALL 422, and malformed 200 -> FENCE 'uncertain'
+        cases = [
+            ("missing-405", (405, {}, None), "malformed_or_missing_error_body"),
+            ("missing-409", (409, {}, None), "malformed_or_missing_error_body"),
+            ("missing-422", (422, {}, None), "unprocessable_merge_error"),
+            ("empty-dict-405", (405, {}, {}), "malformed_or_missing_error_body"),
+            ("empty-msg-405", (405, {}, {"message": ""}), "malformed_or_missing_error_body"),
+            ("non-str-msg-409", (409, {}, {"message": 123}), "malformed_or_missing_error_body"),
+            ("list-body-405", (405, {}, ["bad"]), "malformed_or_missing_error_body"),
+            ("ruleset-update-405", (405, {"X-GitHub-Request-Id": "REQ:R2"}, {"message": "The base branch does not allow updates"}), "ruleset_or_branch_update_denied"),
+            ("ruleset-update-422", (422, {"X-GitHub-Request-Id": "REQ:R422"}, {"message": "Repository rule violations found"}), "ruleset_or_branch_update_denied"),
+            ("benign-msg-on-422", (422, {}, {"message": "Base branch was modified. Review and try the merge again."}), "unprocessable_merge_error"),
+            ("required-check-405", (405, {}, {"message": 'Required status check "release-source" is expected.'}), "ruleset_or_branch_update_denied"),
+            ("structured-errors-405", (405, {}, {"message": "Pull Request is not mergeable", "errors": [{"message": "The base branch does not allow updates"}]}), "ruleset_or_branch_update_denied"),
+            ("unclassified-errors-405", (405, {}, {"message": "Pull Request is not mergeable", "errors": ["extra unexpected detail"]}), "ambiguous_merge_error_details"),
+            ("non-list-errors-405", (405, {}, {"message": "Pull Request is not mergeable", "errors": "malformed-errors"}), "ambiguous_merge_error_details"),
+            ("merge-in-progress-405", (405, {}, {"message": "Merge already in progress"}), "merge_in_progress"),
+            ("ambiguous-409", (409, {}, {"message": "Temporary conflict state"}), "ambiguous_merge_error"),
+            ("malformed-200-none", (200, {}, None), "malformed_merge_success_response"),
+            ("malformed-200-false", (200, {}, {"merged": False, "sha": LANDED}), "malformed_merge_success_response"),
+            ("malformed-200-bad-sha", (200, {}, {"merged": True, "sha": "not-a-sha"}), "malformed_merge_success_response"),
+            ("malformed-200-str-bool", (200, {}, {"merged": "true", "sha": LANDED}), "malformed_merge_success_response"),
+        ]
+        for label, resp_tuple, expected_class in cases:
+            sdir = self.base / f"u10-{label}"
+            sdir.mkdir(mode=0o700)
+            client = FakeMergeClient(merge_response=resp_tuple)
+            with self.assertRaisesRegex(mc.MergeRefusedError, "fenced", msg=label):
+                mc.coordinate_merge(
+                    pr_number=336, head_sha=HEAD, execute=True, client=client,
+                    state_dir=sdir, now=1_700_000_000, **PINNED,
+                )
+            rows = [json.loads(line) for line in (sdir / "merges.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual([r["state"] for r in rows], ["merging", "uncertain"], msg=label)
+            self.assertEqual(rows[-1]["error_class"], expected_class, msg=label)
+            self.assertEqual(rows[-1]["http_status"], resp_tuple[0], msg=label)
+            self._assert_fenced_all_subsequent_runs(sdir, label=label)
+
+        # 2. Post-error corroboration catches retargeting, unexpected merge, blocked state, contradictions, and read failure -> FENCE 'uncertain'
+        retarget_main = copy.deepcopy(FakeMergeClient().pr)
+        retarget_main["base"]["ref"] = "main"
+        retarget_main["mergeable"] = False
+        retarget_main["mergeable_state"] = "dirty"
+
+        unexpected_merged = copy.deepcopy(FakeMergeClient().pr)
+        unexpected_merged["merged"] = True
+        unexpected_merged["merged_at"] = "2026-12-26T04:00:00Z"
+
+        blocked_pr = copy.deepcopy(FakeMergeClient().pr)
+        blocked_pr["mergeable"] = False
+        blocked_pr["mergeable_state"] = "blocked"
+
+        closed_pr = copy.deepcopy(FakeMergeClient().pr)
+        closed_pr["state"] = "closed"
+
+        wrong_owner_pr = copy.deepcopy(FakeMergeClient().pr)
+        wrong_owner_pr["user"]["id"] = 99999999
+
+        post_cases = [
+            ("retarget-main-conflict", (405, {}, {"message": "Pull Request is not mergeable"}),
+             {"pr_post": retarget_main}, "post_error_pr_retargeted_or_wrong_repo"),
+            ("retarget-main-base-mod", (405, {}, {"message": "Base branch was modified. Review and try the merge again."}),
+             {"pr_post": retarget_main, "post_dev_sha": "9" * 40}, "post_error_pr_retargeted_or_wrong_repo"),
+            ("wrong-owner-post-error", (405, {}, {"message": "Pull Request is not mergeable"}),
+             {"pr_post": wrong_owner_pr}, "post_error_pr_retargeted_or_wrong_repo"),
+            ("unexpected-merged-409", (409, {}, {"message": "Head branch was modified. Review and try the merge again."}),
+             {"pr_post": unexpected_merged}, "post_error_pr_merged_or_unknown"),
+            ("blocked-not-dirty", (405, {}, {"message": "Pull Request is not mergeable"}),
+             {"pr_post": blocked_pr}, "post_error_not_dirty_merge_conflict"),
+            ("uncorroborated-head-409", (409, {}, {"message": "Head branch was modified. Review and try the merge again."}),
+             {}, "post_error_head_sha_unchanged"),
+            ("uncorroborated-base-405", (405, {}, {"message": "Base branch was modified. Review and try the merge again."}),
+             {}, "post_error_dev_sha_unchanged"),
+            ("uncorroborated-draft-405", (405, {}, {"message": "Pull Request is still a draft"}),
+             {}, "post_error_pr_not_draft"),
+            ("closed-post-error", (405, {}, {"message": "Pull Request is still a draft"}),
+             {"pr_post": closed_pr}, "post_error_pr_not_open"),
+            ("post-read-failed", (405, {}, {"message": "Pull Request is not mergeable"}),
+             {"pr_post": mc.MergeRefusedError("read timeout")}, "post_error_corroboration_read_failed"),
+            ("post-read-oserror", (405, {}, {"message": "Pull Request is not mergeable"}),
+             {"pr_post": OSError("socket reset")}, "post_error_corroboration_read_failed"),
+        ]
+        for label, resp_tuple, kw, expected_reason in post_cases:
+            sdir = self.base / f"u10-post-{label}"
+            sdir.mkdir(mode=0o700)
+            client = FakeMergeClient(merge_response=resp_tuple, **kw)
+            with self.assertRaisesRegex(mc.MergeRefusedError, expected_reason, msg=label):
+                mc.coordinate_merge(
+                    pr_number=336, head_sha=HEAD, execute=True, client=client,
+                    state_dir=sdir, now=1_700_000_000, **PINNED,
+                )
+            rows = [json.loads(line) for line in (sdir / "merges.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual([r["state"] for r in rows], ["merging", "uncertain"], msg=label)
+            self.assertEqual(rows[-1]["uncertainty_reason"], expected_reason, msg=label)
+            if "retarget-main" in label:
+                self.assertEqual(rows[-1]["post_error_base_ref"], "main", msg=label)
+            self._assert_fenced_all_subsequent_runs(sdir, label=label)
+
+    def test_u10_https_client_parses_redacts_bounds_and_closes_http_errors(self):
+        secret = "ghs_merge_u10_super_secret_token_999"
+        jwt_secret = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxMjM0NSJ9.signaturepayload123"
+
+        class TrackedBody(io.BytesIO):
+            def __init__(self, data, closed_log, fail_read=False):
+                super().__init__(data)
+                self._closed_log = closed_log
+                self._fail_read = fail_read
+
+            def read(self, *args, **kwargs):
+                if self._fail_read:
+                    raise OSError("boom reading error body")
+                return super().read(*args, **kwargs)
+
+            def close(self):
+                self._closed_log.append(True)
+                super().close()
+
+        # 1. Valid ruleset 405 body preserves safe message & X-GitHub-Request-Id, drops X-Secret, closes stream
+        closed1 = []
+
+        class Ruleset405Opener:
+            def open(self, req, timeout=None):
+                body = json.dumps({"message": "The base branch does not allow updates"}).encode("utf-8")
+                raise urllib.error.HTTPError(
+                    req.full_url, 405, "Method Not Allowed",
+                    {"X-GitHub-Request-Id": "ABCD:1234:EF56", "X-Secret": secret},
+                    TrackedBody(body, closed1),
+                )
+
+        c1 = mc.GitHubHttpsClient(token=secret, opener=Ruleset405Opener())
+        code, hdrs, parsed = c1.request("PUT", f"repos/{mc.REPO}/pulls/336/merge", body={"sha": HEAD})
+        self.assertEqual(code, 405)
+        self.assertEqual(hdrs, {"x-github-request-id": "ABCD:1234:EF56"})
+        self.assertEqual(parsed["message"], "The base branch does not allow updates")
+        self.assertFalse(parsed["redacted"])
+        self.assertTrue(closed1)
+
+        # 2. Credential in error message / extra field / URL-cred / opaque token / request-id is scrubbed and forces fencing 'uncertain'
+        closed2 = []
+        opaque_secret = "opaque_custom_secret_token_777"
+        url_cred = "https://user:superpass99@api.github.com/internal"
+
+        class LeakingErrorOpener:
+            def open(self, req, timeout=None):
+                body = json.dumps({
+                    "message": f"Head branch was modified. Review and try the merge again. {opaque_secret} {url_cred}",
+                    "extra": jwt_secret,
+                }).encode("utf-8")
+                raise urllib.error.HTTPError(
+                    req.full_url, 409, "Conflict",
+                    {"X-GitHub-Request-Id": f"bad-{opaque_secret}"},
+                    TrackedBody(body, closed2),
+                )
+
+        c2 = mc.GitHubHttpsClient(token=opaque_secret, opener=LeakingErrorOpener())
+        code2, hdrs2, parsed2 = c2.request("PUT", f"repos/{mc.REPO}/pulls/336/merge", body={"sha": HEAD})
+        self.assertEqual(code2, 409)
+        self.assertEqual(hdrs2, {})
+        self.assertTrue(parsed2["redacted"])
+        self.assertEqual(parsed2["message"], "[REDACTED]")
+        self.assertNotIn(opaque_secret, json.dumps(parsed2))
+        self.assertNotIn("superpass99", json.dumps(parsed2))
+        self.assertNotIn(jwt_secret, json.dumps(parsed2))
+        self.assertTrue(closed2)
+
+        # Feed redacted payload into coordinate_merge -> must fence 'uncertain' and write zero secrets to disk/error
+        sdir_leak = self.base / "u10-leak"
+        sdir_leak.mkdir(mode=0o700)
+        with self.assertRaises(mc.MergeRefusedError) as ctx:
+            mc.coordinate_merge(
+                pr_number=336, head_sha=HEAD, execute=True,
+                client=FakeMergeClient(merge_response=(code2, hdrs2, parsed2)),
+                state_dir=sdir_leak, now=1_700_000_000, **PINNED,
+            )
+        self.assertNotIn(opaque_secret, str(ctx.exception))
+        self.assertNotIn("superpass99", str(ctx.exception))
+        self.assertNotIn(jwt_secret, str(ctx.exception))
+        raw_log = (sdir_leak / "merges.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn(opaque_secret, raw_log)
+        self.assertNotIn("superpass99", raw_log)
+        self.assertNotIn(jwt_secret, raw_log)
+        self.assertIn("merge_error_body_redacted", raw_log)
+        self._assert_fenced_all_subsequent_runs(sdir_leak, label="redacted-409")
+
+        # 3. Exact (16 KiB + 1) valid JSON, huge (>16 KiB) JSON, non-JSON HTML, invalid UTF-8, JSON list, empty, and OSError-on-read all close deterministically & return None
+        base_json = json.dumps({"message": "Pull Request is not mergeable", "pad": ""}).encode("utf-8")
+        exact_over_cap_json = json.dumps({
+            "message": "Pull Request is not mergeable",
+            "pad": "a" * (mc.MAX_ERROR_BODY_BYTES + 1 - len(base_json)),
+        }).encode("utf-8")
+        self.assertEqual(len(exact_over_cap_json), mc.MAX_ERROR_BODY_BYTES + 1)
+        kept_excs = []
+        for payload, fail_read in (
+            (exact_over_cap_json, False),
+            (b'{"message":"Pull Request is not mergeable","pad":"' + b"a" * (mc.MAX_ERROR_BODY_BYTES + 200) + b'"}', False),
+            (b"<html>502 Bad Gateway</html>", False),
+            (b"\xff\xfe\xfd", False),
+            (b'["not-an-object"]', False),
+            (b"", False),
+            (b"ignored", True),
+        ):
+            closed_i = []
+
+            class MalformedOpener:
+                def open(self, req, timeout=None, _p=payload, _f=fail_read, _c=closed_i):
+                    err = urllib.error.HTTPError(req.full_url, 405, "Method Not Allowed", {}, TrackedBody(_p, _c, fail_read=_f))
+                    kept_excs.append(err)
+                    raise err
+
+            ci = mc.GitHubHttpsClient(token=secret, opener=MalformedOpener())
+            c_i, _, p_i = ci.request("PUT", f"repos/{mc.REPO}/pulls/336/merge", body={"sha": HEAD})
+            self.assertEqual(c_i, 405)
+            self.assertIsNone(p_i)
+            # Assert close happened deterministically while err is still alive in kept_excs (not via GC):
+            self.assertTrue(closed_i)
 
     def test_workflow_spoofing_alteration_removal_and_runner_escape_negative_controls(self):
         mod_tree = {"truncated": False, "tree": [

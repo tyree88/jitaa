@@ -68,9 +68,42 @@ REQUIRED_CHECKS = (
 DEFAULT_STATE = Path.home() / ".local/share/ea-merge-coordinator"
 MAX_PR_FILES = 3000
 MAX_PRIVATE_FILE_BYTES = 1024 * 1024
+MAX_ERROR_BODY_BYTES = 16384
+MAX_DIAGNOSTIC_TEXT = 200
+MAX_ERROR_DETAILS = 5
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 BOT_LOGIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\[bot\]$")
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9:._-]{1,128}$")
+SECRET_PATTERNS = (
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{8,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{8,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+    re.compile(r"\b(?:Bearer|Basic|token)\s+\S+", re.I),
+    re.compile(r"[a-z][a-z0-9+.-]*://[^/\s@]+@", re.I),
+    re.compile(r"\b(?:access_token|refresh_token|client_secret|authorization|password|secret)\s*[:=]\s*\S+", re.I),
+    re.compile(r"-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----"),
+)
+# Strict allowlist of canonical benign GitHub REST merge refusal messages.
+# Every non-allowlisted, missing, malformed, 422, 403, or uncorroborated merge
+# error fails closed to fencing `uncertain`.
+BENIGN_MERGE_ERROR_PATTERNS = (
+    (frozenset({405, 409}), "head_sha_mismatch",
+     re.compile(r"^Head branch was modified\. Review and try the merge again\.$", re.I)),
+    (frozenset({405, 409}), "base_branch_modified",
+     re.compile(r"^Base branch was modified\. Review and try the merge again\.$", re.I)),
+    (frozenset({405}), "pr_draft",
+     re.compile(r"^Pull Request is still a draft$", re.I)),
+    (frozenset({405, 409}), "merge_conflict",
+     re.compile(r"^Pull Request is not mergeable$", re.I)),
+)
+RULESET_OR_UPDATE_ERROR_RE = re.compile(
+    r"(?:base branch does not allow updates|repository rule violations|protected branch|"
+    r"required status check|not allowed|approving review|code owner review|review required|"
+    r"changes requested|approval|rule violation|cannot be merged due to)",
+    re.I,
+)
+MERGE_IN_PROGRESS_RE = re.compile(r"\bmerge already in progress\b", re.I)
 VALID_STATES = frozenset({
     "dry-run-eligible",
     "merging",
@@ -120,6 +153,105 @@ def _expect_dict(value, label):
 
 def _is_workflow_path(path):
     return isinstance(path, str) and (path == ".github/workflows" or path.startswith(".github/workflows/"))
+
+
+def _contains_secret(text, *, secret_token=None):
+    if not isinstance(text, str):
+        return False
+    if secret_token and secret_token in text:
+        return True
+    return any(p.search(text) for p in SECRET_PATTERNS)
+
+
+def _sanitize_diagnostic_text(text, *, secret_token=None, max_len=MAX_DIAGNOSTIC_TEXT):
+    """Return (sanitized_text_or_None, redacted_bool) with zero credential leakage."""
+    if not isinstance(text, str):
+        return None, False
+    if _contains_secret(text, secret_token=secret_token):
+        return "[REDACTED]", True
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", text).strip()
+    if _contains_secret(cleaned, secret_token=secret_token):
+        return "[REDACTED]", True
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len]
+    return cleaned, False
+
+
+def _extract_safe_request_id(headers, *, secret_token=None):
+    if not headers:
+        return None
+    rid = None
+    if hasattr(headers, "items"):
+        for k, v in headers.items():
+            if isinstance(k, str) and k.lower() == "x-github-request-id" and isinstance(v, str):
+                rid = v.strip()
+                break
+    if not rid or not REQUEST_ID_RE.fullmatch(rid) or _contains_secret(rid, secret_token=secret_token):
+        return None
+    return rid
+
+
+def _parse_http_error(exc, *, secret_token=None):
+    """Read bounded HTTPError diagnostics, always closing exc and scrubbing credentials."""
+    safe_headers = {}
+    raw = None
+    try:
+        rid = _extract_safe_request_id(getattr(exc, "headers", None), secret_token=secret_token)
+        if rid:
+            safe_headers["x-github-request-id"] = rid
+        raw = exc.read(MAX_ERROR_BODY_BYTES + 1)
+    except OSError:
+        raw = None
+    finally:
+        exc.close()
+
+    if not raw or len(raw) > MAX_ERROR_BODY_BYTES:
+        return safe_headers, None
+    try:
+        decoded = raw.decode("utf-8")
+        obj = json.loads(decoded)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return safe_headers, None
+    if not isinstance(obj, dict):
+        return safe_headers, None
+
+    body_has_secret = _contains_secret(decoded, secret_token=secret_token)
+    raw_msg = obj.get("message")
+    if not isinstance(raw_msg, str):
+        return safe_headers, ({"message": "[REDACTED]", "redacted": True, "has_errors": False} if body_has_secret else None)
+
+    msg, msg_redacted = _sanitize_diagnostic_text(raw_msg, secret_token=secret_token)
+    redacted = body_has_secret or msg_redacted
+    if redacted:
+        msg = "[REDACTED]"
+
+    raw_errors = obj.get("errors")
+    has_errors = False
+    error_details = []
+    if raw_errors is not None:
+        if not isinstance(raw_errors, list):
+            has_errors = True
+        elif len(raw_errors) > 0:
+            has_errors = True
+            for item in raw_errors[:MAX_ERROR_DETAILS]:
+                if isinstance(item, str):
+                    s, r = _sanitize_diagnostic_text(item, secret_token=secret_token, max_len=120)
+                elif isinstance(item, dict):
+                    part = item.get("message") if isinstance(item.get("message"), str) else item.get("code")
+                    s, r = _sanitize_diagnostic_text(part if isinstance(part, str) else "structured_error",
+                                                     secret_token=secret_token, max_len=120)
+                else:
+                    s, r = "non_string_error_item", False
+                if r or body_has_secret:
+                    redacted = True
+                    error_details.append("[REDACTED]")
+                elif s:
+                    error_details.append(s)
+
+    parsed = {"message": msg, "redacted": redacted, "has_errors": has_errors}
+    if error_details:
+        parsed["error_details"] = error_details
+    return safe_headers, parsed
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -179,8 +311,8 @@ class GitHubHttpsClient:
             raise
         except urllib.error.HTTPError as exc:
             code = exc.code
-            exc.close()
-            return code, {}, None
+            safe_headers, safe_error = _parse_http_error(exc, secret_token=self._token)
+            return code, safe_headers, safe_error
         except (urllib.error.URLError, OSError, json.JSONDecodeError, UnicodeDecodeError):
             raise MergeRefusedError(f"GitHub API {method} request failed") from None
 
@@ -943,6 +1075,178 @@ def verify_merge_candidate(client, *, pr_number, head_sha, reviewer_bot_id=None,
     }
 
 
+def _normalize_merge_error_payload(headers, resp, *, secret_token=None):
+    """Sanitize a non-200 PUT /merge response from any client transport (HTTPS or test double)."""
+    request_id = _extract_safe_request_id(headers, secret_token=secret_token)
+    if not isinstance(resp, dict):
+        return {"valid": False, "message": None, "redacted": False, "has_errors": False,
+                "error_details": [], "request_id": request_id}
+    raw_msg = resp.get("message")
+    redacted = bool(resp.get("redacted") is True)
+    if not isinstance(raw_msg, str):
+        return {"valid": False, "message": "[REDACTED]" if redacted else None, "redacted": redacted,
+                "has_errors": False, "error_details": [], "request_id": request_id}
+    msg, msg_redacted = _sanitize_diagnostic_text(raw_msg, secret_token=secret_token)
+    if redacted or msg_redacted:
+        redacted = True
+        msg = "[REDACTED]"
+
+    has_errors = bool(resp.get("has_errors") is True)
+    details = []
+    raw_details = resp.get("error_details") if "error_details" in resp else resp.get("errors")
+    if raw_details is not None:
+        if not isinstance(raw_details, list):
+            has_errors = True
+        elif len(raw_details) > 0:
+            has_errors = True
+            for item in raw_details[:MAX_ERROR_DETAILS]:
+                if isinstance(item, str):
+                    s, r = _sanitize_diagnostic_text(item, secret_token=secret_token, max_len=120)
+                elif isinstance(item, dict):
+                    part = item.get("message") if isinstance(item.get("message"), str) else item.get("code")
+                    s, r = _sanitize_diagnostic_text(
+                        part if isinstance(part, str) else "structured_error",
+                        secret_token=secret_token, max_len=120,
+                    )
+                else:
+                    s, r = "non_string_error_item", False
+                if r or redacted:
+                    redacted = True
+                    details.append("[REDACTED]")
+                elif s:
+                    details.append(s)
+
+    valid = bool(msg) and not redacted
+    return {
+        "valid": valid,
+        "message": msg if msg else None,
+        "redacted": redacted,
+        "has_errors": has_errors,
+        "error_details": details,
+        "request_id": request_id,
+    }
+
+
+def _match_benign_merge_error(code, err_info):
+    """Return allowlisted benign error_class ONLY for unambiguous 405/409 PR/dev drift or conflict."""
+    if code not in (405, 409) or not err_info["valid"] or err_info["redacted"] or err_info["has_errors"]:
+        return None
+    msg = err_info["message"] or ""
+    for codes, error_class, pattern in BENIGN_MERGE_ERROR_PATTERNS:
+        if code in codes and pattern.fullmatch(msg):
+            return error_class
+    return None
+
+
+def _classify_uncertain_merge_error(code, err_info):
+    """Return structured (error_class, uncertainty_reason) for fail-closed fencing records."""
+    if err_info["redacted"]:
+        return "redacted_error_body", "merge_error_body_redacted"
+    if code == 403:
+        return "authorization_or_forbidden", "http_403_permission_or_ruleset_denial"
+    if code == 422:
+        msg = err_info["message"] or ""
+        combined = " ".join([msg, *err_info["error_details"]])
+        if RULESET_OR_UPDATE_ERROR_RE.search(combined):
+            return "ruleset_or_branch_update_denied", "http_422_ruleset_or_branch_update_denial"
+        return "unprocessable_merge_error", "http_422_unexpected_merge_rejection"
+    if code in (405, 409):
+        if not err_info["valid"]:
+            return "malformed_or_missing_error_body", "merge_error_missing_or_malformed_body"
+        msg = err_info["message"] or ""
+        combined = " ".join([msg, *err_info["error_details"]])
+        if MERGE_IN_PROGRESS_RE.search(combined):
+            return "merge_in_progress", "merge_already_in_progress"
+        if RULESET_OR_UPDATE_ERROR_RE.search(combined):
+            return "ruleset_or_branch_update_denied", "merge_error_indicates_ruleset_or_branch_restriction"
+        if err_info["has_errors"]:
+            return "ambiguous_merge_error_details", "merge_error_has_unclassified_details"
+        return "ambiguous_merge_error", "non_allowlisted_merge_error_message"
+    return "unexpected_http_status", f"unexpected_http_{code}"
+
+
+def _corroborate_benign_merge_error(client, *, pr_number, head_sha, dev_sha, benign_class, secret_token=None):
+    """Read-only post-error corroboration before permitting non-fencing merge-error.
+
+    Returns (ok_bool, uncertainty_reason_or_None, safe_diag_dict).
+    Any retarget away from `dev`, merged/closed PR, read failure, malformed response,
+    or contradiction with `benign_class` fails closed to fencing `uncertain`.
+    """
+    diag = {}
+    try:
+        pr_post = _expect_dict(client.get_json(f"repos/{REPO}/pulls/{pr_number}"), "post-error pull request")
+        dev_ref = _expect_dict(client.get_json(f"repos/{REPO}/git/ref/heads/dev"), "post-error dev ref")
+    except Exception:
+        return False, "post_error_corroboration_read_failed", diag
+
+    base_post = pr_post.get("base") if isinstance(pr_post.get("base"), dict) else {}
+    head_post = pr_post.get("head") if isinstance(pr_post.get("head"), dict) else {}
+    user_post = pr_post.get("user") if isinstance(pr_post.get("user"), dict) else {}
+    base_ref_raw = base_post.get("ref")
+    if isinstance(base_ref_raw, str):
+        safe_ref, _ = _sanitize_diagnostic_text(base_ref_raw, secret_token=secret_token, max_len=128)
+        if safe_ref:
+            diag["post_error_base_ref"] = safe_ref
+    state_raw = pr_post.get("state")
+    if isinstance(state_raw, str):
+        safe_state, _ = _sanitize_diagnostic_text(state_raw, secret_token=secret_token, max_len=32)
+        if safe_state:
+            diag["post_error_state"] = safe_state
+
+    if pr_post.get("merged") is not False or pr_post.get("merged_at") is not None:
+        return False, "post_error_pr_merged_or_unknown", diag
+    if pr_post.get("number") != pr_number or pr_post.get("state") != "open":
+        return False, "post_error_pr_not_open", diag
+    base_repo = base_post.get("repo") if isinstance(base_post.get("repo"), dict) else {}
+    head_repo = head_post.get("repo") if isinstance(head_post.get("repo"), dict) else {}
+    if (base_ref_raw != "dev" or base_repo.get("id") != REPO_ID
+            or head_repo.get("id") != REPO_ID or user_post.get("id") != OWNER_ID):
+        return False, "post_error_pr_retargeted_or_wrong_repo", diag
+
+    dev_obj = dev_ref.get("object") if isinstance(dev_ref.get("object"), dict) else {}
+    dev_post_sha = dev_obj.get("sha")
+    if dev_obj.get("type") != "commit" or not isinstance(dev_post_sha, str) or not HEX40.fullmatch(dev_post_sha):
+        return False, "post_error_invalid_dev_ref", diag
+
+    head_post_sha = head_post.get("sha")
+    if not isinstance(head_post_sha, str) or not HEX40.fullmatch(head_post_sha):
+        return False, "post_error_invalid_head_sha", diag
+
+    if benign_class == "head_sha_mismatch":
+        if head_post_sha != head_sha:
+            return True, None, diag
+        return False, "post_error_head_sha_unchanged", diag
+    if benign_class == "base_branch_modified":
+        if dev_post_sha != dev_sha:
+            return True, None, diag
+        return False, "post_error_dev_sha_unchanged", diag
+    if benign_class == "pr_draft":
+        if pr_post.get("draft") is True:
+            return True, None, diag
+        return False, "post_error_pr_not_draft", diag
+    if benign_class == "merge_conflict":
+        if (pr_post.get("draft") is False and pr_post.get("mergeable") is False
+                and pr_post.get("mergeable_state") == "dirty"):
+            return True, None, diag
+        return False, "post_error_not_dirty_merge_conflict", diag
+    return False, "unknown_benign_class", diag
+
+
+def _build_merge_error_diag(code, err_info, *, error_class, uncertainty_reason=None, extra_diag=None):
+    fields = {"http_status": code, "error_class": error_class}
+    if uncertainty_reason is not None:
+        fields["uncertainty_reason"] = uncertainty_reason
+    if err_info["message"] is not None:
+        fields["error_message"] = err_info["message"]
+    if err_info["request_id"] is not None:
+        fields["github_request_id"] = err_info["request_id"]
+    if err_info["error_details"]:
+        fields["error_details"] = err_info["error_details"]
+    if extra_diag:
+        fields.update(extra_diag)
+    return fields
+
+
 def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
                      state_dir=DEFAULT_STATE, kill_switch=None,
                      reviewer_bot_id=None, reviewer_bot_login=None,
@@ -1011,23 +1315,68 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
         _check_kill_switch(state_dir, kill_switch=kill_switch, dir_fd=dir_fd)
         _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "merging", "merged_sha": None})
         try:
-            code, _, resp = client.request(
+            code, resp_headers, resp = client.request(
                 "PUT", f"repos/{REPO}/pulls/{pr_number}/merge",
                 body={"sha": head_sha, "merge_method": "merge"},
             )
         except BaseException:
-            _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None})
+            _append_record_locked(dir_fd, {
+                **verified, "timestamp": ts, "state": "uncertain", "merged_sha": None,
+                "error_class": "transport_or_runtime_error",
+                "uncertainty_reason": "put_merge_raised_exception",
+            })
             raise
 
-        if code == 200 and isinstance(resp, dict) and resp.get("merged") is True and HEX40.fullmatch(str(resp.get("sha", ""))):
+        if (code == 200 and isinstance(resp, dict) and resp.get("merged") is True
+                and isinstance(resp.get("sha"), str) and HEX40.fullmatch(resp["sha"])):
             done = {**verified, "timestamp": ts, "state": "merged", "merged_sha": resp["sha"]}
             _append_record_locked(dir_fd, done)
             return done
-        if code in (405, 409, 422):
-            _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "merge-error", "merged_sha": None, "http_status": code})
-            raise MergeRefusedError(f"GitHub refused merge cleanly with HTTP {code}")
-        _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, "http_status": code})
-        raise MergeRefusedError(f"Uncertain merge outcome (HTTP {code}); coordinator fenced until reconciled")
+
+        secret_token = getattr(client, "_token", None)
+        if code == 200:
+            err_info = _normalize_merge_error_payload(resp_headers, resp, secret_token=secret_token)
+            diag = _build_merge_error_diag(
+                code, err_info,
+                error_class="malformed_merge_success_response",
+                uncertainty_reason="merge_200_missing_verified_sha_or_merged_flag",
+            )
+            _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
+            raise MergeRefusedError("Uncertain merge outcome (malformed HTTP 200 merge response); coordinator fenced until reconciled")
+
+        err_info = _normalize_merge_error_payload(resp_headers, resp, secret_token=secret_token)
+        benign_class = _match_benign_merge_error(code, err_info)
+        if benign_class is not None:
+            try:
+                ok, reason, extra_diag = _corroborate_benign_merge_error(
+                    client, pr_number=pr_number, head_sha=head_sha,
+                    dev_sha=verified["dev_sha"], benign_class=benign_class,
+                    secret_token=secret_token,
+                )
+            except BaseException:
+                diag = _build_merge_error_diag(
+                    code, err_info,
+                    error_class=benign_class,
+                    uncertainty_reason="post_error_corroboration_interrupted",
+                )
+                _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
+                raise
+            if ok:
+                diag = _build_merge_error_diag(code, err_info, error_class=benign_class, extra_diag=extra_diag)
+                _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "merge-error", "merged_sha": None, **diag})
+                raise MergeRefusedError(f"GitHub refused merge cleanly ({benign_class}, HTTP {code})")
+            diag = _build_merge_error_diag(
+                code, err_info, error_class=benign_class, uncertainty_reason=reason, extra_diag=extra_diag,
+            )
+            _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
+            raise MergeRefusedError(f"Uncertain merge outcome ({reason}, HTTP {code}); coordinator fenced until reconciled")
+
+        error_class, uncertainty_reason = _classify_uncertain_merge_error(code, err_info)
+        diag = _build_merge_error_diag(
+            code, err_info, error_class=error_class, uncertainty_reason=uncertainty_reason,
+        )
+        _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
+        raise MergeRefusedError(f"Uncertain merge outcome ({uncertainty_reason}, HTTP {code}); coordinator fenced until reconciled")
 
 
 def main(argv=None):

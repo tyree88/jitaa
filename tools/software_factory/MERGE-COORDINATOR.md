@@ -105,12 +105,29 @@ context name — **not** that trusted workflow content ran:
    `creator.login == reviewer_bot_login`, and audits all `.github/workflows/`
    changes across `pulls/files` and the Git Trees of `dev`, `head`, and
    `merge_commit_sha`.
-5. **Strict state log, deduplication & uncertain-merge fence:** Appends
-   `fsync`-backed JSONL records with validated timestamps and a strict state
-   allowlist (`dry-run-eligible`, `merging`, `merged`, `merge-error`,
-   `uncertain`, `reconciled`). Any unknown/corrupted record or unresolved
-   `merging`/`uncertain` record fences all subsequent runs until an operator
-   appends an explicit reconciliation record:
+5. **Strict state log, fail-closed U10 error classification & uncertain-merge fence:**
+   Appends `fsync`-backed JSONL records with validated timestamps and a strict
+   state allowlist (`dry-run-eligible`, `merging`, `merged`, `merge-error`,
+   `uncertain`, `reconciled`).
+   - **Fail-closed merge error classification (U10):** Every non-200 merge
+     response (including `405`, `409`, `422`, `403`, `5xx`) and any malformed
+     `200` response defaults to fencing `"uncertain"`—preserving bounded,
+     credential-scrubbed diagnostics (`http_status`, `error_class`,
+     `uncertainty_reason`, redacted `error_message`, allowlisted
+     `github_request_id`, and safe `post_error_base_ref`). A `405` or `409` is
+     recorded as non-fencing `"merge-error"` (still blocking blind retries on
+     the same `(pr, head, dev)` tuple) **only** when BOTH: (a) the bounded
+     JSON body has an exact allowlisted canonical benign message (no `422`, no
+     structured `errors` array, no ruleset/update/in-progress wording, no
+     redacted secret), AND (b) read-only post-error corroboration (`GET /pulls/{n}`
+     + `GET /git/ref/heads/dev`) proves the PR is still open, unmerged
+     (`merged: false`, `merged_at: null`), targeting `dev` on `REPO_ID`, and
+     matches the exact claimed drift/conflict (`head.sha` changed, `dev`
+     advanced, `draft: true`, or `mergeable: false` + `mergeable_state: "dirty"`).
+   - Any unknown/corrupted record or unresolved `merging`/`uncertain` record
+     fences **all** subsequent runs (same PR retry or any other PR, dry-run or
+     execute, 0 API calls) until an operator appends an explicit reconciliation
+     record:
    ```json
    {"dev_sha": "<40-hex>", "head_sha": "<40-hex>", "pr_number": 336, "state": "reconciled", "timestamp": 1700000000}
    ```
@@ -133,9 +150,9 @@ gate), client-side rereads narrow the race window but cannot close it.
 | --- | --- | --- | --- |
 | **PR retargeted `dev` -> `main` (or another branch)** | Caught if before `pr_final` (0 `PUT`s). **Cannot block** once `PUT` is dispatched. | `main` ruleset `30180627` has `required_approving_review_count: 0`, `dismiss_stale_reviews_on_push: false`, `strict_required_status_checks_policy: false`, and no verified actor restriction separating an automated merge actor from `@tyree88`. If `main`'s 8 checks pass on `head_sha`, a `repo`-write actor can land on `main`. | **UNRESOLVED (Blocker)** — requires a verified platform permission or branch gate blocking the merge actor on `main`. |
 | **Base branch `dev` advances (`dev_sha` -> `dev_sha_2`)** | Caught if before `live_dev`/`pr_final` (0 `PUT`s). **Cannot block** once `PUT` is dispatched (`PUT` has no `base_sha` CAS field). | `dev` ruleset `30180626` currently has `strict_required_status_checks_policy: false` (*up-to-date before merging* unchecked), so GitHub can merge onto `dev_sha_2` without re-testing unless a git conflict returns 409. | **UNRESOLVED (Blocker)** — requires verified server-side strict up-to-date enforcement (or merge queue) on `dev`. |
-| **PR converted to `draft` / closed / non-clean** | Caught if before `pr_final` (0 `PUT`s, 0 `"merging"` records). | GitHub rejects draft/closed/conflicting PRs at `PUT` time (HTTP 405/409/422 -> coordinator records `"merge-error"` and blocks blind retry). Non-required check degradation (`unstable`) is not blocked by GitHub unless required in `30180626`. | **Partially guarded** by GitHub 405/409 for draft/closed; non-clean state depends on active ruleset checks. |
+| **PR converted to `draft` / closed / non-clean** | Caught if before `pr_final` (0 `PUT`s, 0 `"merging"` records). | GitHub rejects draft/closed/conflicting PRs at `PUT` time (only canonical benign `405`/`409` messages corroborated on `dev` as open & unmerged record `"merge-error"` and block blind retry; all `422`, missing/malformed/ambiguous `405`/`409`, ruleset blocks, and uncorroborated or retargeted post-error states fence `"uncertain"`). Non-required check degradation (`unstable`) is not blocked by GitHub unless required in `30180626`. | **Partially guarded** by GitHub 405/409 for draft/closed; non-clean state depends on active ruleset checks; coordinator fails closed on ambiguity. |
 | **Host kill switch (`STOP` / `--kill-switch`) created** | Caught at 4 pre-dispatch points (pre-lock, post-lock, pre-final-GETs, post-`pr_final`) with 0 `PUT`s. **Cannot recall** an already-dispatched HTTP `PUT`; halts all subsequent runs with 0 API calls. | GitHub cannot see host-local `STOP`. | **Pre-dispatch only** (inherent remote-HTTP boundary; see `P07`). |
-| **Platform gate denies `PUT` with HTTP `403` (or `5xx`/timeout)** | Records `"uncertain"` (`http_status`) and **fences all subsequent coordinator runs** until operator investigation & explicit reconciliation. | Requires verified live platform gate returning `403` on unauthorized target/base. | **Fail-closed coordinator handling**; platform gate itself is **UNRESOLVED**. |
+| **Platform gate denies `PUT` with HTTP `403`, `422`, or ruleset/update `405`/`409` (or `5xx`/timeout)** | Records `"uncertain"` (with bounded redacted diagnostics: `http_status`, `error_class`, `uncertainty_reason`, safe `github_request_id`, redacted `error_message`) and **fences all subsequent coordinator runs** until operator investigation & explicit reconciliation. | Requires verified live platform gate returning `403`/`405`/`422` on unauthorized target/base. | **Fail-closed coordinator handling (U10 closed locally)**; platform gate itself remains **UNRESOLVED**. |
 
 ### Trusted Boundary Summary
 - **Inside what `merge_coordinator.py` enforces locally (covered by isolated tests):**
