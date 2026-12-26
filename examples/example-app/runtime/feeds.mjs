@@ -280,8 +280,10 @@ export function feeds(file=':memory:',origin){
     }
     return current
   }
-  async function command(owner,input,reply,local,syncing){
+  async function command(owner,input,reply,local,syncing,actor={}){
     if(!input || typeof input!=='object') return reply(400)
+    const principal=actor?.principal||undefined
+    const machineScope=principal?owner+':'+principal:owner
     if(input.action==='models'){
       try{return reply(200,await localModels())}catch{return reply(503)}
     }
@@ -290,7 +292,7 @@ export function feeds(file=':memory:',origin){
     }
     if(input.action==='machine'){
       const [m,k]=await Promise.all([
-        machine(owner).catch(()=>({servers:[],issues:['MCP configuration']})),
+        machine(machineScope).catch(()=>({servers:[],issues:['MCP configuration']})),
         contexts().catch(()=>({contexts:{},kinds:[],issue:'Kubernetes client'})),
       ])
       return reply(200,{servers:m.servers,issues:m.issues,...k})
@@ -301,7 +303,7 @@ export function feeds(file=':memory:',origin){
       if(!parsed.success) return reply(400)
       let cfg=parsed.data,entry
       if(connecting){
-        try{entry=(await machine(owner)).select(cfg.id,cfg.version)}catch{return reply(503)}
+        try{entry=(await machine(machineScope)).select(cfg.id,cfg.version)}catch{return reply(503)}
         if(!entry) return reply(422)
         const {app,transport,address}=entry.review
         cfg={type:'mcp',name:cfg.name,verified:cfg.verified,machine:cfg.id,address:[app,transport,address].join(' · ')}
@@ -364,14 +366,15 @@ export function feeds(file=':memory:',origin){
     if(['decision','reveal'].includes(input.action)&&(!s.gateway||input.execution!==s.gateway.execution)) return reply(409)
     if(input.action==='reveal') return reply(200,s.gateway.reveal())
     if(input.action==='decision'){
+      if(actor?.verified&&['approve','deny'].includes(input.decision)&&typeof input.request!=='string') return reply(400)
       if(input.decision==='end'){
-        const ended=await s.gateway.end(input.assignment)
+        const ended=await s.gateway.end(input.assignment,principal)
         return ended?reply(ended.outcome==='unconfirmed'?503:200,ended):reply(409)
       }
       if(input.decision==='delegate'){
         const {recipients,grants,reads,seconds}=input,asked=terms.safeParse({recipients,grants,reads,seconds})
         if(!asked.success) return reply(400)
-        const allowed=await s.gateway.delegate(input.assignment,asked.data)
+        const allowed=await s.gateway.delegate(input.assignment,asked.data,principal)
         return allowed?reply(200,allowed):reply(409)
       }
       let scope
@@ -380,7 +383,7 @@ export function feeds(file=':memory:',origin){
         if(!parsed.success) return reply(400)
         scope=parsed.data
       }
-      const done=await s.gateway.decide(input.decision,input.request,scope)
+      const done=await s.gateway.decide(input.decision,input.request,scope,principal)
       if(!done) return reply(409)
       return reply(done.outcome==='unconfirmed'?503:200,done===true?{}:done)
     }
@@ -397,7 +400,7 @@ export function feeds(file=':memory:',origin){
     }else if(input.action==='remove'){
       const ended=[]
       // An execution stays listed until its end is known, so that the disconnect of a source still finds it and waits too.
-      if(s.gateway?.over===false) ended.push(await s.gateway.finish('Revoked'))
+      if(s.gateway?.over===false) ended.push(await s.gateway.finish('Revoked',principal))
       // Before the wait below, so that no other command finds the source or opens it again while the engine answers.
       sources.delete(s.id)
       stop(s)
