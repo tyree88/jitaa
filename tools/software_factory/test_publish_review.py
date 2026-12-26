@@ -500,6 +500,21 @@ class PublisherBoundaryTests(unittest.TestCase):
             with self.assertRaises(pub.PublishError):
                 client.get_pages("repos/tyree88/ephemeral-agents/pulls/331/files", token="t")
 
+    def test_github_client_http_error_never_leaks_bearer_token(self):
+        import urllib.error
+
+        class FailingOpener:
+            def open(self, req, timeout=None):
+                raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+
+        client = pub.GitHubClient(opener=FailingOpener())
+        secret = "ghs_CANARY_SECRET_TOKEN_1234567890"
+        with self.assertRaises(pub.PublishError) as cm:
+            client.request("GET", "repos/tyree88/ephemeral-agents", token=secret)
+        self.assertIsNone(cm.exception.__cause__)
+        self.assertNotIn(secret, str(cm.exception))
+        self.assertIn("HTTP 403", str(cm.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
