@@ -29,7 +29,7 @@ const route=rule=>JSON.stringify([rule.source,rule.tool,rule.kubernetes?rule.inp
 const Close=z.object({method:z.literal('close')})
 const response=result=>({structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}]})
 
-export function agentEnv(){
+function agentEnv(){
   const {PATH,HOME,EA_PLANNER_MODEL,EA_MODEL,EA_GATEWAY_MODELS}=process.env
   return {PATH,HOME,EA_PLANNER_MODEL,EA_MODEL,EA_GATEWAY_MODELS,PYTHONPATH:root+':'+root+'sdk/python'}
 }

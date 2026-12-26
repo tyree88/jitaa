@@ -12,7 +12,6 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {machine} from './machine.mjs'
 import {dashboardURL,directory,listMcpTools} from './sources.mjs'
 import {receive} from './telemetry.mjs'
-import {answer} from './questions.mjs'
 
 const observer=fileURLToPath(new URL('./observe.py',import.meta.url))
 const digest=value=>createHash('sha256').update(value).digest('hex')
@@ -47,8 +46,6 @@ async function contexts(){
   const {stdout}=await promisify(execFile)('python3',['-B',observer],{timeout:7000})
   return JSON.parse(stdout)
 }
-// One line of text, as a person types it.
-const asking=z.strictObject({action:z.literal('ask'),modelId:z.string(),question:z.string().trim().min(1).max(500).regex(/^[^\p{C}]+$/u)})
 const capacity=300
 // The engine's records of all executions of one owner. One execution can use 24 grants of 20 calls and stay below.
 const history=1200
@@ -70,8 +67,6 @@ export function feeds(file=':memory:',origin){
     CREATE TABLE IF NOT EXISTS gaps(source TEXT PRIMARY KEY, dropped INTEGER)`)
   const sources=new Map()
   const listeners=new Map()
-  const closing=new AbortController()
-  let answering=false // One local model at a time.
   const insert=db.prepare('INSERT OR IGNORE INTO events(seq,owner,source,dedup,row) VALUES(?,?,?,?,?)')
   const trim=db.prepare('DELETE FROM events WHERE owner=? AND seq < (SELECT seq FROM events WHERE owner=? ORDER BY seq DESC LIMIT 1 OFFSET ?) RETURNING source')
   const gap=db.prepare('INSERT INTO gaps VALUES(?,1) ON CONFLICT(source) DO UPDATE SET dropped=dropped+1')
@@ -292,18 +287,6 @@ export function feeds(file=':memory:',origin){
     if(input.action==='models'){
       try{return reply(200,await localModels())}catch{return reply(503)}
     }
-    if(input.action==='ask'){
-      const parsed=asking.safeParse(input)
-      if(!parsed.success) return reply(400)
-      if(answering) return reply(409)
-      answering=true
-      try{
-        const selected=await selectModel(parsed.data.modelId)
-        if(!selected) return reply(422)
-        return reply(200,await answer(()=>({...snapshot(owner),state:'Connected'}),parsed.data.question,selected,closing.signal))
-      }catch{return reply(503)}
-      finally{answering=false}
-    }
     if(input.action==='contexts'){
       try{return reply(200,await contexts())}catch{return reply(503)}
     }
@@ -479,7 +462,6 @@ export function feeds(file=':memory:',origin){
       return {owner:digest(cookie),cookie:'ea_feed='+cookie+'; Path=/ops; HttpOnly; SameSite=Strict; Max-Age=2592000'}
     },
     close(){
-      closing.abort()
       for(const set of listeners.values()) for(const res of set) res.end()
       for(const s of sources.values()) stop(s)
       sources.clear()

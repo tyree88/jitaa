@@ -436,10 +436,25 @@ test('one selection of an agent, a connection or a call holds on every panel, af
     await page.goBack()
     await agent()
 
+    // What the records prove about the agent, each with its record. Its two reads end together only with its execution.
+    await panel(page,'Assignments').click()
+    const facts=page.getByLabel('Access facts'),fact=text=>facts.locator('.gwFact').filter({hasText:text})
+    await facts.locator('summary').click()
+    await expect(fact('Reader can use this through the gateway now: ')).toContainText(/alpha on Provider \([0-9a-f]{8}\) of Reader, gamma on Other/)
+    await expect(fact('The owner approved alpha on Provider')).toContainText(/Engine record \d+/)
+    await expect(fact('Reader has 19 calls left on alpha on Provider')).toContainText(/Engine record \d+/)
+    await expect(fact('did or changed at the provider is not known').first()).toContainText('No record')
+    await expect(facts).not.toContainText('Second')
+    await expect(facts.locator('.gwAdvice')).toHaveText(/^Narrowest end of all this access\. Ending Reader, or disconnecting it, stops alpha .* of Reader, gamma .* of Reader$/)
+
     // A connection, with the calls of both agents and the records of the engine that name no connection
     await panel(page,'Live graph').click()
     await chip(page,'Provider').click()
     await expect(selection).toContainText('Provider')
+    await panel(page,'Assignments').click()
+    await expect(fact('These can use Provider through the gateway now: ')).toContainText(/of Reader, .* of Second/)
+    await expect(facts.locator('.gwAdvice')).toHaveCount(0) // Its own Disconnect says what it ends.
+    await panel(page,'Live graph').click()
     await expect(page.locator('.netCall')).toHaveCount(2)
     await expect(assigned).toHaveCount(2)
     const engine=rows.filter({hasText:/^\d.*(Reader|Second)\s*(approve|invoke|release)/s})

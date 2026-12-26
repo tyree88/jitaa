@@ -122,7 +122,7 @@ export function advise(feeds,wanted){
   return {ends:{execution,...(assignment&&{assignment})},also:best.value.filter(r=>!wanted.includes(r.assignment)),fact:best}
 }
 
-// The words for a fact. label(kind,id) names what an ID stands for, so a model can get other names than the page.
+// The words for a fact. label(kind,id) names what an ID stands for, so a caller can use other names than the page.
 const words={
   issued:({value},who,it,label)=>value==='unknown'?`Who gave ${who} ${it} is not known`:
     value.as==='delegation'?`${label('agent',value.requester)} passed ${it} on to ${who}, under ${label('grant',value.allowance)}`:

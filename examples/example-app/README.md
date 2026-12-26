@@ -222,17 +222,13 @@ Look at the last row of each call under **Calls and decisions** when you do not 
 
 When only the answer to your decision is lost and the host still runs, send the decision again. An approval then returns the first assignment. A new host refuses it. To go on after a restart, connect the agent again and approve each read again.
 
-### Questions about access
+### Facts about access
 
-`app/operations/authority.mjs` answers who can do what now, who gave it, until when, how many calls are left and what an end takes along. Each fact names the engine records and gateway events that show it, or says that it is not known. The deadline, the tool and the target come from what the gateway holds now and are named so, because no engine record has them. This part needs no model.
+**Who can do what now, and the record of each fact** lists for the selected agent or connection, or for all, who can do what now, who gave it, until when, how many calls are left and what an end takes along. Code writes every line (`app/operations/authority.mjs`), and no model takes part. Each line names the engine records and gateway events that show it, or says that it is not known. The deadline, the tool and the target come from what the gateway holds now and are named so, because no engine record has them. What a call changed at the provider is always not known. A report of an exporter never counts as access.
 
-The owner's `ask` command lets an installed local model (`EA_PLANNER_MODEL`) read a question in plain words. The model gets the question, the names and the facts, and returns only a name, a topic and numbers of facts. It gets no execution ID, handle, credential or tool. The host writes every word, checks the answer against the records again and refuses it when a fact has changed since. For a question about how to stop access it names the narrowest end and what else ends with it. It ends nothing itself. Without `llama-server` or the weights there is no answer.
+For a selected agent the first line names the narrowest end that covers all that it holds, and what else ends with it. When two ends are as narrow, it says so and names none. It ends nothing itself.
 
-**The model is not reliable enough, so the page has no form for it.** On 16 fixed questions Qwen3-4B-Instruct-2507 (Q4_K_M) had 3, 12 and 14 right answers in three rounds, with a changed prompt between them. In the last round it answered why an agent wanted a read with who had approved it, and it gave the deadline of a delegation beside that of a read. The check cannot find this: each fact was true, but it did not answer the question. When two connections or agents have the same name, an answer is about only one of them. The questions and the right answers are in `test/questions.mjs`. To run them again:
-
-```sh
-EPHEMERAL_ENGINE=rust EA_PLANNER_MODEL=/path/to/model.gguf EA_SUPERVISOR_LOG=answers.jsonl node --test --test-name-pattern "^question " test/assignment.test.mjs
-```
+`check` in the same file compares claims about access with the records. It refuses a claim without its record, with a wrong record, or whose facts have changed. Only the tests use it now: it is for an agent that answers questions about access. No such agent is included. In a trial, Qwen3-4B-Instruct-2507 (Q4_K_M) chose the right facts for 14 of 16 fixed questions. The two wrong answers used true facts that did not answer the question, and this check cannot find that ([#269](https://github.com/tyree88/ephemeral-agents/issues/269)).
 
 ### Gateway checks
 
