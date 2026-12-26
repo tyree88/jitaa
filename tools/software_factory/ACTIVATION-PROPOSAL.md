@@ -112,8 +112,17 @@ inside the isolated publisher trust domain established in Step 0.
    the **Ephemeral Agents Reviewer** App, `target_url` links the review comment,
    and `audit.jsonl` records `token_revoked: true`.
 
-## Step 4 — Proposed `dev` Ruleset `30180626` Update (Separate Human Gate After Step 3)
-Only after Step 0 and Step 3 proofs succeed:
+## Step 4 — Proposed `dev` Ruleset `30180626` Update (Separate Human Gate — DO NOT CHANGE YET)
+Observed live baseline on `30180626` (`dev: reviewed pull requests`, read-only
+verified): `required_approving_review_count: 0`, `strict_required_status_checks_policy: false`
+(up-to-date before merging unchecked), the five CI contexts pinned to GitHub
+Actions (`integration_id: 15368`), and `agent-review` set to `Any source`
+(no `integration_id`). Consequently, **both distinct reviewer enforcement and
+merge-time freshness are currently UNPROVEN** at GitHub as well as locally.
+
+Do **not** modify ruleset `30180626` until Step 0 (isolated publisher boundary)
+and Step 3 (live App positive + `403`/`401` negative controls) are proven AND
+the exact concrete ruleset diff below is reviewed and approved:
 1. Pin `agent-review`'s `integration_id` in ruleset `30180626` (`dev: reviewed pull requests`) to `<APP_ID>` so personal tokens and authors can no longer forge `agent-review`.
    *(Operational note: open PRs carrying prior `@tyree88`-posted `agent-review` statuses will require re-publication by the Reviewer App after `integration_id` is pinned.)*
 2. Enable `strict_required_status_checks_policy: true` on ruleset `30180626` so GitHub enforces merge-time branch freshness on `dev`.
