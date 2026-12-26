@@ -270,23 +270,64 @@ def candidates(run_id=None):
                 yield run, job
 
 
+def check_kill_switch():
+    """Return True if host STOP kill switch exists (file or symlink); fail closed on lstat error."""
+    stop = STATE / "STOP"
+    try:
+        os.lstat(stop)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise RuntimeError("Unable to verify kill-switch absence") from None
+    return True
+
+
+def verify_frozen_snapshot(*, require=False):
+    """Verify MANIFEST.json integrity when running from a frozen snapshot or when required."""
+    root = HERE.parent.parent
+    manifest_path = root / "MANIFEST.json"
+    if not manifest_path.exists() and not manifest_path.is_symlink():
+        if require:
+            raise RuntimeError("Snapshot MANIFEST.json is missing")
+        return None
+    import snapshot
+    return snapshot.verify_snapshot(root)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", type=int)
     parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--verify-snapshot", action="store_true",
+                        help="Require and verify MANIFEST.json frozen snapshot integrity before work")
     args = parser.parse_args()
     os.umask(0o077)
+    verify_frozen_snapshot(require=args.verify_snapshot)
+    if STATE.is_symlink():
+        raise RuntimeError("Local controller state must not be a symlink")
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     if STATE.stat().st_mode & 0o077:
         raise RuntimeError("Local controller state must be private")
+    if check_kill_switch():
+        print("Controller halted cleanly by kill switch: STOP", flush=True)
+        return
     with (STATE / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if check_kill_switch():
+            print("Controller halted cleanly by kill switch: STOP", flush=True)
+            return
         trusted_repo()
         stale = [p for p in STATE.glob("*.json") if json.loads(p.read_text())["state"] in {"started", "cleanup-error"}]
         if stale:
             raise RuntimeError("An interrupted runner needs cleanup before starting another job")
         while True:
+            if check_kill_switch():
+                print("Controller halted cleanly by kill switch: STOP", flush=True)
+                return
             for run, job in candidates(args.run_id):
+                if check_kill_switch():
+                    print("Controller halted cleanly by kill switch: STOP", flush=True)
+                    return
                 if run_job(run, job):
                     break  # Read a fresh queue after each job.
             else:
