@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from cluster import TargetChanged, WatchExpired, changed, inventory, project, read_status, watch_cursor
 from engine import EngineProof
 from workloads import Monitor, Stopped
-from pod import delete_worker, NAMESPACE
+from pod import delete_worker, supervise, NAMESPACE
 from gateway_agent import workloads as run_workloads
 from workers import ENGINE, bindings
 
@@ -66,6 +66,20 @@ class WorkerLifecycleTests(unittest.TestCase):
             agent.call_tool.reset_mock()
             self.assertEqual(run_workloads(agent, "Check deployment reports"+suffix, infer, connections), 0)
             self.assertEqual([c.args[1]["source"] for c in agent.call_tool.call_args_list], expected)
+
+
+class SuperviseTests(unittest.TestCase):
+    def test_supervised_pods_share_one_worker_table_and_stop_on_close(self):
+        agents = {alias: Monitor(alias, TARGET, "watch") for alias in "ab"}
+        for agent in agents.values():
+            agent.work, agent.cancel = Mock(), Mock()
+        with patch("sys.stdin", StringIO('"close"\n')):
+            supervise(agents, Mock())
+        for agent in agents.values():
+            agent.work.assert_called_once_with()
+            agent.cancel.assert_called_once_with()
+        self.assertIs(agents["a"]._bindings, agents["b"]._bindings)
+        self.assertEqual(agents["a"]._bindings is not None, ENGINE == "rust")
 
 
 class WorkloadTests(EngineProof, unittest.TestCase):

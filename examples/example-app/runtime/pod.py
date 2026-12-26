@@ -10,8 +10,6 @@ import threading
 import time
 from urllib.parse import urlparse
 
-from workers import bindings
-
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 CONFIG = ROOT / ".scratch/operations/kubeconfig"
@@ -91,6 +89,12 @@ def pod_spec(name):
 
 class Stopped(Exception):
     pass
+
+
+def bindings():
+    # Not at the top: observe.py and other scripts import this file without the repository root on the path.
+    from workers import bindings
+    return bindings()
 
 
 class _PodWorker:
