@@ -154,6 +154,7 @@ export function feeds(file=':memory:',origin){
   }
   function fail(s){
     if(!active(s)) return
+    s.revision=crypto.randomUUID()
     s.state=s.updated?'Stale':'Failed'
     s.problem=s.cfg.machine?
       'Could not list tools. Check the local command or endpoint and required sign-in. Review it under On this machine to reconnect.':
@@ -241,13 +242,19 @@ export function feeds(file=':memory:',origin){
         }
         for(const target of prev.keys()) rows.push({kind:'Inventory',actor:data.name,operation:'Removed',target,at})
       }
+      // A changed listing invalidates the old approval even if a later sync
+      // brings back the original tool definition. Identical refreshes do not.
+      if(s.cfg.type==='mcp' && s.records && rows.length>1){
+        s.revision=crypto.randomUUID()
+        for(const child of forOwner(s.owner)) child.gateway?.lose(s.id)
+      }
       Object.assign(s,{state:'Synced',records:data.rows,updated:at,problem:undefined})
       publish(s.owner,s.id,rows)
       later(s,60000)
     }catch{fail(s)}
   }
   function attach(owner,id,cfg,entry){
-    const s={owner,id,cfg,controller:new AbortController(),state:managed.has(cfg.type)||cfg.type==='k8s'?'Connecting':'Awaiting traces',
+    const s={owner,id,cfg,revision:crypto.randomUUID(),controller:new AbortController(),state:managed.has(cfg.type)||cfg.type==='k8s'?'Connecting':'Awaiting traces',
       dropped:db.prepare('SELECT dropped FROM gaps WHERE source=?').get(id)?.dropped||0,decisions:{rows:[],dropped:0}}
     const last=db.prepare("SELECT row FROM events WHERE source=? AND dedup IS NOT NULL ORDER BY seq DESC LIMIT 1").get(id)
     if(last){
@@ -269,11 +276,11 @@ export function feeds(file=':memory:',origin){
       if(!active(s)||s.problem||!s.records) continue
       const {type,name,kind,namespace,context,url,verified}=s.cfg
       if(type==='k8s'&&['Listed','Watching'].includes(s.state)&&Date.now()-s.seen<15000){
-        current.push({id:s.id,type,name,verified,cluster:s.cluster,context,items:s.records.map(
+        current.push({id:s.id,type,name,verified,revision:s.revision,cluster:s.cluster,context,items:s.records.map(
           ({name,uid})=>({name,uid,kind,namespace}))})
       }
       if(type==='mcp'&&s.state==='Synced'&&Date.now()-s.updated<90000){
-        current.push({id:s.id,type,name,verified,url:s.provider||url,address:s.cfg.address,client:s.client,items:s.records})
+        current.push({id:s.id,type,name,verified,revision:s.revision,url:s.provider||url,address:s.cfg.address,client:s.client,items:s.records})
       }
     }
     const catalog=local?.()
@@ -329,7 +336,7 @@ export function feeds(file=':memory:',origin){
           const src=sources.get(route.server)
           if(!src || src.owner!==owner || src.cfg.type!=='mcp'||src.state!=='Synced'||src.cfg.verified||
             !src.records.some(r=>r.name===route.tool && r.detail==='Read-only hint')) return reply(400)
-          Object.assign(cfg,{url:src.provider||src.cfg.url,address:src.cfg.address,server:src.id,connection:src.cfg.name,
+          Object.assign(cfg,{revision:src.revision,url:src.provider||src.cfg.url,address:src.cfg.address,server:src.id,connection:src.cfg.name,
             fields:route.fields,tool:route.tool,input:route.input,
             digest:src.records.find(r=>r.name===route.tool).digest})
         }
