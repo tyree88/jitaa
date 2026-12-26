@@ -6,7 +6,7 @@
 > No private key has been generated, no GitHub App installation has been
 > performed, and no repository ruleset has been modified. Isolated negative
 > controls (`test_trust_boundary_negative_controls.py`) empirically proved that
-> on a single OS user (`uid=503`) sharing `@tyree88`, a builder can:
+> on a single OS user (same UID) sharing `@tyree88`, a builder can:
 > 1. Read a `0700`/`0600` `file:` private key and sign a forged RS256 App JWT (`NC-1`).
 > 2. Read a macOS Keychain secret via `/usr/bin/security find-generic-password -w`
 >    with zero prompt and zero keychain password and sign a forged App JWT (`NC-2`).

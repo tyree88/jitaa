@@ -3,7 +3,7 @@
 > [!CAUTION]
 > **TRUST-BOUNDARY BLOCKER — DO NOT GENERATE A PRIVATE KEY OR INSTALL THIS APP ON A HOST WHERE BUILDERS RUN AS THE SAME OS USER OR SHARE `@tyree88`.**
 >
-> Isolated negative controls on `uid=503` (`test_trust_boundary_negative_controls.py`)
+> Isolated negative controls on a single OS user (`test_trust_boundary_negative_controls.py`)
 > prove that `0700`/`0600` file permissions, macOS Keychain access via
 > `/usr/bin/security`, `0500`/`0400` user-owned snapshots, and unsigned JSON
 > artifacts do **not** isolate the App key, the publisher, or reviewer provenance

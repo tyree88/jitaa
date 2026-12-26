@@ -115,7 +115,8 @@ class TrustBoundaryNegativeControls(unittest.TestCase):
                            check=True, capture_output=True, timeout=15)
             subprocess.run([pub.SECURITY_BIN, "unlock-keychain", "-p", ephemeral_pw, str(kc_path)],
                            check=True, capture_output=True, timeout=15)
-            stdin_cmd = f"add-generic-password -U -s ea-nc2-test -a app-key -w {b64_pem} {kc_path}\n"
+            quoted_kc = json.dumps(str(kc_path))
+            stdin_cmd = f"add-generic-password -U -s ea-nc2-test -a app-key -w {b64_pem} {quoted_kc}\n"
             subprocess.run([pub.SECURITY_BIN, "-i"], input=stdin_cmd, text=True,
                            check=True, capture_output=True, timeout=15)
 

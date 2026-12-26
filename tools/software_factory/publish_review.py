@@ -1,12 +1,17 @@
 """Publisher-only credential boundary for the Ephemeral Agents Reviewer GitHub App.
 
-Reviewers never hold the GitHub App private key or mint installation tokens.
-They produce a structured review JSON artifact and post a review comment naming
-themselves and the exact head commit. This host-owned, deterministic publisher
-independently verifies the artifact, key boundary, live PR freshness, immutable
-workflow trees, and PR comment before minting a single-repository,
-statuses-write-only installation token, posting `agent-review`, and revoking
-the token in `finally`.
+Narrow-scope deterministic publisher that verifies a review artifact, key
+hygiene, live PR freshness, immutable workflow trees, and PR comment using a
+single-repository read-only installation token, then posts `agent-review` with
+a separate single-repository (`metadata: read` + `statuses: write`) token and
+revokes every token in `finally`.
+
+Trust-boundary prerequisite: isolating the App key, publisher execution, and
+reviewer provenance from an untrusted builder requires an external OS-principal,
+VM, or remote service boundary (see `README.md` and `ACTIVATION-PROPOSAL.md`
+Step 0); on a single shared OS user or shared `@tyree88` GitHub account, local
+file/Keychain controls alone do not block same-UID key theft or provenance
+forgery.
 """
 import argparse
 import base64
