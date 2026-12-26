@@ -48,6 +48,14 @@ SIG256_RE = re.compile(r"^sha256=([0-9a-f]{64})$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 ALLOWED_EVENTS = frozenset({"status", "check_suite", "pull_request"})
 ELIGIBLE_PR_ACTIONS = frozenset({"opened", "synchronize", "reopened", "ready_for_review"})
+FORBIDDEN_MERGE_COHABITATION_VARS = frozenset({
+    "REVIEWER_APP_PRIVATE_KEY_B64",
+    "REVIEW_INGEST_HMAC_SECRET",
+    "REVIEWER_REDIS_REST_URL",
+    "REVIEWER_REDIS_REST_TOKEN",
+    "REVIEW_CONTROLLER_PRIVATE_KEY_B64",
+    "EA_ALLOW_LIVE_REVIEW_PUBLISH",
+})
 
 
 class AuthorityError(RuntimeError):
@@ -319,7 +327,7 @@ def load_config_from_env(environ=None):
     env = os.environ if environ is None else environ
     if "EA_MERGE_TOKEN" in env:
         raise AuthorityError(500, "misconfigured_service", "Static EA_MERGE_TOKEN is prohibited")
-    if "REVIEWER_APP_PRIVATE_KEY_B64" in env or "REVIEW_INGEST_HMAC_SECRET" in env:
+    if any(var in env for var in FORBIDDEN_MERGE_COHABITATION_VARS):
         raise AuthorityError(500, "misconfigured_service", "Reviewer authority secrets are prohibited in merge authority")
     if env.get("AUTHORITY_KILL_SWITCH", "").strip() == "1":
         raise AuthorityError(503, "kill_switch_active", "Remote authority kill switch is active")

@@ -84,8 +84,10 @@ class VercelAuthorityTests(unittest.TestCase):
             ("wrong-repo-id", "POST", self._headers(self._pr_webhook(repo_id=999999)), self._pr_webhook(repo_id=999999), self._env(), 403),
             ("kill-switch", "POST", self._headers(raw), raw, self._env(AUTHORITY_KILL_SWITCH="1"), 503),
             ("static-ea-merge-token", "POST", self._headers(raw), raw, self._env(EA_MERGE_TOKEN="ghp_forbidden"), 500),
-            ("forbidden-reviewer-key-cohabitation", "POST", self._headers(raw), raw, self._env(REVIEWER_APP_PRIVATE_KEY_B64=self.pem_b64), 500),
-            ("forbidden-reviewer-hmac-cohabitation", "POST", self._headers(raw), raw, self._env(REVIEW_INGEST_HMAC_SECRET="synthetic-reviewer-secret-0123456789"), 500),
+            *[
+                (f"forbidden-cohabitation-{var}", "POST", self._headers(raw), raw, self._env(**{var: "present"}), 500)
+                for var in sorted(core.FORBIDDEN_MERGE_COHABITATION_VARS)
+            ],
             ("same-app-id", "POST", self._headers(raw), raw, self._env(MERGE_APP_ID=str(tmtl.REVIEWER_APP_ID)), 500),
             ("bad-approved-wf-sha", "POST", self._headers(raw), raw, self._env(APPROVED_WORKFLOW_SHA256="not-64-hex"), 500),
             ("missing-prod-secrets-preview-sim", "POST", self._headers(raw), raw, {}, 500),
