@@ -501,19 +501,39 @@ class PublisherBoundaryTests(unittest.TestCase):
                 client.get_pages("repos/tyree88/ephemeral-agents/pulls/331/files", token="t")
 
     def test_github_client_http_error_never_leaks_bearer_token(self):
+        import io
         import urllib.error
 
-        class FailingOpener:
-            def open(self, req, timeout=None):
-                raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
-
-        client = pub.GitHubClient(opener=FailingOpener())
         secret = "ghs_CANARY_SECRET_TOKEN_1234567890"
+
+        class HttpErrorOpener:
+            def open(self, req, timeout=None):
+                assert req.get_header("Authorization") == f"Bearer {secret}"
+                raise urllib.error.HTTPError(
+                    req.full_url, 403, f"Forbidden for {secret}",
+                    {"X-Auth-Echo": secret},
+                    io.BytesIO(f'{{"message":"bad token {secret}"}}'.encode("utf-8")),
+                )
+
+        client = pub.GitHubClient(opener=HttpErrorOpener())
         with self.assertRaises(pub.PublishError) as cm:
             client.request("GET", "repos/tyree88/ephemeral-agents", token=secret)
         self.assertIsNone(cm.exception.__cause__)
+        self.assertTrue(cm.exception.__suppress_context__)
         self.assertNotIn(secret, str(cm.exception))
         self.assertIn("HTTP 403", str(cm.exception))
+
+        class UrlErrorOpener:
+            def open(self, req, timeout=None):
+                assert req.get_header("Authorization") == f"Bearer {secret}"
+                raise urllib.error.URLError(f"proxy error carrying {secret}")
+
+        client2 = pub.GitHubClient(opener=UrlErrorOpener())
+        with self.assertRaises(pub.PublishError) as cm2:
+            client2.request("GET", "repos/tyree88/ephemeral-agents", token=secret)
+        self.assertIsNone(cm2.exception.__cause__)
+        self.assertTrue(cm2.exception.__suppress_context__)
+        self.assertNotIn(secret, str(cm2.exception))
 
 
 if __name__ == "__main__":
