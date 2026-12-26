@@ -79,7 +79,7 @@ flowchart LR
 
 Agents build, test, review and merge into `dev`. Only the maintainer authorizes an issue and merges a release. [Rules](CLAUDE.md)
 
-Tests for `dev` run on a disposable local VM ([guide](tools/local_ci/README.md)). In draft: security scans ([#322](https://github.com/tyree88/ephemeral-agents/pull/322), [#334](https://github.com/tyree88/ephemeral-agents/pull/334)) and a host program that sets the review mark ([#335](https://github.com/tyree88/ephemeral-agents/pull/335)).
+Tests for `dev` run on a disposable local VM ([guide](tools/local_ci/README.md)). Not merged yet: security scans ([#334](https://github.com/tyree88/ephemeral-agents/pull/334)) and a host program that sets the review mark ([#335](https://github.com/tyree88/ephemeral-agents/pull/335)).
 
 ### Planned: the line feeds itself
 
