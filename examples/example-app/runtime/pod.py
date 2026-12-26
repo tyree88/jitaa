@@ -10,6 +10,8 @@ import threading
 import time
 from urllib.parse import urlparse
 
+from workers import bindings
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 CONFIG = ROOT / ".scratch/operations/kubeconfig"
@@ -91,15 +93,43 @@ class Stopped(Exception):
     pass
 
 
+class _PodWorker:
+    """One bound pod exec stream for the compiled Workers table."""
+
+    def __init__(self, channel, instance_id):
+        self._channel = channel
+        self.instance_id = instance_id
+
+    def proves(self, channel):
+        return channel is not None and channel is self._channel and channel.poll() is None
+
+
 class PodAgent:
-    def __init__(self, alias, role, script, plan):
+    def __init__(self, alias, role, script, plan, *, workers=None):
         self.alias = alias
         self.pod = f"ea-{role}-{secrets.token_hex(5)}"
         self.script = script
         self.plan = plan
-        self.channel = self.handle = None
+        self._bindings = bindings() if workers is None else workers
+        self._worker = None
+        self._uid = None
+        self._channel = None
+        self.handle = None
         self.lock = threading.Lock()
         self.ended = False
+
+    @property
+    def channel(self):
+        return self._channel
+
+    @channel.setter
+    def channel(self, value):
+        self._channel = value
+        if value is not None and self._worker is None:
+            worker = _PodWorker(value, object() if self._uid is None else self._uid)
+            if self._bindings is not None and not self._bindings.bind(self.alias, worker):
+                return
+            self._worker = worker
 
     def failure_reason(self, error):
         return type(error).__name__
@@ -108,7 +138,9 @@ class PodAgent:
         send(self.alias, kind, **fields)
 
     def verify(self, channel):
-        return self.alias if channel is self.channel and channel.poll() is None else None
+        if self._bindings is not None:
+            return self._bindings.verify(channel)
+        return self.alias if channel is not None and channel is self._channel and channel.poll() is None else None
 
     def check(self):
         if self.ended:
@@ -128,6 +160,8 @@ class PodAgent:
     def verify_pod(self, uid):
         actual = json.loads(kube("get", "pod", self.pod, "-o", "json"))
         if not uid or actual["metadata"]["uid"] != uid or actual["status"]["phase"] != "Running":
+            if self._worker is not None:
+                self._worker.instance_id = None
             raise ValueError("Worker replaced or stopped")
 
     def work(self):
@@ -139,6 +173,7 @@ class PodAgent:
             pod = json.loads(kube("create", "-f", "-", "-o", "json", data=json.dumps(pod_spec(self.pod))))
             created = True
             uid = pod["metadata"]["uid"]
+            self._uid = uid
             kube("wait", "--for=condition=Ready", "pod/"+self.pod, "--timeout=30s", timeout=35)
             self.check()
             self.verify_pod(uid)
@@ -170,6 +205,8 @@ class PodAgent:
                 self.emit("exitFailed")
 
     def stop(self):
+        if self._bindings is not None:
+            self._bindings.unbind(self.alias)
         with suppress(BrokenPipeError):
             self.channel.stdin.close()
         try:
@@ -181,6 +218,11 @@ class PodAgent:
 
 
 def supervise(agents, decide):
+    shared = bindings()
+    if shared is not None:
+        for agent in agents.values():
+            if agent._worker is None:
+                agent._bindings = shared
     threads = [threading.Thread(target=agent.work) for agent in agents.values()]
     for thread in threads:
         thread.start()
