@@ -27,3 +27,53 @@ and before the runner listens. This is routing protection, not a merge gate: dev
 can advance after the last read. Merge-time freshness still needs independent enforcement.
 
 The local flock serializes cooperating controllers using the same state directory for this user on this host. It does not coordinate other users, hosts, alternative harnesses or merge writers. Do not enable unattended merging until exclusive repository-level authority and fresh merge-time checks are independently verified.
+
+## Provisioning download retries
+
+The explicit curl downloads in provisioning retry only curl's transient
+conditions, including connection refusal, at most three times. Each transfer
+has a 15-second connection timeout and a 180-second attempt timeout; no
+retry starts after 600 seconds. The overall provisioning service also has a
+runtime limit. Curl ignores per-user configuration. Existing integrity
+checks remain outside the retry: a mismatch fails provisioning.
+
+This does not retry apt, rustup's own downloads, workflow steps, or product
+tests, and does not prove live recovery or cleanup. A failed job attempt is
+still recorded and requires investigation before a new attempt.
+
+## Cleanup postconditions
+
+After deleting the named VM and any matching offline runner, the controller
+re-queries Lima and GitHub for that name (verifying VM absence before runner
+deletion). A remaining entry or a failed lookup records `cleanup-error` and
+stops the controller. An online or busy runner is not deleted. If a queued job
+loses eligibility before registration or listening without being claimed by an
+unexpected runner or diverging in workflow contents, cleanup still runs and the
+record is written as `stale-before-run` so `--watch` can continue serving fresh
+runs; unexpected runner claims and workflow mismatches still halt the controller.
+This is an inventory check, not proof of disk erasure, credential revocation, or
+removal of renamed or untracked resources. Interrupted records still require
+investigation; unattended crash recovery and real-run cleanup remain unproven.
+Review and freeze the controller snapshot before deployment.
+
+## Immutable snapshots and graceful `STOP` drain
+
+Freeze and independently verify an exact reviewed commit outside the git
+workspace before running a live watcher:
+
+```sh
+python3 tools/local_ci/snapshot.py freeze --repo . --commit <40-hex-sha> --dest ~/.local/lib/ea-local-ci/trusted-<sha>
+python3 tools/local_ci/snapshot.py verify ~/.local/lib/ea-local-ci/trusted-<sha> --expected-commit <40-hex-sha> --repo .
+python3 -u ~/.local/lib/ea-local-ci/trusted-<sha>/tools/local_ci/controller.py --watch --verify-snapshot
+```
+
+When `MANIFEST.json` is present at the snapshot root (or `--verify-snapshot` is
+passed), `controller.py` verifies `0500`/`0400` permissions, zero symlinks,
+exact file set, and SHA-256 digests of the six pinned runtime files under
+`tools/local_ci/` (`controller.py`, `snapshot.py`, `provision.sh`,
+`guest-job.sh`, `prejob.sh`, `lima.yaml`) plus `.github/workflows/offline.yml`
+on startup. To drain a running `--watch`
+controller cleanly between jobs without leaving a `started` record, create
+`~/.local/share/ea-local-ci/STOP` (`touch ~/.local/share/ea-local-ci/STOP`).
+Note: on a single OS user, `0500`/`0400` snapshots prevent accidental drift and
+mixed checkouts, not tampering by another process running as the same OS user.
