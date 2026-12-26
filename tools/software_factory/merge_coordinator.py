@@ -51,6 +51,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+try:
+    import merge_token_lifecycle as mtl
+except ImportError:  # pragma: no cover - package import fallback
+    from . import merge_token_lifecycle as mtl
+
 REPO = "tyree88/ephemeral-agents"
 REPO_ID = 1499025359
 OWNER_ID = 24638772
@@ -77,7 +82,7 @@ HEX64 = re.compile(r"^[0-9a-f]{64}$")
 BOT_LOGIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\[bot\]$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9:._-]{1,128}$")
 SECRET_PATTERNS = (
-    re.compile(r"(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9_]{8,}\b"),
+    re.compile(r"(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9_.-]{8,}"),
     re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{8,}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     re.compile(r"\b(?:Bearer|Basic|token)\s+\S+", re.I),
@@ -269,8 +274,10 @@ class GitHubHttpsClient:
     def __init__(self, *, token, api_base=API_BASE, timeout=30, opener=None):
         if not isinstance(token, str) or not token.strip():
             raise MergeRefusedError("Bearer token is required for HTTPS GitHub client")
-        if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in token):
-            raise MergeRefusedError("Bearer token must not contain whitespace or control characters")
+        if len(token) > mtl.MAX_TOKEN_CHARS:
+            raise MergeRefusedError("Bearer token exceeds maximum allowed length")
+        if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) >= 0x7f for ch in token):
+            raise MergeRefusedError("Bearer token must not contain whitespace, control, or non-ASCII characters")
         parsed = urllib.parse.urlsplit(api_base.rstrip("/"))
         if parsed.scheme != "https" or not parsed.netloc:
             raise MergeRefusedError("API base must be an https:// origin")
@@ -1258,18 +1265,157 @@ def _build_merge_error_diag(code, err_info, *, error_class, uncertainty_reason=N
     return fields
 
 
+def _execute_pre_put_and_merge(
+    client, *, dir_fd, verified, pr_number, head_sha, ts,
+    state_dir, kill_switch, exec_state=None, defer_terminal_record=False,
+):
+    """Run pre-PUT rereads, record `merging`, call PUT /merge, and classify result.
+
+    When `defer_terminal_record=True` (used under the U9 ephemeral Phase 2 write token),
+    the caller writes the terminal record (`merged` / `merge-error` / `uncertain`)
+    ONLY AFTER `DELETE /installation/token` completes so revocation failures fence.
+    """
+    # Pre-PUT kill-switch, dev-ref, and PR target/draft/state rereads.
+    # These rereads reduce—but do NOT eliminate—the TOCTOU race window.
+    _check_kill_switch(state_dir, kill_switch=kill_switch, dir_fd=dir_fd)
+    live_dev = _expect_dict(
+        _expect_dict(client.get_json(f"repos/{REPO}/git/ref/heads/dev"), "final dev ref").get("object"),
+        "final dev ref object",
+    ).get("sha")
+    if live_dev != verified["dev_sha"]:
+        raise MergeRefusedError("dev advanced before merge request; aborting safely")
+    pr_final = _expect_dict(client.get_json(f"repos/{REPO}/pulls/{pr_number}"), "final pull request recheck")
+    base_final = _expect_dict(pr_final.get("base"), "final pr base")
+    head_final = _expect_dict(pr_final.get("head"), "final pr head")
+    if (not _is_positive_int(pr_final.get("number")) or pr_final.get("number") != pr_number
+            or pr_final.get("state") != "open"
+            or pr_final.get("draft") is not False or pr_final.get("mergeable") is not True
+            or pr_final.get("mergeable_state") != "clean"
+            or _expect_dict(pr_final.get("user"), "final pr user").get("id") != OWNER_ID
+            or base_final.get("ref") != "dev" or base_final.get("sha") != verified["dev_sha"]
+            or _expect_dict(base_final.get("repo"), "final base repo").get("id") != REPO_ID
+            or head_final.get("sha") != head_sha
+            or _expect_dict(head_final.get("repo"), "final head repo").get("id") != REPO_ID
+            or pr_final.get("merge_commit_sha") != verified["merge_commit_sha"]):
+        raise MergeRefusedError("PR target, state, or head changed before merge request; aborting safely")
+
+    # Final local kill-switch check after all pre-PUT network reads, right before dispatch.
+    # UNRESOLVED TOCTOU BOUNDARY: GitHub's PUT /pulls/{n}/merge atomically checks only
+    # head `sha`, NOT `base.ref`, `base.sha`, or host-local `STOP`. Atomic prevention of
+    # landing on `main` or a changed base requires a verified platform permission or
+    # branch gate blocking the merge actor on `main` and stale bases.
+    _check_kill_switch(state_dir, kill_switch=kill_switch, dir_fd=dir_fd)
+    _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "merging", "merged_sha": None})
+    if exec_state is not None:
+        exec_state["put_attempted"] = True
+    try:
+        code, resp_headers, resp = client.request(
+            "PUT", f"repos/{REPO}/pulls/{pr_number}/merge",
+            body={"sha": head_sha, "merge_method": "merge"},
+        )
+    except BaseException:
+        if exec_state is not None:
+            exec_state["interrupted_diag"] = {
+                "error_class": "transport_or_runtime_error",
+                "uncertainty_reason": "put_merge_raised_exception",
+            }
+        if not defer_terminal_record:
+            _append_record_locked(dir_fd, {
+                **verified, "timestamp": ts, "state": "uncertain", "merged_sha": None,
+                "error_class": "transport_or_runtime_error",
+                "uncertainty_reason": "put_merge_raised_exception",
+            })
+        raise
+
+    if (code == 200 and isinstance(resp, dict) and resp.get("merged") is True
+            and isinstance(resp.get("sha"), str) and HEX40.fullmatch(resp["sha"])):
+        if defer_terminal_record:
+            return ("merged", resp["sha"], {})
+        done = {**verified, "timestamp": ts, "state": "merged", "merged_sha": resp["sha"]}
+        _append_record_locked(dir_fd, done)
+        return done
+
+    secret_token = getattr(client, "_token", None)
+    if code == 200:
+        err_info = _normalize_merge_error_payload(resp_headers, resp, secret_token=secret_token)
+        diag = _build_merge_error_diag(
+            code, err_info,
+            error_class="malformed_merge_success_response",
+            uncertainty_reason="merge_200_missing_verified_sha_or_merged_flag",
+        )
+        if defer_terminal_record:
+            return ("uncertain", "malformed_merge_success_response", diag)
+        _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
+        raise MergeRefusedError("Uncertain merge outcome (malformed HTTP 200 merge response); coordinator fenced until reconciled")
+
+    err_info = _normalize_merge_error_payload(resp_headers, resp, secret_token=secret_token)
+    benign_class = _match_benign_merge_error(code, err_info)
+    if benign_class is not None:
+        try:
+            ok, reason, extra_diag = _corroborate_benign_merge_error(
+                client, pr_number=pr_number, head_sha=head_sha,
+                dev_sha=verified["dev_sha"], benign_class=benign_class,
+                secret_token=secret_token,
+            )
+        except BaseException:
+            diag = _build_merge_error_diag(
+                code, err_info,
+                error_class=benign_class,
+                uncertainty_reason="post_error_corroboration_interrupted",
+            )
+            if exec_state is not None:
+                exec_state["interrupted_diag"] = diag
+            if not defer_terminal_record:
+                _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
+            raise
+        if ok:
+            diag = _build_merge_error_diag(code, err_info, error_class=benign_class, extra_diag=extra_diag)
+            if defer_terminal_record:
+                return ("merge-error", benign_class, diag)
+            _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "merge-error", "merged_sha": None, **diag})
+            raise MergeRefusedError(f"GitHub refused merge cleanly ({benign_class}, HTTP {code})")
+        diag = _build_merge_error_diag(
+            code, err_info, error_class=benign_class, uncertainty_reason=reason, extra_diag=extra_diag,
+        )
+        if defer_terminal_record:
+            return ("uncertain", reason, diag)
+        _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
+        raise MergeRefusedError(f"Uncertain merge outcome ({reason}, HTTP {code}); coordinator fenced until reconciled")
+
+    error_class, uncertainty_reason = _classify_uncertain_merge_error(code, err_info)
+    diag = _build_merge_error_diag(
+        code, err_info, error_class=error_class, uncertainty_reason=uncertainty_reason,
+    )
+    if defer_terminal_record:
+        return ("uncertain", uncertainty_reason, diag)
+    _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
+    raise MergeRefusedError(f"Uncertain merge outcome ({uncertainty_reason}, HTTP {code}); coordinator fenced until reconciled")
+
+
 def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
-                     state_dir=DEFAULT_STATE, kill_switch=None,
+                     token_provider=None, state_dir=DEFAULT_STATE, kill_switch=None,
                      reviewer_bot_id=None, reviewer_bot_login=None,
                      workflow_review_comment_id=None, trusted_snapshot=None,
                      approved_workflow_sha256=None, local_ci_state=None, now=None):
-    """Run serialized merge verification and (only if execute=True) merge PR into dev."""
+    """Run serialized merge verification and (only if execute=True) merge PR into dev.
+
+    When `token_provider` is supplied (required by CLI `--execute`), enforces the U9
+    two-phase short-lived single-repo token lifecycle:
+    1. Phase 1 (`read_client`): read-only verification token, unconditionally revoked
+       before Phase 2 can start (`--dry-run` never mints a write token).
+    2. Phase 2 (`write_client`): narrow single-repo write token minted only after
+       verification and pre-mint `STOP` checks pass; terminal `"merged"` or
+       `"merge-error"` is written ONLY after `DELETE /installation/token` returns 204
+       (any write-token revocation failure fences the coordinator as `"uncertain"`).
+    """
     ts = _validate_timestamp(now)
     _check_kill_switch(state_dir, kill_switch=kill_switch)
     _validate_reviewer_identity(reviewer_bot_id, reviewer_bot_login)
-    if client is None:
+    if client is not None and token_provider is not None:
+        raise MergeRefusedError("Specify either client or token_provider, not both")
+    if client is None and token_provider is None:
         if execute:
-            raise MergeRefusedError("An explicit authenticated HTTPS client is required for --execute")
+            raise MergeRefusedError("An ephemeral token_provider or explicit HTTPS client is required for --execute")
         client = ReadOnlyGhClient()
 
     with _coordinator_lock(state_dir) as dir_fd:
@@ -1277,118 +1423,175 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
         prior_records = _load_records_locked(dir_fd)
         _check_prior_records(prior_records)
 
-        verified = verify_merge_candidate(
-            client, pr_number=pr_number, head_sha=head_sha,
-            reviewer_bot_id=reviewer_bot_id,
-            reviewer_bot_login=reviewer_bot_login,
-            workflow_review_comment_id=workflow_review_comment_id,
-            trusted_snapshot=trusted_snapshot,
-            approved_workflow_sha256=approved_workflow_sha256,
-            local_ci_state=local_ci_state,
-        )
-        _check_prior_records(
-            prior_records, pr_number=pr_number, head_sha=head_sha, dev_sha=verified["dev_sha"],
-        )
+        if token_provider is None:
+            verified = verify_merge_candidate(
+                client, pr_number=pr_number, head_sha=head_sha,
+                reviewer_bot_id=reviewer_bot_id,
+                reviewer_bot_login=reviewer_bot_login,
+                workflow_review_comment_id=workflow_review_comment_id,
+                trusted_snapshot=trusted_snapshot,
+                approved_workflow_sha256=approved_workflow_sha256,
+                local_ci_state=local_ci_state,
+            )
+            _check_prior_records(
+                prior_records, pr_number=pr_number, head_sha=head_sha, dev_sha=verified["dev_sha"],
+            )
+            if not execute:
+                record = {**verified, "timestamp": ts, "state": "dry-run-eligible", "merged_sha": None}
+                _append_record_locked(dir_fd, record)
+                return record
+            return _execute_pre_put_and_merge(
+                client, dir_fd=dir_fd, verified=verified, pr_number=pr_number,
+                head_sha=head_sha, ts=ts, state_dir=state_dir, kill_switch=kill_switch,
+            )
+
+        # U9 Phase 1: strictly read-only single-repo installation token, revoked before Phase 2.
+        read_rev = {}
+        try:
+            with token_provider.read_client(now=ts, revocation_state=read_rev) as read_client:
+                verified = verify_merge_candidate(
+                    read_client, pr_number=pr_number, head_sha=head_sha,
+                    reviewer_bot_id=reviewer_bot_id,
+                    reviewer_bot_login=reviewer_bot_login,
+                    workflow_review_comment_id=workflow_review_comment_id,
+                    trusted_snapshot=trusted_snapshot,
+                    approved_workflow_sha256=approved_workflow_sha256,
+                    local_ci_state=local_ci_state,
+                )
+                _check_prior_records(
+                    prior_records, pr_number=pr_number, head_sha=head_sha, dev_sha=verified["dev_sha"],
+                )
+        except BaseException as exc:
+            if (read_rev.get("minted") and not read_rev.get("scope_verified")
+                    and read_rev.get("revoked") is not True):
+                _append_record_locked(dir_fd, {
+                    "pr_number": pr_number, "head_sha": head_sha, "dev_sha": "0" * 40,
+                    "timestamp": ts, "state": "uncertain", "merged_sha": None,
+                    "error_class": "unverified_read_token_revocation_failed",
+                    "uncertainty_reason": "phase1_unverified_scope_token_revocation_failed",
+                    "read_token_revoked": False, "write_token_minted": False,
+                })
+                raise MergeRefusedError(
+                    "Unverified Phase 1 installation token revocation failed; coordinator fenced until reconciled"
+                ) from None
+            if isinstance(exc, mtl.TokenLifecycleError):
+                raise MergeRefusedError(str(exc)) from None
+            raise
+        if read_rev.get("revoked") is not True:
+            raise MergeRefusedError("Phase 1 read token revocation was not confirmed")
 
         if not execute:
-            record = {**verified, "timestamp": ts, "state": "dry-run-eligible", "merged_sha": None}
+            record = {
+                **verified, "timestamp": ts, "state": "dry-run-eligible", "merged_sha": None,
+                "read_token_revoked": True, "write_token_minted": False,
+            }
             _append_record_locked(dir_fd, record)
             return record
 
-        # Pre-PUT kill-switch, dev-ref, and PR target/draft/state rereads.
-        # These rereads reduce—but do NOT eliminate—the TOCTOU race window.
+        # Re-check kill switch before minting any Phase 2 write token.
         _check_kill_switch(state_dir, kill_switch=kill_switch, dir_fd=dir_fd)
-        live_dev = _expect_dict(
-            _expect_dict(client.get_json(f"repos/{REPO}/git/ref/heads/dev"), "final dev ref").get("object"),
-            "final dev ref object",
-        ).get("sha")
-        if live_dev != verified["dev_sha"]:
-            raise MergeRefusedError("dev advanced before merge request; aborting safely")
-        pr_final = _expect_dict(client.get_json(f"repos/{REPO}/pulls/{pr_number}"), "final pull request recheck")
-        base_final = _expect_dict(pr_final.get("base"), "final pr base")
-        head_final = _expect_dict(pr_final.get("head"), "final pr head")
-        if (not _is_positive_int(pr_final.get("number")) or pr_final.get("number") != pr_number
-                or pr_final.get("state") != "open"
-                or pr_final.get("draft") is not False or pr_final.get("mergeable") is not True
-                or pr_final.get("mergeable_state") != "clean"
-                or _expect_dict(pr_final.get("user"), "final pr user").get("id") != OWNER_ID
-                or base_final.get("ref") != "dev" or base_final.get("sha") != verified["dev_sha"]
-                or _expect_dict(base_final.get("repo"), "final base repo").get("id") != REPO_ID
-                or head_final.get("sha") != head_sha
-                or _expect_dict(head_final.get("repo"), "final head repo").get("id") != REPO_ID
-                or pr_final.get("merge_commit_sha") != verified["merge_commit_sha"]):
-            raise MergeRefusedError("PR target, state, or head changed before merge request; aborting safely")
 
-        # Final local kill-switch check after all pre-PUT network reads, right before dispatch.
-        # UNRESOLVED TOCTOU BOUNDARY: GitHub's PUT /pulls/{n}/merge atomically checks only
-        # head `sha`, NOT `base.ref`, `base.sha`, or host-local `STOP`. Atomic prevention of
-        # landing on `main` or a changed base requires a verified platform permission or
-        # branch gate blocking the merge actor on `main` and stale bases.
-        _check_kill_switch(state_dir, kill_switch=kill_switch, dir_fd=dir_fd)
-        _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "merging", "merged_sha": None})
+        # U9 Phase 2: short-lived single-repo write token, unconditionally revoked before terminal log.
+        write_rev = {}
+        exec_state = {"put_attempted": False, "entered_write_scope": False, "interrupted_diag": None}
+        outcome = None
+        phase2_exc = None
         try:
-            code, resp_headers, resp = client.request(
-                "PUT", f"repos/{REPO}/pulls/{pr_number}/merge",
-                body={"sha": head_sha, "merge_method": "merge"},
-            )
-        except BaseException:
-            _append_record_locked(dir_fd, {
-                **verified, "timestamp": ts, "state": "uncertain", "merged_sha": None,
-                "error_class": "transport_or_runtime_error",
-                "uncertainty_reason": "put_merge_raised_exception",
-            })
-            raise
-
-        if (code == 200 and isinstance(resp, dict) and resp.get("merged") is True
-                and isinstance(resp.get("sha"), str) and HEX40.fullmatch(resp["sha"])):
-            done = {**verified, "timestamp": ts, "state": "merged", "merged_sha": resp["sha"]}
-            _append_record_locked(dir_fd, done)
-            return done
-
-        secret_token = getattr(client, "_token", None)
-        if code == 200:
-            err_info = _normalize_merge_error_payload(resp_headers, resp, secret_token=secret_token)
-            diag = _build_merge_error_diag(
-                code, err_info,
-                error_class="malformed_merge_success_response",
-                uncertainty_reason="merge_200_missing_verified_sha_or_merged_flag",
-            )
-            _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
-            raise MergeRefusedError("Uncertain merge outcome (malformed HTTP 200 merge response); coordinator fenced until reconciled")
-
-        err_info = _normalize_merge_error_payload(resp_headers, resp, secret_token=secret_token)
-        benign_class = _match_benign_merge_error(code, err_info)
-        if benign_class is not None:
-            try:
-                ok, reason, extra_diag = _corroborate_benign_merge_error(
-                    client, pr_number=pr_number, head_sha=head_sha,
-                    dev_sha=verified["dev_sha"], benign_class=benign_class,
-                    secret_token=secret_token,
+            with token_provider.write_client(now=ts, revocation_state=write_rev) as write_client:
+                exec_state["entered_write_scope"] = True
+                outcome = _execute_pre_put_and_merge(
+                    write_client, dir_fd=dir_fd, verified=verified, pr_number=pr_number,
+                    head_sha=head_sha, ts=ts, state_dir=state_dir, kill_switch=kill_switch,
+                    exec_state=exec_state, defer_terminal_record=True,
                 )
-            except BaseException:
-                diag = _build_merge_error_diag(
-                    code, err_info,
-                    error_class=benign_class,
-                    uncertainty_reason="post_error_corroboration_interrupted",
-                )
-                _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
-                raise
-            if ok:
-                diag = _build_merge_error_diag(code, err_info, error_class=benign_class, extra_diag=extra_diag)
-                _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "merge-error", "merged_sha": None, **diag})
-                raise MergeRefusedError(f"GitHub refused merge cleanly ({benign_class}, HTTP {code})")
-            diag = _build_merge_error_diag(
-                code, err_info, error_class=benign_class, uncertainty_reason=reason, extra_diag=extra_diag,
-            )
-            _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
-            raise MergeRefusedError(f"Uncertain merge outcome ({reason}, HTTP {code}); coordinator fenced until reconciled")
+        except BaseException as exc:
+            phase2_exc = exc
 
-        error_class, uncertainty_reason = _classify_uncertain_merge_error(code, err_info)
-        diag = _build_merge_error_diag(
-            code, err_info, error_class=error_class, uncertainty_reason=uncertainty_reason,
+        revoked_ok = (write_rev.get("revoked") is True)
+        token_was_issued = (
+            bool(write_rev.get("minted")) or ("revoked" in write_rev) or exec_state["entered_write_scope"]
         )
-        _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "uncertain", "merged_sha": None, **diag})
-        raise MergeRefusedError(f"Uncertain merge outcome ({uncertainty_reason}, HTTP {code}); coordinator fenced until reconciled")
+
+        if not exec_state["put_attempted"]:
+            if token_was_issued and not revoked_ok:
+                _append_record_locked(dir_fd, {
+                    **verified, "timestamp": ts, "state": "uncertain", "merged_sha": None,
+                    "error_class": "write_token_revocation_failed",
+                    "uncertainty_reason": "merge_write_token_revocation_failed",
+                    "read_token_revoked": True, "write_token_revoked": False,
+                })
+                raise MergeRefusedError("Write installation token revocation failed; coordinator fenced until reconciled") from None
+            if phase2_exc is not None:
+                if isinstance(phase2_exc, mtl.TokenLifecycleError):
+                    raise MergeRefusedError(str(phase2_exc)) from None
+                raise phase2_exc
+            raise MergeRefusedError("Merge execution aborted before dispatch")
+
+        if outcome is not None and outcome[0] == "merged":
+            landed_sha = outcome[1]
+            if revoked_ok:
+                done = {
+                    **verified, "timestamp": ts, "state": "merged", "merged_sha": landed_sha,
+                    "read_token_revoked": True, "write_token_revoked": True,
+                }
+                _append_record_locked(dir_fd, done)
+                return done
+            _append_record_locked(dir_fd, {
+                **verified, "timestamp": ts, "state": "uncertain", "merged_sha": landed_sha,
+                "error_class": "write_token_revocation_failed",
+                "uncertainty_reason": "merge_write_token_revocation_failed",
+                "read_token_revoked": True, "write_token_revoked": False,
+            })
+            raise MergeRefusedError(
+                "Merge landed but write installation token revocation failed; coordinator fenced until reconciled"
+            ) from None
+
+        if outcome is not None and outcome[0] == "merge-error":
+            _, benign_class, diag = outcome
+            if revoked_ok:
+                _append_record_locked(dir_fd, {
+                    **verified, **diag, "timestamp": ts, "state": "merge-error", "merged_sha": None,
+                    "read_token_revoked": True, "write_token_revoked": True,
+                })
+                raise MergeRefusedError(f"GitHub refused merge cleanly ({benign_class}, HTTP {diag['http_status']})")
+            _append_record_locked(dir_fd, {
+                **verified, **diag, "timestamp": ts, "state": "uncertain", "merged_sha": None,
+                "error_class": "write_token_revocation_failed",
+                "uncertainty_reason": "merge_write_token_revocation_failed",
+                "read_token_revoked": True, "write_token_revoked": False,
+            })
+            raise MergeRefusedError(
+                "Merge refused cleanly but write installation token revocation failed; coordinator fenced until reconciled"
+            ) from None
+
+        if outcome is not None and outcome[0] == "uncertain":
+            _, reason, diag = outcome
+            _append_record_locked(dir_fd, {
+                **verified, **diag, "timestamp": ts, "state": "uncertain", "merged_sha": None,
+                "read_token_revoked": True, "write_token_revoked": revoked_ok,
+            })
+            if not revoked_ok:
+                raise MergeRefusedError(
+                    f"Uncertain merge outcome ({reason}) and write token revocation failed; coordinator fenced until reconciled"
+                ) from None
+            raise MergeRefusedError(
+                f"Uncertain merge outcome ({reason}, HTTP {diag['http_status']}); coordinator fenced until reconciled"
+            )
+
+        # Interrupted / transport exception after 'merging' was written to disk:
+        interrupted_diag = exec_state.get("interrupted_diag") or {
+            "error_class": "transport_or_runtime_error",
+            "uncertainty_reason": "put_merge_raised_exception",
+        }
+        _append_record_locked(dir_fd, {
+            **verified, **interrupted_diag, "timestamp": ts, "state": "uncertain", "merged_sha": None,
+            "read_token_revoked": True, "write_token_revoked": revoked_ok,
+        })
+        if phase2_exc is not None:
+            if isinstance(phase2_exc, mtl.TokenLifecycleError):
+                raise MergeRefusedError(str(phase2_exc)) from None
+            raise phase2_exc
+        raise MergeRefusedError("Uncertain merge outcome; coordinator fenced until reconciled")
 
 
 def main(argv=None):
@@ -1401,6 +1604,14 @@ def main(argv=None):
                         help="Mandatory pinned GitHub App bot creator.id on agent-review commit status")
     parser.add_argument("--reviewer-bot-login", required=True,
                         help="Mandatory pinned GitHub App bot creator.login (e.g. ephemeral-agents-reviewer[bot])")
+    parser.add_argument("--reviewer-app-id", type=int, default=None,
+                        help="Pinned Reviewer GitHub App ID (required whenever merge App credentials or --execute are used)")
+    parser.add_argument("--merge-app-id", type=int, default=None,
+                        help="Dedicated dev-merge[bot] GitHub App ID (required for --execute; replaces static EA_MERGE_TOKEN)")
+    parser.add_argument("--merge-installation-id", type=int, default=None,
+                        help="Single-repository installation ID for dev-merge[bot] (required for --execute)")
+    parser.add_argument("--merge-key-spec", default=None,
+                        help="Isolated key spec (file:<0600_path> or keychain:<service>:<account>) inside Step 0 boundary")
     parser.add_argument("--workflow-review-comment-id", type=int, default=None)
     parser.add_argument("--trusted-snapshot", type=Path, default=None,
                         help="Path to frozen 0500/0400 local-CI snapshot (MANIFEST.json + offline.yml) to pin executed workflow bytes")
@@ -1409,19 +1620,51 @@ def main(argv=None):
     parser.add_argument("--local-ci-state", type=Path, default=None,
                         help="Optional private 0700 local-CI state dir to cross-verify controller receipts for all 5 jobs")
     parser.add_argument("--execute", action="store_true",
-                        help="Perform actual PUT /merge (requires EA_MERGE_TOKEN env var; default is read-only dry-run)")
+                        help="Perform actual PUT /merge using short-lived scoped App tokens (BLOCKED pending Step 0 & live proofs)")
     args = parser.parse_args(argv)
     os.umask(0o077)
+    if "EA_MERGE_TOKEN" in os.environ:
+        raise MergeRefusedError(
+            "Ambient static EA_MERGE_TOKEN environment variable is prohibited (U9); "
+            "unset it and supply short-lived App credentials inside a Step 0 boundary"
+        )
     _validate_reviewer_identity(args.reviewer_bot_id, args.reviewer_bot_login)
-    client = None
-    if args.execute:
-        token = os.environ.get("EA_MERGE_TOKEN", "")
-        if not token:
-            raise MergeRefusedError("--execute requires EA_MERGE_TOKEN")
-        client = GitHubHttpsClient(token=token)
+
+    if args.reviewer_app_id is not None:
+        if not _is_positive_int(args.reviewer_app_id) or args.reviewer_app_id == OWNER_ID:
+            raise MergeRefusedError("--reviewer-app-id must be a positive non-owner integer")
+
+    app_args = (args.merge_app_id, args.merge_installation_id, args.merge_key_spec, args.reviewer_app_id)
+    any_app = any(v is not None for v in app_args)
+    all_app = all(v is not None for v in app_args)
+    if any_app and not all_app:
+        raise MergeRefusedError(
+            "Partial merge App configuration refused; supply all of --merge-app-id, "
+            "--merge-installation-id, --merge-key-spec, and --reviewer-app-id"
+        )
+    if args.execute and not all_app:
+        raise MergeRefusedError(
+            "--execute requires ephemeral App credentials (--merge-app-id, "
+            "--merge-installation-id, --merge-key-spec, --reviewer-app-id); static EA_MERGE_TOKEN is not supported"
+        )
+
+    token_provider = None
+    if all_app:
+        try:
+            pem_bytes = mtl.load_merge_private_key(args.merge_key_spec)
+            token_provider = mtl.GitHubAppMergeTokenProvider(
+                app_id=args.merge_app_id,
+                installation_id=args.merge_installation_id,
+                pem_bytes=pem_bytes,
+                reviewer_app_id=args.reviewer_app_id,
+                client_factory=lambda tok: GitHubHttpsClient(token=tok),
+            )
+        except mtl.TokenLifecycleError as exc:
+            raise MergeRefusedError(str(exc)) from None
+
     result = coordinate_merge(
         pr_number=args.pr, head_sha=args.head_sha, execute=args.execute,
-        client=client, state_dir=args.state_dir, kill_switch=args.kill_switch,
+        token_provider=token_provider, state_dir=args.state_dir, kill_switch=args.kill_switch,
         reviewer_bot_id=args.reviewer_bot_id,
         reviewer_bot_login=args.reviewer_bot_login,
         workflow_review_comment_id=args.workflow_review_comment_id,
@@ -1435,6 +1678,7 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         main()
-    except (MergeRefusedError, ValueError, OSError) as exc:
-        print(f"Merge coordinator refused: {exc}", file=sys.stderr)
+    except (MergeRefusedError, mtl.TokenLifecycleError, ValueError, OSError) as exc:
+        safe_msg, _ = _sanitize_diagnostic_text(str(exc), max_len=500)
+        print(f"Merge coordinator refused: {safe_msg or 'refused'}", file=sys.stderr)
         sys.exit(1)

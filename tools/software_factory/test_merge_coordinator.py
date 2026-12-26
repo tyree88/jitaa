@@ -377,7 +377,7 @@ class MergeCoordinatorTests(unittest.TestCase):
         ):
             proc = subprocess.run(
                 [sys.executable, script, *cli_args],
-                env={"PATH": "/usr/bin:/bin", "EA_MERGE_TOKEN": "synthetic-never-used"},
+                env={"PATH": "/usr/bin:/bin"},
                 capture_output=True, text=True, timeout=10,
             )
             self.assertNotEqual(proc.returncode, 0, msg=f"CLI unexpectedly exited 0 for {cli_args}")

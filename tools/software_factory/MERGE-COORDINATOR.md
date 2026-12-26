@@ -131,11 +131,18 @@ context name — **not** that trusted workflow content ran:
    ```json
    {"dev_sha": "<40-hex>", "head_sha": "<40-hex>", "pr_number": 336, "state": "reconciled", "timestamp": 1700000000}
    ```
-6. **Dry-run by default & credential boundary:** Defaults to read-only
-   `ReadOnlyGhClient` (`gh api --method GET --`). `--execute` requires
-   `EA_MERGE_TOKEN` via `GitHubHttpsClient` (no proxies/redirects, pinned HTTPS
-   origin, redacted errors). **Credential rule (P16):** `EA_MERGE_TOKEN` must
-   never hold permission to merge into `main`.
+6. **Dry-run by default & U9 ephemeral credential boundary (`U9-TOKEN-LIFECYCLE.md`):**
+   Defaults to read-only `ReadOnlyGhClient` (`gh api --method GET --`). Ambient
+   static `EA_MERGE_TOKEN` is **prohibited** on the CLI. `--execute` requires
+   short-lived two-phase `dev-merge[bot]` App credentials (`--merge-app-id`,
+   `--merge-installation-id`, `--merge-key-spec`, `--reviewer-app-id` inside a
+   Step 0 external isolation boundary): Phase 1 mints a single-repo read-only token and revokes
+   it (`204`) before Phase 2; Phase 2 mints a single-repo narrow write token
+   (`contents: write`, `pull_requests: read`, `metadata: read`; hypothesis
+   `U9-H1` requires disposable-sandbox live proof) and revokes it (`204`)
+   before recording terminal `"merged"` or `"merge-error"` (revocation failure
+   fences `"uncertain"`). **Credential rule (P16):** `dev-merge[bot]` must
+   never hold admin bypass or permission to merge into `main`.
 
 ## Pre-`PUT` TOCTOU Race Analysis & Trusted Boundary (UNRESOLVED)
 
@@ -182,11 +189,11 @@ gate), client-side rereads narrow the race window but cannot close it.
   cannot detect deleted test assertions inside product/test code; that still
   depends on independent code review.
 - **Gap 2 — Same-OS-user / shared-GitHub-account blocker (matches PR #335):**
-  `0700`/`0600` host state, `--trusted-snapshot`, `--local-ci-state`,
-  `EA_MERGE_TOKEN`, and `comment.user.id == OWNER_ID` enforce cooperative
-  verification only while builders run as the same OS user or share `@tyree88`'s
-  `gh` token (`repo`, `workflow`). Unattended `--execute` is blocked behind the
-  same Step 0 cross-boundary isolation gate as PR #335.
+  `0700`/`0600` host state, `--trusted-snapshot`, `--local-ci-state`, local
+  `dev-merge[bot]` App keys (`--merge-key-spec`), and `comment.user.id == OWNER_ID`
+  enforce cooperative verification only while builders run as the same OS user
+  or share `@tyree88`'s `gh` token (`repo`, `workflow`). Unattended `--execute`
+  is blocked behind the same Step 0 cross-boundary isolation gate as PR #335.
 - **Gap 3 — GitHub rulesets cannot pin workflow paths/digests natively, and
   point-in-time ruleset settings (observed read-only in GitHub UI at
   2026-12-26 02:17 UTC — NOT live enforcement tests) do not enforce freshness,
@@ -230,5 +237,5 @@ gate), client-side rereads narrow the race window but cannot close it.
 ## Verification
 
 ```sh
-python3 -W error -m unittest discover -s tools/software_factory -p test_merge_coordinator.py -v
+python3 -W error -m unittest discover -s tools/software_factory -p 'test_merge_*.py' -v
 ```
