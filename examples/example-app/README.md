@@ -180,7 +180,7 @@ Choose a call under **Calls and decisions**, or select an event and use **Follow
 
 The engine writes its own record of each decision. The private process sends every new record with its next reply, and the graph shows it with **Engine** as the evidence type: phase, decision, reason, assignment and the call that it is about, and never a handle. An approval or an end has an ID that only the engine knows, shown as `engineRequest`. The time is when the gateway got the record, because the engine has its own clock. The gateway shows no record that the engine did not write. When a reply is lost, its records are lost too. These records are a separate history in the memory of the host, up to 1,200 for all executions of one browser workspace, so no other event can push them out of the graph. Above that, the execution with the longest history loses its oldest one and shows the gap. A host restart removes the history, and the graph then says so.
 
-**Assignments** lists each assignment of these records with the state that the engine confirmed last and the live state at the gateway. They differ while an end is not confirmed, after the engine is lost and when the stream is disconnected, where the live state is `unknown`. An assignment past its own deadline is `Not allowed`, also while its execution goes on. The page reads that from the clock, because no event comes. `Allowed` does not count the reads: a worker that used all of them is refused.
+**Assignments** lists each assignment of these records with the state that the engine confirmed last and the live state at the gateway. They differ while an end is not confirmed, after the engine is lost and when the stream is disconnected, where the live state is `unknown`. An assignment past its own deadline is `Not allowed`, also while its execution goes on. The page reads that from the clock, because no event comes. `No calls left` means that the engine recorded a use for each call of the grant, so it refuses the next one. When the engine's record of a grant is no longer in the history, its live state is `unknown`, because its calls cannot be counted. The cards of the agents and the disconnect dialog show the same state.
 
 **Tasks and delegation** need the Rust engine (`EPHEMERAL_ENGINE=rust`). Each execution is then one task of the owner in the private process, from its first approval. Its approvals name that task, and **End execution** ends it in the engine, so an approval that arrives later is refused. The Python engine has no tasks and no delegation, and the page says so.
 
@@ -221,6 +221,14 @@ Look at the last row of each call under **Calls and decisions** when you do not 
 - **Approving** without **Approved**: the engine may have approved it, but that approval is gone and the call was not sent.
 
 When only the answer to your decision is lost and the host still runs, send the decision again. An approval then returns the first assignment. A new host refuses it. To go on after a restart, connect the agent again and approve each read again.
+
+### Facts about access
+
+**Who can do what now, and the record of each fact** lists for the selected agent or connection, or for all, who can do what now, who gave it, until when, how many calls are left and what an end takes along. Code writes every line (`app/operations/authority.mjs`), and no model takes part. Each line names the engine records and gateway events that show it, or says that it is not known. The deadline, the tool and the target come from what the gateway holds now and are named so, because no engine record has them. What a call changed at the provider is always not known. A report of an exporter never counts as access.
+
+For a selected agent the first line names the narrowest end that covers all that it holds, and what else ends with it. When two ends are as narrow, it says so and names none. It ends nothing itself.
+
+`check` in the same file compares claims about access with the records. It refuses a claim without its record, with a wrong record, or whose facts have changed. Only the tests use it now: it is for an agent that answers questions about access. No such agent is included. In a trial, Qwen3-4B-Instruct-2507 (Q4_K_M) chose the right facts for 14 of 16 fixed questions. The two wrong answers used true facts that did not answer the question, and this check cannot find that ([#269](https://github.com/tyree88/ephemeral-agents/issues/269)).
 
 ### Gateway checks
 

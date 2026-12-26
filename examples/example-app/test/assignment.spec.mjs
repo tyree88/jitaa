@@ -335,14 +335,15 @@ test('the page hides the task text, shows the gap and exports the record of the 
       await expect(card).toContainText('20 invoked · 20 released')
       await expect(page.getByText('Gap · ')).toContainText(/Reader · \d+ events/)
       await page.getByText('Last confirmed by the engine and live state').click()
-      await expect(page.getByLabel('Gateway access')).toContainText(/Last confirmed approve at .* · Live state Allowed/)
+      await expect(page.getByLabel('Gateway access')).toContainText(/Last confirmed approve at .* · Live state No calls left/)
+      await expect(card.locator('.gwGrant summary').filter({hasText:'Provider · alpha'})).toContainText('No calls left')
       const text=await save(),file=JSON.parse(text)
       expect(text).not.toContain(task)
       const reader=file.sources.find(s=>s.name==='Reader')
       expect(reader.dropped.events).toBeGreaterThan(0)
       expect(reader.dropped.decisions).toBe(0)
       expect([file.stream,file.paused,file.filtered]).toEqual(['Connected',false,false])
-      expect(file.assignments.map(a=>[a.confirmed.phase,a.live])).toEqual([['approve','Allowed']])
+      expect(file.assignments.map(a=>[a.confirmed.phase,a.live])).toEqual([['approve','No calls left']])
       // The feed lost the oldest rows of the gateway, and the history of the engine still has all 20 releases.
       const releases=file.calls.filter(c=>c.phases.some(p=>p.kind==='Engine'&&p.operation==='release'))
       expect(releases).toHaveLength(20)
@@ -435,10 +436,25 @@ test('one selection of an agent, a connection or a call holds on every panel, af
     await page.goBack()
     await agent()
 
+    // What the records prove about the agent, each with its record. Its two reads end together only with its execution.
+    await panel(page,'Assignments').click()
+    const facts=page.getByLabel('Access facts'),fact=text=>facts.locator('.gwFact').filter({hasText:text})
+    await facts.locator('summary').click()
+    await expect(fact('Reader can use this through the gateway now: ')).toContainText(/alpha on Provider \([0-9a-f]{8}\) of Reader, gamma on Other/)
+    await expect(fact('The owner approved alpha on Provider')).toContainText(/Engine record \d+/)
+    await expect(fact('Reader has 19 calls left on alpha on Provider')).toContainText(/Engine record \d+/)
+    await expect(fact('did or changed at the provider is not known').first()).toContainText('No record')
+    await expect(facts).not.toContainText('Second')
+    await expect(facts.locator('.gwAdvice')).toHaveText(/^Narrowest end of all this access\. Ending Reader, or disconnecting it, stops alpha .* of Reader, gamma .* of Reader$/)
+
     // A connection, with the calls of both agents and the records of the engine that name no connection
     await panel(page,'Live graph').click()
     await chip(page,'Provider').click()
     await expect(selection).toContainText('Provider')
+    await panel(page,'Assignments').click()
+    await expect(fact('These can use Provider through the gateway now: ')).toContainText(/of Reader, .* of Second/)
+    await expect(facts.locator('.gwAdvice')).toHaveCount(0) // Its own Disconnect says what it ends.
+    await panel(page,'Live graph').click()
     await expect(page.locator('.netCall')).toHaveCount(2)
     await expect(assigned).toHaveCount(2)
     const engine=rows.filter({hasText:/^\d.*(Reader|Second)\s*(approve|invoke|release)/s})
