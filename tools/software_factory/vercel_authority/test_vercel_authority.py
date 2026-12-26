@@ -84,6 +84,8 @@ class VercelAuthorityTests(unittest.TestCase):
             ("wrong-repo-id", "POST", self._headers(self._pr_webhook(repo_id=999999)), self._pr_webhook(repo_id=999999), self._env(), 403),
             ("kill-switch", "POST", self._headers(raw), raw, self._env(AUTHORITY_KILL_SWITCH="1"), 503),
             ("static-ea-merge-token", "POST", self._headers(raw), raw, self._env(EA_MERGE_TOKEN="ghp_forbidden"), 500),
+            ("forbidden-reviewer-key-cohabitation", "POST", self._headers(raw), raw, self._env(REVIEWER_APP_PRIVATE_KEY_B64=self.pem_b64), 500),
+            ("forbidden-reviewer-hmac-cohabitation", "POST", self._headers(raw), raw, self._env(REVIEW_INGEST_HMAC_SECRET="synthetic-reviewer-secret-0123456789"), 500),
             ("same-app-id", "POST", self._headers(raw), raw, self._env(MERGE_APP_ID=str(tmtl.REVIEWER_APP_ID)), 500),
             ("bad-approved-wf-sha", "POST", self._headers(raw), raw, self._env(APPROVED_WORKFLOW_SHA256="not-64-hex"), 500),
             ("missing-prod-secrets-preview-sim", "POST", self._headers(raw), raw, {}, 500),
@@ -147,10 +149,25 @@ class VercelAuthorityTests(unittest.TestCase):
         self.assertEqual(resp["state"], "merged")
         self.assertEqual(resp["merged_sha"], tmc.LANDED)
         self.assertTrue(resp["write_token_revoked"])
+        self.assertEqual(
+            harness.events,
+            [("mint", "read"), ("revoke", "read", 204), ("mint", "write"), ("put_merge", "write"), ("revoke", "write", 204)],
+        )
         self.assertIsNone(store.get_fence())  # Cleared only after 204 + merged record!
         self.assertEqual(store.history[0][0], "fence")
         self.assertEqual(store.history[0][1]["state"], "merging")
         self.assertEqual(store.history[-1][0], "clear_fence")
+
+        # OA-NB8: Duplicate attempt for same (pr, head, dev) rejected 409 with 0 write tokens
+        h_dup = tmtl.FakeAppApiHarness(stateless_token=True)
+        st_dup, r_dup = core.handle_merge_webhook(
+            method="POST", headers=self._headers(raw, delivery="deliv-exec-002"),
+            raw_body=raw, fence_store=store, environ=self._env(EA_ALLOW_LIVE_MERGE="1"),
+            client_factory=h_dup.client_factory, now=tmtl.NOW,
+        )
+        self.assertEqual(st_dup, 409)
+        self.assertEqual(r_dup["error"], "duplicate_attempt")
+        self.assertEqual(h_dup.events, [("mint", "read"), ("revoke", "read", 204)])
 
         # 2. OA-B1: Crash/interrupt (SystemExit) mid-PUT leaves global 'merging' fence ACTIVE blocking ALL future PRs (423)!
         store_crash = core.InMemoryFenceStore()
@@ -237,7 +254,77 @@ class VercelAuthorityTests(unittest.TestCase):
         self.assertEqual(st_rf, 503)
         self.assertEqual(r_rf["state"], "uncertain")
         self.assertEqual(r_rf["merged_sha"], tmc.LANDED)
+        self.assertFalse(r_rf["write_token_revoked"])
         self.assertEqual(store_rf.get_fence()["state"], "uncertain")
+
+        # OA-NB8: Any subsequent webhook after 'uncertain' fence is blocked 423 with 0 token mints
+        h_after = tmtl.FakeAppApiHarness()
+        st_after, r_after = core.handle_merge_webhook(
+            method="POST", headers=self._headers(raw, delivery="deliv-revfail-02"),
+            raw_body=raw, fence_store=store_rf, environ=self._env(EA_ALLOW_LIVE_MERGE="1"),
+            client_factory=h_after.client_factory, now=tmtl.NOW,
+        )
+        self.assertEqual(st_after, 423)
+        self.assertEqual(r_after["error"], "coordinator_fenced")
+        self.assertEqual(h_after.mint_requests, [])
+
+        # OA-NB8: Live Ruleset 2 405 payload fences durable store 'uncertain'
+        h_405 = tmtl.FakeAppApiHarness(
+            stateless_token=True,
+            merge_client_kwargs={"merge_response": (405, {}, {"message": "Repository rule violations found Cannot update this protected ref."})},
+        )
+        store_405 = core.InMemoryFenceStore()
+        st_405, r_405 = core.handle_merge_webhook(
+            method="POST", headers=self._headers(raw, delivery="deliv-405-01"),
+            raw_body=raw, fence_store=store_405, environ=self._env(EA_ALLOW_LIVE_MERGE="1"),
+            client_factory=h_405.client_factory, now=tmtl.NOW,
+        )
+        self.assertEqual(st_405, 503)
+        self.assertEqual(r_405["error"], "ruleset_or_branch_update_denied")
+        self.assertEqual(store_405.get_fence()["state"], "uncertain")
+
+        # OA-NB8: FenceStore outage or concurrent lock fails closed (503 / 409) with 0 token mints
+        for op in ("delivery", "get_fence", "acquire_lock"):
+            h_out = tmtl.FakeAppApiHarness()
+            st_out, _ = core.handle_merge_webhook(
+                method="POST", headers=self._headers(raw, delivery="deliv-out-01"),
+                raw_body=raw, fence_store=core.InMemoryFenceStore(fail_on={op}),
+                environ=self._env(EA_ALLOW_LIVE_MERGE="1"),
+                client_factory=h_out.client_factory, now=tmtl.NOW,
+            )
+            self.assertEqual(st_out, 503, msg=op)
+            self.assertEqual(h_out.mint_requests, [], msg=op)
+
+        locked_store = core.InMemoryFenceStore()
+        locked_store.acquire_lock("other-invocation")
+        h_lk = tmtl.FakeAppApiHarness()
+        st_lk, r_lk = core.handle_merge_webhook(
+            method="POST", headers=self._headers(raw, delivery="deliv-lock-01"),
+            raw_body=raw, fence_store=locked_store, environ=self._env(EA_ALLOW_LIVE_MERGE="1"),
+            client_factory=h_lk.client_factory, now=tmtl.NOW,
+        )
+        self.assertEqual(st_lk, 409)
+        self.assertEqual(r_lk["error"], "concurrent_merge_locked")
+        self.assertEqual(h_lk.mint_requests, [])
+
+        # OA-NB9: Atomic SET ... NX refuses to overwrite an 'uncertain' fence appearing before Phase 2
+        store_nx = core.InMemoryFenceStore()
+        orig_get_attempt = store_nx.get_attempt_state
+        def _inject_fence_mid_phase1(attempt_key):
+            store_nx.fence = {"state": "uncertain", "owner": "prior-crash"}
+            return orig_get_attempt(attempt_key)
+        store_nx.get_attempt_state = _inject_fence_mid_phase1
+        h_nx = tmtl.FakeAppApiHarness(stateless_token=True)
+        st_nx, r_nx = core.handle_merge_webhook(
+            method="POST", headers=self._headers(raw, delivery="deliv-nx-01"),
+            raw_body=raw, fence_store=store_nx, environ=self._env(EA_ALLOW_LIVE_MERGE="1"),
+            client_factory=h_nx.client_factory, now=tmtl.NOW,
+        )
+        self.assertEqual(st_nx, 423)
+        self.assertEqual(r_nx["error"], "coordinator_fenced")
+        self.assertEqual(r_nx["fence_state"], "uncertain")
+        self.assertEqual(store_nx.get_fence()["owner"], "prior-crash")
+        self.assertEqual(h_nx.events, [("mint", "read"), ("revoke", "read", 204)])
 
         # 7. Pre-PUT FenceStore error during record_attempt returns 503 (OA-NB2) and cleans merging fence
         store_pre = core.InMemoryFenceStore(fail_on={"record_attempt"})
@@ -319,13 +406,16 @@ class VercelAuthorityTests(unittest.TestCase):
         store.release_lock("owner-a")
         self.assertTrue(store.acquire_lock("owner-b"))
 
-        # Fence compare-and-delete clears matching 'merging' owner ONLY (never wrong owner or 'uncertain'!)
-        store.set_fence({"state": "merging", "owner": "owner-a"})
+        # OA-NB9: Atomic set_fence_if_absent (SET ... NX) + compare-and-delete clear_fence
+        self.assertTrue(store.set_fence_if_absent({"state": "merging", "owner": "owner-a"}))
+        self.assertFalse(store.set_fence_if_absent({"state": "merging", "owner": "owner-b"}))
+        self.assertEqual(store.get_fence()["owner"], "owner-a")
         self.assertFalse(store.clear_fence("owner-b"))
         self.assertEqual(store.get_fence()["state"], "merging")
         self.assertTrue(store.clear_fence("owner-a"))
         self.assertIsNone(store.get_fence())
         store.set_fence({"state": "uncertain", "owner": "owner-a"})
+        self.assertFalse(store.set_fence_if_absent({"state": "merging", "owner": "owner-b"}))
         self.assertFalse(store.clear_fence("owner-a"))
         self.assertEqual(store.get_fence()["state"], "uncertain")
 

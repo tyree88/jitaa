@@ -75,6 +75,10 @@ class FenceStore:
     def set_fence(self, record):
         raise NotImplementedError
 
+    def set_fence_if_absent(self, record):
+        """Atomically persist initial global fence ONLY if no fence currently exists."""
+        raise NotImplementedError
+
     def clear_fence(self, expected_owner):
         """Atomically clear global fence ONLY if its `owner` matches `expected_owner`."""
         raise NotImplementedError
@@ -135,6 +139,14 @@ class InMemoryFenceStore(FenceStore):
         self._maybe_fail("set_fence")
         self.fence = dict(record)
         self.history.append(("fence", dict(record)))
+
+    def set_fence_if_absent(self, record):
+        self._maybe_fail("set_fence_if_absent")
+        if self.fence is not None:
+            return False
+        self.fence = dict(record)
+        self.history.append(("fence", dict(record)))
+        return True
 
     def clear_fence(self, expected_owner):
         self._maybe_fail("clear_fence")
@@ -242,6 +254,14 @@ class UpstashRestFenceStore(FenceStore):
         if res != "OK":
             raise FenceStoreError("Failed to persist durable fence record")
 
+    def set_fence_if_absent(self, record):
+        res = self._cmd("SET", f"{self._prefix}fence", json.dumps(record, sort_keys=True), "NX")
+        if res == "OK":
+            return True
+        if res is None:
+            return False
+        raise FenceStoreError("Unexpected durable fence store response on NX set")
+
     def clear_fence(self, expected_owner):
         # Atomic compare-and-delete: clears ONLY a matching in-flight 'merging' fence owned by this invocation.
         script = (
@@ -299,6 +319,8 @@ def load_config_from_env(environ=None):
     env = os.environ if environ is None else environ
     if "EA_MERGE_TOKEN" in env:
         raise AuthorityError(500, "misconfigured_service", "Static EA_MERGE_TOKEN is prohibited")
+    if "REVIEWER_APP_PRIVATE_KEY_B64" in env or "REVIEW_INGEST_HMAC_SECRET" in env:
+        raise AuthorityError(500, "misconfigured_service", "Reviewer authority secrets are prohibited in merge authority")
     if env.get("AUTHORITY_KILL_SWITCH", "").strip() == "1":
         raise AuthorityError(503, "kill_switch_active", "Remote authority kill switch is active")
 
@@ -538,20 +560,22 @@ def handle_merge_webhook(
                 "write_token_minted": False,
             }
 
-        # OA-B1 crash-safe global fence: persist durable global 'merging' fence BEFORE minting
-        # any Phase 2 write token so SIGKILL / maxDuration timeout mid-PUT or mid-revocation
-        # leaves all future invocations globally fenced until operator reconciliation.
+        # OA-B1 / OA-NB9 crash-safe atomic global fence: persist durable global 'merging' fence
+        # via SET ... NX BEFORE minting any Phase 2 write token so SIGKILL / maxDuration timeout
+        # mid-PUT or mid-revocation leaves all future invocations globally fenced, and an active
+        # 'uncertain'/'merging' fence can never be overwritten.
         try:
-            if fence_store.get_fence() is not None:
-                return 423, {"ok": False, "error": "coordinator_fenced"}
-            fence_store.set_fence({
+            if not fence_store.set_fence_if_absent({
                 "state": "merging",
                 "owner": lock_owner,
                 "pr_number": verified["pr_number"],
                 "head_sha": verified["head_sha"],
                 "dev_sha": verified["dev_sha"],
                 "delivery_id": delivery,
-            })
+            }):
+                existing_now = fence_store.get_fence()
+                fence_state = existing_now.get("state", "uncertain") if isinstance(existing_now, dict) else "uncertain"
+                return 423, {"ok": False, "error": "coordinator_fenced", "fence_state": fence_state}
         except FenceStoreError:
             return 503, {"ok": False, "error": "fence_store_unavailable"}
 
