@@ -71,6 +71,18 @@ maintainer-only per `AGENTS.md` Rule 4).
   until the isolated publisher boundary (PR #335 Step 0 + live App proofs) is
   proven and a concrete ruleset `30180626` change (`strict_required_status_checks_policy: true`
   and `agent-review` `integration_id` pinning) is separately reviewed and applied.
+- **Live `main` ruleset `30180627` baseline (human release gate is PROCEDURAL ONLY):**
+  Read-only inspection of ruleset `30180627` (`main: releases from dev`) confirms
+  `required_approving_review_count: 0`, `dismiss_stale_reviews_on_push: false`,
+  `strict_required_status_checks_policy: false`, `allowed_merge_methods: ["merge"]`,
+  8 GitHub Actions (`15368`) checks (`acceptance`, `rust-decisions`,
+  `rust-python-binding`, `postgres`, `playground`, `release-source`,
+  `release-docker`, `release-spire`), and **zero security scanner or
+  `agent-review` contexts**. Consequently, human release authorization on `main`
+  is currently procedural (`AGENTS.md` Rule 4) rather than independently
+  enforced by GitHub; this reinforces the requirement that `EA_MERGE_TOKEN` must
+  never hold permission to merge into `main`. Do not alter ruleset `30180627`
+  until separately reviewed and approved.
 - Pinning `--reviewer-bot-id` / `--reviewer-bot-login` enforces the Reviewer
   GitHub App's bot creator identity (`creator.type == "Bot"`) from
   `/commits/{sha}/statuses` at coordinator time (GitHub's commit status REST
