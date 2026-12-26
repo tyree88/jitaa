@@ -2,7 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/merge_webhook.py": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "../{merge_coordinator.py,merge_token_lifecycle.py}",
+      "excludeFiles": "{test_*.py,**/__pycache__/**,*.md}"
     }
   }
 }
