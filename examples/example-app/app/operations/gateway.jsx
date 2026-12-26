@@ -1,5 +1,6 @@
 import {useLocalModel} from './model'
 import {useEffect,useId,useLayoutEffect,useRef,useState} from 'react'
+import {advise,ask,told} from './authority.mjs'
 import {activity,assignments,called,cut,direct,ending,routedIds,standing} from './network.mjs'
 import './gateway.css'
 
@@ -59,16 +60,18 @@ function Register({session,inventory,feeds,close,created,discover}){
   const servers=feeds.sources.filter(s=>s.type==='mcp'&&s.state==='Synced')
   const watches=feeds.sources.filter(s=>s.type==='k8s'&&['Watching','Listed'].includes(s.state))
   const clusters=new Set(watches.map(s=>s.context))
-  if(inventory.catalog&&!inventory.error) clusters.add('lab')
+  const lab=inventory.catalog&&!inventory.error
+  if(lab) clusters.add('lab')
+  const choices=[...servers,...watches,...(lab?[{id:'lab',name:'Local cluster',context:'lab'}]:[])]
   const tools=servers.find(s=>s.id===provider)?.records?.filter(t=>t.detail==='Read-only hint')||[]
   useEffect(()=>{dialog.current.showModal()},[])
   async function submit(e){
     e.preventDefault()
-    const form=Object.fromEntries(new FormData(e.currentTarget))
+    const data=new FormData(e.currentTarget),form=Object.fromEntries(data)
     fail('')
     wait(true)
     try{
-      const route=provider==='connected'?{local,...(local&&{modelId:model.id,task:form.task})}:{
+      const route=provider==='connected'?{local,discover:data.getAll('discover'),...(local&&{modelId:model.id,task:form.task})}:{
         server:provider,tool:form.tool,input:JSON.parse(form.args),
         fields:form.fields.split(',').map(v=>v.trim()),trusted:form.trusted==='on',
       }
@@ -97,13 +100,17 @@ function Register({session,inventory,feeds,close,created,discover}){
       {local && <label>Task<textarea name="task" rows={3} maxLength={500} required placeholder="What should the agent investigate?"/></label>}
       {local && model.picker}
       {!local && servers.length>0 && <label>Discovery scope<select value={provider} onChange={e=>setProvider(e.target.value)}>
-        <option value="connected">All connected Kubernetes and MCP sources</option>
+        <option value="connected">The connections I choose</option>
         {servers.filter(s=>!s.verified).map(s=><option key={s.id} value={s.id}>Fixed tool · {s.name} · {s.address}</option>)}
       </select></label>}
       {provider==='connected'?<>
         <code>{clusters.size} Kubernetes {clusters.size===1?'context':'contexts'} · {servers.length} synced MCP {servers.length===1?'server':'servers'}</code>
         {configured&&<p>{configured.count!==undefined&&<>{configured.count} MCP {configured.count===1?'entry':'entries'} configured on this machine. </>}
-          {configured.partial&&'Some settings could not be read. '}Only synced servers are available to this agent.</p>}
+          {configured.partial&&'Some settings could not be read. '}Only synced servers can be chosen.</p>}
+        <fieldset className="gwFind"><legend>What this agent can find</legend>
+          {choices.map(s=><label className="gwTrust" key={s.id}><input type="checkbox" name="discover" value={s.id}/>{s.name} · {s.address||s.context}</label>)}
+          <p>It sees the names in the connections that you choose here, and nothing of the others. The choice cannot change later.</p>
+        </fieldset>
         <div className="opButtons"><button type="button" disabled={busy} onClick={discover}>Find configured servers and contexts ↗</button></div>
         <p>{!local&&'Give the agent its task in your application. '}Discovery uses synced workload identities and tool listings. You approve each new read scope before a live call.</p>
       </>:<>
@@ -235,7 +242,7 @@ function Allowance({allowance:r,name,feeds,below,busy,unknown,end}){
   const id=useId(),now=useNow()
   return <div className="gwGrant">
     <details>
-      <summary>{unknown??standing(r,now)} · Delegation of {r.tool} · {r.connection} to {r.recipients.map(to=>called(feeds,to)).join(', ')} {!unknown&&<Countdown deadline={r.deadline}/>}</summary>
+      <summary>{unknown??standing(r,feeds.decisions,now)} · Delegation of {r.tool} · {r.connection} to {r.recipients.map(to=>called(feeds,to)).join(', ')} {!unknown&&<Countdown deadline={r.deadline}/>}</summary>
       <code>Up to {r.grants} {r.grants===1?'grant':'grants'} · {r.reads} calls together</code>
       <code>From assignment {r.read}</code>
       <code>Allowance {r.assignment}</code>
@@ -248,11 +255,11 @@ function Allowance({allowance:r,name,feeds,below,busy,unknown,end}){
 
 // One approved request. It has its own limit, deadline and reference, and the owner can end it alone.
 // It stays on the card until the authority confirms the end.
-function Grant({grant:r,recipient,execution,busy,aside,end,marked,unknown,by,children}){
+function Grant({grant:r,decisions,recipient,execution,busy,aside,end,marked,unknown,by,children}){
   const id=useId(),now=useNow()
   return <div className="gwGrant" aria-current={marked}>
   <details>
-    <summary>{unknown??standing(r,now)} · {r.connection} · {r.tool} · {r.target} {r.upstream&&'· Delegated by '+by} {marked&&<b>Selected</b>} {!unknown&&<Countdown deadline={r.deadline}/>}</summary>
+    <summary>{unknown??standing(r,decisions,now)} · {r.connection} · {r.tool} · {r.target} {r.upstream&&'· Delegated by '+by} {marked&&<b>Selected</b>} {!unknown&&<Countdown deadline={r.deadline}/>}</summary>
     {r.uid&&<code>Workload {r.uid}</code>}
     <code>Source {r.source}</code>
     <code>Read {r.tool}{given(r.inputs)} → {r.fields.join(', ')}</code>
@@ -341,7 +348,7 @@ function Access({session,source,feeds,selection={},select,hold}){
     </span>}
       {state==='Active' && <code>{g.invoked} invoked · {g.released} released</code>}</div>
     <Rows items={g.grants?.map(r=>({...r,id:r.request??r.assignment}))||[]} over={r=>short(r)+' · Assignment '+r.assignment+' is over'} row={r=>
-      <Grant grant={r} recipient={name} execution={g.execution} aside={aside} marked={!!selection.source&&r.source===selection.source}
+      <Grant grant={r} decisions={feeds.decisions} recipient={name} execution={g.execution} aside={aside} marked={!!selection.source&&r.source===selection.source}
         unknown={unknown} by={requester(r)}
         busy={busy===r.assignment} end={()=>{if(busy!==r.assignment) decide('end',{assignment:r.assignment})}}>
         {g.engineTask&&!r.upstream&&<Pass grant={r} {...{name,off}} allowance={g.allowances?.find(a=>a.read===r.assignment)}
@@ -383,6 +390,28 @@ function Assignments({feeds,selection,open}){
   </details>
 }
 
+// What the records prove about the selection, or about all. The words come from code, and the advice ends nothing.
+function Facts({feeds,selection}){
+  useNow() // A deadline can pass without an event.
+  const source=feeds.sources.find(s=>s.id===selection.source),execution=source?.gateway?.execution
+  const {facts,limits}=ask(feeds,source&&(execution?{execution}:{resource:source.id}))
+  const held=execution?facts.find(f=>f.fact==='holds').value:[]
+  const advice=held!=='unknown'&&held.length>0&&advise(feeds,held.map(r=>r.assignment))
+  return <>
+    {advice&&<p className="gwAdvice">Narrowest end of all this access. {advice.problem??told(feeds,[advice.fact])[0].text}</p>}
+    {told(feeds,facts).map(f=><div className="gwFact" key={[f.execution,f.assignment,f.resource,f.fact].join()}>{f.text}<br/><small>{f.cited.join(' · ')||'No record'}</small></div>)}
+    {limits.map(text=><p key={text}>{text}</p>)}
+  </>
+}
+
+function AccessFacts(props){
+  const [open,setOpen]=useState(false)
+  return <details className="gwResult" aria-label="Access facts" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>Who can do what now, and the record of each fact</summary>
+    {open&&<Facts {...props}/>}
+  </details>
+}
+
 export function GatewayAccess({session,feeds,selection={},select,panel,hold}){
   const agents=feeds.sources.filter(s=>s.gateway?.execution)
   return <section className="gwAgents" aria-label="Gateway access">
@@ -398,5 +427,6 @@ export function GatewayAccess({session,feeds,selection={},select,panel,hold}){
           <div key={e.seq}><code>{e.target} · {e.tool}</code> {e.measurement}</div>)}
       </details>)}
     <Assignments {...{feeds,selection}} open={panel==='Assignments'}/>
+    {agents.length>0&&<AccessFacts {...{feeds,selection}}/>}
   </section>
 }
