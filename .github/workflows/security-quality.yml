@@ -24,6 +24,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          bash tools/security/test-opengrep-report-guard.sh
           docker --version
           docker pull --platform linux/amd64 ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
       - name: Scan with OpenGrep (no account or source egress)
@@ -42,7 +43,7 @@ jobs:
           sha256sum "$scan/rules/security-audit.yml"
           git archive HEAD | tar -xf - -C "$scan/source"
           set +e
-          docker run --rm --platform linux/amd64 --network none --cpus 4 --memory 4g \
+          docker run --rm --pull=never --platform linux/amd64 --network none --cpus 4 --memory 4g \
             --cap-drop ALL --security-opt no-new-privileges --read-only \
             --tmpfs /tmp:rw,nosuid,nodev,size=512m --env HOME=/tmp \
             --user "$(id -u):$(id -g)" --entrypoint /opt/opengrep \

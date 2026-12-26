@@ -1,7 +1,8 @@
 """Offline loopback TLS verification for examples/example-app/runtime/task_status.py.
 
 Proves pinned-CA acceptance, wrong-CA rejection, and hostname/SAN mismatch
-rejection without Docker, k3s, or external network access.
+rejection without Docker, k3s, or external network access, and confirms zero
+HTTP requests or tokens reach the server when TLS verification fails.
 """
 import http.server
 import json
@@ -12,12 +13,9 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 RUNTIME = Path(__file__).resolve().parents[1] / "examples/example-app/runtime"
-if str(RUNTIME) not in sys.path:
-    sys.path.insert(0, str(RUNTIME))
-
-import task_status  # noqa: E402
 
 DEPLOYMENT = {
     "kind": "Deployment",
@@ -28,18 +26,32 @@ DEPLOYMENT = {
 TARGETS = {"alpha": {"kind": "Deployment", "namespace": "ops", "name": "ea-alpha", "uid": "uid-alpha"}}
 
 
-def generate_ca_and_leaf(directory, *, cn, san):
-    ca_key = directory / f"{cn}-ca.key"
-    ca_crt = directory / f"{cn}-ca.crt"
-    leaf_key = directory / f"{cn}-leaf.key"
-    leaf_csr = directory / f"{cn}-leaf.csr"
-    leaf_crt = directory / f"{cn}-leaf.crt"
-    ext_cfg = directory / f"{cn}-ext.cnf"
-    ext_cfg.write_text(f"subjectAltName={san}\nextendedKeyUsage=serverAuth\n", encoding="utf-8")
+def generate_ca(directory, name):
+    ca_key = directory / f"{name}-ca.key"
+    ca_crt = directory / f"{name}-ca.crt"
+    ca_ext = directory / f"{name}-ca.cnf"
+    ca_ext.write_text(
+        "[req]\ndistinguished_name=dn\nx509_extensions=v3_ca\nprompt=no\n"
+        f"[dn]\nCN={name}-ca\n"
+        "[v3_ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n",
+        encoding="utf-8",
+    )
     subprocess.run(
         ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-         "-keyout", str(ca_key), "-out", str(ca_crt), "-subj", f"/CN={cn}-ca"],
+         "-config", str(ca_ext), "-keyout", str(ca_key), "-out", str(ca_crt)],
         check=True, capture_output=True,
+    )
+    return ca_crt, ca_key, ca_crt.read_text(encoding="utf-8")
+
+
+def generate_leaf(directory, name, *, ca_crt, ca_key, cn, san):
+    leaf_key = directory / f"{name}.key"
+    leaf_csr = directory / f"{name}.csr"
+    leaf_crt = directory / f"{name}.crt"
+    ext_cfg = directory / f"{name}.ext"
+    ext_cfg.write_text(
+        f"basicConstraints=critical,CA:FALSE\nsubjectAltName={san}\nextendedKeyUsage=serverAuth\n",
+        encoding="utf-8",
     )
     subprocess.run(
         ["openssl", "req", "-newkey", "rsa:2048", "-nodes",
@@ -52,13 +64,17 @@ def generate_ca_and_leaf(directory, *, cn, san):
          "-days", "1", "-extfile", str(ext_cfg)],
         check=True, capture_output=True,
     )
-    return ca_crt.read_text(encoding="utf-8"), leaf_crt, leaf_key
+    return leaf_crt, leaf_key
 
 
 class LoopbackTLSServer:
     def __init__(self, cert_path, key_path):
+        self.requests = 0
+        outer = self
+
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                outer.requests += 1
                 body = json.dumps(DEPLOYMENT).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -89,56 +105,46 @@ class LoopbackTLSServer:
 class TaskStatusTLSTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._dir = tempfile.TemporaryDirectory()
-        root = Path(cls._dir.name)
-        cls.good_ca, cls.good_crt, cls.good_key = generate_ca_and_leaf(
-            root, cn="good", san="IP:127.0.0.1",
+        with patch.object(sys, "path", [*sys.path, str(RUNTIME)]):
+            import task_status
+        cls.task_status = task_status
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        good_ca_crt, good_ca_key, cls.good_ca = generate_ca(root, "good")
+        _, _, cls.other_ca = generate_ca(root, "other")
+        cls.good_crt, cls.good_key = generate_leaf(
+            root, "good-leaf", ca_crt=good_ca_crt, ca_key=good_ca_key,
+            cn="127.0.0.1", san="IP:127.0.0.1",
         )
-        cls.other_ca, _, _ = generate_ca_and_leaf(
-            root, cn="other", san="IP:127.0.0.1",
+        cls.wrong_host_crt, cls.wrong_host_key = generate_leaf(
+            root, "wrong-host", ca_crt=good_ca_crt, ca_key=good_ca_key,
+            cn="wrong-host.invalid", san="DNS:wrong-host.invalid",
         )
-        # Signed by good_ca, but SAN does not match 127.0.0.1
-        wrong_key = root / "wrong-host.key"
-        wrong_csr = root / "wrong-host.csr"
-        wrong_crt = root / "wrong-host.crt"
-        wrong_ext = root / "wrong-host.cnf"
-        wrong_ext.write_text("subjectAltName=DNS:wrong-host.invalid\nextendedKeyUsage=serverAuth\n", encoding="utf-8")
-        subprocess.run(
-            ["openssl", "req", "-newkey", "rsa:2048", "-nodes",
-             "-keyout", str(wrong_key), "-out", str(wrong_csr), "-subj", "/CN=wrong-host.invalid"],
-            check=True, capture_output=True,
-        )
-        subprocess.run(
-            ["openssl", "x509", "-req", "-in", str(wrong_csr), "-CA", str(root / "good-ca.crt"),
-             "-CAkey", str(root / "good-ca.key"), "-CAcreateserial", "-out", str(wrong_crt),
-             "-days", "1", "-extfile", str(wrong_ext)],
-            check=True, capture_output=True,
-        )
-        cls.wrong_host_crt = wrong_crt
-        cls.wrong_host_key = wrong_key
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._dir.cleanup()
 
     def test_tls_context_enforces_cert_and_hostname_verification(self):
-        provider = task_status.TaskStatus("https://127.0.0.1:6443", self.good_ca, TARGETS, "synthetic.token")
+        provider = self.task_status.TaskStatus("https://127.0.0.1:6443", self.good_ca, TARGETS, "synthetic.token")
         self.assertEqual(provider._tls.verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(provider._tls.check_hostname)
 
     def test_accepts_pinned_ca_and_rejects_wrong_ca(self):
         with LoopbackTLSServer(self.good_crt, self.good_key) as srv:
-            good = task_status.TaskStatus(f"https://127.0.0.1:{srv.port}", self.good_ca, TARGETS, "synthetic.token")
+            good = self.task_status.TaskStatus(f"https://127.0.0.1:{srv.port}", self.good_ca, TARGETS, "synthetic.token")
             self.assertEqual(good.read("alpha", "req-1"), {"status": {"count": 2, "desired": 2}})
-            wrong_ca = task_status.TaskStatus(f"https://127.0.0.1:{srv.port}", self.other_ca, TARGETS, "synthetic.token")
-            with self.assertRaises(ssl.SSLCertVerificationError):
+            self.assertEqual(srv.requests, 1)
+            wrong_ca = self.task_status.TaskStatus(f"https://127.0.0.1:{srv.port}", self.other_ca, TARGETS, "synthetic.token")
+            with self.assertRaises(ssl.SSLCertVerificationError) as cm:
                 wrong_ca.read("alpha", "req-2")
+            self.assertIn("certificate verify failed", str(cm.exception).lower())
+            self.assertEqual(srv.requests, 1)
 
     def test_rejects_hostname_san_mismatch_even_when_signed_by_pinned_ca(self):
         with LoopbackTLSServer(self.wrong_host_crt, self.wrong_host_key) as srv:
-            provider = task_status.TaskStatus(f"https://127.0.0.1:{srv.port}", self.good_ca, TARGETS, "synthetic.token")
-            with self.assertRaises(ssl.SSLCertVerificationError):
+            provider = self.task_status.TaskStatus(f"https://127.0.0.1:{srv.port}", self.good_ca, TARGETS, "synthetic.token")
+            with self.assertRaises(ssl.SSLCertVerificationError) as cm:
                 provider.read("alpha", "req-3")
+            self.assertIn("ip address mismatch", str(cm.exception).lower())
+            self.assertEqual(srv.requests, 0)
 
 
 if __name__ == "__main__":
