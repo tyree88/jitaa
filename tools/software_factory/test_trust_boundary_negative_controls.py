@@ -246,6 +246,96 @@ class TrustBoundaryNegativeControls(unittest.TestCase):
         self.assertEqual(posted[0]["context"], "agent-review")
         self.assertEqual(posted[0]["state"], "success")
 
+    def test_nc3b_forged_distinct_strings_and_shared_owner_comment_pass_verify_live_pr_without_key_or_publish(self):
+        """Zero-key, zero-publish proof against validate_artifact + verify_live_pr comment checks.
+
+        Demonstrates that under shared @tyree88 sessions, supplying arbitrary distinct
+        author/reviewer strings plus a builder-fabricated OWNER_ID comment containing
+        head_sha and the fabricated reviewer name (with no blocked pattern) satisfies
+        both validate_artifact() and verify_live_pr() — without generating any key or
+        publishing any status.
+        """
+        head = "f" * 40
+        dev = "d" * 40
+        merge = "a" * 40
+
+        # Minimal shared-account comment fabricated by the builder as OWNER_ID (@tyree88)
+        fabricated_comment = {
+            "id": 9002,
+            "user": {"id": pub.OWNER_ID, "login": "tyree88"},
+            "issue_url": f"{pub.API_BASE}/repos/{pub.REPO}/issues/400",
+            "html_url": f"https://github.com/{pub.REPO}/pull/400#issuecomment-9002",
+            "body": f"Fabricated-Reviewer checked {head}.",
+        }
+
+        class ReadOnlyMockGitHub:
+            def request(self, *args, **kwargs):
+                raise AssertionError("Zero write/token/status calls permitted in this test")
+
+            def get_json(self, path, *, token):
+                if path == f"repos/{pub.REPO}":
+                    return {"id": pub.REPO_ID, "private": True, "owner": {"id": pub.OWNER_ID}}
+                if path == f"repos/{pub.REPO}/pulls/400":
+                    return {
+                        "number": 400, "state": "open", "draft": False, "mergeable": True,
+                        "changed_files": 1, "user": {"id": pub.OWNER_ID},
+                        "base": {"ref": "dev", "sha": dev, "repo": {"id": pub.REPO_ID}},
+                        "head": {"ref": "builder/self-attested", "sha": head, "repo": {"id": pub.REPO_ID}},
+                        "merge_commit_sha": merge,
+                    }
+                if path == f"repos/{pub.REPO}/git/ref/heads/dev":
+                    return {"object": {"type": "commit", "sha": dev}}
+                if path == f"repos/{pub.REPO}/compare/{dev}...{head}":
+                    return {"status": "ahead", "base_commit": {"sha": dev}, "merge_base_commit": {"sha": dev}}
+                if path == f"repos/{pub.REPO}/git/commits/{merge}":
+                    return {"sha": merge, "parents": [{"sha": dev}, {"sha": head}]}
+                if path == f"repos/{pub.REPO}/git/trees/{dev}?recursive=1":
+                    return {"truncated": False, "tree": [
+                        {"path": ".github/workflows/offline.yml", "mode": "100644", "type": "blob", "sha": "1" * 40},
+                    ]}
+                if path == f"repos/{pub.REPO}/git/trees/{head}?recursive=1":
+                    return {"truncated": False, "tree": [
+                        {"path": ".github/workflows/offline.yml", "mode": "100644", "type": "blob", "sha": "2" * 40},
+                    ]}
+                if path == f"repos/{pub.REPO}/issues/comments/9002":
+                    return fabricated_comment
+                raise AssertionError(path)
+
+            def get_pages(self, path, *, token):
+                if "/files" in path:
+                    return [{"filename": ".github/workflows/offline.yml"}]
+                raise AssertionError(path)
+
+        base_artifact = {
+            "repository": pub.REPO,
+            "pr_number": 400,
+            "head_sha": head,
+            "author": "Builder-Session",
+            "reviewer": "Builder-Session",
+            "verdict": "pass",
+            "blocking_findings": [],
+            "comment_id": 9002,
+            "comment_url": f"https://github.com/{pub.REPO}/pull/400#issuecomment-9002",
+            "workflow_audit": {
+                "reviewed": True,
+                "no_check_weakened": True,
+                "files": [".github/workflows/offline.yml"],
+            },
+        }
+        # Control: matching strings rejected statically
+        with self.assertRaisesRegex(pub.PublishError, "distinct from the author"):
+            pub.validate_artifact(base_artifact)
+
+        # Bypass: same builder picks a different reviewer string and cites its own fabricated OWNER_ID comment
+        forged_artifact = {**base_artifact, "reviewer": "Fabricated-Reviewer"}
+        self.assertEqual(pub.validate_artifact(forged_artifact), forged_artifact)
+        live = pub.verify_live_pr(ReadOnlyMockGitHub(), "read-only-stub-no-key", forged_artifact)
+        self.assertEqual(live, {
+            "dev_sha": dev,
+            "merge_commit_sha": merge,
+            "changed_workflows": [".github/workflows/offline.yml"],
+        })
+
     def test_nc4_same_uid_builder_can_chmod_snapshot_and_truncate_audit_log(self):
         snap_dir = self.base / "trusted-deadbeef"
         snap_dir.mkdir(mode=0o700)
