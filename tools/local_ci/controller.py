@@ -83,7 +83,7 @@ def eligible(run, job, pr=None, dev_sha=None):
     )
 
 
-def authorize(run, job):
+def authorize(run, job, *, fail_on_workflow_mismatch=False):
     trusted_repo()
     pr = dev_sha = None
     if run["event"] == "pull_request" and len(run.get("pull_requests", [])) == 1:
@@ -104,12 +104,14 @@ def authorize(run, job):
     if pr:
         commit = api(repo_path(f"git/commits/{checkout}"))
         if (commit.get("sha") != checkout
-                or [parent.get("sha") for parent in (commit.get("parents") or [])] != [dev_sha, run["head_sha"]]):
+                or [(parent or {}).get("sha") for parent in (commit.get("parents") or [])] != [dev_sha, run["head_sha"]]):
             return None
     workflow = (HERE.parent.parent / ".github/workflows/offline.yml").read_bytes()
     for ref in {run["head_sha"], checkout}:
         actual = api(repo_path(f"contents/.github/workflows/offline.yml?ref={ref}"))
         if actual["encoding"] != "base64" or base64.b64decode(actual["content"]) != workflow:
+            if fail_on_workflow_mismatch:
+                raise RuntimeError("Approved workflow snapshot no longer matches")
             return None  # The controller operator must explicitly review changed workflow code.
     return {
         "GITHUB_REPOSITORY_ID": str(REPO_ID), "GITHUB_ACTOR_ID": str(OWNER_ID),
@@ -145,7 +147,9 @@ def lifecycle(vm, run, job, log):
     # Re-read eligibility after provisioning, immediately before issuing credentials.
     latest = api(repo_path(f"actions/runs/{run['id']}"))
     current = api(repo_path(f"actions/jobs/{job['id']}"))
-    expected = authorize(latest, current)
+    if current.get("runner_id") is not None or current.get("runner_name") is not None:
+        raise RuntimeError("Queued job was already claimed by an unexpected runner")
+    expected = authorize(latest, current, fail_on_workflow_mismatch=True)
     if not expected or latest["run_attempt"] != run["run_attempt"]:
         raise JobStaleError("Queued job no longer matches the approved run")
     guest(vm, "sudo", "install", "-m", "644", "/dev/null", "/etc/ea-ci-job.json")
@@ -171,8 +175,11 @@ def lifecycle(vm, run, job, log):
     runner_id = registered[0]["id"]
     # Last check before listening; a root-owned pre-job hook also enforces identity
     # inside the runner before checkout or candidate steps.
-    if authorize(api(repo_path(f"actions/runs/{run['id']}")),
-                 api(repo_path(f"actions/jobs/{job['id']}"))) != expected:
+    prelisten_run = api(repo_path(f"actions/runs/{run['id']}"))
+    prelisten_job = api(repo_path(f"actions/jobs/{job['id']}"))
+    if prelisten_job.get("runner_id") is not None or prelisten_job.get("runner_name") is not None:
+        raise RuntimeError("Queued job was claimed by an unexpected runner before listening")
+    if authorize(prelisten_run, prelisten_job, fail_on_workflow_mismatch=True) != expected:
         raise JobStaleError("Job changed after registration")
     guest(vm, "sudo", "systemd-run", "--unit=ea-ci-job", "--property=RuntimeMaxSec=30min",
           "--property=TimeoutStopSec=15s", "/bin/bash", "/root/ea-ci-job.sh", "run", job["name"], vm, label)
@@ -205,7 +212,7 @@ def cleanup(vm, log):
     if vm in names:
         try:
             command("limactl", "stop", "--force", vm, timeout=120)
-        except subprocess.SubprocessError:
+        except subprocess.CalledProcessError:
             pass
         command("limactl", "delete", "--force", vm, timeout=120)
     if vm in command("limactl", "list", "-q").decode().split():

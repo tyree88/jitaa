@@ -44,9 +44,14 @@ still recorded and requires investigation before a new attempt.
 ## Cleanup postconditions
 
 After deleting the named VM and any matching offline runner, the controller
-re-queries Lima and GitHub for that name. A remaining entry or a failed lookup
-records `cleanup-error` and stops the controller. An online or busy runner is
-not deleted. This is an inventory check, not proof of disk erasure, credential
-revocation, or removal of renamed or untracked resources. Interrupted records
-still require investigation; unattended crash recovery and real-run cleanup
-remain unproven. Review and freeze the controller snapshot before deployment.
+re-queries Lima and GitHub for that name (verifying VM absence before runner
+deletion). A remaining entry or a failed lookup records `cleanup-error` and
+stops the controller. An online or busy runner is not deleted. If a queued job
+loses eligibility before registration or listening without being claimed by an
+unexpected runner or diverging in workflow contents, cleanup still runs and the
+record is written as `stale-before-run` so `--watch` can continue serving fresh
+runs; unexpected runner claims and workflow mismatches still halt the controller.
+This is an inventory check, not proof of disk erasure, credential revocation, or
+removal of renamed or untracked resources. Interrupted records still require
+investigation; unattended crash recovery and real-run cleanup remain unproven.
+Review and freeze the controller snapshot before deployment.

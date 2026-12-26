@@ -85,6 +85,30 @@ class LifecycleRecheckTests(unittest.TestCase):
                 controller.lifecycle("ea-test", run, job, Path(directory) / "log")
             self.assertFalse(any("ea-ci-job" in " ".join(a) and "run" in a for a in guest_calls))
 
+    def test_unexpected_runner_claim_halts_with_runtime_error_not_stale(self):
+        run = {"id": 10, "run_attempt": 1, "head_sha": "head"}
+        claimed = {"id": 20, "name": "acceptance", "runner_id": 999, "runner_name": "rogue"}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(controller, "command", return_value=b""), \
+             patch.object(controller, "guest", return_value=b""), \
+             patch.object(controller, "api", side_effect=[run, claimed]):
+            with self.assertRaises(RuntimeError) as cm:
+                controller.lifecycle("ea-test", run, claimed, Path(directory) / "log")
+            self.assertNotIsInstance(cm.exception, controller.JobStaleError)
+
+    def test_stop_timeout_is_not_swallowed(self):
+        def command(*args, **kwargs):
+            if args[:2] == ("limactl", "list"):
+                return b"ea-test\n"
+            if args[:2] == ("limactl", "stop"):
+                raise subprocess.TimeoutExpired(args, 120)
+            return b""
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(controller, "guest", return_value=b""), \
+             patch.object(controller, "command", side_effect=command):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                controller.cleanup("ea-test", Path(directory) / "log")
+
 
 class CleanupVerification(unittest.TestCase):
     def test_vm_still_listed_after_delete_fails_before_runner_delete(self):
