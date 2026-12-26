@@ -36,8 +36,9 @@ def fixed():
 class RepairTests(EngineProof, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        triage=Investigator("a","Why is cart down?")
+        triage=Investigator("a","Why is cart down?",owner_ref="verified-one")
         self.agent=Investigator("b",upstream=triage)
+        self.agent.execution_ref="pod-one"
         self.agent.channel=SimpleNamespace(poll=lambda:None)
         self.agent.api=Mock()
         self.agent.api.call_api.return_value.data=json.dumps(fixed())
@@ -45,7 +46,10 @@ class RepairTests(EngineProof, unittest.TestCase):
         self.events=[]
         def emit(kind,**fields):
             self.events.append(kind)
+            if kind=="repairStopped":
+                self.stop_reason=fields["reason"]
             if kind=="requested":
+                self.request=fields
                 self.pending.set()
         self.agent.emit=emit
         self.enterContext(patch("repair.related",return_value={"instance":(POD,TARGET)}))
@@ -64,6 +68,10 @@ class RepairTests(EngineProof, unittest.TestCase):
 
     def test_exact_change_after_explicit_approval(self):
         self.assertTrue(self.start().result(3))
+        self.assertEqual(self.request["context"],"kind-ea-824c")
+        self.assertEqual(self.request["ownerRef"],"verified-one")
+        self.assertEqual(self.request["executionRef"],"pod-one")
+        self.agent.close_handles("completed")
         call=self.agent.api.call_api
         call.assert_called_once()
         self.assertEqual(call.call_args.args,("/apis/apps/v1/namespaces/default/deployments/cart","PATCH"))
@@ -72,6 +80,19 @@ class RepairTests(EngineProof, unittest.TestCase):
         self.assertEqual([op["value"] for op in operations],["service",4,"101","app",8081,8080])
         self.assertEqual(operations[-1]["path"],CHANGE["path"])
         self.assertEqual(self.events[-3:],["applied","checking","verified"])
+
+    def test_replaced_execution_or_owner_cannot_use_pending_ticket(self):
+        for field in ("execution_ref", "owner_ref"):
+            with self.subTest(field=field):
+                self.pending.clear()
+                task=self.pool.submit(apply_and_verify,self.agent,CHANGE)
+                self.assertTrue(self.pending.wait(3))
+                with patch.object(self.agent,field,"replacement"):
+                    self.agent.decide("apply",self.agent.ticket)
+                    with self.assertRaises(PermissionError):
+                        task.result(3)
+                self.agent.api.call_api.assert_not_called()
+                self.status.assert_not_called()
 
     def test_denial_never_reads_or_writes(self):
         with self.assertRaises(Stopped):
@@ -125,6 +146,23 @@ class RepairTests(EngineProof, unittest.TestCase):
         self.assertFalse(self.start().result(3))
         self.agent.api.call_api.assert_called_once()
         self.assertNotIn("verified",self.events)
+
+        self.assertIn("outcome uncertain",self.stop_reason)
+        self.assertNotIn("applied",self.events)
+
+    def test_replacement_before_dispatch_has_no_effect(self):
+        self.status.side_effect=[POD_DATA,TargetChanged()]
+        self.assertFalse(self.start().result(3))
+        self.agent.api.call_api.assert_not_called()
+        self.assertIn("No patch sent",self.stop_reason)
+
+    def test_replacement_after_acknowledgement_never_reports_success(self):
+        self.status.side_effect=[POD_DATA,DEPLOYMENT,TargetChanged()]
+        self.assertFalse(self.start().result(3))
+        self.agent.api.call_api.assert_called_once()
+        self.assertIn("applied",self.events)
+        self.assertNotIn("verified",self.events)
+        self.assertIn("Verification stopped",self.stop_reason)
 
     def test_all_rollout_counters_must_agree(self):
         for key in ("observedGeneration","updatedReplicas","readyReplicas","availableReplicas",

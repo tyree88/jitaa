@@ -97,7 +97,7 @@ class PodAgent:
         self.pod = f"ea-{role}-{secrets.token_hex(5)}"
         self.script = script
         self.plan = plan
-        self.channel = self.handle = None
+        self.channel = self.handle = self.execution_ref = None
         self.lock = threading.Lock()
         self.ended = False
 
@@ -152,6 +152,7 @@ class PodAgent:
                 self.verify_pod(uid)
                 with self.lock:
                     self.check()
+                    self.execution_ref = uid
                     self.emit("bound", pod=self.pod, uid=uid)
                     self.reply(self.plan)
                 self.inspect(cleanup)
