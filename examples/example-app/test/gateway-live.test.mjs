@@ -76,7 +76,7 @@ test('live discovery releases identities only, and a second UID needs a distinct
   t.after(async()=>{await client.close();hub.close();server.closeAllConnections();server.close()})
   const catalog=await listWorkloads()
   const command=input=>hub.command('owner',input,(status,data)=>({status,...data}),()=>catalog)
-  const {id,credential}=await command({action:'add',config:{name:'Discovery',type:'gateway',route:{local:false}}})
+  const {id,credential}=await command({action:'add',config:{name:'Discovery',type:'gateway',route:{local:false,discover:['lab']}}})
   await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{
     headers:{authorization:'Bearer '+credential}}}))
   const view=()=>hub.snapshot('owner').sources[0].gateway
@@ -154,7 +154,7 @@ test('dashboard namespace watches and host contexts stay separate even with iden
   const first=await watch('Lab feed','lab')
   const second=await watch('Host feed','host/'+contexts.lab)
   const alternate=await watch('Alternate lab feed','lab')
-  const {id,credential}=await command({action:'add',config:{name:'Reader',type:'gateway',route:{local:false}}})
+  const {id,credential}=await command({action:'add',config:{name:'Reader',type:'gateway',route:{local:false,discover:['lab',first,second,alternate]}}})
   await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{
     headers:{authorization:'Bearer '+credential}}}))
   const discover=kind=>client.callTool({name:'discover_workloads',arguments:{kind}})

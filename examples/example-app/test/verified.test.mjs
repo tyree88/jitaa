@@ -172,21 +172,22 @@ async function setup(t,file){
     await until('the listing',()=>source(id).state==='Synced')
     return id
   }
+  const found=()=>hub.snapshot('owner').sources.filter(s=>s.type==='mcp').map(s=>s.id)
   // Raw HTTP, as a client with no checks sends it.
   const http_=(key,body,headers={},method='POST')=>fetch(origin+'/ops/mcp',{method,headers:{'content-type':'application/json',
     accept:'application/json, text/event-stream',...(key&&{authorization:'Bearer '+key}),...headers},body:body&&JSON.stringify(body)})
   const start={
     // The host starts the process. The answer to the owner has nothing that would let anybody in.
-    async supervised(name){
+    async supervised(name,discover=found()){
       const next=control.next()
-      const {id,status,...rest}=await command({action:'add',config:{name,type:'gateway',route:{local:true,modelId,task:control.port}}})
+      const {id,status,...rest}=await command({action:'add',config:{name,type:'gateway',route:{local:true,discover,modelId,task:control.port}}})
       assert.deepEqual([status,rest],[201,{credential:undefined}])
       return {id,process:await next,connect:[]}
     },
     // The owner's own process with a key.
-    async 'session only'(name){
+    async 'session only'(name,discover=found()){
       const next=control.next()
-      const {id,status,credential}=await command({action:'add',config:{name,type:'gateway',route:{local:false}}})
+      const {id,status,credential}=await command({action:'add',config:{name,type:'gateway',route:{local:false,discover}}})
       assert.equal(status,201)
       const child=spawn(python,['-B','-u',path('worker.py')],{stdio:['pipe','ignore','inherit'],env:{...process.env,PYTHONPATH:sdk}})
       child.stdin.end(JSON.stringify([null,control.port])+'\n')
@@ -445,7 +446,10 @@ test('a connection that is added again with the requirement leaves a session-onl
   await b.approve(open)
   assert.equal((await command({action:'remove',id:open})).status,200)
   await connection('Provider',{verified:true})
-  for(const name of [old,await b.tool('alpha')]) assert.equal(await b.worker.ask('call',name),'refused')
+  assert.ok(!(await b.names()).some(([title])=>title==='alpha')) // It is another connection, and the owner did not name it for B.
+  const c=await agent('session only','C'),fresh=await c.tool('alpha')
+  for(const [who,name] of [[b,old],[b,fresh],[c,fresh]]) assert.equal(await who.worker.ask('call',name),'refused')
+  assert.equal(count(c.rows(),'Waiting for approval'),0)
   assert.deepEqual([calls.alpha,b.view().grants,count(b.rows(),'Waiting for approval')],[1,[],1])
 
   // A reviewed local server keeps its ID when it is connected again.
@@ -459,15 +463,16 @@ test('a connection that is added again with the requirement leaves a session-onl
     await until('the listing',()=>source(source_).state==='Synced')
     return source_
   }
-  const local=await connect(false),read=b.worker.ask('call',await b.tool('read_status')),request=await b.pending()
+  const local=await connect(false),d=await agent('session only','D')
+  const read=d.worker.ask('call',await d.tool('read_status')),request=await d.pending()
   const scope={server:local,tool:'read_status',fields:['ready'],input:{},trusted:true}
-  assert.equal((await b.decision('approve',{request,scope})).status,200)
+  assert.equal((await d.decision('approve',{request,scope})).status,200)
   assert.deepEqual(await read,{ready:3})
   process.kill(Number(readFileSync(log+'.pid','utf8')),'SIGKILL')
   await until('the loss of the server',()=>source(local).problem)
   assert.equal(await connect(true),local)
-  assert.equal(await b.worker.ask('call',await b.tool('read_status')),'refused')
-  assert.deepEqual([lines(),b.view().request,b.view().grants],[1,undefined,[]])
+  assert.equal(await d.worker.ask('call',await d.tool('read_status')),'refused')
+  assert.deepEqual([lines(),d.view().request,d.view().grants],[1,undefined,[]])
   const a=await agent('supervised','A'),again=a.worker.ask('call',await a.tool('read_status'))
   assert.equal((await a.decision('approve',{request:await a.pending(),scope})).status,200)
   assert.deepEqual([await again,lines()],[{ready:3},2])
@@ -692,7 +697,7 @@ const server=createServer(async(req,res)=>{
   const {id:server}=await owner({action:'add',config:{name:'Verified',type:'mcp',url,verified:true}})
   await until('the listing',async()=>(await source(server)).state==='Synced')
   const next=control.next()
-  const {id}=await owner({action:'add',config:{name:'A',type:'gateway',route:{local:true,modelId,task:control.port}}})
+  const {id}=await owner({action:'add',config:{name:'A',type:'gateway',route:{local:true,discover:[server],modelId,task:control.port}}})
   const worker=await next
   assert.equal(await worker.ask('open',[]),true)
   const tool=(await worker.ask('list')).find(([title])=>title==='alpha')[1],read=worker.ask('call',tool)

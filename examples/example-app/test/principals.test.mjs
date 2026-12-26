@@ -217,7 +217,7 @@ test('owners sign in with hashed keys and wrong principals cannot see or act acr
   const added=await alice.post('feeds',{action:'add',config:{name:'Provider',type:'mcp',url:provider.url}})
   assert.equal(added.status,201)
   await until('provider synced',()=>aStream.latest().sources.find(s=>s.id===added.data.id)?.state==='Synced')
-  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker A',type:'gateway',route:{local:false}}})
+  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker A',type:'gateway',route:{local:false,discover:[added.data.id]}}})
   assert.equal(gw.status,201)
   const worker=await startWorker(t,origin,gw.data.credential)
 
@@ -283,7 +283,7 @@ test('worker traffic and exporter credentials cannot perform owner actions',asyn
   const exp=await alice.post('feeds',{action:'add',config:{name:'Telemetry',type:'agent'}})
   assert.equal(exp.status,201)
   const exporterToken=exp.data.token
-  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker',type:'gateway',route:{local:false}}})
+  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker',type:'gateway',route:{local:false,discover:[mcp.data.id]}}})
   assert.equal(gw.status,201)
   const workerKey=gw.data.credential
   const worker=await startWorker(t,origin,workerKey)
@@ -355,8 +355,8 @@ test('missing verifier and expired session prevent new decisions without revokin
 
   const mcp=await alice.post('feeds',{action:'add',config:{name:'Provider',type:'mcp',url:provider.url}})
   await until('synced',()=>stream.latest().sources.find(s=>s.id===mcp.data.id)?.state==='Synced')
-  const gw1=await alice.post('feeds',{action:'add',config:{name:'Worker 1',type:'gateway',route:{local:false}}})
-  const gw2=await alice.post('feeds',{action:'add',config:{name:'Worker 2',type:'gateway',route:{local:false}}})
+  const gw1=await alice.post('feeds',{action:'add',config:{name:'Worker 1',type:'gateway',route:{local:false,discover:[mcp.data.id]}}})
+  const gw2=await alice.post('feeds',{action:'add',config:{name:'Worker 2',type:'gateway',route:{local:false,discover:[mcp.data.id]}}})
   const worker1=await startWorker(t,origin,gw1.data.credential)
   const worker2=await startWorker(t,origin,gw2.data.credential)
   const view=id=>stream.latest().sources.find(s=>s.id===id)?.gateway
@@ -437,7 +437,7 @@ test('authorized replacement owner inspects and stops a grant, and late clicks f
 
   const mcp=await alice.post('feeds',{action:'add',config:{name:'Provider',type:'mcp',url:provider.url}})
   await until('synced',()=>aStream.latest().sources.find(s=>s.id===mcp.data.id)?.state==='Synced')
-  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker',type:'gateway',route:{local:false}}})
+  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker',type:'gateway',route:{local:false,discover:[mcp.data.id]}}})
   const worker=await startWorker(t,origin,gw.data.credential)
   const aView=()=>aStream.latest().sources.find(s=>s.id===gw.data.id)?.gateway
 

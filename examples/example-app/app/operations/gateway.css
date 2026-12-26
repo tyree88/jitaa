@@ -2,6 +2,7 @@
 .gwDialog p { color:var(--ink-dim); font-size:14px; line-height:1.5 }
 .gwDialog>code,.gwDialog form>code,.gwDialog summary { color:var(--gold-hi); cursor:pointer }
 .gwDialog .gwTrust { display:flex; gap:10px; align-items:start; font-size:14px }
+.gwFind { display:grid; gap:8px; border:var(--line); border-radius:9px; padding:12px }
 .gwTrust input { flex:none; width:17px; height:17px; accent-color:var(--gold-hi) }
 .gwDialog [role=alert],.gwAgents [role=alert] { color:#ffab91 }
 .gwAccess { border:1px solid #85abed60; padding:16px 20px; border-radius:10px; background:#141920; margin-bottom:14px }
