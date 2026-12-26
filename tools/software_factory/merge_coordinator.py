@@ -2,9 +2,17 @@
 
 Enforces AGENTS.md branch rules, merge-time freshness, and trusted workflow
 execution provenance:
-- Agents never merge into `main`; only PRs targeting `dev` are eligible.
-- A host kill-switch file (`STOP`) halts all merge work before any API call and
-  again immediately before `PUT /merge`.
+- Only PRs targeting `dev` are eligible; agents never merge into `main`.
+  Pre-PUT rereads of live `dev` and `pulls/{n}` narrow—but do NOT eliminate—
+  the TOCTOU race before `PUT /pulls/{n}/merge` (which atomically guards only
+  head `sha`, not `base.ref`, `base.sha`, or host-local `STOP`). Atomic
+  protection against landing on `main` or a changed base remains UNRESOLVED
+  until a verified platform permission or branch gate blocks the merge actor
+  on `main` and on stale bases.
+- A host kill-switch file (`STOP`) halts merge work before any API call, under
+  the host lock, before the final rereads, and again immediately before
+  recording `merging` and dispatching `PUT /merge` (cannot recall an already
+  dispatched HTTP `PUT`).
 - A private host lock (`0700` dir, `flock`) serializes cooperating coordinators.
 - Every candidate is re-verified live at merge time: repo identity, open
   non-draft clean PR, exact head SHA, live `dev` base, strictly ahead compare,
@@ -972,7 +980,8 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
             _append_record_locked(dir_fd, record)
             return record
 
-        # Final kill-switch, dev-ref, and PR target/state recheck immediately before PUT /merge.
+        # Pre-PUT kill-switch, dev-ref, and PR target/draft/state rereads.
+        # These rereads reduce—but do NOT eliminate—the TOCTOU race window.
         _check_kill_switch(state_dir, kill_switch=kill_switch, dir_fd=dir_fd)
         live_dev = _expect_dict(
             _expect_dict(client.get_json(f"repos/{REPO}/git/ref/heads/dev"), "final dev ref").get("object"),
@@ -986,6 +995,7 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
         if (pr_final.get("number") != pr_number or pr_final.get("state") != "open"
                 or pr_final.get("draft") is not False or pr_final.get("mergeable") is not True
                 or pr_final.get("mergeable_state") != "clean"
+                or _expect_dict(pr_final.get("user"), "final pr user").get("id") != OWNER_ID
                 or base_final.get("ref") != "dev" or base_final.get("sha") != verified["dev_sha"]
                 or _expect_dict(base_final.get("repo"), "final base repo").get("id") != REPO_ID
                 or head_final.get("sha") != head_sha
@@ -993,6 +1003,12 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
                 or pr_final.get("merge_commit_sha") != verified["merge_commit_sha"]):
             raise MergeRefusedError("PR target, state, or head changed before merge request; aborting safely")
 
+        # Final local kill-switch check after all pre-PUT network reads, right before dispatch.
+        # UNRESOLVED TOCTOU BOUNDARY: GitHub's PUT /pulls/{n}/merge atomically checks only
+        # head `sha`, NOT `base.ref`, `base.sha`, or host-local `STOP`. Atomic prevention of
+        # landing on `main` or a changed base requires a verified platform permission or
+        # branch gate blocking the merge actor on `main` and stale bases.
+        _check_kill_switch(state_dir, kill_switch=kill_switch, dir_fd=dir_fd)
         _append_record_locked(dir_fd, {**verified, "timestamp": ts, "state": "merging", "merged_sha": None})
         try:
             code, _, resp = client.request(

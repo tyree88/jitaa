@@ -2,8 +2,11 @@
 and its fail-closed trusted-workflow provenance gate.
 
 Covers:
-- main-branch refusal (including pre-PUT retargeting TOCTOU),
-- kill-switch halting (including pre-PUT STOP and symlink STOP),
+- main-branch refusal & retarget/draft/state/kill-switch changes across every
+  pre-dispatch checkpoint (initial PR, mid-verification `pr_after`, final
+  `pr_final`, and post-`pr_final` kill switch), plus explicit post-recheck
+  TOCTOU race proofs (unprotected server landing on mutated target/base vs
+  platform `403`/`405`/`409` rejection and post-dispatch `STOP` race),
 - host lock contention and private-dir/symlink/hardlink/permission checks,
 - stale base / diverged head / merge-parent checks,
 - trusted workflow snapshot & Actions run/job/runner provenance gate:
@@ -102,7 +105,8 @@ class FakeMergeClient:
                  attempt_jobs=None, statuses=None, files=None,
                  dev_tree=None, head_tree=None, merge_tree=None,
                  dev_wf_content=None, head_wf_content=None, merge_wf_content=None,
-                 comment=None, repo=None, on_pr_read=None,
+                 comment=None, repo=None, on_pr_read=None, on_dev_read=None,
+                 on_merge_put=None,
                  merge_response=(200, {}, {"merged": True, "sha": LANDED})):
         self.calls = []
         self.repo = repo if repo is not None else {"id": mc.REPO_ID, "private": True, "owner": {"id": mc.OWNER_ID}}
@@ -120,6 +124,8 @@ class FakeMergeClient:
         self.pr_final = pr_final
         self._pr_reads = 0
         self.on_pr_read = on_pr_read
+        self.on_dev_read = on_dev_read
+        self.on_merge_put = on_merge_put
         self.dev_sha = dev_sha
         self.final_dev_sha = final_dev_sha if final_dev_sha is not None else dev_sha
         self._dev_reads = 0
@@ -191,6 +197,10 @@ class FakeMergeClient:
     def request(self, method, path, *, body=None):
         self.calls.append((method, path, body))
         if method == "PUT" and path.endswith("/merge"):
+            if self.on_merge_put is not None:
+                resp = self.on_merge_put(path, body)
+                if resp is not None:
+                    return resp
             if isinstance(self.merge_response, BaseException):
                 raise self.merge_response
             return self.merge_response
@@ -213,6 +223,8 @@ class FakeMergeClient:
             return self.pr
         if path == f"repos/{mc.REPO}/git/ref/heads/dev":
             self._dev_reads += 1
+            if self.on_dev_read is not None:
+                self.on_dev_read(self._dev_reads)
             sha = self.final_dev_sha if self._dev_reads > 1 else self.dev_sha
             return {"object": {"type": "commit", "sha": sha}}
         if path.startswith(f"repos/{mc.REPO}/compare/"):
@@ -372,21 +384,72 @@ class MergeCoordinatorTests(unittest.TestCase):
                 )
             self.assertFalse(any(m == "PUT" for m, _, _ in client.calls))
 
-    def test_refuses_main_target_and_pre_put_retarget_to_main(self):
-        client = FakeMergeClient()
-        client.pr["base"]["ref"] = "main"
-        with self.assertRaisesRegex(mc.MergeRefusedError, "dev"):
-            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client)
-        self.assertFalse(any(m == "PUT" for m, _, _ in client.calls))
+    def _recorded_states(self):
+        log = self.state / "merges.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line)["state"] for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
 
-        retargeted = copy.deepcopy(FakeMergeClient().pr)
-        retargeted["base"]["ref"] = "main"
-        client2 = FakeMergeClient(pr_final=retargeted)
-        with self.assertRaisesRegex(mc.MergeRefusedError, "PR target, state, or head changed"):
-            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client2)
-        self.assertFalse(any(m == "PUT" for m, _, _ in client2.calls))
+    def test_refuses_retarget_draft_and_state_changes_at_every_pre_put_checkpoint(self):
+        # 1. Initial PR target != dev (main and arbitrary branch) & initial draft/closed
+        for mutate, expected_re in (
+            (lambda pr: pr["base"].__setitem__("ref", "main"), "dev"),
+            (lambda pr: pr["base"].__setitem__("ref", "release/v1"), "dev"),
+            (lambda pr: pr.__setitem__("draft", True), "open, ready, clean"),
+            (lambda pr: pr.__setitem__("state", "closed"), "open, ready, clean"),
+        ):
+            client = FakeMergeClient()
+            mutate(client.pr)
+            with self.assertRaisesRegex(mc.MergeRefusedError, expected_re):
+                self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client)
+            self.assertFalse(any(m == "PUT" for m, _, _ in client.calls))
+            self.assertEqual(self._recorded_states(), [])
 
-    def test_kill_switch_stops_before_api_and_before_put_including_symlink(self):
+        # 2. Mid-verification changes (pr_after, after pulls/files pagination): retarget, draft, closed, base move
+        for mutate in (
+            lambda pr: pr["base"].__setitem__("ref", "main"),
+            lambda pr: pr["base"].__setitem__("ref", "other-base"),
+            lambda pr: pr["base"].__setitem__("sha", "9" * 40),
+            lambda pr: pr.__setitem__("draft", True),
+            lambda pr: pr.__setitem__("state", "closed"),
+            lambda pr: pr["head"].__setitem__("sha", "e" * 40),
+            lambda pr: pr.__setitem__("merge_commit_sha", "f" * 40),
+        ):
+            pr_after = copy.deepcopy(FakeMergeClient().pr)
+            mutate(pr_after)
+            client = FakeMergeClient(pr_after=pr_after)
+            with self.assertRaisesRegex(mc.MergeRefusedError, "moved during merge verification"):
+                self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client)
+            self.assertFalse(any(m == "PUT" for m, _, _ in client.calls))
+            self.assertEqual(self._recorded_states(), [])
+
+        # 3. Pre-PUT recheck changes (pr_final, right before PUT): retarget, draft, closed, non-clean, owner/base/head/merge_sha
+        for mutate in (
+            lambda pr: pr["base"].__setitem__("ref", "main"),
+            lambda pr: pr["base"].__setitem__("ref", "staging"),
+            lambda pr: pr["base"].__setitem__("sha", "9" * 40),
+            lambda pr: pr["base"]["repo"].__setitem__("id", 777),
+            lambda pr: pr.__setitem__("draft", True),
+            lambda pr: pr.__setitem__("state", "closed"),
+            lambda pr: pr.__setitem__("mergeable", False),
+            lambda pr: pr.__setitem__("mergeable_state", "dirty"),
+            lambda pr: pr.__setitem__("mergeable_state", "behind"),
+            lambda pr: pr.__setitem__("mergeable_state", "unstable"),
+            lambda pr: pr["user"].__setitem__("id", 12345),
+            lambda pr: pr["head"].__setitem__("sha", "e" * 40),
+            lambda pr: pr["head"]["repo"].__setitem__("id", 777),
+            lambda pr: pr.__setitem__("merge_commit_sha", "f" * 40),
+        ):
+            pr_final = copy.deepcopy(FakeMergeClient().pr)
+            mutate(pr_final)
+            client = FakeMergeClient(pr_final=pr_final)
+            with self.assertRaisesRegex(mc.MergeRefusedError, "PR target, state, or head changed"):
+                self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client)
+            self.assertFalse(any(m == "PUT" for m, _, _ in client.calls))
+            self.assertEqual(self._recorded_states(), [])
+
+    def test_kill_switch_stops_at_every_pre_dispatch_checkpoint_including_after_pr_final(self):
+        # 1. Pre-existing STOP halts before any API call
         stop = self.state / "STOP"
         stop.write_text("halted\n", encoding="utf-8")
         client = FakeMergeClient()
@@ -395,19 +458,139 @@ class MergeCoordinatorTests(unittest.TestCase):
         self.assertEqual(client.calls, [])
         stop.unlink()
 
+        # 2. Dangling symlink STOP and custom --kill-switch both fail closed before API calls
+        stop.symlink_to("/nonexistent/state-stop-target")
+        with self.assertRaisesRegex(mc.MergeRefusedError, "kill switch"):
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient())
+        stop.unlink()
+
         custom_stop = self.state.parent / "ext-stop"
         custom_stop.symlink_to("/nonexistent/stop-target")
         with self.assertRaisesRegex(mc.MergeRefusedError, "kill switch"):
             self._coord(pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient(), kill_switch=custom_stop)
         custom_stop.unlink()
 
-        def create_stop_on_second_read(n):
-            if n == 2:
-                (self.state / "STOP").write_text("late-stop\n", encoding="utf-8")
-        client3 = FakeMergeClient(on_pr_read=create_stop_on_second_read)
+        # 3. STOP created mid-verification (pr_after), during live_dev recheck, AND during pr_final read
+        # (after pre-recheck kill-switch check, right before recording 'merging' and dispatching PUT)
+        for label, hook_kwargs, expected_pr_reads in (
+            ("mid-pr-read-2", {"on_pr_read": lambda n: (self.state / "STOP").write_text("mid\n") if n == 2 else None}, 2),
+            ("during-final-dev-read", {"on_dev_read": lambda n: (self.state / "STOP").write_text("dev\n") if n == 2 else None}, 3),
+            ("during-pr-final-read", {"on_pr_read": lambda n: (self.state / "STOP").write_text("late\n") if n == 3 else None}, 3),
+        ):
+            client_k = FakeMergeClient(**hook_kwargs)
+            with self.assertRaisesRegex(mc.MergeRefusedError, "kill switch", msg=label):
+                self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client_k)
+            self.assertEqual(client_k._pr_reads, expected_pr_reads, msg=label)
+            self.assertFalse(any(m == "PUT" for m, _, _ in client_k.calls), msg=label)
+            self.assertEqual(self._recorded_states(), [], msg=label)
+            (self.state / "STOP").unlink()
+
+        # 4. Custom --kill-switch created during pr_final read also stops before 'merging' and PUT
+        client_custom = FakeMergeClient(
+            on_pr_read=lambda n: custom_stop.write_text("late-custom\n") if n == 3 else None,
+        )
         with self.assertRaisesRegex(mc.MergeRefusedError, "kill switch"):
-            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client3)
-        self.assertFalse(any(m == "PUT" for m, _, _ in client3.calls))
+            self._coord(pr_number=336, head_sha=HEAD, execute=True, client=client_custom, kill_switch=custom_stop)
+        self.assertFalse(any(m == "PUT" for m, _, _ in client_custom.calls))
+        self.assertEqual(self._recorded_states(), [])
+        custom_stop.unlink()
+
+    def test_post_recheck_toctou_race_boundary_and_platform_gate_responses(self):
+        # 1. Negative control proving the UNRESOLVED TOCTOU race:
+        # GitHub's PUT /pulls/{n}/merge only carries {"sha": head_sha, "merge_method": "merge"}
+        # (no atomic base_ref or base_sha guard). If a PR is retargeted to main or dev advances
+        # AFTER pr_final returns and BEFORE PUT lands, an unprotected server still merges it.
+        for race_kind, server_state in (
+            ("retarget-to-main-after-pr-final", {"base_ref": "main", "base_sha": DEV}),
+            ("dev-advance-after-pr-final", {"base_ref": "dev", "base_sha": "9" * 40}),
+        ):
+            fresh_state = self.base / f"race-{race_kind}"
+            fresh_state.mkdir(mode=0o700)
+            observed = {}
+
+            def unprotected_server_merge(path, body):
+                # Mutated target/base exists on server when PUT arrives after pr_final passed.
+                observed["path"] = path
+                observed["body"] = dict(body)
+                observed["landed_on"] = dict(server_state)
+                return (200, {}, {"merged": True, "sha": LANDED})
+
+            client_unprotected = FakeMergeClient(on_merge_put=unprotected_server_merge)
+            res = mc.coordinate_merge(
+                pr_number=336, head_sha=HEAD, execute=True, client=client_unprotected,
+                state_dir=fresh_state, now=1_700_000_000, **PINNED,
+            )
+            self.assertEqual(res["state"], "merged")
+            # Confirm outgoing PUT payload has no atomic base_ref or base_sha guard:
+            self.assertEqual(observed["body"], {"sha": HEAD, "merge_method": "merge"})
+            self.assertNotIn("base", observed["body"])
+            self.assertNotIn("base_sha", observed["body"])
+            self.assertEqual(observed["landed_on"], server_state)
+
+        # 2. When a platform gate DOES reject post-pr_final draft/conflict (405/409/422),
+        # coordinator records merge-error, refuses blind retry for the same tuple, and does not fence other tuples.
+        for status_code in (405, 409, 422):
+            sdir = self.base / f"gate-{status_code}"
+            sdir.mkdir(mode=0o700)
+            client_g = FakeMergeClient(merge_response=(status_code, {}, None))
+            with self.assertRaisesRegex(mc.MergeRefusedError, f"HTTP {status_code}"):
+                mc.coordinate_merge(
+                    pr_number=336, head_sha=HEAD, execute=True, client=client_g,
+                    state_dir=sdir, now=1_700_000_000, **PINNED,
+                )
+            rows = [json.loads(line) for line in (sdir / "merges.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual([r["state"] for r in rows], ["merging", "merge-error"])
+            self.assertEqual(rows[-1]["http_status"], status_code)
+            with self.assertRaisesRegex(mc.MergeRefusedError, "merge-error"):
+                mc.coordinate_merge(
+                    pr_number=336, head_sha=HEAD, execute=True, client=FakeMergeClient(),
+                    state_dir=sdir, now=1_700_000_001, **PINNED,
+                )
+
+        # 3. When a platform branch/permission gate denies a post-recheck retarget with HTTP 403,
+        # coordinator records 'uncertain' and FENCES ALL subsequent runs (even other PRs).
+        sdir_403 = self.base / "gate-403"
+        sdir_403.mkdir(mode=0o700)
+        client_403 = FakeMergeClient(merge_response=(403, {}, None))
+        with self.assertRaisesRegex(mc.MergeRefusedError, "HTTP 403"):
+            mc.coordinate_merge(
+                pr_number=336, head_sha=HEAD, execute=True, client=client_403,
+                state_dir=sdir_403, now=1_700_000_000, **PINNED,
+            )
+        rows_403 = [json.loads(line) for line in (sdir_403 / "merges.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual([r["state"] for r in rows_403], ["merging", "uncertain"])
+        self.assertEqual(rows_403[-1]["http_status"], 403)
+        next_client = FakeMergeClient()
+        with self.assertRaisesRegex(mc.MergeRefusedError, "Unreconciled uncertain"):
+            mc.coordinate_merge(
+                pr_number=337, head_sha="e" * 40, execute=False, client=next_client,
+                state_dir=sdir_403, now=1_700_000_001, **PINNED,
+            )
+        self.assertEqual(next_client.calls, [])
+
+        # 4. Post-dispatch kill-switch race boundary: STOP created AFTER the post-pr_final
+        # check (while PUT is already in flight) cannot recall the in-flight PUT,
+        # but immediately halts all subsequent invocations with 0 API calls.
+        sdir_stop = self.base / "race-in-flight-stop"
+        sdir_stop.mkdir(mode=0o700)
+
+        def create_stop_during_in_flight_put(path, body):
+            (sdir_stop / "STOP").write_text("in-flight-stop\n", encoding="utf-8")
+            return (200, {}, {"merged": True, "sha": LANDED})
+
+        res_in_flight = mc.coordinate_merge(
+            pr_number=336, head_sha=HEAD, execute=True,
+            client=FakeMergeClient(on_merge_put=create_stop_during_in_flight_put),
+            state_dir=sdir_stop, now=1_700_000_000, **PINNED,
+        )
+        self.assertEqual(res_in_flight["state"], "merged")
+        after_stop = FakeMergeClient()
+        with self.assertRaisesRegex(mc.MergeRefusedError, "kill switch"):
+            mc.coordinate_merge(
+                pr_number=337, head_sha="e" * 40, execute=False, client=after_stop,
+                state_dir=sdir_stop, now=1_700_000_001, **PINNED,
+            )
+        self.assertEqual(after_stop.calls, [])
 
     def test_competing_host_lock_and_unsafe_state_files_refused(self):
         lock_file = self.state / "lock"

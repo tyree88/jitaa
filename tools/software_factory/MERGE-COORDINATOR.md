@@ -3,11 +3,22 @@
 > [!CAUTION]
 > **Status: BLOCKED FOR LIVE EXECUTION — NOT PROOF OF PRODUCTION READINESS.**
 >
-> Live merge execution remains blocked behind: (1) Step 0 cross-boundary
-> isolation and live Reviewer GitHub App installation (required to supply a
-> real, verified `(reviewer_bot_id, reviewer_bot_login)` — every executable and
-> library path now refuses omitted, partial, owner, or invalid identities fail
-> closed), and (2) separate human review of `dev` ruleset `30180626` hardening.
+> Live merge execution remains blocked behind three unresolved gates:
+> 1. **Step 0 cross-boundary isolation & live Reviewer GitHub App installation:**
+>    Required to isolate credentials/provenance from same-OS-user or
+>    shared-`@tyree88` builders and supply a real, verified
+>    `(reviewer_bot_id, reviewer_bot_login)` (every CLI and library path fails
+>    closed without a complete, valid non-owner bot identity).
+> 2. **UNRESOLVED atomic target/base enforcement (pre-`PUT` TOCTOU race):**
+>    Last-moment rereads of `heads/dev`, `pulls/{n}`, and `STOP` **reduce but do
+>    not eliminate** the race between check and `PUT /pulls/{n}/merge`. GitHub's
+>    merge API atomically checks only head `sha` — NOT `base.ref`, `base.sha`,
+>    or host-local `STOP`. Treat atomic protection against landing on `main` or
+>    a changed `dev` base as **unresolved** until a verified platform permission
+>    or branch gate prevents the merge actor from landing on `main` or a changed
+>    base between check and `PUT`.
+> 3. **Separate human review of ruleset hardening (`30180626` on `dev` and
+>    `30180627` on `main`).**
 
 `merge_coordinator.py` enforces `AGENTS.md` merge-time ownership, freshness,
 and **trusted workflow execution provenance** for PRs targeting `dev`. It
@@ -28,14 +39,19 @@ context name — **not** that trusted workflow content ran:
 
 ## Enforced invariants
 
-1. **Hard `dev`-only boundary (including pre-`PUT` recheck):** Refuses any PR
-   whose `base.ref != "dev"`. Immediately before recording `"merging"` and
-   sending `PUT /pulls/{n}/merge`, re-checks `<state_dir>/STOP` (`dir_fd`),
-   re-reads live `heads/dev`, and re-reads `pulls/{n}` to confirm `base.ref == "dev"`,
-   `base.sha == dev_sha`, `head.sha == head_sha`, `state == "open"`,
-   `draft is False`, `mergeable is True`, `mergeable_state == "clean"`
-   (intentionally rejecting `"unknown"` and `"unstable"`), and unchanged
-   `merge_commit_sha`.
+1. **Pre-`PUT` `dev`-target, freshness, draft, and kill-switch rechecks
+   (race-narrowing only — NOT atomic):** Refuses any PR whose `base.ref != "dev"`.
+   Re-checks `pulls/{n}` after `pulls/files` pagination (`pr_after`), and right
+   before recording `"merging"` and sending `PUT /pulls/{n}/merge` re-checks
+   `STOP`, live `heads/dev`, `pulls/{n}` (`number`, `state == "open"`,
+   `draft is False`, `mergeable is True`, `mergeable_state == "clean"`,
+   `user.id == OWNER_ID`, `base.ref == "dev"`, `base.sha == dev_sha`,
+   `base.repo.id == head.repo.id == REPO_ID`, `head.sha == head_sha`,
+   `merge_commit_sha`), and `STOP` a final time after those network reads.
+   **Boundary:** These checks catch pre-dispatch retargets, draft/state flips,
+   base advances, and kill-switch creation with 0 `PUT`s and 0 `"merging"`
+   records, but **cannot** prevent a race occurring after the final reread and
+   before `PUT /merge` is processed on GitHub (see TOCTOU section below).
 2. **Fail-closed trusted-workflow & Actions run/job/runner provenance gate:**
    - Fetches exact `.github/workflows/offline.yml` blob bytes at `dev_sha`,
      `head_sha`, and `merge_commit_sha`, cross-checked against all three
@@ -69,9 +85,13 @@ context name — **not** that trusted workflow content ran:
    - Optional `--local-ci-state <0700_dir>` cross-checks local controller
      receipt JSON files (`state == "success"`, exact `run`, `attempt`, `job`,
      `head`, `name`, `vm`, `runner_id`).
-3. **Host kill switch & serialization:** Any file or symlink at `<state_dir>/STOP`
-   (or `--kill-switch`) halts before any API call and again before `PUT /merge`.
-   Acquires `fcntl.flock(LOCK_EX | LOCK_NB)` on a private `0700` state directory
+3. **Host kill switch & serialization (pre-dispatch gate only):** Any file or
+   symlink at `<state_dir>/STOP` (or `--kill-switch`) halts before any API call,
+   under the host lock, before the final rereads, and immediately after
+   `pr_final` right before recording `"merging"` and sending `PUT /merge`. Once
+   `PUT /merge` is dispatched on the wire, `STOP` cannot recall the in-flight
+   HTTP request; it halts all subsequent invocations with 0 API calls. Acquires
+   `fcntl.flock(LOCK_EX | LOCK_NB)` on a private `0700` state directory
    (`~/.local/share/ea-merge-coordinator`, `O_DIRECTORY | O_NOFOLLOW`, no
    ancestor symlinks, single-link `0600` `lock` and `merges.jsonl`).
 4. **Mandatory trusted Reviewer App bot identity & workflow-tree audit:**
@@ -98,6 +118,41 @@ context name — **not** that trusted workflow content ran:
    `EA_MERGE_TOKEN` via `GitHubHttpsClient` (no proxies/redirects, pinned HTTPS
    origin, redacted errors). **Credential rule (P16):** `EA_MERGE_TOKEN` must
    never hold permission to merge into `main`.
+
+## Pre-`PUT` TOCTOU Race Analysis & Trusted Boundary (UNRESOLVED)
+
+GitHub's `PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge` request body
+accepts `{"sha": "<head_sha>", "merge_method": "merge"}`. It provides an atomic
+server-side guard for **`head_sha` only** — **not** for `base.ref`, `base.sha`,
+or a host-local kill switch. Analogous to `P06`/`P07` (where a sent write can
+outlive revocation unless the authoritative store enforces a server-side commit
+gate), client-side rereads narrow the race window but cannot close it.
+
+| Mutation between final reread (`pr_final` / `STOP`) and `PUT /merge` | What the coordinator can enforce | What GitHub enforces today (verified read-only) | Status |
+| --- | --- | --- | --- |
+| **PR retargeted `dev` -> `main` (or another branch)** | Caught if before `pr_final` (0 `PUT`s). **Cannot block** once `PUT` is dispatched. | `main` ruleset `30180627` has `required_approving_review_count: 0`, `dismiss_stale_reviews_on_push: false`, `strict_required_status_checks_policy: false`, and no verified actor restriction separating an automated merge actor from `@tyree88`. If `main`'s 8 checks pass on `head_sha`, a `repo`-write actor can land on `main`. | **UNRESOLVED (Blocker)** — requires a verified platform permission or branch gate blocking the merge actor on `main`. |
+| **Base branch `dev` advances (`dev_sha` -> `dev_sha_2`)** | Caught if before `live_dev`/`pr_final` (0 `PUT`s). **Cannot block** once `PUT` is dispatched (`PUT` has no `base_sha` CAS field). | `dev` ruleset `30180626` currently has `strict_required_status_checks_policy: false` (*up-to-date before merging* unchecked), so GitHub can merge onto `dev_sha_2` without re-testing unless a git conflict returns 409. | **UNRESOLVED (Blocker)** — requires verified server-side strict up-to-date enforcement (or merge queue) on `dev`. |
+| **PR converted to `draft` / closed / non-clean** | Caught if before `pr_final` (0 `PUT`s, 0 `"merging"` records). | GitHub rejects draft/closed/conflicting PRs at `PUT` time (HTTP 405/409/422 -> coordinator records `"merge-error"` and blocks blind retry). Non-required check degradation (`unstable`) is not blocked by GitHub unless required in `30180626`. | **Partially guarded** by GitHub 405/409 for draft/closed; non-clean state depends on active ruleset checks. |
+| **Host kill switch (`STOP` / `--kill-switch`) created** | Caught at 4 pre-dispatch points (pre-lock, post-lock, pre-final-GETs, post-`pr_final`) with 0 `PUT`s. **Cannot recall** an already-dispatched HTTP `PUT`; halts all subsequent runs with 0 API calls. | GitHub cannot see host-local `STOP`. | **Pre-dispatch only** (inherent remote-HTTP boundary; see `P07`). |
+| **Platform gate denies `PUT` with HTTP `403` (or `5xx`/timeout)** | Records `"uncertain"` (`http_status`) and **fences all subsequent coordinator runs** until operator investigation & explicit reconciliation. | Requires verified live platform gate returning `403` on unauthorized target/base. | **Fail-closed coordinator handling**; platform gate itself is **UNRESOLVED**. |
+
+### Trusted Boundary Summary
+- **Inside what `merge_coordinator.py` enforces locally (covered by isolated tests):**
+  single-host cooperative serialization (`flock`), mandatory non-owner Reviewer
+  App bot identity (`reviewer_bot_id` + `reviewer_bot_login`), immutable
+  `offline.yml` byte/blob & Actions run/job/runner provenance verification,
+  pre-dispatch window narrowing across 3 PR reads + 4 kill-switch checks, and
+  `fsync`-backed `"merging"` / `"uncertain"` fencing.
+- **Outside the coordinator's trust boundary (remains UNRESOLVED / BLOCKED):**
+  1. **Atomic target (`main` exclusion) & base-SHA enforcement** between check
+     and `PUT` — requires a **live-verified** platform permission or branch gate
+     preventing the merge actor from landing on `main` or a changed base (do not
+     assume a GitHub personal-repo permission or ruleset feature enforces this
+     until empirically proven with a negative control).
+  2. **Same-OS-user / shared-`@tyree88` isolation (Step 0 blocker)** — matches
+     PR #335 (`B-ISO-1`–`B-ISO-3`).
+  3. **In-flight HTTP cancellation** — host `STOP` cannot abort an in-flight
+     `PUT /merge`.
 
 ## Precise Trust Assumptions & Remaining Gaps
 
