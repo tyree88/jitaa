@@ -170,20 +170,35 @@ gate), client-side rereads narrow the race window but cannot close it.
   verification only while builders run as the same OS user or share `@tyree88`'s
   `gh` token (`repo`, `workflow`). Unattended `--execute` is blocked behind the
   same Step 0 cross-boundary isolation gate as PR #335.
-- **Gap 3 — GitHub rulesets cannot pin workflow paths/digests natively, and live
-  rulesets do not yet enforce freshness or distinct reviewers:**
-  - Live `dev` ruleset `30180626` currently has `required_approving_review_count: 0`,
-    `strict_required_status_checks_policy: false`, 5 Actions-pinned CI contexts
-    (`15368`), and `agent-review` = `Any source`. Because GitHub rulesets cannot
-    pin a check context to `.github/workflows/offline.yml` bytes, repository-wide
+- **Gap 3 — GitHub rulesets cannot pin workflow paths/digests natively, and
+  point-in-time ruleset settings (observed read-only in GitHub UI at
+  2026-12-26 02:17 UTC — NOT live enforcement tests) do not enforce freshness,
+  distinct reviewers, scanner gating, or atomic `main` exclusion:**
+  - `dev` ruleset `30180626`: active, bypass empty, PR required, approvals `0`,
+    up-to-date-before-merge unchecked (`strict_required_status_checks_policy: false`),
+    5 CI contexts sourced to GitHub Actions (`15368`), and `agent-review` = `Any source`.
+    Because GitHub rulesets cannot pin a check context to
+    `.github/workflows/offline.yml` bytes, repository-wide workflow provenance
     enforcement requires routing merge authority exclusively through an isolated
     coordinator/App OR requiring a pinned status from an isolated gate App that
     runs this provenance check.
-  - Live `main` ruleset `30180627` currently has `required_approving_review_count: 0`,
-    `dismiss_stale_reviews_on_push: false`, `strict_required_status_checks_policy: false`,
-    8 Actions checks (5 offline + `release-source`/`docker`/`spire`), and **zero
-    security scanner or `agent-review` contexts**, making human release
-    authorization on `main` procedural only (`AGENTS.md` Rule 4).
+  - `main` ruleset `30180627`: active, bypass empty, PR required, approvals `0`,
+    stale-dismissal unchecked, up-to-date-before-merge unchecked, 8 Actions
+    checks (5 offline + `release-source`/`release-docker`/`release-spire`),
+    **`code-scanning-results` unchecked**, and **zero `security-quality.yml` or
+    `agent-review` contexts**, making human release authorization on `main`
+    procedural only (`AGENTS.md` Rule 4).
+  - **Platform-boundary & release-gate requirement:** UI/API settings checks are
+    point-in-time observations only, not enforcement tests. Any future approved
+    change to `30180626` or `30180627` must be followed by live enforcement
+    negative controls (e.g., non-App `agent-review` rejected, stale-base merge
+    rejected, automated merge actor rejected on `main`). On a personal repo
+    (`tyree88/ephemeral-agents`), enforcing `approvals >= 1` + stale dismissal
+    on `main` also requires separating release-PR authorship from `@tyree88`
+    (since an author cannot approve their own PR) or verifying a platform
+    actor/branch restriction live; and enabling `code-scanning-results` alone
+    does not gate `security-quality.yml` unless SARIF uploads are emitted and
+    verified (distinct from requiring the 4 Actions scanner check contexts).
 - **Gap 4 — GitHub API & third-party runtime dependencies:** The gate trusts
   GitHub's REST API responses for `actions/runs`, `actions/jobs`, `contents`,
   and `git/trees` (partially cross-checked by `--local-ci-state` for local CI
