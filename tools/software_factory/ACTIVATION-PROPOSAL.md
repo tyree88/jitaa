@@ -112,25 +112,56 @@ inside the isolated publisher trust domain established in Step 0.
    the **Ephemeral Agents Reviewer** App, `target_url` links the review comment,
    and `audit.jsonl` records `token_revoked: true`.
 
-## Step 4 — Proposed `dev` Ruleset `30180626` Update (Separate Human Gate — DO NOT CHANGE YET)
-Observed live baseline on `30180626` (`dev: reviewed pull requests`, read-only
-verified): `required_approving_review_count: 0`, `strict_required_status_checks_policy: false`
-(up-to-date before merging unchecked), the five CI contexts pinned to GitHub
-Actions (`integration_id: 15368`), and `agent-review` set to `Any source`
-(no `integration_id`). Consequently, **both distinct reviewer enforcement and
-merge-time freshness are currently UNPROVEN** at GitHub as well as locally.
+## Step 4 — Proposed `dev` Ruleset `30180626` & `main` Release-Gate Constraints (Separate Human Gate — DO NOT CHANGE YET)
+Point-in-time read-only GitHub UI settings observation (2026-12-26 02:17 UTC;
+**configuration observation only, NOT an enforcement test**):
+- **`dev` ruleset `30180626` (`dev: reviewed pull requests`):** active, bypass
+  empty, PR required, approvals `0`, up-to-date-before-merge unchecked
+  (`strict_required_status_checks_policy: false`), the five CI checks sourced
+  to GitHub Actions (`integration_id: 15368`), and **`agent-review` = `Any source`**.
+- **`main` ruleset `30180627` (`main: releases from dev`):** active, bypass
+  empty, PR required, approvals `0`, stale-dismissal unchecked,
+  up-to-date-before-merge unchecked, five CI + `release-source`/`release-docker`/
+  `release-spire` sourced to GitHub Actions (`15368`), **`code-scanning-results`
+  unchecked**, and zero `security-quality.yml` or `agent-review` contexts.
 
-Do **not** modify ruleset `30180626` until Step 0 (isolated publisher boundary)
-and Step 3 (live App positive + `403`/`401` negative controls) are proven AND
-the exact concrete ruleset diff below is reviewed and approved:
-1. Pin `agent-review`'s `integration_id` in ruleset `30180626` (`dev: reviewed pull requests`) to `<APP_ID>` so personal tokens and authors can no longer forge `agent-review`.
-   *(Operational note: open PRs carrying prior `@tyree88`-posted `agent-review` statuses will require re-publication by the Reviewer App after `integration_id` is pinned.)*
-2. Enable `strict_required_status_checks_policy: true` on ruleset `30180626` so GitHub enforces merge-time branch freshness on `dev`.
-3. Preserve `main: releases from dev` (`30180627`) unchanged during this step.
-   *(Read-only baseline on `30180627`: `required_approving_review_count: 0`,
-   `dismiss_stale_reviews_on_push: false`, `strict_required_status_checks_policy: false`,
-   8 GitHub Actions checks—5 offline jobs plus `release-source`, `release-docker`,
-   `release-spire`—and zero scanner contexts. Human release authorization on
-   `main` is currently procedural under `AGENTS.md` Rule 4 rather than
-   independently enforced by GitHub; do not alter `30180627` without a separate
-   reviewed proposal.)*
+Consequently, **distinct reviewer enforcement, merge-time freshness, scanner
+gating, and atomic `main` exclusion are all currently UNPROVEN** at GitHub as
+well as locally, and human release authorization on `main` remains procedural
+only (`AGENTS.md` Rule 4).
+
+Do **not** modify either ruleset (`30180626` or `30180627`) until Step 0
+(isolated publisher boundary) and Step 3 (live App positive + `403`/`401`
+negative controls) are proven AND each concrete ruleset diff is reviewed and
+approved:
+1. **`dev` ruleset `30180626` (proposed diff, gated behind Step 0 + Step 3):**
+   - Pin `agent-review`'s `integration_id` to `<APP_ID>` so personal tokens and
+     authors can no longer satisfy `agent-review`.
+     *(Operational note: open PRs carrying prior `@tyree88`-posted `agent-review`
+     statuses will require re-publication by the Reviewer App after pinning.)*
+   - Enable `strict_required_status_checks_policy: true` (up-to-date before
+     merging) so GitHub enforces merge-time branch freshness on `dev`.
+   - **Mandatory post-change enforcement tests (do not rely on UI settings
+     alone):** verify live that GitHub rejects (a) a personal-token
+     `agent-review=success` status and (b) a stale-base merge into `dev`.
+2. **`main` ruleset `30180627` (separate release-gate proposal — DO NOT CHANGE YET):**
+   Preserve `30180627` unchanged during Step 4. Any future `main` release-gate
+   proposal must explicitly resolve and live-test:
+   - **Human release approval vs. personal-repo self-approval:** setting
+     `approvals >= 1` + `dismiss_stale_reviews_on_push: true` prevents `@tyree88`
+     from approving a PR authored by `@tyree88`; platform-enforced human
+     approval requires either separating release-PR authorship (e.g., an
+     automated release-PR App opens `dev -> main` PRs for `@tyree88` to approve)
+     or a live-verified platform actor/branch restriction blocking every
+     non-maintainer actor on `main`.
+   - **Atomic `main` exclusion for automated `dev` merge actors:** verify live
+     with a negative control that any `dev` merge coordinator actor receives a
+     platform denial if a PR is retargeted to `main` between check and `PUT`.
+   - **Scanner gating (`code-scanning-results` vs. Actions status checks):**
+     `code-scanning-results` is currently unchecked and `security-quality.yml`
+     does not currently upload SARIF (and is blocked on hosted-runner billing).
+     Either add and verify SARIF uploads before enabling `code-scanning-results`,
+     or require the Actions-pinned `security-opengrep`/`security-secrets`/
+     `security-dependencies`/`security-workflows` contexts after billing and
+     `#322` findings are resolved — plus enable up-to-date-before-merge and run
+     live enforcement negative controls.
