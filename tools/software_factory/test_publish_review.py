@@ -535,6 +535,28 @@ class PublisherBoundaryTests(unittest.TestCase):
         self.assertTrue(cm2.exception.__suppress_context__)
         self.assertNotIn(secret, str(cm2.exception))
 
+    def test_tls_context_enforces_verification_and_uses_system_ca_fallback_when_default_missing(self):
+        import ssl
+
+        ctx = pub._build_tls_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+
+        fake_missing = ssl.DefaultVerifyPaths(None, None, "SSL_CERT_FILE", "/nonexistent/cert.pem", "SSL_CERT_DIR", "/nonexistent/certs")
+        with patch.object(ssl, "get_default_verify_paths", return_value=fake_missing), \
+             patch.object(ssl, "create_default_context", wraps=ssl.create_default_context) as spy:
+            if os.path.isfile("/etc/ssl/cert.pem"):
+                ctx_fb = pub._build_tls_context()
+                self.assertEqual(ctx_fb.verify_mode, ssl.CERT_REQUIRED)
+                self.assertTrue(ctx_fb.check_hostname)
+                spy.assert_called_once_with(cafile="/etc/ssl/cert.pem")
+
+        bad_ca = self.base / "corrupt-ca.pem"
+        bad_ca.write_text("NOT A VALID PEM CA BUNDLE\n", encoding="utf-8")
+        with patch.object(ssl, "get_default_verify_paths", return_value=fake_missing):
+            with self.assertRaises(ssl.SSLError):
+                pub._build_tls_context(ca_fallbacks=(str(bad_ca),))
+
 
 if __name__ == "__main__":
     unittest.main()
