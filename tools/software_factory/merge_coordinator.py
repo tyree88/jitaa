@@ -36,6 +36,7 @@ import binascii
 import contextlib
 import fcntl
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -76,13 +77,13 @@ HEX64 = re.compile(r"^[0-9a-f]{64}$")
 BOT_LOGIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\[bot\]$")
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9:._-]{1,128}$")
 SECRET_PATTERNS = (
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{8,}\b"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{8,}\b"),
+    re.compile(r"(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9_]{8,}\b"),
+    re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{8,}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     re.compile(r"\b(?:Bearer|Basic|token)\s+\S+", re.I),
     re.compile(r"[a-z][a-z0-9+.-]*://[^/\s@]+@", re.I),
-    re.compile(r"\b(?:access_token|refresh_token|client_secret|authorization|password|secret)\s*[:=]\s*\S+", re.I),
-    re.compile(r"-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----"),
+    re.compile(r"\b(?:access_token|refresh_token|client_secret|authorization|password|secret|token)[\"']?\s*[:=]\s*\S+", re.I),
+    re.compile(r"-----+(?:BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----+", re.I),
 )
 # Strict allowlist of canonical benign GitHub REST merge refusal messages.
 # Every non-allowlisted, missing, malformed, 422, 403, or uncorroborated merge
@@ -200,10 +201,13 @@ def _parse_http_error(exc, *, secret_token=None):
         if rid:
             safe_headers["x-github-request-id"] = rid
         raw = exc.read(MAX_ERROR_BODY_BYTES + 1)
-    except OSError:
+    except (OSError, http.client.HTTPException, ValueError):
         raw = None
     finally:
-        exc.close()
+        try:
+            exc.close()
+        except (OSError, http.client.HTTPException):
+            pass
 
     if not raw or len(raw) > MAX_ERROR_BODY_BYTES:
         return safe_headers, None
@@ -265,6 +269,8 @@ class GitHubHttpsClient:
     def __init__(self, *, token, api_base=API_BASE, timeout=30, opener=None):
         if not isinstance(token, str) or not token.strip():
             raise MergeRefusedError("Bearer token is required for HTTPS GitHub client")
+        if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in token):
+            raise MergeRefusedError("Bearer token must not contain whitespace or control characters")
         parsed = urllib.parse.urlsplit(api_base.rstrip("/"))
         if parsed.scheme != "https" or not parsed.netloc:
             raise MergeRefusedError("API base must be an https:// origin")
@@ -313,7 +319,7 @@ class GitHubHttpsClient:
             code = exc.code
             safe_headers, safe_error = _parse_http_error(exc, secret_token=self._token)
             return code, safe_headers, safe_error
-        except (urllib.error.URLError, OSError, json.JSONDecodeError, UnicodeDecodeError):
+        except (urllib.error.URLError, http.client.HTTPException, OSError, json.JSONDecodeError, UnicodeDecodeError):
             raise MergeRefusedError(f"GitHub API {method} request failed") from None
 
     def get_json(self, path):
@@ -939,7 +945,8 @@ def verify_merge_candidate(client, *, pr_number, head_sha, reviewer_bot_id=None,
     head = _expect_dict(pr.get("head"), "pr head")
     if base.get("ref") != "dev":
         raise MergeRefusedError("Coordinator only merges into dev; main releases require maintainer merge")
-    if (pr.get("number") != pr_number or pr.get("state") != "open" or pr.get("draft") is not False
+    if (not _is_positive_int(pr.get("number")) or pr.get("number") != pr_number
+            or pr.get("state") != "open" or pr.get("draft") is not False
             or pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean"
             or _expect_dict(pr.get("user"), "pr user").get("id") != OWNER_ID
             or _expect_dict(base.get("repo"), "base repo").get("id") != REPO_ID
@@ -1116,6 +1123,10 @@ def _normalize_merge_error_payload(headers, resp, *, secret_token=None):
                 elif s:
                     details.append(s)
 
+    if redacted:
+        msg = "[REDACTED]"
+        details = ["[REDACTED]"] * len(details)
+
     valid = bool(msg) and not redacted
     return {
         "valid": valid,
@@ -1195,7 +1206,7 @@ def _corroborate_benign_merge_error(client, *, pr_number, head_sha, dev_sha, ben
 
     if pr_post.get("merged") is not False or pr_post.get("merged_at") is not None:
         return False, "post_error_pr_merged_or_unknown", diag
-    if pr_post.get("number") != pr_number or pr_post.get("state") != "open":
+    if not _is_positive_int(pr_post.get("number")) or pr_post.get("number") != pr_number or pr_post.get("state") != "open":
         return False, "post_error_pr_not_open", diag
     base_repo = base_post.get("repo") if isinstance(base_post.get("repo"), dict) else {}
     head_repo = head_post.get("repo") if isinstance(head_post.get("repo"), dict) else {}
@@ -1296,7 +1307,8 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
         pr_final = _expect_dict(client.get_json(f"repos/{REPO}/pulls/{pr_number}"), "final pull request recheck")
         base_final = _expect_dict(pr_final.get("base"), "final pr base")
         head_final = _expect_dict(pr_final.get("head"), "final pr head")
-        if (pr_final.get("number") != pr_number or pr_final.get("state") != "open"
+        if (not _is_positive_int(pr_final.get("number")) or pr_final.get("number") != pr_number
+                or pr_final.get("state") != "open"
                 or pr_final.get("draft") is not False or pr_final.get("mergeable") is not True
                 or pr_final.get("mergeable_state") != "clean"
                 or _expect_dict(pr_final.get("user"), "final pr user").get("id") != OWNER_ID

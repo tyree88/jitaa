@@ -31,6 +31,7 @@ import contextlib
 import copy
 import fcntl
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -999,6 +1000,105 @@ class MergeCoordinatorTests(unittest.TestCase):
             self.assertIsNone(p_i)
             # Assert close happened deterministically while err is still alive in kept_excs (not via GC):
             self.assertTrue(closed_i)
+
+        # 4. U10-B1: http.client.IncompleteRead and ValueError during HTTPError.read() MUST NOT escape or chain raw HTTPError msg
+        for read_exc in (http.client.IncompleteRead(b'{"message":'), ValueError("I/O operation on closed file")):
+            closed_r = []
+
+            class FailingBody(io.BytesIO):
+                def __init__(self, _exc, _clog):
+                    super().__init__(b"")
+                    self._exc = _exc
+                    self._clog = _clog
+
+                def read(self, *args, **kwargs):
+                    raise self._exc
+
+                def close(self):
+                    self._clog.append(True)
+                    super().close()
+
+            class IncompleteReadOpener:
+                def open(self, req, timeout=None, _e=read_exc, _c=closed_r):
+                    err = urllib.error.HTTPError(
+                        req.full_url, 405, f"Forbidden {secret}",
+                        {"X-GitHub-Request-Id": "REQ:INC"},
+                        FailingBody(_e, _c),
+                    )
+                    kept_excs.append(err)
+                    raise err
+
+            cr = mc.GitHubHttpsClient(token=secret, opener=IncompleteReadOpener())
+            c_r, h_r, p_r = cr.request("PUT", f"repos/{mc.REPO}/pulls/336/merge", body={"sha": HEAD})
+            self.assertEqual(c_r, 405)
+            self.assertEqual(h_r, {"x-github-request-id": "REQ:INC"})
+            self.assertIsNone(p_r)
+            self.assertTrue(closed_r)
+
+        # IncompleteRead on a 200 response wraps cleanly into MergeRefusedError with suppressed context & zero secret
+        class Incomplete200Opener:
+            def open(self, req, timeout=None):
+                class Resp:
+                    status = 200
+                    headers = {}
+                    def __enter__(self): return self
+                    def __exit__(self, *a): return False
+                    def read(self): raise http.client.IncompleteRead(f"partial {secret}".encode())
+                return Resp()
+
+        c200 = mc.GitHubHttpsClient(token=secret, opener=Incomplete200Opener())
+        with self.assertRaises(mc.MergeRefusedError) as ctx_inc:
+            c200.request("GET", f"repos/{mc.REPO}")
+        self.assertNotIn(secret, str(ctx_inc.exception))
+        self.assertTrue(ctx_inc.exception.__suppress_context__)
+
+        # 5. U10-B2: CR/LF/whitespace/control chars in token are rejected in __init__ without echoing token
+        for bad_tok in (f"{secret}\n", f"{secret}\r\n", f" {secret}", f"{secret} ", f"bad token {secret}", f"bad\x00{secret}"):
+            with self.assertRaises(mc.MergeRefusedError) as ctx_tok:
+                mc.GitHubHttpsClient(token=bad_tok)
+            self.assertNotIn(secret, str(ctx_tok.exception))
+
+        # 6. U10-NB1/NB2/NB3: Malformed 200 with secret in later errors item scrubs symmetrically & fences;
+        # KeyboardInterrupt during post-error corroboration still records uncertain & fences.
+        sdir_200_sec = self.base / "u10-200-secret"
+        sdir_200_sec.mkdir(mode=0o700)
+        json_secret = '{"access_token": "opaque_secret_val_99"} ?token=query_secret_88 prefix_ghs_1234567890ab'
+        malformed_200 = {
+            "merged": False,
+            "message": "clean outer message",
+            "errors": ["clean first detail", {"message": json_secret}],
+        }
+        with self.assertRaises(mc.MergeRefusedError) as ctx_200:
+            mc.coordinate_merge(
+                pr_number=336, head_sha=HEAD, execute=True,
+                client=FakeMergeClient(merge_response=(200, {}, malformed_200)),
+                state_dir=sdir_200_sec, now=1_700_000_000, **PINNED,
+            )
+        raw_200_log = (sdir_200_sec / "merges.jsonl").read_text(encoding="utf-8")
+        for leaked in ("opaque_secret_val_99", "query_secret_88", "ghs_1234567890ab"):
+            self.assertNotIn(leaked, str(ctx_200.exception))
+            self.assertNotIn(leaked, raw_200_log)
+        last_200 = json.loads(raw_200_log.splitlines()[-1])
+        self.assertEqual(last_200["state"], "uncertain")
+        self.assertEqual(last_200["error_message"], "[REDACTED]")
+        self.assertEqual(last_200["error_details"], ["[REDACTED]", "[REDACTED]"])
+        self._assert_fenced_all_subsequent_runs(sdir_200_sec, label="malformed-200-secret")
+
+        sdir_int = self.base / "u10-corrob-interrupt"
+        sdir_int.mkdir(mode=0o700)
+        with self.assertRaises(KeyboardInterrupt):
+            mc.coordinate_merge(
+                pr_number=336, head_sha=HEAD, execute=True,
+                client=FakeMergeClient(
+                    merge_response=(405, {}, {"message": "Pull Request is not mergeable"}),
+                    pr_post=KeyboardInterrupt(),
+                ),
+                state_dir=sdir_int, now=1_700_000_000, **PINNED,
+            )
+        int_rows = [json.loads(line) for line in (sdir_int / "merges.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual([r["state"] for r in int_rows], ["merging", "uncertain"])
+        self.assertEqual(int_rows[-1]["uncertainty_reason"], "post_error_corroboration_interrupted")
+        self._assert_fenced_all_subsequent_runs(sdir_int, label="corrob-interrupt")
 
     def test_workflow_spoofing_alteration_removal_and_runner_escape_negative_controls(self):
         mod_tree = {"truncated": False, "tree": [
