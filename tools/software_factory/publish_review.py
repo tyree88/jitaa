@@ -17,6 +17,7 @@ import argparse
 import base64
 import contextlib
 import fcntl
+import http.client
 import json
 import math
 import os
@@ -426,8 +427,12 @@ class GitHubClient:
         except PublishError:
             raise
         except urllib.error.HTTPError as exc:
+            try:
+                exc.close()
+            except Exception:
+                pass
             raise PublishError(f"GitHub API {method} request failed with HTTP {exc.code}") from None
-        except (urllib.error.URLError, OSError, json.JSONDecodeError, UnicodeDecodeError):
+        except (urllib.error.URLError, http.client.HTTPException, OSError, json.JSONDecodeError, UnicodeDecodeError):
             raise PublishError(f"GitHub API {method} request failed") from None
 
     def get_json(self, path, *, token):
@@ -460,8 +465,11 @@ def _verify_token_scope(resp, expected_permissions):
     if resp.get("permissions") != expected_permissions:
         raise PublishError("Installation token permissions did not match requested narrow scope")
     repos = resp.get("repositories")
-    if not isinstance(repos, list) or [r.get("id") for r in repos if isinstance(r, dict)] != [REPO_ID]:
+    if (not isinstance(repos, list) or len(repos) != 1 or not isinstance(repos[0], dict)
+            or not _is_positive_int(repos[0].get("id")) or repos[0]["id"] != REPO_ID):
         raise PublishError("Installation token was not restricted to the single approved repository")
+    if "full_name" in repos[0] and repos[0]["full_name"] != REPO:
+        raise PublishError("Installation token repository full_name did not match approved repository")
 
 
 @contextlib.contextmanager

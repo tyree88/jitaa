@@ -5,9 +5,11 @@ and FakeReviewerGitHubClient. Zero real credentials, zero Vercel calls, zero net
 """
 import base64
 import copy
+from datetime import datetime, timezone
 from email.message import Message
 import hashlib
 import hmac
+import http.client
 import io
 import json
 import os
@@ -73,6 +75,8 @@ class FakeReviewerGitHubClient:
         returned_perms=None,
         returned_repos=None,
         returned_selection="selected",
+        returned_expires_at=None,
+        mint_token_override=None,
         revoke_statuses=None,
         status_response=None,
         on_status_post=None,
@@ -119,6 +123,8 @@ class FakeReviewerGitHubClient:
         self.returned_perms = returned_perms
         self.returned_repos = returned_repos
         self.returned_selection = returned_selection
+        self.returned_expires_at = returned_expires_at
+        self.mint_token_override = mint_token_override
         self.revoke_statuses = list(revoke_statuses) if revoke_statuses is not None else [204, 204]
         self.status_response = status_response
         self.on_status_post = on_status_post
@@ -131,18 +137,26 @@ class FakeReviewerGitHubClient:
             self._seq += 1
             phase = "write" if "statuses" in body.get("permissions", {}) else "read"
             tok = f"ghs_synthetic_rev_{phase}_{self._seq}"
-            self._tok_phase[tok] = phase
+            if self.mint_token_override is not None:
+                tok = self.mint_token_override(phase, self._seq, tok)
+            if isinstance(tok, str):
+                self._tok_phase[tok] = phase
             self.mint_requests.append((phase, body))
             self.events.append(("mint", phase))
             perms = (self.returned_perms if self.returned_perms is not None
                      else {"metadata": "read", **body["permissions"]})
-            repos = self.returned_repos if self.returned_repos is not None else [{"id": pub.REPO_ID}]
-            return 201, {}, {
-                "token": tok,
+            repos = self.returned_repos if self.returned_repos is not None else [{"id": pub.REPO_ID, "full_name": pub.REPO}]
+            exp = (self.returned_expires_at if self.returned_expires_at is not None
+                   else datetime.fromtimestamp(NOW + 3600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            payload = {
                 "permissions": perms,
                 "repositories": repos,
                 "repository_selection": self.returned_selection,
+                "expires_at": exp,
             }
+            if tok is not None:
+                payload["token"] = tok
+            return 201, {}, payload
         if method == "DELETE" and path == "installation/token":
             phase = self._tok_phase.get(token, "unknown")
             code = self.revoke_statuses.pop(0) if self.revoke_statuses else 204
@@ -278,6 +292,8 @@ class ReviewerAuthorityTests(unittest.TestCase):
             ("owner-as-reviewer-app-id", "POST", self._headers(raw), raw, self._env(REVIEWER_APP_ID=str(pub.OWNER_ID)), 500),
             ("weak-1024-controller-pubkey", "POST", self._headers(raw), raw, self._env(REVIEW_CONTROLLER_PUBLIC_KEY_B64=self.weak_1024_pub_b64), 500),
             ("private-key-in-pubkey-slot", "POST", self._headers(raw), raw, self._env(REVIEW_CONTROLLER_PUBLIC_KEY_B64=self.app_priv_b64), 500),
+            # RA-NB2: non-ASCII characters inside raw PEM MUST return clean 500 (no uncaught UnicodeEncodeError)
+            ("non-ascii-raw-pubkey", "POST", self._headers(raw), raw, self._env(REVIEW_CONTROLLER_PUBLIC_KEY_B64="-----BEGIN PUBLIC KEY-----\n\u00e9\n-----END PUBLIC KEY-----"), 500),
             # NC-3 negative control: builder-signed receipt rejected 401 with ZERO GitHub calls even with valid HMAC!
             ("builder-rogue-rsa-key", "POST", self._headers(builder_forged), builder_forged, self._env(), 401),
             ("wrong-sig-alg", "POST", self._headers(self._signed_body(mutate_after_sign=lambda e: e.__setitem__("signature_alg", "none"))),
@@ -580,6 +596,85 @@ class ReviewerAuthorityTests(unittest.TestCase):
         self.assertEqual(st_lk, 409)
         self.assertEqual(r_lk["error"], "concurrent_review_publish")
         self.assertEqual(gh_lk.calls, [])
+
+        # 7. RA-B1: HTTP 201 with missing OR >2048-char token fences BOTH Phase 1 and Phase 2 'uncertain' (never clears fence!)
+        for phase_target, override_fn in (
+            ("read-missing-tok", lambda phase, _s, tok: None if phase == "read" else tok),
+            ("read-oversized-tok", lambda phase, _s, tok: ("x" * 2049) if phase == "read" else tok),
+            ("write-missing-tok", lambda phase, _s, tok: None if phase == "write" else tok),
+            ("write-oversized-tok", lambda phase, _s, tok: ("x" * 2049) if phase == "write" else tok),
+        ):
+            st_b1_store = core.InMemoryReceiptStore()
+            gh_b1 = FakeReviewerGitHubClient(mint_token_override=override_fn)
+            raw_b1 = self._signed_body(self._receipt(receipt_id=f"rcpt-b1-{phase_target}"))
+            st_b1, r_b1 = core.handle_review_publish(
+                method="POST", headers=self._headers(raw_b1, req_id=f"req-{phase_target}"),
+                raw_body=raw_b1, receipt_store=st_b1_store,
+                environ=self._env(EA_ALLOW_LIVE_REVIEW_PUBLISH="1"), client=gh_b1, now=NOW,
+            )
+            self.assertEqual(st_b1, 503, msg=f"{phase_target}: {r_b1}")
+            self.assertEqual(st_b1_store.get_fence()["state"], "uncertain", msg=phase_target)
+
+        # 8. RA-B2: POST /statuses returning state != 'success' or invalid id (None/0/True/'bad') fences 'uncertain'!
+        for label, bad_body in (
+            ("state-failure", {"id": 77701, "context": core.STATUS_CONTEXT, "state": "failure"}),
+            ("id-none", {"id": None, "context": core.STATUS_CONTEXT, "state": "success"}),
+            ("id-zero", {"id": 0, "context": core.STATUS_CONTEXT, "state": "success"}),
+            ("id-bool", {"id": True, "context": core.STATUS_CONTEXT, "state": "success"}),
+            ("id-str", {"id": "77701", "context": core.STATUS_CONTEXT, "state": "success"}),
+        ):
+            st_b2_store = core.InMemoryReceiptStore()
+            gh_b2 = FakeReviewerGitHubClient(status_response=(201, {}, bad_body))
+            raw_b2 = self._signed_body(self._receipt(receipt_id=f"rcpt-b2-{label}-0001"))
+            st_b2, r_b2 = core.handle_review_publish(
+                method="POST", headers=self._headers(raw_b2, req_id=f"req-b2-{label}"),
+                raw_body=raw_b2, receipt_store=st_b2_store,
+                environ=self._env(EA_ALLOW_LIVE_REVIEW_PUBLISH="1"), client=gh_b2, now=NOW,
+            )
+            self.assertEqual(st_b2, 503, msg=f"{label}: {r_b2}")
+            self.assertEqual(r_b2["state"], "uncertain", msg=label)
+            self.assertEqual(st_b2_store.get_fence()["state"], "uncertain", msg=label)
+
+        # 9. RA-NB3 & RA-NB5: rogue non-dict repo entry, bad full_name, overlong expires_at, bool pr_user_id, and secret redaction
+        for label, kwargs in (
+            ("rogue-repo-entry", {"returned_repos": [{"id": pub.REPO_ID, "full_name": pub.REPO}, "rogue"]}),
+            ("wrong-repo-full-name", {"returned_repos": [{"id": pub.REPO_ID, "full_name": "evil/repo"}]}),
+            ("overlong-token-ttl", {"returned_expires_at": datetime.fromtimestamp(NOW + 7200, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}),
+            ("expired-token-ttl", {"returned_expires_at": datetime.fromtimestamp(NOW - 5, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}),
+        ):
+            gh_sc = FakeReviewerGitHubClient(**kwargs)
+            st_sc, r_sc = core.handle_review_publish(
+                method="POST", headers=self._headers(raw_ok, req_id=f"req-sc-{label}"),
+                raw_body=raw_ok, receipt_store=core.InMemoryReceiptStore(),
+                environ=self._env(EA_ALLOW_LIVE_REVIEW_PUBLISH="1"), client=gh_sc, now=NOW,
+            )
+            self.assertEqual(st_sc, 422, msg=f"{label}: {r_sc}")
+            self.assertEqual(gh_sc.events, [("mint", "read"), ("revoke", "read", 204)], msg=label)
+
+        # RA-NB5: bool True MUST NOT match integer 1 in ALLOWED_PR_AUTHOR_IDS!
+        pr_bool = copy.deepcopy(FakeReviewerGitHubClient().pr)
+        pr_bool["user"]["id"] = True
+        gh_bool = FakeReviewerGitHubClient(pr=pr_bool)
+        st_bl, _ = core.handle_review_publish(
+            method="POST", headers=self._headers(raw_ok, req_id="req-bool-001"),
+            raw_body=raw_ok, receipt_store=core.InMemoryReceiptStore(),
+            environ=self._env(ALLOWED_PR_AUTHOR_IDS="1", EA_ALLOW_LIVE_REVIEW_PUBLISH="1"),
+            client=gh_bool, now=NOW,
+        )
+        self.assertEqual(st_bl, 422)
+
+        # RA-NB4: _safe_error_message redacts JWTs, Bearer headers, and URL credentials
+        self.assertEqual(core._safe_error_message("bad eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiIxIn0.c2ln"), "Verification refused")
+        self.assertEqual(core._safe_error_message("Authorization: Bearer supersecret"), "Verification refused")
+        self.assertEqual(core._safe_error_message("https://user:pass@api.github.com/"), "Verification refused")
+
+        # RA-NB3: publish_review.GitHubClient wraps http.client.IncompleteRead cleanly into PublishError
+        class _IncompleteOpener:
+            def open(self, req, timeout=30):
+                raise http.client.IncompleteRead(b"partial")
+        gh_inc = pub.GitHubClient(opener=_IncompleteOpener())
+        with self.assertRaises(pub.PublishError):
+            gh_inc.get_json(f"repos/{pub.REPO}", token="ghs_synthetic")
 
     def test_upstash_rest_receipt_store_validation_and_roundtrip_offline(self):
         for bad_url, bad_tok in (

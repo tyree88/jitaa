@@ -26,8 +26,10 @@ Implements ONLY the isolated remote `ephemeral-agents-reviewer[bot]` authority b
 """
 import base64
 import contextlib
+from datetime import datetime, timezone
 import hashlib
 import hmac
+import http.client
 import json
 import math
 import os
@@ -56,6 +58,7 @@ SIGNATURE_DOMAIN_PREFIX = b"ea-review-receipt/v1\n"
 MAX_REQUEST_BYTES = 65536  # 64 KiB cap on signed receipt envelopes
 MAX_STORE_RESPONSE_BYTES = 65536
 MAX_RECEIPT_TTL_SECONDS = 900  # 15 min max receipt lifetime (P11 freshness)
+MAX_TOKEN_TTL_SECONDS = 3900  # 1h GitHub token TTL + small clock skew allowance
 MAX_CLOCK_SKEW_SECONDS = 30
 MIN_RSA_KEY_BITS = 2048
 MIN_HMAC_SECRET_LEN = 32
@@ -66,7 +69,16 @@ CONTROLLER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$")
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{5,127}$")
 SIG256_RE = re.compile(r"^sha256=([0-9a-f]{64})$")
 PUBKEY_BITS_RE = re.compile(r"Public-Key:\s*\((\d+)\s+bit\)")
-TOKEN_SYNTAX_RE = re.compile(r"^[!-~]{1,1024}$")
+TOKEN_SYNTAX_RE = re.compile(r"^[!-~]{1,2048}$")
+SECRET_PATTERNS = (
+    re.compile(r"gh[pousr]_[A-Za-z0-9_]+"),
+    re.compile(r"github_pat_[A-Za-z0-9_]+"),
+    re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
+    re.compile(r"Bearer\s+\S+", re.I),
+    re.compile(r"Basic\s+\S+", re.I),
+    re.compile(r"://[^/\s:@]+:[^/\s@]+@"),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+)
 
 FORBIDDEN_COHABITATION_VARS = frozenset({
     "MERGE_APP_PRIVATE_KEY_B64",
@@ -139,7 +151,7 @@ class ReceiptStore:
         """Atomically clear global 'publishing' fence ONLY if owner matches."""
         raise NotImplementedError
 
-    def acquire_lock(self, lock_key, owner_token, *, ttl_seconds=60):
+    def acquire_lock(self, lock_key, owner_token, *, ttl_seconds=120):
         raise NotImplementedError
 
     def release_lock(self, lock_key, owner_token):
@@ -215,7 +227,7 @@ class InMemoryReceiptStore(ReceiptStore):
             return True
         return False
 
-    def acquire_lock(self, lock_key, owner_token, *, ttl_seconds=60):
+    def acquire_lock(self, lock_key, owner_token, *, ttl_seconds=120):
         self._maybe_fail("acquire_lock")
         if lock_key in self.locks:
             return False
@@ -330,7 +342,7 @@ class UpstashRestReceiptStore(ReceiptStore):
         res = self._cmd("EVAL", script, "1", f"{self._prefix}fence", expected_owner)
         return res == 1
 
-    def acquire_lock(self, lock_key, owner_token, *, ttl_seconds=60):
+    def acquire_lock(self, lock_key, owner_token, *, ttl_seconds=120):
         res = self._cmd("SET", f"{self._prefix}lock:{lock_key}", owner_token, "NX", "EX", str(int(ttl_seconds)))
         return res == "OK"
 
@@ -370,10 +382,16 @@ def _extract_rsa_public_key_pem(raw_value):
             or "-----BEGIN PUBLIC KEY-----" not in text
             or "-----END PUBLIC KEY-----" not in text):
         raise ReviewerAuthorityError(500, "misconfigured_service", "Reviewer authority configuration is invalid")
-    pem = (text + "\n").encode("ascii")
+    try:
+        pem = (text + "\n").encode("ascii")
+    except UnicodeEncodeError:
+        raise ReviewerAuthorityError(500, "misconfigured_service", "Reviewer authority configuration is invalid") from None
     if len(pem) > pub.MAX_PEM_BYTES:
         raise ReviewerAuthorityError(500, "misconfigured_service", "Reviewer authority configuration is invalid")
-    r_fd, w_fd = os.pipe()
+    try:
+        r_fd, w_fd = os.pipe()
+    except OSError:
+        raise ReviewerAuthorityError(500, "misconfigured_service", "Reviewer authority configuration is invalid") from None
     try:
         try:
             pub._write_all(w_fd, pem)
@@ -450,8 +468,16 @@ def verify_receipt_signature(receipt, signature_alg, signature_b64, controller_p
     if not (64 <= len(sig_bytes) <= 1024):
         raise ReviewerAuthorityError(401, "invalid_receipt_signature", "Receipt signature length out of bounds")
     msg = canonical_receipt_bytes(receipt)
-    pub_r, pub_w = os.pipe()
-    sig_r, sig_w = os.pipe()
+    try:
+        pub_r, pub_w = os.pipe()
+    except OSError:
+        raise ReviewerAuthorityError(500, "signature_verification_error", "Failed to verify receipt signature") from None
+    try:
+        sig_r, sig_w = os.pipe()
+    except OSError:
+        os.close(pub_r)
+        os.close(pub_w)
+        raise ReviewerAuthorityError(500, "signature_verification_error", "Failed to verify receipt signature") from None
     try:
         try:
             pub._write_all(pub_w, controller_pub_pem)
@@ -645,6 +671,21 @@ def validate_review_receipt(receipt, *, expected_controller_id, now_ts):
     return receipt
 
 
+def _verify_reviewer_token_scope(resp, expected_permissions, *, now_ts):
+    pub._verify_token_scope(resp, expected_permissions)
+    exp_raw = resp.get("expires_at")
+    if exp_raw is not None:
+        if not isinstance(exp_raw, str) or not exp_raw.endswith("Z"):
+            raise pub.PublishError("Installation token expires_at format is invalid")
+        try:
+            exp_dt = datetime.fromisoformat(exp_raw[:-1] + "+00:00").astimezone(timezone.utc)
+        except ValueError:
+            raise pub.PublishError("Installation token expires_at format is invalid") from None
+        ttl = exp_dt.timestamp() - float(now_ts)
+        if ttl <= 0 or ttl > MAX_TOKEN_TTL_SECONDS:
+            raise pub.PublishError("Installation token TTL is expired or exceeds safe bound")
+
+
 @contextlib.contextmanager
 def _scoped_reviewer_token(client, *, app_id, installation_id, pem_bytes, permissions,
                            now=None, revocation_state=None):
@@ -662,14 +703,16 @@ def _scoped_reviewer_token(client, *, app_id, installation_id, pem_bytes, permis
     )
     del app_jwt
     token = resp.get("token") if isinstance(resp, dict) else None
+    if status == 201 and revocation_state is not None:
+        # RA-B1: HTTP 201 means GitHub minted a live installation token server-side even if
+        # the response body is corrupt or the token fails local syntax validation.
+        revocation_state["minted"] = True
     if status != 201 or not isinstance(token, str) or not TOKEN_SYNTAX_RE.fullmatch(token):
         raise pub.PublishError("Failed to mint scoped installation token")
-    if revocation_state is not None:
-        revocation_state["minted"] = True
     primary_exc = None
     revoked = False
     try:
-        pub._verify_token_scope(resp, permissions)
+        _verify_reviewer_token_scope(resp, permissions, now_ts=ts)
         if revocation_state is not None:
             revocation_state["scope_verified"] = True
         yield token
@@ -691,7 +734,7 @@ def _scoped_reviewer_token(client, *, app_id, installation_id, pem_bytes, permis
                 revocation_state["revoked"] = revoked
         if revoke_err is not None:
             if primary_exc is not None:
-                raise pub.PublishError(f"{primary_exc}; token revocation also failed") from None
+                raise pub.PublishError("Scoped token operation and token revocation failed") from None
             if isinstance(revoke_err, pub.PublishError):
                 raise revoke_err
             raise pub.PublishError("Failed to revoke scoped installation token") from None
@@ -700,8 +743,10 @@ def _scoped_reviewer_token(client, *, app_id, installation_id, pem_bytes, permis
 def verify_live_pr_for_receipt(client, read_token, receipt, *, allowed_pr_author_ids, allowed_comment_author_ids):
     """Independently verify live GitHub PR, dev base, reviewed checkout git tree, workflows, and comment."""
     repo = pub._expect_dict(client.get_json(f"repos/{REPO}", token=read_token), "repository")
-    if (repo.get("id") != REPO_ID or repo.get("private") is not True
-            or pub._expect_dict(repo.get("owner"), "repo owner").get("id") != OWNER_ID):
+    repo_owner_id = pub._expect_dict(repo.get("owner"), "repo owner").get("id")
+    if (not pub._is_positive_int(repo.get("id")) or repo.get("id") != REPO_ID
+            or repo.get("private") is not True
+            or not pub._is_positive_int(repo_owner_id) or repo_owner_id != OWNER_ID):
         raise pub.PublishError("Repository identity or visibility changed")
 
     pr_num = receipt["pr_number"]
@@ -711,13 +756,16 @@ def verify_live_pr_for_receipt(client, read_token, receipt, *, allowed_pr_author
     base = pub._expect_dict(pr.get("base"), "pr base")
     head = pub._expect_dict(pr.get("head"), "pr head")
     pr_user_id = pub._expect_dict(pr.get("user"), "pr user").get("id")
-    if (pr.get("number") != pr_num or pr.get("state") != "open" or pr.get("draft") is not False
+    base_repo_id = pub._expect_dict(base.get("repo"), "base repo").get("id")
+    head_repo_id = pub._expect_dict(head.get("repo"), "head repo").get("id")
+    if (not pub._is_positive_int(pr.get("number")) or pr.get("number") != pr_num
+            or pr.get("state") != "open" or pr.get("draft") is not False
             or pr.get("mergeable") is False
-            or pr_user_id not in allowed_pr_author_ids
+            or not pub._is_positive_int(pr_user_id) or pr_user_id not in allowed_pr_author_ids
             or base.get("ref") != "dev"
             or base.get("sha") != base_sha
-            or pub._expect_dict(base.get("repo"), "base repo").get("id") != REPO_ID
-            or pub._expect_dict(head.get("repo"), "head repo").get("id") != REPO_ID
+            or not pub._is_positive_int(base_repo_id) or base_repo_id != REPO_ID
+            or not pub._is_positive_int(head_repo_id) or head_repo_id != REPO_ID
             or head.get("sha") != head_sha):
         raise pub.PublishError("Pull request is closed, draft, unmergeable, unauthorized author, or mismatched")
 
@@ -805,8 +853,8 @@ def verify_live_pr_for_receipt(client, read_token, receipt, *, allowed_pr_author
     comment_user_id = pub._expect_dict(comment.get("user"), "comment user").get("id")
     sha_pat = re.compile(rf"(?<![0-9a-fA-F]){re.escape(head_sha)}(?![0-9a-fA-F])")
     rev_pat = re.compile(rf"(?<!\w){re.escape(receipt['reviewer_principal'])}(?!\w)")
-    if (comment.get("id") != receipt["comment_id"]
-            or comment_user_id not in allowed_comment_author_ids
+    if (not pub._is_positive_int(comment.get("id")) or comment.get("id") != receipt["comment_id"]
+            or not pub._is_positive_int(comment_user_id) or comment_user_id not in allowed_comment_author_ids
             or comment.get("issue_url") != expected_issue_url
             or comment.get("html_url") != receipt["comment_url"]
             or not isinstance(body, str)
@@ -825,10 +873,11 @@ def verify_live_pr_for_receipt(client, read_token, receipt, *, allowed_pr_author
 
 
 def _safe_error_message(msg):
-    """Strip any accidental bearer/PEM markers from error diagnostics."""
+    """Strip any accidental bearer/JWT/PEM/URL-credential markers from error diagnostics (RA-NB4)."""
     text = str(msg or "")
-    if any(tok in text for tok in ("ghs_", "ghp_", "github_pat_", "BEGIN ", "PRIVATE KEY")):
-        return "Verification refused"
+    for pat in SECRET_PATTERNS:
+        if pat.search(text):
+            return "Verification refused"
     return text[:240]
 
 
@@ -966,7 +1015,8 @@ def handle_review_publish(
                 return 503, {"ok": False, "error": "unverified_read_token_revocation_failed"}
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
-            return 422, {"ok": False, "error": "verification_refused", "message": _safe_error_message(exc)}
+            safe_msg = _safe_error_message(exc) if isinstance(exc, pub.PublishError) else "Verification failed"
+            return 422, {"ok": False, "error": "verification_refused", "message": safe_msg}
 
         if read_rev.get("revoked") is not True:
             return 503, {"ok": False, "error": "read_token_revocation_unconfirmed"}
@@ -1056,8 +1106,11 @@ def handle_review_publish(
                         "target_url": receipt["comment_url"],
                     },
                 )
-                if code == 201 and isinstance(created, dict) and created.get("context") == STATUS_CONTEXT:
-                    status_id = created.get("id")
+                if (code == 201 and isinstance(created, dict)
+                        and created.get("context") == STATUS_CONTEXT
+                        and created.get("state") == "success"
+                        and pub._is_positive_int(created.get("id"))):
+                    status_id = created["id"]
                 else:
                     phase2_err = "unexpected_status_publish_response"
         except BaseException as exc:
