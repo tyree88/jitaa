@@ -43,6 +43,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -268,6 +269,22 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise MergeRefusedError(f"GitHub API redirect (HTTP {code}) refused")
 
 
+SYSTEM_CA_FALLBACKS = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt")
+
+
+def _build_tls_context(*, ca_fallbacks=SYSTEM_CA_FALLBACKS):
+    """Build a strict TLS context; fall back to OS CA bundle when Python's default cafile is missing."""
+    paths = ssl.get_default_verify_paths()
+    if (paths.cafile and os.path.isfile(paths.cafile)) or (paths.capath and os.path.isdir(paths.capath)):
+        ctx = ssl.create_default_context()
+    else:
+        chosen = next((p for p in ca_fallbacks if os.path.isfile(p)), None)
+        ctx = ssl.create_default_context(cafile=chosen) if chosen else ssl.create_default_context()
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx
+
+
 class GitHubHttpsClient:
     """Minimal pinned-origin HTTPS client: no proxies, no redirects, no token logs."""
 
@@ -288,6 +305,7 @@ class GitHubHttpsClient:
         self._opener = opener or urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
             _NoRedirectHandler(),
+            urllib.request.HTTPSHandler(context=_build_tls_context()),
         )
 
     def _resolve_url(self, path):

@@ -849,6 +849,7 @@ class MergeTokenLifecycleTests(unittest.TestCase):
             self.assertIsInstance(hc, mc.GitHubHttpsClient)
         self.assertTrue(rev_ok["revoked"])
         self.assertEqual(rev_ok["revoke_http_status"], 204)
+        self.assertEqual(len(seen), 2)
         self.assertEqual(seen[0][0], "POST")
         self.assertTrue(seen[0][2].startswith("Bearer eyJ"))
         self.assertEqual(seen[0][3], "2022-11-28")
@@ -864,6 +865,31 @@ class MergeTokenLifecycleTests(unittest.TestCase):
         self.assertFalse(rev_fail["revoked"])
         self.assertEqual(rev_fail["revoke_http_status"], 500)
         self.assertNotIn("secretHttpsPayload99", str(ctx.exception))
+
+    def test_tls_context_enforces_verification_and_uses_system_ca_fallback_when_default_missing(self):
+        import ssl
+
+        # 1. Default context always requires strict certificate and hostname verification
+        ctx = mc._build_tls_context()
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+
+        # 2. When Python's default cafile/capath are missing (macOS python.org 3.12 case), fallback CA is used
+        fake_missing = ssl.DefaultVerifyPaths(None, None, "SSL_CERT_FILE", "/nonexistent/cert.pem", "SSL_CERT_DIR", "/nonexistent/certs")
+        with patch.object(ssl, "get_default_verify_paths", return_value=fake_missing), \
+             patch.object(ssl, "create_default_context", wraps=ssl.create_default_context) as spy:
+            if os.path.isfile("/etc/ssl/cert.pem"):
+                ctx_fb = mc._build_tls_context()
+                self.assertEqual(ctx_fb.verify_mode, ssl.CERT_REQUIRED)
+                self.assertTrue(ctx_fb.check_hostname)
+                spy.assert_called_once_with(cafile="/etc/ssl/cert.pem")
+
+        # 3. Negative control: corrupt fallback CA file fails closed (never silently disables TLS verification)
+        bad_ca = self.base / "corrupt-ca.pem"
+        bad_ca.write_text("NOT A VALID PEM CA BUNDLE\n", encoding="utf-8")
+        with patch.object(ssl, "get_default_verify_paths", return_value=fake_missing):
+            with self.assertRaises(ssl.SSLError):
+                mc._build_tls_context(ca_fallbacks=(str(bad_ca),))
 
 
 if __name__ == "__main__":
