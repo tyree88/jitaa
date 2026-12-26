@@ -64,7 +64,8 @@ def _check_no_ancestor_symlinks(path):
 def _check_not_inside_git_repo(path):
     p = Path(path)
     for ancestor in (p, *p.parents):
-        if (ancestor / ".git").exists():
+        dotgit = ancestor / ".git"
+        if dotgit.exists() or dotgit.is_symlink():
             raise SnapshotError("Frozen snapshot destination must be outside any git repository")
 
 
@@ -151,35 +152,40 @@ def freeze_snapshot(*, repo_dir, commit_sha, dest_dir):
         "repo_id": REPO_ID,
         "files": {name: _sha256_bytes(files[name]) for name in sorted(REQUIRED_FILES)},
     }
-    os.umask(0o077)
-    dest.mkdir(parents=True, mode=0o700)
+    old_umask = os.umask(0o077)
     try:
-        for rel, content in files.items():
-            out_path = dest / rel
-            out_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            out_path.write_bytes(content)
-            os.chmod(out_path, 0o400)
-        manifest_path = dest / MANIFEST_NAME
-        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.chmod(manifest_path, 0o400)
-        # Lock directories bottom-up so child files remain chmoddable first.
-        dirs = sorted(
-            (dest / d for d in EXPECTED_DIRS),
-            key=lambda p: len(p.parts), reverse=True,
-        )
-        for d in dirs:
-            os.chmod(d, 0o500)
-    except BaseException:
-        # Leave no half-frozen directory behind on error.
-        for root, dnames, fnames in os.walk(dest, topdown=True, followlinks=False):
-            os.chmod(root, 0o700)
-            for fn in fnames:
-                os.chmod(Path(root) / fn, 0o600)
-        for root, dnames, fnames in os.walk(dest, topdown=False, followlinks=False):
-            for fn in fnames:
-                (Path(root) / fn).unlink()
-            Path(root).rmdir()
-        raise
+        dest.mkdir(parents=True, mode=0o700)
+        try:
+            for rel, content in files.items():
+                out_path = dest / rel
+                out_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                out_path.write_bytes(content)
+                os.chmod(out_path, 0o400)
+            manifest_path = dest / MANIFEST_NAME
+            manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            os.chmod(manifest_path, 0o400)
+            # Lock directories bottom-up so child files remain chmoddable first.
+            dirs = sorted(
+                (dest / d for d in EXPECTED_DIRS),
+                key=lambda p: len(p.parts), reverse=True,
+            )
+            for d in dirs:
+                os.chmod(d, 0o500)
+        except BaseException:
+            # Leave no half-frozen directory behind on error.
+            for root, dnames, fnames in os.walk(dest, topdown=True, followlinks=False):
+                os.chmod(root, 0o700)
+                for fn in fnames:
+                    fp = Path(root) / fn
+                    if not os.path.islink(fp):
+                        os.chmod(fp, 0o600)
+            for root, dnames, fnames in os.walk(dest, topdown=False, followlinks=False):
+                for fn in fnames:
+                    (Path(root) / fn).unlink()
+                Path(root).rmdir()
+            raise
+    finally:
+        os.umask(old_umask)
     return manifest
 
 
@@ -212,6 +218,7 @@ def verify_snapshot(snapshot_dir, *, expected_commit=None, repo_dir=None):
     if (not isinstance(manifest, dict)
             or set(manifest.keys()) != {"commit_sha", "repo", "repo_id", "files"}
             or manifest["repo"] != REPO
+            or type(manifest["repo_id"]) is not int
             or manifest["repo_id"] != REPO_ID
             or not isinstance(manifest["commit_sha"], str)
             or not HEX40.fullmatch(manifest["commit_sha"])
@@ -223,9 +230,12 @@ def verify_snapshot(snapshot_dir, *, expected_commit=None, repo_dir=None):
     if expected_commit is not None and manifest["commit_sha"] != expected_commit:
         raise SnapshotError("Snapshot commit_sha does not match expected commit")
 
+    def _raise_walk_error(err):
+        raise SnapshotError(f"Unable to traverse snapshot directory safely: {err.filename}") from None
+
     seen_dirs = set()
     seen_files = set()
-    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, onerror=_raise_walk_error, followlinks=False):
         cur = Path(dirpath)
         rel_dir = "." if cur == root else cur.relative_to(root).as_posix()
         dstat = os.lstat(cur)
@@ -238,8 +248,11 @@ def verify_snapshot(snapshot_dir, *, expected_commit=None, repo_dir=None):
 
         for dname in dirnames:
             child = cur / dname
+            rel_child = child.relative_to(root).as_posix()
             if os.path.islink(child):
-                raise SnapshotError(f"Symlink refused inside snapshot: {child.relative_to(root)}")
+                raise SnapshotError(f"Symlink refused inside snapshot: {rel_child}")
+            if rel_child not in EXPECTED_DIRS:
+                raise SnapshotError(f"Unexpected directory in snapshot: {rel_child}")
         for fname in filenames:
             fpath = cur / fname
             rel_file = fpath.relative_to(root).as_posix()

@@ -64,12 +64,15 @@ workspace before running a live watcher:
 ```sh
 python3 tools/local_ci/snapshot.py freeze --repo . --commit <40-hex-sha> --dest ~/.local/lib/ea-local-ci/trusted-<sha>
 python3 tools/local_ci/snapshot.py verify ~/.local/lib/ea-local-ci/trusted-<sha> --expected-commit <40-hex-sha> --repo .
+python3 -u ~/.local/lib/ea-local-ci/trusted-<sha>/tools/local_ci/controller.py --watch --verify-snapshot
 ```
 
 When `MANIFEST.json` is present at the snapshot root (or `--verify-snapshot` is
 passed), `controller.py` verifies `0500`/`0400` permissions, zero symlinks,
-exact file set, and SHA-256 digests of `tools/local_ci/*` and
-`.github/workflows/offline.yml` on startup. To drain a running `--watch`
+exact file set, and SHA-256 digests of the six pinned runtime files under
+`tools/local_ci/` (`controller.py`, `snapshot.py`, `provision.sh`,
+`guest-job.sh`, `prejob.sh`, `lima.yaml`) plus `.github/workflows/offline.yml`
+on startup. To drain a running `--watch`
 controller cleanly between jobs without leaving a `started` record, create
 `~/.local/share/ea-local-ci/STOP` (`touch ~/.local/share/ea-local-ci/STOP`).
 Note: on a single OS user, `0500`/`0400` snapshots prevent accidental drift and

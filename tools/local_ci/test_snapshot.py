@@ -22,7 +22,7 @@ def _make_temp_git_repo(root: Path) -> tuple[Path, str]:
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes((src_root / rel).read_bytes())
     subprocess.run(["git", "-C", str(repo), "add", *snapshot.REQUIRED_FILES], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "initial snapshot"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "--no-gpg-sign", "-q", "-m", "initial snapshot"], check=True)
     sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
     return repo, sha
 
@@ -117,7 +117,36 @@ class SnapshotTests(unittest.TestCase):
             snapshot.verify_snapshot(dest)
         os.chmod(dest, 0o700)
         (dest / "evil-link").unlink()
+
+        # 6. Unreadable (0000) unexpected directory rejected fail-closed (no os.walk silent skip)
+        rogue_dir = dest / "rogue-0000"
+        rogue_dir.mkdir(mode=0o700)
+        os.chmod(rogue_dir, 0o000)
         os.chmod(dest, 0o500)
+        try:
+            with self.assertRaisesRegex(snapshot.SnapshotError, "Unexpected directory|Unable to traverse"):
+                snapshot.verify_snapshot(dest)
+        finally:
+            os.chmod(dest, 0o700)
+            os.chmod(rogue_dir, 0o700)
+            rogue_dir.rmdir()
+
+        # 7. Hardlinked file (st_nlink > 1) rejected
+        hl = self.base / "hardlink-extra"
+        os.link(wf, hl)
+        os.chmod(dest, 0o500)
+        try:
+            with self.assertRaisesRegex(snapshot.SnapshotError, "single-link"):
+                snapshot.verify_snapshot(dest)
+        finally:
+            hl.unlink()
+
+        # 8. Ancestor symlink rejected
+        sym_parent = self.base / "sym-parent"
+        sym_parent.symlink_to(dest)
+        with self.assertRaisesRegex(snapshot.SnapshotError, "Symlink"):
+            snapshot.verify_snapshot(sym_parent)
+
         self.assertEqual(snapshot.verify_snapshot(dest)["commit_sha"], self.sha)
 
     def test_controller_runs_snapshot_verify_on_startup_and_halts_on_drift(self):
@@ -133,13 +162,14 @@ class SnapshotTests(unittest.TestCase):
         os.chmod(wf, 0o400)
         os.chmod(wf.parent, 0o500)
 
+        # Auto-verifies even WITHOUT --verify-snapshot when MANIFEST.json is present
         code = "\n".join([
             "import sys",
             "from pathlib import Path",
             "import controller",
             "controller.STATE = Path(sys.argv[1])",
             "controller.trusted_repo = lambda: print('SHOULD_NOT_RUN')",
-            "sys.argv = ['controller', '--verify-snapshot']",
+            "sys.argv = ['controller']",
             "controller.main()",
         ])
         proc = subprocess.run(
@@ -151,6 +181,44 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("SHA-256 mismatch", proc.stderr)
         self.assertNotIn("SHOULD_NOT_RUN", proc.stdout)
+
+        # Passing --verify-snapshot in a mutable checkout without MANIFEST.json fails closed
+        no_manifest_code = "\n".join([
+            "import sys",
+            "from pathlib import Path",
+            "import controller",
+            "controller.STATE = Path(sys.argv[1])",
+            "sys.argv = ['controller', '--verify-snapshot']",
+            "controller.main()",
+        ])
+        proc_missing = subprocess.run(
+            [sys.executable, "-c", no_manifest_code, str(state)],
+            cwd=str(self.repo / "tools/local_ci"),
+            env={**os.environ, "HOME": str(state)},
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertNotEqual(proc_missing.returncode, 0)
+        self.assertIn("MANIFEST.json is missing", proc_missing.stderr)
+
+        # Symlinked STATE directory fails closed
+        sym_state = self.base / "sym-state"
+        sym_state.symlink_to(state)
+        sym_code = "\n".join([
+            "import sys",
+            "from pathlib import Path",
+            "import controller",
+            "controller.STATE = Path(sys.argv[1])",
+            "sys.argv = ['controller']",
+            "controller.main()",
+        ])
+        proc_sym = subprocess.run(
+            [sys.executable, "-c", sym_code, str(sym_state)],
+            cwd=str(self.repo / "tools/local_ci"),
+            env={**os.environ, "HOME": str(state)},
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertNotEqual(proc_sym.returncode, 0)
+        self.assertIn("must not be a symlink", proc_sym.stderr)
 
     def test_controller_kill_switch_halts_cleanly_before_work_and_between_jobs(self):
         dest = self.base / "frozen-stop"
