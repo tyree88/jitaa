@@ -94,7 +94,7 @@ function Register({session,inventory,feeds,close,created,discover}){
         <button type="button" aria-pressed={!local} disabled={busy} onClick={()=>{setMode('external');fail('')}}>Bring my own agent</button>
         <button type="button" aria-pressed={local} disabled={busy} onClick={()=>{setMode('local');setProvider('connected');fail('')}}>Run locally</button>
       </div>
-      <p>{local?'Describe the task. The agent can request workload checks and read-only MCP tools from your connected sources.':
+      <p>{local?'Describe the task. The agent can request workload checks and read-only MCP tools from the connections that you choose below.':
         'Keep your agent and model in your application. Route calls through this gateway with the Python SDK or an MCP client. A key does not prove which process uses it, so this execution is session only.'}</p>
       <label>Agent name<input name="name" autoComplete="off" required maxLength={64}/></label>
       {local && <label>Task<textarea name="task" rows={3} maxLength={500} required placeholder="What should the agent investigate?"/></label>}
