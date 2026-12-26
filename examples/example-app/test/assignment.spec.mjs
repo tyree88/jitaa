@@ -13,10 +13,10 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
 // A real MCP provider on loopback with made-up data and its own log, and a plain MCP client as the worker, with an approval
-// for each tool. More workers and providers can join.
-async function investigate(page,origin,tools,run){
+// for each tool. More workers can join. The owner lets each worker find the providers, which are all there before the first.
+async function investigate(page,origin,tools,run,more={}){
   let held
-  const providers=[],clients=[],added=[],log=[]
+  const providers=[],clients=[],added=[],log=[],discover=[],others={}
   async function serve(tools){
     const calls=Object.fromEntries(tools.map(tool=>[tool,0]))
     const provider=createServer(async(req,res)=>{
@@ -49,13 +49,14 @@ async function investigate(page,origin,tools,run){
     }
     async function connect(name,tools){
       const {calls,url}=await serve(tools)
-      await add({name,type:'mcp',url})
+      discover.push((await add({name,type:'mcp',url})).id)
       await expect(page.locator('.netSources').getByRole('button',{name})).toContainText('Synced')
       return calls
     }
     const calls=await connect('Provider',tools)
+    for(const name in more) others[name]=await connect(name,more[name])
     async function join(name){
-      const {id,credential}=await add({name,type:'gateway',route:{local:false}})
+      const {id,credential}=await add({name,type:'gateway',route:{local:false,discover}})
       const client=new Client({name:'plain',version:'1'})
       clients.push(client)
       await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),
@@ -81,7 +82,7 @@ async function investigate(page,origin,tools,run){
     const reader=await join('Reader')
     for(const tool of tools) await reader.approve(tool)
     await expect(reader.card.locator('.gwGrant')).toHaveCount(tools.length)
-    await run({...reader,calls,log,add,connect,join,hold(){held=Promise.withResolvers();return held.resolve}})
+    await run({...reader,calls,others,log,add,join,hold(){held=Promise.withResolvers();return held.resolve}})
   }finally{
     held?.resolve()
     for(const client of clients) await client.close()
@@ -121,8 +122,8 @@ test('the owner ends one of two assignments from the keyboard, and the session k
 })
 
 test('the owner sees which reads a disconnect ends, and only those end',async({page})=>{
-  await investigate(page,'http://127.0.0.1:3118',['alpha','beta'],async({calls,card,read,connect,list,approve})=>{
-    const second=await connect('Second',['gamma','delta'])
+  await investigate(page,'http://127.0.0.1:3118',['alpha','beta'],async({calls,card,read,others,list,approve})=>{
+    const second=others.Second
     await list()
     await approve('gamma')
     await page.goto('http://127.0.0.1:3118/operations?view=connections')
@@ -165,7 +166,7 @@ test('the owner sees which reads a disconnect ends, and only those end',async({p
     await rows.filter({hasText:'Provider'}).getByRole('button',{name:'Disconnect'}).click()
     await dialog.getByRole('button',{name:'Disconnect source'}).click()
     await expect(dialog.getByRole('alert')).toContainText('The engine did not confirm the end.')
-  })
+  },{Second:['gamma','delta']})
 })
 
 test('each connection says what can be seen and stopped there, and shows no control that does nothing',async({page})=>{
@@ -314,7 +315,7 @@ test('the page hides the task text, shows the gap and exports the record of the 
       }
       const task='Check task-'+randomUUID(),body=page.locator('body')
       await page.evaluate(async config=>fetch('/ops/feeds',{method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({action:'add',config})}),{name:'Local',type:'gateway',route:{local:true,modelId,task}})
+        body:JSON.stringify({action:'add',config})}),{name:'Local',type:'gateway',route:{local:true,discover:[],modelId,task}})
       const local=page.getByRole('article',{name:'Local gateway'})
       await expect(local).toContainText('Loading model')
       await expect(local).toContainText('Local · Made up · Supervised')
@@ -335,14 +336,15 @@ test('the page hides the task text, shows the gap and exports the record of the 
       await expect(card).toContainText('20 invoked · 20 released')
       await expect(page.getByText('Gap · ')).toContainText(/Reader · \d+ events/)
       await page.getByText('Last confirmed by the engine and live state').click()
-      await expect(page.getByLabel('Gateway access')).toContainText(/Last confirmed approve at .* · Live state Allowed/)
+      await expect(page.getByLabel('Gateway access')).toContainText(/Last confirmed approve at .* · Live state No calls left/)
+      await expect(card.locator('.gwGrant summary').filter({hasText:'Provider · alpha'})).toContainText('No calls left')
       const text=await save(),file=JSON.parse(text)
       expect(text).not.toContain(task)
       const reader=file.sources.find(s=>s.name==='Reader')
       expect(reader.dropped.events).toBeGreaterThan(0)
       expect(reader.dropped.decisions).toBe(0)
       expect([file.stream,file.paused,file.filtered]).toEqual(['Connected',false,false])
-      expect(file.assignments.map(a=>[a.confirmed.phase,a.live])).toEqual([['approve','Allowed']])
+      expect(file.assignments.map(a=>[a.confirmed.phase,a.live])).toEqual([['approve','No calls left']])
       // The feed lost the oldest rows of the gateway, and the history of the engine still has all 20 releases.
       const releases=file.calls.filter(c=>c.phases.some(p=>p.kind==='Engine'&&p.operation==='release'))
       expect(releases).toHaveLength(20)
@@ -382,8 +384,8 @@ const origin='http://127.0.0.1:3118'
 
 test('one selection of an agent, a connection or a call holds on every panel, after a reload and after a reconnect',async({page})=>{
   test.setTimeout(90000)
-  await investigate(page,origin,['alpha'],async({id,card,approve,connect,list,join,log})=>{
-    const other=await connect('Other',['gamma'])
+  await investigate(page,origin,['alpha'],async({id,card,approve,others,list,join,log})=>{
+    const other=others.Other
     await list()
     await approve('gamma')
     const second=await join('Second')
@@ -435,10 +437,25 @@ test('one selection of an agent, a connection or a call holds on every panel, af
     await page.goBack()
     await agent()
 
+    // What the records prove about the agent, each with its record. Its two reads end together only with its execution.
+    await panel(page,'Assignments').click()
+    const facts=page.getByLabel('Access facts'),fact=text=>facts.locator('.gwFact').filter({hasText:text})
+    await facts.locator('summary').click()
+    await expect(fact('Reader can use this through the gateway now: ')).toContainText(/alpha on Provider \([0-9a-f]{8}\) of Reader, gamma on Other/)
+    await expect(fact('The owner approved alpha on Provider')).toContainText(/Engine record \d+/)
+    await expect(fact('Reader has 19 calls left on alpha on Provider')).toContainText(/Engine record \d+/)
+    await expect(fact('did or changed at the provider is not known').first()).toContainText('No record')
+    await expect(facts).not.toContainText('Second')
+    await expect(facts.locator('.gwAdvice')).toHaveText(/^Narrowest end of all this access\. Ending Reader, or disconnecting it, stops alpha .* of Reader, gamma .* of Reader$/)
+
     // A connection, with the calls of both agents and the records of the engine that name no connection
     await panel(page,'Live graph').click()
     await chip(page,'Provider').click()
     await expect(selection).toContainText('Provider')
+    await panel(page,'Assignments').click()
+    await expect(fact('These can use Provider through the gateway now: ')).toContainText(/of Reader, .* of Second/)
+    await expect(facts.locator('.gwAdvice')).toHaveCount(0) // Its own Disconnect says what it ends.
+    await panel(page,'Live graph').click()
     await expect(page.locator('.netCall')).toHaveCount(2)
     await expect(assigned).toHaveCount(2)
     const engine=rows.filter({hasText:/^\d.*(Reader|Second)\s*(approve|invoke|release)/s})
@@ -522,7 +539,7 @@ test('one selection of an agent, a connection or a call holds on every panel, af
     await expect(selection).toHaveCount(0)
     await expect(page).toHaveURL(origin+'/operations?view=live-graph')
     await expect(rows).not.toHaveCount(0)
-  })
+  },{Other:['gamma']})
 })
 
 for(const width of [1440,390]) test('two agents wait at once and the owner approves one and ends the read of the other from the keyboard · '+width,async({page})=>{
@@ -606,8 +623,8 @@ for(const width of [1440,390]) test('two agents wait at once and the owner appro
 test('a disconnect names every read and allowance that ends with it, also of another agent, and ends only those',async({page})=>{
   test.skip(process.env.EPHEMERAL_ENGINE!=='rust','Only the Rust engine has delegation.')
   test.setTimeout(60000)
-  await investigate(page,origin,['alpha','beta'],async({id,card,client,read,calls,connect,join})=>{
-    const helper=await join('Helper'),second=await connect('Second',['gamma']),other=await join('Other')
+  await investigate(page,origin,['alpha','beta'],async({id,card,client,read,calls,others,join})=>{
+    const helper=await join('Helper'),second=others.Second,other=await join('Other')
     for(const tool of ['alpha','gamma']) await other.approve(tool)
     const helperExecution=(await source(page,helper.id)).gateway.execution
     async function passOn(agent,tool){
@@ -650,13 +667,13 @@ test('a disconnect names every read and allowance that ends with it, also of ano
     expect(calls).toEqual(before)
     for(const tool of ['alpha','gamma']) expect((await other.read(tool)).structuredContent).toEqual({status:tool+' ready'})
     expect([calls,second]).toEqual([{alpha:4,beta:2},{gamma:2}])
-  })
+  },{Second:['gamma']})
 })
 
 test('the disconnect of a provider ends the allowances on it, as it says, and no read on another one',async({page})=>{
   test.skip(process.env.EPHEMERAL_ENGINE!=='rust','Only the Rust engine has delegation.')
-  await investigate(page,origin,['alpha'],async({id,card,client,read,calls,connect,join,list,approve})=>{
-    const second=await connect('Second',['gamma']),helper=await join('Helper')
+  await investigate(page,origin,['alpha'],async({id,card,client,read,calls,others,join,list,approve})=>{
+    const second=others.Second,helper=await join('Helper')
     await list()
     await approve('gamma')
     const {execution,grants}=(await source(page,id)).gateway,to=(await source(page,helper.id)).gateway.execution
@@ -679,7 +696,7 @@ test('the disconnect of a provider ends the allowances on it, as it says, and no
       expect((await one('gamma')).structuredContent).toEqual({status:'gamma ready'})
     }
     expect([calls,second]).toEqual([{alpha:1},{gamma:3}])
-  })
+  },{Second:['gamma']})
 })
 
 for(const width of [1440,390]) test('the owner lets one agent pass a read on, follows the call to the provider and ends the branch from the keyboard · '+width,async({page})=>{
@@ -774,8 +791,7 @@ for(const width of [1440,390]) test('the owner lets one agent pass a read on, fo
 
 test('a focused control keeps its target when the request, the assignment or the agent behind it changes',async({page})=>{
   test.setTimeout(60000)
-  await investigate(page,origin,['alpha','beta'],async({id,card,read,calls,connect,list,join,end})=>{
-    await connect('Other',['gamma','delta'])
+  await investigate(page,origin,['alpha','beta'],async({id,card,read,calls,list,join,end})=>{
     await list()
     const {execution,grants}=(await source(page,id)).gateway
     const old=body=>command(page,{action:'decision',id,execution,...body})
@@ -840,7 +856,7 @@ test('a focused control keeps its target when the request, the assignment or the
     await twin.approve('beta')
     await expect(page.getByText('Execution '+execution+' is over')).toHaveCount(0)
     expect(calls).toEqual({alpha:1,beta:5})
-  })
+  },{Other:['gamma','delta']})
 })
 
 test('a paused view and a replay send no approval, and their stop controls act on the live state',async({page})=>{
@@ -897,4 +913,25 @@ test('a paused view and a replay send no approval, and their stop controls act o
     await expect(second.card.locator('.gwGrant')).toHaveCount(1)
     expect(calls).toEqual({alpha:1,beta:3})
   })
+})
+
+test('the owner chooses in the form what an agent can find, and nothing is chosen at first',async({page})=>{
+  await investigate(page,origin,['alpha'],async()=>{
+    await page.getByRole('button',{name:'Connect agent',exact:true}).click()
+    const dialog=page.getByRole('dialog',{name:'Connect agent'}),find=dialog.getByRole('group',{name:'What this agent can find'})
+    await expect(find.getByRole('checkbox',{name:/^Provider ·/})).not.toBeChecked()
+    await find.getByRole('checkbox',{name:/^Second ·/}).check()
+    await dialog.getByLabel('Agent name').fill('Chosen')
+    await dialog.getByRole('button',{name:'Create connection key'}).click()
+    await dialog.getByText('Show one-time connection key').click()
+    const key=await dialog.locator('details pre').innerText(),client=new Client({name:'plain',version:'1'})
+    try{
+      await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{headers:{authorization:'Bearer '+key}}}))
+      expect((await client.listTools()).tools.map(tool=>tool.title??tool.name)).toEqual(['discover_workloads','gamma'])
+    }finally{
+      await client.close()
+      const {id}=(await host(page)).sources.find(s=>s.name==='Chosen')
+      await command(page,{action:'remove',id})
+    }
+  },{Second:['gamma']})
 })

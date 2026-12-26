@@ -102,8 +102,20 @@ export function merge(previous,{sources,events,delta,decisions}){
     decisions:kept(previous.decisions,decisions).filter(row=>row.seq>=known.get(row.source).decisions?.since)}
 }
 
-// What the gateway allows now. The stream says nothing when an assignment reaches its deadline, so the clock decides.
-export const standing=(g,now=Date.now())=>g.ending?'End not confirmed':g.deadline>now?'Allowed':'Not allowed'
+export const issuing=row=>['approve','allow'].includes(row.operation)
+
+// What an open grant or allowance is worth now. An end that the engine recorded is final, and without the engine's record
+// of the grant nothing is certain. The stream says nothing when an assignment reaches its deadline, so the clock decides.
+// The gateway counts no calls. Old records go first, so with the grant every use after it is there too.
+export function standing(g,decisions,now=Date.now()){
+  const own=decisions.filter(r=>r.assignment===g.assignment&&r.decision==='allow')
+  const last=own.find(r=>!r.call&&r.operation!=='delegate')
+  if(last&&!issuing(last)) return 'Not allowed'
+  if(!own.some(issuing)) return 'unknown'
+  if(g.ending) return 'End not confirmed'
+  if(g.deadline<=now) return 'Not allowed'
+  return !g.recipients&&own.filter(r=>r.operation==='invoke').length>=g.reads?'No calls left':'Allowed'
+}
 
 // Without the stream the page knows no present state, only when it last heard from the host.
 export const cut=({state,at})=>state==='Connected'?undefined:'Not known'+(at?' since '+stamp(at):'')
@@ -123,11 +135,11 @@ export function assignments({sources,decisions,state}){
     related.set(row.assignment,{task,upstream,requester,delegation:operation==='allow'||!!related.get(row.assignment)?.delegation})
     // A record of a use names a call, and one of a delegation is about the request. Both leave the assignment as it was.
     if(!row.call&&operation!=='delegate') all.set(row.assignment,{source:row.source,execution:row.execution,
-      assignment:row.assignment,confirmed:{phase:operation,at:row.at}})
+      assignment:row.assignment,confirmed:{phase:operation,at:row.at,seq:row.seq}})
   }
   for(const {id,gateway} of sources) for(const g of [...gateway?.grants||[],...gateway?.allowances||[]]){
     all.set(g.assignment,{source:id,execution:gateway.execution,confirmed:'unknown',...all.get(g.assignment),
-      assignment:g.assignment,request:g.request,tool:g.tool,deadline:g.deadline,live:standing(g)})
+      assignment:g.assignment,request:g.request,tool:g.tool,deadline:g.deadline,live:standing(g,decisions)})
   }
   const unknown={task:'unknown',upstream:'unknown',requester:'unknown'}
   return [...all.values()].map(row=>({...row,...(related.get(row.assignment)??unknown),live:state==='Connected'?row.live||'Not allowed':'unknown'}))
@@ -135,12 +147,12 @@ export function assignments({sources,decisions,state}){
 
 // What an end takes with it now. Each text that names it uses this, so no two of them can differ: for an execution what it
 // holds or waits for and each grant under its allowances, for a connection all that uses it.
-export function ending({sources},{id,gateway}){
+export function ending({sources,decisions},{id,gateway}){
   const own=new Set(gateway?.allowances?.map(a=>a.assignment))
   return sources.filter(s=>s.gateway).flatMap(({id:agent,gateway:g})=>
     [...g.grants||[],...(g.allowances||[]).map(a=>({...a,delegation:true})),
       ...(g.request?[{request:g.request,source:g.requestedSource,connection:g.connection,tool:g.requestedTool,target:g.target,waiting:true}]:[])]
-      .map(r=>({...r,agent,execution:g.execution,label:r.waiting?'Waiting for approval':standing(r)}))
+      .map(r=>({...r,agent,execution:g.execution,label:r.waiting?'Waiting for approval':standing(r,decisions)}))
       .filter(r=>r.label!=='Not allowed'&&(gateway?agent===id||own.has(r.upstream):r.source===id)))
 }
 
