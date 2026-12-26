@@ -55,12 +55,7 @@ fn started(host: &mut Host, key: &str, resource: &str) -> Commission {
 }
 
 fn ask(host: &mut Host, run: &Commission, phase: Phase, request_id: &str) -> Result<(), Denied> {
-    let resource = host
-        .held(&run.receipt.handle)
-        .unwrap()
-        .request
-        .resource
-        .clone();
+    let resource = host.held(&run.receipt.handle).unwrap().resource.to_string();
     let ask = Use {
         phase,
         worker: &run.worker,
@@ -326,10 +321,10 @@ fn approving_a_run_gives_its_alias_nothing_else() {
     let run = started(&mut host, "one", "alpha");
     let case = host.escalate(&run.worker, "alpha", "May I?", "id", NOW);
     assert!(case.is_ok() && host.escalations("owner").is_empty());
-    let more = Request {
-        request_key: "two".into(),
-        ..host.held(&run.receipt.handle).unwrap().request.clone()
-    };
+    let more = host
+        .held(&run.receipt.handle)
+        .unwrap()
+        .to_request("two".into());
     let more = host.approve("owner", None, false, more, || NOW);
     assert_eq!(more.err(), Some(Refusal::NotPermitted));
 }
@@ -525,7 +520,7 @@ fn a_change_between_release_and_publication_stops_the_finding_and_not_its_peer()
         }),
         ("review_required", |host, handle| {
             host.require_review(["alpha".into()]).unwrap();
-            let worker = host.held(handle).unwrap().request.worker.clone();
+            let worker = host.held(handle).unwrap().worker.to_string();
             let retry = Use {
                 phase: Phase::Invoke,
                 worker: &worker,
@@ -540,7 +535,7 @@ fn a_change_between_release_and_publication_stops_the_finding_and_not_its_peer()
         }),
         // A withdrawn definition, as a pinned run would find it.
         ("capability_unverified", |host, handle| {
-            host.held_mut(handle).unwrap().request.capability = Some("region@1".into());
+            host.held_mut(handle).unwrap().extra_mut().capability = Some("region@1".into());
         }),
     ];
     for (reason, change) in changes {
@@ -575,10 +570,10 @@ fn a_withdrawn_adapter_stops_a_pinned_finding() {
         }]),
         Ok(())
     );
-    let held = host.held_mut(handle).unwrap();
-    held.request.capability = Some("region@1".into());
-    held.receipt.definition = Some(digest.clone());
-    held.receipt.adapter = Some(good.clone());
+    let extra = host.held_mut(handle).unwrap().extra_mut();
+    extra.capability = Some("region@1".into());
+    extra.definition = Some(digest.clone());
+    extra.receipt_adapter = Some(good.clone());
     let mut pinned = finding(&run, "one");
     pinned.adapter = Some(&good);
     let refused = host.publish(handle, pinned, NOW);

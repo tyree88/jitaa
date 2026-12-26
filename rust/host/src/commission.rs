@@ -164,7 +164,7 @@ impl Host {
     pub fn launch(&mut self, owner: &str, handle: &str, now: Option<f64>) -> Result<(), Denied> {
         const PHASE: &str = "launch";
         let worker = match self.held(handle) {
-            Some(held) if held.owner == owner => held.request.worker.clone(),
+            Some(held) if held.owner.as_ref() == owner => held.worker.to_string(),
             _ => return Err(self.stopped(handle, owner, PHASE, "not_owner", now)),
         };
         let reason = match self.stage(handle) {
@@ -228,7 +228,7 @@ impl Host {
         let held = self.held(handle);
         let id = finding.request_id.into();
         let event = Event {
-            requested_resource: held.map(|held| held.request.resource.clone()),
+            requested_resource: held.map(|held| held.resource.to_string()),
             adapter: finding.adapter.map(Into::into),
             ..called(id, held, finding.worker, "publish", reason, now)
         };
@@ -268,9 +268,9 @@ impl Host {
     fn meant(&self, handle: &str, recipient: &str) -> Result<u64, Denied> {
         let unknown = Denied::Decision(Denial::UnknownAssignment);
         let serial = *self.handles.get(handle).ok_or(unknown)?;
-        let request = &self.held(handle).ok_or(unknown)?.request;
-        let named = self.commissions.recipients.get(&serial);
-        let named = named.or((request.action == "metadata.read").then_some(&request.recipient));
+        let held = self.held(handle).ok_or(unknown)?;
+        let named = self.commissions.recipients.get(&serial).map(String::as_str);
+        let named = named.or((held.action == Action::Read).then_some(held.worker.as_ref()));
         if named.ok_or(Denied::Refused("not_commissioned"))? != recipient {
             return Err(Denied::Decision(Denial::WrongRecipient));
         }
@@ -280,17 +280,22 @@ impl Host {
     fn supported(&mut self, handle: &str, finding: Finding<'_>, now: f64) -> Result<(), Denied> {
         let unknown = Denied::Decision(Denial::UnknownAssignment);
         let held = self.held(handle).ok_or(unknown)?;
-        let (request, task) = (held.request.clone(), held.task.clone());
+        let (worker, action, resource, task) = (
+            held.worker.clone(),
+            held.action_str(),
+            held.resource.clone(),
+            held.task().cloned(),
+        );
         let serial = self.meant(handle, finding.recipient)?;
-        if finding.worker != request.worker {
+        if finding.worker != worker.as_ref() {
             return Err(Denied::Decision(Denial::WrongWorker));
         }
         let evidence = self.commissions.evidence.get(&serial).cloned();
         let ask = Use {
             phase: Phase::Release,
             worker: finding.worker,
-            action: &request.action,
-            resource: &request.resource,
+            action,
+            resource: &resource,
             request_id: finding.request_id,
             adapter: finding.adapter,
             // The trusted host names the assignment itself. Whether its task still runs is decided below.
@@ -299,7 +304,7 @@ impl Host {
         let since = evidence.as_ref().map(|(_, suspended)| (serial, *suspended));
         self.decide(handle, ask, now, since)?;
         let unreviewed = self.held(handle).is_some_and(|held| held.unreviewed);
-        if unreviewed && self.reviewed.contains(&request.resource) {
+        if unreviewed && self.reviewed.contains(resource.as_ref()) {
             return Err(Denied::ReviewRequired);
         }
         if evidence.is_none_or(|(request_id, _)| request_id != finding.request_id) {
@@ -334,14 +339,16 @@ impl Host {
         worker: &str,
         now: Option<f64>,
     ) -> Result<(), Denied> {
-        let request = self.held(handle).map(|held| held.request.clone());
-        let request = request.ok_or(Denied::Decision(Denial::UnknownAssignment))?;
+        let held = self.held(handle);
+        let (action, resource, own_worker) = held
+            .map(|h| (h.action_str(), h.resource.clone(), h.worker.clone()))
+            .ok_or(Denied::Decision(Denial::UnknownAssignment))?;
         let ask = Use {
             phase,
             worker,
-            action: &request.action,
-            resource: &request.resource,
-            request_id: &request.worker,
+            action,
+            resource: &resource,
+            request_id: &own_worker,
             adapter: None,
             task: None,
         };

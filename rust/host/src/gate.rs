@@ -196,9 +196,9 @@ impl Gate {
         patience: Duration,
     ) -> Result<State, Refusal> {
         let mut host = self.enter()?;
-        host.sever(handle, |held| held.owner == owner);
+        host.sever(handle, |held| held.owner.as_ref() == owner);
         host.drain(patience, |host| {
-            host.serial(handle, |held| held.owner == owner)
+            host.serial(handle, |held| held.owner.as_ref() == owner)
         });
         // An ended assignment needs no reading: nothing is left to decide.
         let now = host.state(handle).filter(|state| open(*state));
@@ -215,9 +215,9 @@ impl Gate {
         patience: Duration,
     ) -> Result<State, Denied> {
         let mut host = self.enter().map_err(|_| Denied::Unavailable)?;
-        host.sever(handle, |held| held.request.worker == worker);
+        host.sever(handle, |held| held.worker.as_ref() == worker);
         host.drain(patience, |host| {
-            host.serial(handle, |held| held.request.worker == worker)
+            host.serial(handle, |held| held.worker.as_ref() == worker)
         });
         let now = (self.clock)();
         host.surrender(worker, handle, request_id, now)
