@@ -70,6 +70,15 @@ flowchart LR
 
 [Full status](docs/guide.md#status)
 
+## How a change ships
+
+```mermaid
+flowchart LR
+    I["📋 Issue<br/>maintainer authorizes"] --> B["🤖 Build<br/>agent, branch from dev"] --> T["🧪 Test and review<br/>5 suites + a second agent"] --> D["dev"] --> R["🚀 Release<br/>maintainer only"]
+```
+
+Agents build, test, review and merge into `dev`. Only the maintainer authorizes an issue and merges a release. [Rules](CLAUDE.md)
+
 ## Start here
 
 | You are | Go to |
@@ -79,5 +88,6 @@ flowchart LR
 | 🤖 An AI engineer | [Connect an agent](sdk/python/README.md) |
 | 🛡️ A security evaluator | [Threat model](docs/guide.md#deep-dive) |
 | 📊 A stakeholder | [Product goals](PRD.md) |
+| 🧑‍💻 A contributor | [Branch and review rules](CLAUDE.md) |
 
 More: [Full guide](docs/guide.md) · [Architecture](ARD.md) · [Principles](docs/architecture-principles.md) · [Rust](rust/README.md) · [Pitfalls](PITFALLS.md)
