@@ -2,7 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/review_publish.py": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "../publish_review.py",
+      "excludeFiles": "{test_*.py,**/__pycache__/**,*.md}"
     }
   }
 }

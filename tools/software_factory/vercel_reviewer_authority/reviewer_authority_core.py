@@ -29,7 +29,6 @@ import contextlib
 from datetime import datetime, timezone
 import hashlib
 import hmac
-import http.client
 import json
 import math
 import os
