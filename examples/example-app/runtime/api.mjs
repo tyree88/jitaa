@@ -297,7 +297,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
       const target = pinned && catalogs.get(sid)?.items.find(item => item.uid===input.uid)
       if (pinned && (!target || target.kind==='Job')) return reply(409)
       let selection
-      try{selection=await selectModel(input.modelId)}catch{return reply(503)}
+      try{selection=await (options.selectModel ?? selectModel)(input.modelId)}catch{return reply(503)}
       if(!selection) return reply(422)
       if(sessions.get(sid)!==run) return reply(409)
       const fresh = new PodRun()

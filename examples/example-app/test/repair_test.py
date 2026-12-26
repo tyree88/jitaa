@@ -33,6 +33,20 @@ def fixed():
     return obj
 
 
+class FixtureCleanupTests(unittest.TestCase):
+    def test_replacement_cannot_be_deleted_by_name(self):
+        from kubernetes.client.exceptions import ApiException
+        from remove_fixture import remove
+        apps=Mock()
+        apps.delete_namespaced_deployment.side_effect=ApiException(status=409)
+        apps.read_namespaced_deployment.return_value.metadata.uid="replacement"
+        name="ea-check-12345678-abc"
+        remove(apps,name,"original")
+        apps.delete_namespaced_deployment.assert_called_once_with(
+            name,"default",body={"preconditions":{"uid":"original"}},_request_timeout=6)
+        apps.read_namespaced_deployment.assert_called_once_with(name,"default",_request_timeout=3)
+
+
 class RepairTests(EngineProof, unittest.TestCase):
     def setUp(self):
         super().setUp()
