@@ -22,6 +22,10 @@ HERE = Path(__file__).resolve().parent
 STATE = Path.home() / ".local/share/ea-local-ci"
 
 
+class JobStaleError(RuntimeError):
+    """Raised when a queued job loses eligibility before runner execution."""
+
+
 def command(*args, data=None, timeout=120):
     return subprocess.run(args, input=data, capture_output=True, check=True, timeout=timeout).stdout
 
@@ -79,7 +83,7 @@ def eligible(run, job, pr=None, dev_sha=None):
     )
 
 
-def authorize(run, job):
+def authorize(run, job, *, fail_on_workflow_mismatch=False):
     trusted_repo()
     pr = dev_sha = None
     if run["event"] == "pull_request" and len(run.get("pull_requests", [])) == 1:
@@ -100,12 +104,14 @@ def authorize(run, job):
     if pr:
         commit = api(repo_path(f"git/commits/{checkout}"))
         if (commit.get("sha") != checkout
-                or [parent.get("sha") for parent in commit.get("parents", [])] != [dev_sha, run["head_sha"]]):
+                or [(parent or {}).get("sha") for parent in (commit.get("parents") or [])] != [dev_sha, run["head_sha"]]):
             return None
     workflow = (HERE.parent.parent / ".github/workflows/offline.yml").read_bytes()
     for ref in {run["head_sha"], checkout}:
         actual = api(repo_path(f"contents/.github/workflows/offline.yml?ref={ref}"))
         if actual["encoding"] != "base64" or base64.b64decode(actual["content"]) != workflow:
+            if fail_on_workflow_mismatch:
+                raise RuntimeError("Approved workflow snapshot no longer matches")
             return None  # The controller operator must explicitly review changed workflow code.
     return {
         "GITHUB_REPOSITORY_ID": str(REPO_ID), "GITHUB_ACTOR_ID": str(OWNER_ID),
@@ -141,9 +147,11 @@ def lifecycle(vm, run, job, log):
     # Re-read eligibility after provisioning, immediately before issuing credentials.
     latest = api(repo_path(f"actions/runs/{run['id']}"))
     current = api(repo_path(f"actions/jobs/{job['id']}"))
-    expected = authorize(latest, current)
+    if current.get("runner_id") is not None or current.get("runner_name") is not None:
+        raise RuntimeError("Queued job was already claimed by an unexpected runner")
+    expected = authorize(latest, current, fail_on_workflow_mismatch=True)
     if not expected or latest["run_attempt"] != run["run_attempt"]:
-        raise RuntimeError("Queued job no longer matches the approved run")
+        raise JobStaleError("Queued job no longer matches the approved run")
     guest(vm, "sudo", "install", "-m", "644", "/dev/null", "/etc/ea-ci-job.json")
     guest(vm, "sudo", "tee", "/etc/ea-ci-job.json", data=json.dumps(expected).encode())
     # Negative control: exercise the installed hook with no GitHub identity.
@@ -167,9 +175,12 @@ def lifecycle(vm, run, job, log):
     runner_id = registered[0]["id"]
     # Last check before listening; a root-owned pre-job hook also enforces identity
     # inside the runner before checkout or candidate steps.
-    if authorize(api(repo_path(f"actions/runs/{run['id']}")),
-                 api(repo_path(f"actions/jobs/{job['id']}"))) != expected:
-        raise RuntimeError("Job changed after registration")
+    prelisten_run = api(repo_path(f"actions/runs/{run['id']}"))
+    prelisten_job = api(repo_path(f"actions/jobs/{job['id']}"))
+    if prelisten_job.get("runner_id") is not None or prelisten_job.get("runner_name") is not None:
+        raise RuntimeError("Queued job was claimed by an unexpected runner before listening")
+    if authorize(prelisten_run, prelisten_job, fail_on_workflow_mismatch=True) != expected:
+        raise JobStaleError("Job changed after registration")
     guest(vm, "sudo", "systemd-run", "--unit=ea-ci-job", "--property=RuntimeMaxSec=30min",
           "--property=TimeoutStopSec=15s", "/bin/bash", "/root/ea-ci-job.sh", "run", job["name"], vm, label)
     deadline = time.monotonic() + 33 * 60
@@ -199,13 +210,20 @@ def cleanup(vm, log):
         pass
     names = command("limactl", "list", "-q").decode().split()
     if vm in names:
-        command("limactl", "stop", "--force", vm, timeout=120)
+        try:
+            command("limactl", "stop", "--force", vm, timeout=120)
+        except subprocess.CalledProcessError:
+            pass
         command("limactl", "delete", "--force", vm, timeout=120)
+    if vm in command("limactl", "list", "-q").decode().split():
+        raise RuntimeError("Temporary VM still listed after deletion")
     for runner in pages(repo_path("actions/runners?per_page=100"), "runners"):
         if runner["name"] == vm:
             if runner["busy"] or runner["status"] != "offline":
                 raise RuntimeError("Temporary runner still appears online or busy; inspect before continuing")
             command("gh", "api", "--method", "DELETE", repo_path(f"actions/runners/{runner['id']}"))
+    if any(runner["name"] == vm for runner in pages(repo_path("actions/runners?per_page=100"), "runners")):
+        raise RuntimeError("Temporary runner still listed after deletion")
 
 
 def run_job(run, job):
@@ -221,6 +239,8 @@ def run_job(run, job):
     print(f"Starting {job['name']} on {vm} at {run['head_sha']}", flush=True)
     try:
         state["state"], state["runner_id"] = lifecycle(vm, run, job, record.with_suffix(".log"))
+    except JobStaleError:
+        state["state"] = "stale-before-run"
     except BaseException:
         state["state"] = "controller-error"
         raise
@@ -250,23 +270,64 @@ def candidates(run_id=None):
                 yield run, job
 
 
+def check_kill_switch():
+    """Return True if host STOP kill switch exists (file or symlink); fail closed on lstat error."""
+    stop = STATE / "STOP"
+    try:
+        os.lstat(stop)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise RuntimeError("Unable to verify kill-switch absence") from None
+    return True
+
+
+def verify_frozen_snapshot(*, require=False):
+    """Verify MANIFEST.json integrity when running from a frozen snapshot or when required."""
+    root = HERE.parent.parent
+    manifest_path = root / "MANIFEST.json"
+    if not manifest_path.exists() and not manifest_path.is_symlink():
+        if require:
+            raise RuntimeError("Snapshot MANIFEST.json is missing")
+        return None
+    import snapshot
+    return snapshot.verify_snapshot(root)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", type=int)
     parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--verify-snapshot", action="store_true",
+                        help="Require and verify MANIFEST.json frozen snapshot integrity before work")
     args = parser.parse_args()
     os.umask(0o077)
+    verify_frozen_snapshot(require=args.verify_snapshot)
+    if STATE.is_symlink():
+        raise RuntimeError("Local controller state must not be a symlink")
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     if STATE.stat().st_mode & 0o077:
         raise RuntimeError("Local controller state must be private")
+    if check_kill_switch():
+        print("Controller halted cleanly by kill switch: STOP", flush=True)
+        return
     with (STATE / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if check_kill_switch():
+            print("Controller halted cleanly by kill switch: STOP", flush=True)
+            return
         trusted_repo()
         stale = [p for p in STATE.glob("*.json") if json.loads(p.read_text())["state"] in {"started", "cleanup-error"}]
         if stale:
             raise RuntimeError("An interrupted runner needs cleanup before starting another job")
         while True:
+            if check_kill_switch():
+                print("Controller halted cleanly by kill switch: STOP", flush=True)
+                return
             for run, job in candidates(args.run_id):
+                if check_kill_switch():
+                    print("Controller halted cleanly by kill switch: STOP", flush=True)
+                    return
                 if run_job(run, job):
                     break  # Read a fresh queue after each job.
             else:

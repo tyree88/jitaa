@@ -19,13 +19,13 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential pkg-c
 sudo -u ea-ci -H bash -c '
   set -euo pipefail
   cd ~/runner
-  curl -fsSL https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz -o runner.tar.gz
+  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz -o runner.tar.gz
   echo "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945  runner.tar.gz" | sha256sum -c
   tar -xzf runner.tar.gz
   rm runner.tar.gz
   ./bin/Runner.Listener --version
-  curl -fsSL https://static.rust-lang.org/rustup/dist/aarch64-unknown-linux-gnu/rustup-init -o rustup-init
-  curl -fsSL https://static.rust-lang.org/rustup/dist/aarch64-unknown-linux-gnu/rustup-init.sha256 -o rustup-init.sha256
+  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://static.rust-lang.org/rustup/dist/aarch64-unknown-linux-gnu/rustup-init -o rustup-init
+  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://static.rust-lang.org/rustup/dist/aarch64-unknown-linux-gnu/rustup-init.sha256 -o rustup-init.sha256
   sha256sum -c rustup-init.sha256
   chmod 700 rustup-init
   ./rustup-init -y --no-modify-path --default-toolchain 1.97.0 --profile minimal --component clippy,rustfmt
@@ -40,7 +40,7 @@ sudo -u ea-ci -H bash -c '
 if [[ "$job" == postgres ]]; then
   # Use the official signed Docker apt repository in this disposable guest only.
   sudo install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker-archive.asc
+  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker-archive.asc
   gpg --batch --show-keys --with-colons /tmp/docker-archive.asc | grep -q '9DC858229FC7DD38854AE2D88D81803C0EBFCD88'
   sudo install -m 0644 /tmp/docker-archive.asc /etc/apt/keyrings/docker.asc
   echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
@@ -66,11 +66,11 @@ if [[ "$job" == playground ]]; then
   # verified against the repository lockfile before any candidate code runs.
   p=$(mktemp -d)
   cd "$p"
-  curl -fsSL https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.xz -o node-v26.15.0-linux-arm64.tar.xz
-  curl -fsSL https://nodejs.org/dist/v26.15.0/SHASUMS256.txt -o SHASUMS256.txt
+  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.xz -o node-v26.15.0-linux-arm64.tar.xz
+  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://nodejs.org/dist/v26.15.0/SHASUMS256.txt -o SHASUMS256.txt
   grep '  node-v26.15.0-linux-arm64.tar.xz$' SHASUMS256.txt | sha256sum -c
   tar -xJf node-v26.15.0-linux-arm64.tar.xz
-  curl -fsSL https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz -o pw.tgz
+  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz -o pw.tgz
   python3 - <<'PY'
 import base64,hashlib
 actual=base64.b64encode(hashlib.sha512(open('pw.tgz','rb').read()).digest()).decode()

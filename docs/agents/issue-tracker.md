@@ -15,6 +15,12 @@ Track specs and tasks in [tyree88/ephemeral-agents](https://github.com/tyree88/e
   No parent is acceptable for a top-level issue; unavailable dependency data is not proof that no blockers exist.
 - Check its milestone, type, readiness and target branch. Do not pick an umbrella tracker, evidence-review ticket, blocked/deferred or optional work as an implementation task. Human gates require the maintainer's decision. When no eligible, authorized issue remains, report the blocker or ask for the next scope rather than inventing work.
 - Read the relevant PRD outcome, architecture principles (P IDs) and pitfalls (PFL IDs); then confirm exact implementation boundaries and acceptance evidence. Search existing tickets and plan IDs before creating new work. Retain the approved implementation scope.
+- Before branching, check the assignee, latest handoff and open PRs including drafts. Run `gh pr list --state open --limit 100` and compare `gh pr diff NUMBER --name-only` with the files you expect to edit or test. A shared account can represent several builders. If the issue already has a builder, files overlap or ownership is unclear, stop and coordinate before starting.
+
+## Prove the outcome
+
+- For access changes, show an allowed call, a denied attempt and independent work that still succeeds. Count calls at the provider and check what actually reached the worker. A withheld response alone cannot prove that a write had no effect. Label fixtures, skipped checks and unknown effects explicitly. A synthetic pass cannot establish live compatibility.
+- Follow the [review and release rules](../../AGENTS.md#branches-and-releases). Record the base, head and tested merge with the results. After merge, check the actual `dev` revision against the issue's acceptance criteria.
 
 ## Maintain metadata and evidence
 
