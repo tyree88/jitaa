@@ -1344,6 +1344,8 @@ class Authority:
 
     def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
         """Return pinned fields, or None for the approval-time host projection."""
+        if type(phase) is not str or phase not in ("invoke", "release", "launch", "bind"):
+            raise ValueError("Invalid metadata phase")
         with self._lock:
             assignment = self._assignments.get(handle)
             now = self._sample()

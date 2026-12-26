@@ -3829,6 +3829,25 @@ class AuthorizationCases:
         self.assertIsNone(event["assignment"])
         self.assertFalse(handle in json.dumps(event, allow_nan=False), "audit included a handle")
 
+    def test_authorize_rejects_unknown_phase(self):
+        # Unknown phases must raise ValueError before charging budget or recording an allow (P07/P29/P30, PFL-200).
+        for bad in ("typo", "", None, 1):
+            with self.subTest(phase=bad):
+                self.setUp()
+                handle = self.approval(reads=1)
+                before = len(self.auth.events)
+                expected = ValueError if type(bad) is str else (ValueError, TypeError)
+                with self.assertRaises(expected) as raised:
+                    self.auth.authorize(self.a, handle, "metadata.read", "alpha", "a" * 24, bad)
+                if type(bad) is str:
+                    self.assertEqual(str(raised.exception), "Invalid metadata phase")
+                self.assertEqual(len(self.auth.events), before)
+                # Valid invoke and release still succeed and spend the single allowed read.
+                self.assertEqual(self.read(handle), {"region": "east"})
+                with self.assertRaisesRegex(PermissionError, "^Access denied$"):
+                    self.auth.authorize(self.a, handle, "metadata.read", "alpha", "b" * 24, "invoke")
+                self.assertEqual(self.auth.events[-1]["reason"], "budget_exhausted")
+
 
 # Every way a clock can fail to give a usable reading. Each must be denied and recorded, never let through.
 CLOCK_FAULTS = (OSError("synthetic-clock-detail"), ValueError("synthetic-clock-detail"),
