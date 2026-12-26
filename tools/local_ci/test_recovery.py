@@ -4,6 +4,7 @@ Uses temporary state directories and isolated controller copies only; never
 touches host ~/.local/share/ea-local-ci, Lima VMs, or GitHub.
 """
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,11 +16,18 @@ import controller
 
 
 def run_isolated_controller(state_dir, harness_code, *, timeout=10):
+    guarded = (
+        "import controller as _c\n"
+        "_c.command = lambda *a, **kw: (_ for _ in ()).throw(AssertionError(f'unexpected host command: {a}'))\n"
+        + harness_code
+    )
     with tempfile.TemporaryDirectory() as clone:
         shutil.copy(controller.__file__, Path(clone) / "controller.py")
         return subprocess.run(
-            [sys.executable, "-c", harness_code, str(state_dir)],
-            cwd=clone, capture_output=True, text=True, timeout=timeout,
+            [sys.executable, "-c", guarded, str(state_dir)],
+            cwd=clone,
+            env={**os.environ, "HOME": str(state_dir)},
+            capture_output=True, text=True, timeout=timeout,
         )
 
 
@@ -45,11 +53,13 @@ class IsolatedProcessRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state:
             first = run_isolated_controller(state, crash_harness)
             self.assertNotEqual(first.returncode, 0)
+            self.assertIn("vm still listed", first.stderr)
             rec = json.loads((Path(state) / "501-1-601.json").read_text())
             self.assertEqual(rec["state"], "cleanup-error")
 
             second = run_isolated_controller(state, restart_harness)
             self.assertNotEqual(second.returncode, 0)
+            self.assertIn("An interrupted runner needs cleanup", second.stderr)
             self.assertNotIn("CANDIDATES_CALLED", second.stdout)
 
     def test_interrupted_started_record_blocks_restart(self):
@@ -67,6 +77,7 @@ class IsolatedProcessRecoveryTests(unittest.TestCase):
             }))
             res = run_isolated_controller(state, restart_harness)
             self.assertNotEqual(res.returncode, 0)
+            self.assertIn("An interrupted runner needs cleanup", res.stderr)
             self.assertNotIn("CANDIDATES_CALLED", res.stdout)
 
     def test_stale_job_cleans_up_and_continues_to_next_fresh_job(self):

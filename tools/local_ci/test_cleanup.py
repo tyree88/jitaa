@@ -80,10 +80,14 @@ class LifecycleRecheckTests(unittest.TestCase):
              patch.object(controller, "guest", side_effect=fake_guest), \
              patch.object(controller, "api", side_effect=[run, job, run, job]), \
              patch.object(controller, "pages", return_value=[runner]), \
-             patch.object(controller, "authorize", side_effect=[expected, None]):
+             patch.object(controller, "authorize", side_effect=[expected, None]) as mock_auth:
             with self.assertRaises(controller.JobStaleError):
                 controller.lifecycle("ea-test", run, job, Path(directory) / "log")
             self.assertFalse(any("ea-ci-job" in " ".join(a) and "run" in a for a in guest_calls))
+            self.assertEqual(
+                [call.kwargs.get("fail_on_workflow_mismatch") for call in mock_auth.call_args_list],
+                [True, True],
+            )
 
     def test_unexpected_runner_claim_halts_with_runtime_error_not_stale(self):
         run = {"id": 10, "run_attempt": 1, "head_sha": "head"}
@@ -102,8 +106,10 @@ class LifecycleRecheckTests(unittest.TestCase):
         claimed = {"id": 20, "name": "acceptance", "runner_id": 999, "runner_name": "rogue"}
         expected = {"GITHUB_REPOSITORY_ID": str(controller.REPO_ID)}
         label = controller.label_for(run, queued["name"])
+        guest_calls = []
 
         def fake_guest(vm, *args, **kwargs):
+            guest_calls.append(args)
             if args == ("sudo", "-u", "ea-ci", "env", "-i", "/usr/local/bin/ea-ci-prejob.sh"):
                 raise subprocess.CalledProcessError(1, args, stderr=b"mismatched GITHUB_REPOSITORY_ID")
             return b""
@@ -118,6 +124,8 @@ class LifecycleRecheckTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as cm:
                 controller.lifecycle("ea-test", run, queued, Path(directory) / "log")
             self.assertNotIsInstance(cm.exception, controller.JobStaleError)
+            self.assertIn("unexpected runner before listening", str(cm.exception))
+            self.assertFalse(any("ea-ci-job" in " ".join(a) and "run" in a for a in guest_calls))
 
     def test_workflow_mismatch_at_recheck_halts_not_stale(self):
         import base64
