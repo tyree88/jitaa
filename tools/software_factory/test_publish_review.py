@@ -6,7 +6,6 @@ mandatory revocation, immutable workflow tree verification, and audit logging.
 They are not a substitute for live GitHub App installation and 403-scope proofs.
 """
 import base64
-import io
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,6 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-import urllib.error
 
 import publish_review as pub
 
@@ -64,7 +62,11 @@ class FakeGitHubClient:
         self.merge_commit = merge_commit if merge_commit is not None else {
             "sha": MERGE, "parents": [{"sha": dev_sha}, {"sha": HEAD}],
         }
-        default_wf = [{"path": ".github/workflows/offline.yml", "mode": "100644", "type": "blob", "sha": "1" * 40}]
+        default_wf = [
+            {"path": ".github", "mode": "040000", "type": "tree", "sha": "e" * 40},
+            {"path": ".github/workflows", "mode": "040000", "type": "tree", "sha": "f" * 40},
+            {"path": ".github/workflows/offline.yml", "mode": "100644", "type": "blob", "sha": "1" * 40},
+        ]
         self.dev_tree = dev_tree if dev_tree is not None else {"truncated": False, "tree": default_wf}
         self.head_tree = head_tree if head_tree is not None else {"truncated": False, "tree": default_wf}
         self.comment = comment if comment is not None else {
@@ -386,10 +388,13 @@ class PublisherBoundaryTests(unittest.TestCase):
                 self.assertFalse(any(m == "POST" and "/statuses/" in p for m, p, _ in client.calls))
 
     def test_workflow_change_caught_via_files_rename_or_immutable_git_tree(self):
-        # 1. Caught via immutable git tree even if pulls/files omitted it
+        # Realistic recursive tree includes rolling directory tree SHA alongside changed blob
         head_tree = {"truncated": False, "tree": [
+            {"path": ".github", "mode": "040000", "type": "tree", "sha": "c" * 40},
+            {"path": ".github/workflows", "mode": "040000", "type": "tree", "sha": "9" * 40},
             {"path": ".github/workflows/offline.yml", "mode": "100644", "type": "blob", "sha": "2" * 40},
         ]}
+        # 1. Caught via immutable git tree even if pulls/files omitted it
         client = FakeGitHubClient(head_tree=head_tree)
         with self.assertRaises(pub.PublishError):
             pub.publish_review(
@@ -397,7 +402,18 @@ class PublisherBoundaryTests(unittest.TestCase):
                 key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
                 client=client, now=1_700_000_000,
             )
-        # 2. Caught via renamed previous_filename
+        # 2. Symlink replacing .github/workflows itself (type=blob, mode=120000) is caught
+        sym_tree = {"truncated": False, "tree": [
+            {"path": ".github/workflows", "mode": "120000", "type": "blob", "sha": "3" * 40},
+        ]}
+        client_sym = FakeGitHubClient(head_tree=sym_tree)
+        with self.assertRaises(pub.PublishError):
+            pub.publish_review(
+                self.artifact, app_id=10, installation_id=20,
+                key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
+                client=client_sym, now=1_700_000_000,
+            )
+        # 3. Caught via renamed previous_filename
         renamed = [{"filename": "docs/moved.yml", "previous_filename": ".github/workflows/old.yml"}]
         client_ren = FakeGitHubClient(files=renamed)
         with self.assertRaises(pub.PublishError):
@@ -406,7 +422,7 @@ class PublisherBoundaryTests(unittest.TestCase):
                 key_spec=f"file:{self.key_file}", state_dir=self.state_dir,
                 client=client_ren, now=1_700_000_000,
             )
-        # 3. Passes with exact attestation
+        # 4. Passes with exact attestation despite rolling .github/workflows tree SHA
         attested = {
             **self.artifact,
             "workflow_audit": {

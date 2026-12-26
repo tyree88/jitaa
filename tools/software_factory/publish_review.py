@@ -502,7 +502,7 @@ def _workflow_tree_entries(client, read_token, commit_sha):
         raise PublishError("Git tree entries missing")
     result = {}
     for entry in entries:
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or entry.get("type") == "tree":
             continue
         path = entry.get("path")
         if _is_workflow_path(path):
@@ -549,8 +549,8 @@ def verify_live_pr(client, read_token, artifact):
         "compare",
     )
     if (comp.get("status") != "ahead"
-            or (comp.get("base_commit") or {}).get("sha") != dev_sha
-            or (comp.get("merge_base_commit") or {}).get("sha") != dev_sha):
+            or _expect_dict(comp.get("base_commit"), "compare base_commit").get("sha") != dev_sha
+            or _expect_dict(comp.get("merge_base_commit"), "compare merge_base_commit").get("sha") != dev_sha):
         raise PublishError("Pull request head is not strictly ahead of live dev")
 
     merge_sha = pr.get("merge_commit_sha")
@@ -601,7 +601,7 @@ def verify_live_pr(client, read_token, artifact):
     sha_pat = re.compile(rf"(?<![0-9a-fA-F]){re.escape(head_sha)}(?![0-9a-fA-F])")
     rev_pat = re.compile(rf"(?<!\w){re.escape(artifact['reviewer'])}(?!\w)")
     if (comment.get("id") != artifact["comment_id"]
-            or (comment.get("user") or {}).get("id") != OWNER_ID
+            or _expect_dict(comment.get("user"), "comment user").get("id") != OWNER_ID
             or comment.get("issue_url") != expected_issue_url
             or comment.get("html_url") != artifact["comment_url"]
             or not isinstance(body, str)
@@ -622,11 +622,14 @@ def _open_audit_dir(state_dir):
     state_path = Path(state_dir)
     if not state_path.is_absolute() or ".." in state_path.parts:
         raise PublishError("Publisher state directory must be a canonical absolute path")
-    if not state_path.exists():
-        state_path.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(state_path, 0o700)
     if state_path.is_symlink():
         raise PublishError("Publisher state directory must not be a symlink")
+    if not state_path.exists():
+        try:
+            state_path.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(state_path, 0o700)
+        except OSError:
+            raise PublishError("Unable to create private publisher state directory") from None
     return _open_private_dir_fd(state_path, "Publisher state")
 
 
