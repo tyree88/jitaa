@@ -1,16 +1,25 @@
 # Ephemeral Agents
 
-**Task-scoped authorization for AI agents.** Give an agent access to one resource for one task, and revoke it while the agent keeps running.
+**Stop one task without stopping the agent.** An agent may need access to the same system for several jobs. Ephemeral Agents lets the owner withdraw permission for one job while the others continue.
 
-Ephemeral Agents is an authorization layer that you run beside your agents. It is not a hosted service. It checks the live assignment at the **tool**, the gatekeeper between an AI agent and a database or storage bucket: once before the call, and again before a result leaves or a write commits. It has three parts:
+For example, one worker reads bucket alpha for Task A and bucket beta for Task B. End A while its read is in progress. In the [Rust test for #256](tests/rust_binding_suite.py#L327-L349), the tool withholds A's pending answer, rejects its retry before contacting storage and still returns B's answer to the same running worker.
 
-- **Authorization layer.** The [host](authorization.py) approves, checks and revokes access. Python decides by default. A host can select the [Rust engine](rust/README.md#run-the-protected-tool-with-rust) instead, which is [due to become the default](#status).
-- **Python SDK.** Install the [core](docs/python.md) to guard your own reads, or the [gateway client](sdk/python/README.md) to connect an agent to the local dashboard.
-- **UI.** In the [Operations dashboard and Playground](examples/example-app/README.md), an owner approves access, watches the calls that go through the host and revokes access.
+## How access works
+
+The owner gives a verified worker a **grant** for a specific action, resource and time. A Task groups grants so they can end together. A handle is a secret reference to a grant. It cannot prove who is asking.
+
+The agent chooses what to try. A trusted tool checks the rules before calling the provider and again before releasing a protected result. This keeps permission decisions independent of model output. Revocation can block future calls and withhold pending results on that path. It cannot undo a write the provider accepted, take back delivered data or control direct access outside the tool.
+
+## What you can try
+
+- **Released on `main`.** [Release #317](https://github.com/tyree88/ephemeral-agents/pull/317) is a private reference implementation for one trusted host. Start with the [Python quickstart](#use-the-python-library) below. It demonstrates assignment cancellation with synthetic data. Python is the default engine. Select [Rust](rust/README.md#run-the-protected-tool-with-rust) for explicit Tasks. The goal is one set of enforcement rules across languages, with [client libraries](sdk/python/README.md) that let existing agents call the host. [Coverage varies by route](docs/rust-m9-compatibility.md), including who verifies the worker.
+- **On `dev`.** [Your first protected tool](https://github.com/tyree88/ephemeral-agents/blob/dev/docs/first-protected-tool.md) uses Rust, two workers and a disposable Kubernetes API server without a model. Its audit log shows one allowed request, zero for the wrong resource, zero after ending A and one for B. Check [dev verification](https://github.com/tyree88/ephemeral-agents/actions/workflows/offline.yml?query=branch%3Adev) separately from releases.
+- **Operations.** In the [dashboard](examples/example-app/README.md), local evaluation leaves the owner unverified. With owner verification configured, [the dev change for #203](https://github.com/tyree88/ephemeral-agents/pull/338) checks commands after reading the body and polls open streams every 15 seconds. A stalled verifier can delay closure beyond 15 seconds. Polling does not recheck work already admitted. Track [post-merge verification](https://github.com/tyree88/ephemeral-agents/issues/203).
+- **Next.** Prove more integrations, give owners a clear view of who can do what, then let a [supervisory agent](PRD.md#long-term-product-direction) recommend where to intervene under the same rules. Fleet supervision remains a goal. The [Notion trial](https://github.com/tyree88/ephemeral-agents/issues/340) stopped at link validation before contacting the provider, so it gives no live verdict.
+
+**Contributing?** Read [AGENTS.md](AGENTS.md), check [Next work and ownership](docs/agents/issue-tracker.md), then branch from current `dev` for an authorized issue. See [principles](docs/architecture-principles.md), [pitfalls](PITFALLS.md), [architecture](ARD.md), [requirements](PRD.md), [spec](SPEC.md), [build plan](BUILD_PLAN.md) and [verification evidence](#what-has-been-verified).
 
 Experiments on the product, such as the live red team, are in [ephemeral-agents-lab](https://github.com/tyree88/ephemeral-agents-lab), a separate repository.
-
-[Product requirements](PRD.md) · [Principles](docs/architecture-principles.md) · [Architecture](ARD.md) · [Implementation spec](SPEC.md) · [Build plan](BUILD_PLAN.md)
 
 ## Use the Python library
 
@@ -233,7 +242,7 @@ The owner is not the only one who can stop work. A named steward can restrict a 
 Each principle's status is computed from its tested clauses: see the [principle register](docs/architecture-principles.md). The core runs locally on one host, for reads and writes. What is open falls into five groups:
 
 - **Not built yet:** stop the worker process after its assignment is revoked ([P31](docs/architecture-principles.md#p31)).
-- **The move to Rust:** the maintainer [approved Rust as the enforcement runtime](https://github.com/tyree88/ephemeral-agents/issues/125#issuecomment-7931789923). Approvals, assignment state, restrictions, guarded [reads and writes](rust/README.md#reads-in-the-rust-host) and audit records have a Rust host, which decides alone when it is selected. The Python and JavaScript clients of the [separate Rust process](rust/README.md#the-rust-host-as-a-process) are on `dev` too. The work was planned as [#127 to #143](https://github.com/tyree88/ephemeral-agents/issues/218#issuecomment-7935977127), with SQLite (#139) deferred. Some of these issues are still open, and so are the switch of the default ([#143](https://github.com/tyree88/ephemeral-agents/issues/143)) and a release. The [compatibility record](docs/rust-m9-compatibility.md) lists which routes run on it. Python stays the default until then.
+- **The move to Rust:** the maintainer [approved Rust as the enforcement runtime](https://github.com/tyree88/ephemeral-agents/issues/125#issuecomment-7931789923). Approvals, assignment state, restrictions, guarded [reads and writes](rust/README.md#reads-in-the-rust-host) and audit records have a Rust host, which decides alone when it is selected. The Python and JavaScript clients of the [separate Rust process](rust/README.md#the-rust-host-as-a-process) are on `dev` too. The work was planned as [#127 to #143](https://github.com/tyree88/ephemeral-agents/issues/218#issuecomment-7935977127), with SQLite (#139) deferred. The [default switch](https://github.com/tyree88/ephemeral-agents/issues/143) requires separate approval. The [compatibility record](docs/rust-m9-compatibility.md) lists which routes run on it. Python remains the default.
 - **Decisions for the maintainer:** what happens to a write saved after its assignment ended ([P07](docs/architecture-principles.md#p07)), whether differences in reply timing count as disclosure ([P14](docs/architecture-principles.md#p14)), which recovery actions an agent may choose ([P30](docs/architecture-principles.md#p30)), the resumption policy ([P32](docs/architecture-principles.md#p32)) and the terms of a commission ([P37](docs/architecture-principles.md#p37)).
 - **Writes at the deadline:** a commit decided just before an assignment expires can still land after it, on every store. A store that cannot refuse a write keeps the two-second limit above ([P07](docs/architecture-principles.md#p07)).
 - **More than one host:** enforcing a restriction and ordering events across hosts ([P18](docs/architecture-principles.md#p18), [P20](docs/architecture-principles.md#p20), [P31](docs/architecture-principles.md#p31)).
