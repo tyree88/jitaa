@@ -1,19 +1,60 @@
-# Reviewer GitHub App — Action-Time Activation Proposal
+# Reviewer GitHub App — Action-Time Activation Proposal (BLOCKED ON ISOLATION)
 
-> **Status:** Proposal only. No private key has been generated, no GitHub App
-> installation has been performed, and no repository ruleset has been modified.
+> [!CAUTION]
+> **Status: BLOCKED — DO NOT GENERATE A PRIVATE KEY OR INSTALL ON A SAME-UID / SHARED-ACCOUNT BUILDER HOST.**
+>
+> No private key has been generated, no GitHub App installation has been
+> performed, and no repository ruleset has been modified. Isolated negative
+> controls (`test_trust_boundary_negative_controls.py`) empirically proved that
+> on a single OS user (`uid=503`) sharing `@tyree88`, a builder can:
+> 1. Read a `0700`/`0600` `file:` private key and sign a forged RS256 App JWT (`NC-1`).
+> 2. Read a macOS Keychain secret via `/usr/bin/security find-generic-password -w`
+>    with zero prompt and zero keychain password and sign a forged App JWT (`NC-2`).
+> 3. Even assuming an unextractable HSM key, post a self-authored PR comment as
+>    `@tyree88` (`OWNER_ID=24638772`) and submit a forged unsigned `artifact.json`
+>    to `publish_review.py`, obtaining a genuine Reviewer-App-signed
+>    `agent-review=success` (`NC-3`).
+> 4. `chmod u+w` user-owned `0500`/`0400` snapshots and truncate `0600`
+>    `audit.jsonl` (`NC-4`).
 
-## Prerequisites (Completed Locally, Pre-App)
+## Step 0 — Mandatory Pre-Key Isolation Gate (CURRENTLY UNSATISFIED — BLOCKER)
+
+Before executing Step 1 or Step 2 below, establish a real trust boundary between
+builders and the reviewer/publisher (either a **dedicated remote/cloud OIDC/WIF
+reviewer+publisher service** with zero local private key, OR **isolated builder
+VMs/containers with zero `@tyree88` credentials** paired with a **separate OS
+principal / separate VM** for the reviewer/publisher and non-forgeable reviewer
+provenance), and pass all four cross-boundary negative controls using a real
+builder execution environment:
+
+- [ ] **NC-0.1 (Key isolation):** Builder execution receives `EACCES` / `ENOENT`
+      (or has no filesystem/Keychain reachability) for the Reviewer App key
+      storage location.
+- [ ] **NC-0.2 (Publisher execution isolation):** Builder execution cannot invoke
+      the publisher binary/service or overwrite its frozen snapshot or `audit.jsonl`.
+- [ ] **NC-0.3 (GitHub account / comment isolation):** Builder execution holds
+      no `@tyree88` `gh` token and cannot post comments under the reviewer's
+      verified principal.
+- [ ] **NC-0.4 (Non-forgeable reviewer provenance):** Publisher rejects any
+      artifact or review comment not cryptographically or principal-bound to an
+      independent reviewer execution outside the builder's trust domain.
+
+**Stop here until Step 0 is satisfied and verified.** Steps 1–4 below apply ONLY
+inside the isolated publisher trust domain established in Step 0.
+
+---
+
+## Prerequisites (Completed Locally, Pre-App — Publisher Logic Only)
 - `tools/software_factory/publish_review.py` implemented, unit-tested (`11/11`
   in `test_publish_review.py`, including bearer-token redaction across
   `HTTPError`/`URLError` and key/scope/tree/comment boundaries), and
-  independently reviewed (`Ready`, 0 blocking findings).
+  independently reviewed (`Ready`, 0 blocking findings on publisher code).
 - Pre-App read-only schema check: `verify_live_pr()` was exercised against live
   GitHub REST API responses via a read-only `gh api` shim (zero App
   credentials, zero writes). Live installation-token minting, scope verification,
   and revocation remain unproven until Step 3 below.
 
-## Step 1 — Install App on Single Repository Only (Human Action)
+## Step 1 — Install App on Single Repository Only (Human Action, After Step 0)
 1. Open the registered **Ephemeral Agents Reviewer** GitHub App settings in the
    GitHub UI (`@tyree88`).
 2. Confirm exact permissions before installing:
@@ -27,31 +68,32 @@
    repositories). Record the resulting `APP_ID`, `INSTALLATION_ID`, and the
    App's bot creator identity (`creator.id` and `creator.login`) once observed.
 
-## Step 2 — Generate Private Key into Safe Key Boundary (Human Action)
-1. Generate a single private key in GitHub App settings and download it to an
-   explicit single file path (for example, `PEM_PATH="$HOME/Downloads/<exact-file>.pem"`).
-   Load base64-encoded PEM into macOS Keychain **without placing key bytes in
-   process `argv`**, then securely remove the downloaded `.pem` file:
+## Step 2 — Generate Private Key into Isolated Publisher Trust Domain (Human Action, After Step 0)
+1. Generate a single private key in GitHub App settings **strictly inside the
+   Step 0 isolated publisher trust domain** (remote secret store or dedicated
+   non-builder OS principal / separate VM — never inside a same-UID workstation
+   login Keychain or directory accessible to builder sessions).
+2. If using an isolated dedicated macOS publisher user account (distinct UID
+   unreachable by builder VMs/accounts), load base64-encoded PEM without
+   placing key bytes in process `argv` and securely remove the downloaded file:
    ```sh
-   PEM_PATH="$HOME/Downloads/<exact-key-filename>.pem"
+   PEM_PATH="<isolated-publisher-download-path>.pem"
    { printf 'add-generic-password -U -s ea-reviewer-publisher -a app-key -w '; base64 < "$PEM_PATH" | tr -d '\n'; printf '\n'; } | security -i
    rm -P "$PEM_PATH"
    ```
-   *(Or run `security add-generic-password -U -s ea-reviewer-publisher -a app-key -w`
-   interactively on a TTY and paste the single-line base64 output; avoid passing
-   `-w "$(...)"` as a command-line argument to `security`. Fallback if
-   file-backed storage is preferred:
-   `mkdir -m 0700 ~/.config/ea-reviewer-publisher && install -m 0600 "$PEM_PATH" ~/.config/ea-reviewer-publisher/app-private-key.pem`
-   — never inside any git repo, `/tmp`, or `~/.local/share/ea-local-ci`.)*
-2. Freeze a read-only host snapshot of the reviewed `publish_review.py` commit
-   under a separate immutable directory outside mutable `DEFAULT_STATE`
+   *(Fallback if isolated file storage under the dedicated publisher UID is
+   preferred: `mkdir -m 0700 ~/.config/ea-reviewer-publisher && install -m 0600 "$PEM_PATH" ~/.config/ea-reviewer-publisher/app-private-key.pem`.)*
+3. Freeze a read-only snapshot of the reviewed `publish_review.py` commit owned
+   by the dedicated publisher principal outside mutable `DEFAULT_STATE`
    (`~/.local/lib/ea-reviewer-publisher/trusted-<sha>`, `chmod -R a-w,go-rwx`),
    leaving `~/.local/share/ea-reviewer-publisher` (`0700`) exclusively for
    mutable `lock` and `audit.jsonl`.
 
 ## Step 3 — Live Positive & `403`/`401` Negative-Control Proofs (Before Any Ruleset Change)
 1. **Dry-run verification (read-only token minted & revoked):**
-   Run `publish_review.py <artifact.json> --app-id <APP_ID> --installation-id <INST_ID> --key-spec keychain:ea-reviewer-publisher:app-key --dry-run` against an open, current-base, reviewed PR and confirm `state == "dry-run"` and `token_revoked == true`.
+   Run `publish_review.py` with `--dry-run` against an open, current-base,
+   independently reviewed PR and confirm `state == "dry-run"` and
+   `token_revoked == true`.
 2. **Live `403` scope & `401` revocation negative controls:**
    - Mint one probe token with the **App's full granted installation permissions**
      (not narrowed permissions) restricted to `REPO_ID=1499025359`, and verify
@@ -71,7 +113,7 @@
    and `audit.jsonl` records `token_revoked: true`.
 
 ## Step 4 — Proposed `dev` Ruleset `30180626` Update (Separate Human Gate After Step 3)
-Only after Step 3 proofs succeed:
+Only after Step 0 and Step 3 proofs succeed:
 1. Pin `agent-review`'s `integration_id` in ruleset `30180626` (`dev: reviewed pull requests`) to `<APP_ID>` so personal tokens and authors can no longer forge `agent-review`.
    *(Operational note: open PRs carrying prior `@tyree88`-posted `agent-review` statuses will require re-publication by the Reviewer App after `integration_id` is pinned.)*
 2. Enable `strict_required_status_checks_policy: true` on ruleset `30180626` so GitHub enforces merge-time branch freshness on `dev`.

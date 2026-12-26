@@ -1,75 +1,106 @@
 # Reviewer GitHub App Publisher Boundary
 
-`publish_review.py` isolates the **Ephemeral Agents Reviewer** GitHub App private
-key behind a deterministic, host-owned publisher. Neither builder agents, PR
-workflows, nor reviewer models hold the App private key or mint installation
-tokens.
+> [!CAUTION]
+> **TRUST-BOUNDARY BLOCKER — DO NOT GENERATE A PRIVATE KEY OR INSTALL THIS APP ON A HOST WHERE BUILDERS RUN AS THE SAME OS USER OR SHARE `@tyree88`.**
+>
+> Isolated negative controls on `uid=503` (`test_trust_boundary_negative_controls.py`)
+> prove that `0700`/`0600` file permissions, macOS Keychain access via
+> `/usr/bin/security`, `0500`/`0400` user-owned snapshots, and unsigned JSON
+> artifacts do **not** isolate the App key, the publisher, or reviewer provenance
+> from an untrusted builder running as the same OS user or sharing `@tyree88`.
 
-## Approved GitHub App scope
+`publish_review.py` is a deterministic, narrow-scope GitHub status publisher for
+the **Ephemeral Agents Reviewer** GitHub App. It enforces GitHub-side token
+minimization and pre-publish PR/workflow checks, **conditioned on an external
+principal/host isolation boundary that is not yet established on a single-user
+workstation**.
+
+## What `publish_review.py` DOES vs DOES NOT Isolate Today
+
+### Enforced today (verified by unit tests and pre-App read-only API checks)
+- **GitHub-side installation-token blast radius:** Any installation token minted
+  by `publish_review.py` is restricted to `REPO_ID=1499025359`
+  (`repository_selection == "selected"`) with narrow permissions (`metadata` +
+  read-only `contents`/`issues`/`pull_requests` for verification, then
+  `metadata: read` + `statuses: write` for publication) and revoked via
+  `DELETE /installation/token` in `finally`. The App cannot push code, merge PRs,
+  edit comments, change rulesets, or access other repositories.
+- **Cooperative & accidental safety checks:** Rejects non-passing or blocking
+  artifacts, matching `author`/`reviewer` names, draft/closed/stale/diverged PRs,
+  mismatched test-merge parents, unreviewed `.github/workflows` edits (checked
+  via both `pulls/files` and immutable Git Trees), and unsafe key paths (`/tmp`,
+  git workspaces, `~/.local/share/ea-local-ci`, symlinks, hardlinks, FIFOs).
+- **Transport & secret hygiene:** Disables HTTP proxies and redirects, pins
+  `https://api.github.com`, signs 60s RS256 JWTs via `/usr/bin/openssl` over an
+  anonymous pipe without writing key bytes to disk, and suppresses raw tokens
+  from exceptions and `audit.jsonl`.
+
+### NOT isolated today — proven blockers (`P03`, `P04`, `P05`, `P16`)
+1. **B-ISO-1 — Same-UID key theft (`file:` and macOS `keychain:`):**
+   - `0700`/`0600` file permissions isolate *other* OS users, not another process
+     running as the same OS user. A same-UID builder child process directly reads
+     a valid `0700`/`0600` `file:` PEM key and signs a verified RS256 GitHub App
+     JWT, bypassing `publish_review.py` and ruleset `30180626` `integration_id`
+     pinning completely.
+   - macOS Keychain (`keychain:<service>:<account>`) via `security -i` /
+     `add-generic-password` trusts `/usr/bin/security`, and `publish_review.py`
+     itself calls `/usr/bin/security find-generic-password -w`. A same-UID
+     builder child process invokes `/usr/bin/security find-generic-password -w`
+     and extracts the raw base64 PEM with exit code `0`, zero prompt, and zero
+     keychain password.
+2. **B-ISO-2 — Same-UID publisher invocation, snapshot modification & audit tampering:**
+   - Even if the App key were unextractable (e.g., HSM), a same-UID builder can
+     invoke `publish_review.py` directly, `chmod u+w` user-owned `0500`/`0400`
+     snapshots, and truncate or delete `0600` `audit.jsonl`.
+3. **B-ISO-3 — Shared `@tyree88` GitHub account & unsigned artifact provenance forgery:**
+   - All local sessions currently share the `@tyree88` GitHub identity
+     (`OWNER_ID=24638772`, `gh` token scopes `repo`, `workflow` in the same login
+     Keychain). Even with an unextractable App key, a builder can post a
+     self-authored PR comment as `@tyree88` (`comment.user.id == OWNER_ID`),
+     write an unsigned `artifact.json` claiming distinct `"author"` and
+     `"reviewer"` strings, and pass every `publish_review.py` check to obtain a
+     genuine Reviewer-App-signed `agent-review=success`.
+
+## Required Isolation Architectures Before Key Generation
+
+Do **not** generate or install any Reviewer GitHub App private key until one of
+the following real boundaries is implemented and proven with cross-boundary
+negative controls (where a real builder execution fails to read the key, fails to
+invoke the publisher, and fails to forge reviewer comments/attestations):
+
+- **Option A — Dedicated remote reviewer/publisher trust domain (recommended):**
+  Hold the App private key only in a protected remote environment (e.g., a
+  dedicated GitHub Actions protected environment or cloud service using OIDC/WIF)
+  that runs the independent reviewer directly over immutable `dev...head` diffs
+  and publishes `agent-review=success` itself — zero local private key on any
+  builder workstation and zero trust in builder-supplied artifacts or comments.
+- **Option B — Separate OS/VM principal boundary + isolated builders:**
+  Run all builders inside isolated VMs/containers with **no** `@tyree88` `gh`
+  credentials, **no** host home/Keychain access, and only a narrow branch-scoped
+  builder token; run the independent reviewer and `publish_review.py` under a
+  dedicated separate OS user or separate VM holding the App key (`0700`/`0600`
+  owned by that distinct UID) and verifying cryptographic reviewer provenance.
+- **Option C — Human-only review gate (current safe fallback):**
+  Keep the Reviewer App unactivated with no generated private key until Option A
+  or Option B is proven.
+
+## Approved GitHub App scope (when an isolated boundary exists)
 
 - **Repository:** `tyree88/ephemeral-agents` only (`REPO_ID=1499025359`),
   `repository_selection == "selected"`.
 - **Permissions:** `commit statuses: write`; `contents: read`; `issues: read`;
   `pull_requests: read` (plus GitHub's mandatory `metadata: read` on all
   repository-scoped installation tokens).
-- Because `issues` and `pull_requests` are read-only, the App cannot modify
-  branches, issues, or PRs and cannot post PR comments. The independent reviewer
-  posts its PR comment naming itself and the exact head commit; the publisher
-  verifies that comment exists and matches the live PR before writing the single
-  `agent-review` commit status.
-- **Shared-account provenance note:** While all sessions share `@tyree88` on
-  GitHub (`AGENTS.md`), `author` vs `reviewer` distinctness depends on host /
-  orchestrator provenance of the artifact fields rather than builder-supplied
-  JSON alone.
 
-## Safe private key storage
+## Verification
 
-Store the App private key ONLY in one of two host-private locations (never in a
-git workspace, `/tmp`, `TMPDIR`, or `~/.local/share/ea-local-ci`):
-
-1. **Primary (recommended on macOS):** macOS Keychain (`keychain:<service>:<account>`).
-   Store single-line base64-encoded PEM (the publisher also handles macOS
-   `security -w` hex-encoded multi-line output).
-2. **Isolated file fallback:** `file:<canonical_absolute_path>` with zero
-   symlinks along the entire path, no `..` components, no `.git` ancestor, `0700`
-   host-user-owned parent opened via `O_DIRECTORY | O_NOFOLLOW`, and a `0600` or
-   `0400` regular leaf with `st_nlink == 1` opened via `O_NOFOLLOW | O_NONBLOCK`.
-
-The publisher signs a 60-second RS256 App JWT via `/usr/bin/openssl` over an
-anonymous pipe (`/dev/fd`), never writing key bytes to disk, and disables HTTP
-proxies and redirects on its GitHub HTTPS client.
-
-## Pre-publish verification and token lifecycle
-
-1. **Static validation (0 tokens minted on refusal):** exact artifact schema,
-   `verdict == "pass"`, empty `blocking_findings`, printable ASCII `author` and
-   `reviewer` distinct from each other, 40-hex `head_sha`, and exact PR comment URL.
-2. **Read-only live verification:** acquires the private `0700` publisher lock,
-   mints a single-repository read-only installation token (`metadata`, `contents`,
-   `issues`, `pull_requests`), verifies repo identity/visibility, open non-draft
-   mergeable PR targeting `dev`, fresh live `dev` base, strictly `ahead` compare
-   with `merge_base == dev`, test-merge parents `[dev, head]`, workflow changes
-   verified against both `pulls/{n}/files` (exact count `< 3000`, re-checked head)
-   and immutable Git Trees for `dev` and `head`, and the cited PR comment's ID,
-   owner, exact `head_sha`, reviewer name, and non-blocked text. Revokes the read
-   token in `finally`.
-3. **Scoped status write:** mints a single-repository `metadata: read` +
-   `statuses: write` installation token, verifies exact narrow scope and
-   `repository_selection == "selected"`, posts `agent-review=success` on the
-   exact `head_sha`, revokes the token in `finally`, and records an `fsync`-backed
-   redacted entry in `~/.local/share/ea-reviewer-publisher/audit.jsonl` (`0600`),
-   including `token_revoked: false` if revocation fails after status creation.
-   Residual read->write TOCTOU remains bounded by GitHub branch rulesets.
-
-## Verification boundaries
-
-Run unit and negative-control tests:
+Run unit tests and isolated trust-boundary negative controls:
 
 ```sh
-python3 -m unittest discover -s tools/software_factory -v
+python3 -W error -m unittest discover -s tools/software_factory -p 'test_publish_review.py' -v
+python3 -W error -m unittest discover -s tools/software_factory -p 'test_trust_boundary_negative_controls.py' -v
 ```
 
-Unit tests verify local schema, key-path, signing, HTTP client, scoping, and
-revocation logic only. Live GitHub App installation, key generation, `403` scope
-negative checks, and pinning `integration_id` on `dev` ruleset `30180626` each
-require explicit human action-time authorization.
+On macOS, set `EA_TEST_KEYCHAIN_BOUNDARY=1` to also run the isolated throwaway
+`.keychain-db` same-UID Keychain extraction negative control (never modifies the
+user's login keychain or search list).
