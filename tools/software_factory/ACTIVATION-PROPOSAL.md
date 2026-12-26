@@ -126,4 +126,11 @@ the exact concrete ruleset diff below is reviewed and approved:
 1. Pin `agent-review`'s `integration_id` in ruleset `30180626` (`dev: reviewed pull requests`) to `<APP_ID>` so personal tokens and authors can no longer forge `agent-review`.
    *(Operational note: open PRs carrying prior `@tyree88`-posted `agent-review` statuses will require re-publication by the Reviewer App after `integration_id` is pinned.)*
 2. Enable `strict_required_status_checks_policy: true` on ruleset `30180626` so GitHub enforces merge-time branch freshness on `dev`.
-3. Preserve `main: releases from dev` (`30180627`) unchanged (maintainer-only merge commit release).
+3. Preserve `main: releases from dev` (`30180627`) unchanged during this step.
+   *(Read-only baseline on `30180627`: `required_approving_review_count: 0`,
+   `dismiss_stale_reviews_on_push: false`, `strict_required_status_checks_policy: false`,
+   8 GitHub Actions checks—5 offline jobs plus `release-source`, `release-docker`,
+   `release-spire`—and zero scanner contexts. Human release authorization on
+   `main` is currently procedural under `AGENTS.md` Rule 4 rather than
+   independently enforced by GitHub; do not alter `30180627` without a separate
+   reviewed proposal.)*
