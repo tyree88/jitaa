@@ -1484,6 +1484,62 @@ class RustHostTests(unittest.TestCase):
         del auth.events[0]["reason"]
         self.assertEqual(auth.events[1:], before[1:])
 
+    def test_records_share_permission_strings_without_interning_them(self):
+        perms = {("owner-cache-check", "worker-cache-check", "res-cache-check")}
+        first = Authority(perms, self.lab.clock, engine="rust")
+        second = Authority(perms, self.lab.clock, engine="rust")
+        for auth in (first, second):
+            auth.stewards = {("steward-outside-perms", "organization", "res-cache-check")}
+            for index in range(5):
+                handle = auth.approve(
+                    "owner-cache-check",
+                    worker="worker-cache-check",
+                    recipient="worker-cache-check",
+                    resource="res-cache-check",
+                    action="metadata.read",
+                    duration=30,
+                    request_key=f"k-{index}",
+                )
+                auth.authorize("worker-cache-check", handle, "metadata.read", "res-cache-check", f"r-{index}", "invoke")
+            for index in range(2):
+                auth.approve(
+                    "owner-cache-check",
+                    requester="worker-cache-check",
+                    worker="worker-cache-check",
+                    recipient="worker-cache-check",
+                    resource="res-cache-check",
+                    action="metadata.write",
+                    duration=30,
+                    request_key=f"w-{index}",
+                )
+            auth.restrict("steward-outside-perms", "organization", "res-cache-check")
+            auth.lift("steward-outside-perms", "organization", "res-cache-check")
+        # Permission and fixed-operation values share one Python string per authority.
+        read_approves = [e for e in first.events if e["phase"] == "approve" and e["operation"] == "metadata.read"]
+        write_approves = [e for e in first.events if e["phase"] == "approve" and e["operation"] == "metadata.write"]
+        invokes = [e for e in first.events if e["phase"] == "invoke"]
+        self.assertEqual((len(read_approves), len(write_approves), len(invokes)), (5, 2, 5))
+        for field in ("principal", "worker", "operation", "approved_resource", "requested_resource"):
+            vals = [e[field] for e in read_approves]
+            self.assertEqual((len(set(vals)), len(set(map(id, vals)))), (1, 1), field)
+        for field in ("operation", "requester"):
+            vals = [e[field] for e in write_approves]
+            self.assertEqual((len(set(vals)), len(set(map(id, vals)))), (1, 1), field)
+        self.assertIs(read_approves[0]["worker"], invokes[0]["principal"])
+        self.assertIs(read_approves[0]["worker"], write_approves[0]["requester"])
+        self.assertIs(read_approves[0]["approved_resource"], invokes[0]["requested_resource"])
+        # Separate authorities keep separate non-interned strings (not globally immortalized).
+        second_read = next(e for e in second.events if e["phase"] == "approve" and e["operation"] == "metadata.read")
+        second_write = next(e for e in second.events if e["phase"] == "approve" and e["operation"] == "metadata.write")
+        for field in ("principal", "worker", "approved_resource", "operation"):
+            self.assertIsNot(read_approves[0][field], second_read[field], field)
+        for field in ("operation", "requester"):
+            self.assertIsNot(write_approves[0][field], second_write[field], field)
+        # An actor outside permissions is never added to the cache across calls.
+        steward_events = [e for e in first.events if e["phase"] in ("restrict", "lift")]
+        self.assertEqual([e["principal"] for e in steward_events], ["steward-outside-perms", "steward-outside-perms"])
+        self.assertIsNot(steward_events[0]["principal"], steward_events[1]["principal"])
+
     def test_two_requests_for_the_last_pool_reads_admit_one(self):
         for _ in range(40):
             auth, start = self.authority(organization_reads=3), Barrier(2)
