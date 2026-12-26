@@ -15,7 +15,9 @@ The tool checks access **2 times**: before the call, and before a result leaves 
 > [!IMPORTANT]
 > Revocation cannot recall delivered data.
 
-![The Playground: Agent A is revoked and makes no new reads. Agent B completes its read.](docs/playground-comparison.png)
+## See it
+
+![Playground recording: the owner approves 2 agents, both read, the owner revokes Agent A, then A is denied and B completes.](docs/playground-revoke.gif)
 
 ## Try it
 
@@ -35,10 +37,47 @@ npm run dev
 
 Open <http://127.0.0.1:3100/playground>.
 
-## Go deeper
+## How it works
 
-| 🔧 Build | 📖 Learn | 🚦 Check |
-| --- | --- | --- |
-| [Protect a tool](docs/first-protected-tool.md) | [Full guide](docs/guide.md) | [Status](docs/guide.md#status) |
-| [Python](docs/python.md) · [Rust](rust/README.md) | [Architecture](ARD.md) | [Threat model](docs/guide.md#deep-dive) |
-| [Examples](docs/guide.md#examples--labs) | [Principles](docs/architecture-principles.md) | [Pitfalls](PITFALLS.md) |
+The tool runs beside your agents, on your host. It is not a hosted service.
+
+```mermaid
+sequenceDiagram
+    Agent->>Tool: Call with handle
+    Note over Tool: Check 1: access is live
+    Tool->>Storage: Read
+    Note over Tool: Check 2: access is still live
+    Tool-->>Agent: Result
+```
+
+If a check fails, the agent gets `Access denied`.
+
+## Why it is built this way
+
+| Choice | Why |
+| --- | --- |
+| Check at the tool | A token stays valid until it expires. |
+| Check 2 times | A cancel can arrive during a read. |
+| Bind the handle to 1 worker | A copied handle grants nothing. |
+| The host verifies identity | A name in a prompt proves nothing. |
+
+## Now and next
+
+```mermaid
+flowchart LR
+    N["✅ Now<br/>One host<br/>Reads and writes<br/>Python decides"] --> X["🔜 Next<br/>Rust becomes<br/>the default"] --> L["❓ Open<br/>More than<br/>one host"]
+```
+
+[Full status](docs/guide.md#status)
+
+## Start here
+
+| You are | Go to |
+| --- | --- |
+| 🆕 A new user | [Try it](#try-it) |
+| 🔧 An engineer | [Protect a tool](docs/first-protected-tool.md) |
+| 🤖 An AI engineer | [Connect an agent](sdk/python/README.md) |
+| 🛡️ A security evaluator | [Threat model](docs/guide.md#deep-dive) |
+| 📊 A stakeholder | [Product goals](PRD.md) |
+
+More: [Full guide](docs/guide.md) · [Architecture](ARD.md) · [Principles](docs/architecture-principles.md) · [Rust](rust/README.md) · [Pitfalls](PITFALLS.md)
