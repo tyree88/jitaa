@@ -20,7 +20,7 @@ expect_rejected "$tmp" 0
 printf '%s\n' 'CANARY_DO_NOT_PRINT' >"$tmp/report"
 ln -s "$tmp/report" "$tmp/link"
 expect_rejected "$tmp/link" 0
-for code in '' x -1 256 999999999999999999999; do
+for code in '' x -1 00 01 256 999999999999999999999; do
   expect_rejected "$tmp/report" "$code"
 done
 expect_rejected

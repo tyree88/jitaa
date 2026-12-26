@@ -6,7 +6,8 @@ if [ "$#" -ne 2 ]; then
   exit 2
 fi
 case "$2" in
-  ''|*[!0-9]*|????*) printf '%s\n' 'Invalid process exit code' >&2; exit 2 ;;
+  0|[1-9]|[1-9][0-9]|[12][0-9][0-9]) ;;
+  *) printf '%s\n' 'Invalid process exit code' >&2; exit 2 ;;
 esac
 if [ "$2" -gt 255 ]; then
   printf '%s\n' 'Invalid process exit code' >&2

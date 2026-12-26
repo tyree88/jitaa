@@ -20,11 +20,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Pull pinned scanner base image (no repository source mounted)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker --version
+          docker pull --platform linux/amd64 ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
       - name: Scan with OpenGrep (no account or source egress)
         shell: bash
         run: |
           set -euo pipefail
           scan="$(mktemp -d)"
+          trap 'rm -rf "$scan"' EXIT
           mkdir "$scan/source" "$scan/output" "$scan/rules"
           curl -fsSL --max-time 90 https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86 -o "$scan/opengrep"
           printf 'c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74  %s\n' "$scan/opengrep" | sha256sum -c -
