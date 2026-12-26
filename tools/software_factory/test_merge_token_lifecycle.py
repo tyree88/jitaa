@@ -220,6 +220,7 @@ class MergeTokenLifecycleTests(unittest.TestCase):
             mtl.load_merge_private_key(f"file:{key_file}")
 
         for bad_spec in ("", "env:EA_MERGE_TOKEN", "file:relative.pem", f"file:{key_dir}/../priv/merge.pem",
+                         "file:/Users/bad\x00key.pem",
                          "keychain:onlyone", "keychain:bad;cmd:acct", "keychain:a:b:c"):
             with self.assertRaises(mtl.TokenLifecycleError):
                 mtl.load_merge_private_key(bad_spec)
@@ -244,6 +245,18 @@ class MergeTokenLifecycleTests(unittest.TestCase):
             os.chmod(repo_key, 0o600)
             with self.assertRaisesRegex(mtl.TokenLifecycleError, "git repository"):
                 mtl.load_merge_private_key(f"file:{repo_key}")
+
+            # Broken .git symlink inside ancestor dir MUST also be rejected (U9-NB3)
+            broken_git = self.base / "broken-git-repo"
+            broken_git.mkdir(mode=0o700)
+            (broken_git / ".git").symlink_to(self.base / "nonexistent-git-dir")
+            bg_dir = broken_git / "sec"
+            bg_dir.mkdir(mode=0o700)
+            bg_key = bg_dir / "k.pem"
+            bg_key.write_bytes(self.pem)
+            os.chmod(bg_key, 0o600)
+            with self.assertRaisesRegex(mtl.TokenLifecycleError, "git repository"):
+                mtl.load_merge_private_key(f"file:{bg_key}")
 
             # Symlink leaf rejected
             sym = key_dir / "sym.pem"
@@ -574,6 +587,25 @@ class MergeTokenLifecycleTests(unittest.TestCase):
             )
         self._assert_fenced(sdir5b, label="rev-malformed-write-tok")
 
+        # 7b. Anomalous HTTP 201 with missing token field fences 'uncertain' (U9-NB2)
+        sdir5c = self.base / "rev-201-missing-tok"
+        sdir5c.mkdir(mode=0o700)
+        h5c = FakeAppApiHarness()
+        orig_handle_5c = h5c.handle_request
+        def _missing_write_tok(bearer, method, path, body=None):
+            if (method == "POST" and path == f"app/installations/{INSTALL_ID}/access_tokens"
+                    and (body or {}).get("permissions", {}).get("contents") == "write"):
+                return 201, {}, {"expires_at": EXP_OK}
+            return orig_handle_5c(bearer, method, path, body=body)
+        h5c.handle_request = _missing_write_tok
+        with self.assertRaisesRegex(mc.MergeRefusedError, "revocation failed"):
+            mc.coordinate_merge(
+                pr_number=336, head_sha=tmc.HEAD, execute=True,
+                token_provider=self._provider(h5c), state_dir=sdir5c,
+                now=NOW, **tmc.PINNED,
+            )
+        self._assert_fenced(sdir5c, label="rev-201-missing-tok")
+
         # 8. Transport error during PUT /merge fences 'uncertain' with both revoke=204 and revoke=500
         def _fail_put(_path, _body):
             raise mc.MergeRefusedError("GitHub API PUT request failed")
@@ -645,19 +677,20 @@ class MergeTokenLifecycleTests(unittest.TestCase):
         tmp_key = self.base / "cli-forbidden.pem"
         tmp_key.write_bytes(self.pem)
         os.chmod(tmp_key, 0o600)
-        for bad_exec_args, expected_substr in (
-            (["--execute"], "ephemeral App credentials"),
-            (["--execute", "--merge-app-id", str(MERGE_APP_ID)], "Partial merge App"),
-            (["--execute", "--merge-app-id", str(MERGE_APP_ID), "--merge-installation-id", str(INSTALL_ID)], "Partial merge App"),
-            (["--merge-app-id", str(MERGE_APP_ID)], "Partial merge App"),
-            (["--reviewer-app-id", str(mtl.OWNER_ID)], "--reviewer-app-id must be a positive non-owner integer"),
-            (["--reviewer-app-id", "0"], "--reviewer-app-id must be a positive non-owner integer"),
+        for bad_exec_args, expected_substrs in (
+            (["--execute"], ("ephemeral App credentials",)),
+            (["--execute", "--merge-app-id", str(MERGE_APP_ID)], ("Partial merge App",)),
+            (["--execute", "--merge-app-id", str(MERGE_APP_ID), "--merge-installation-id", str(INSTALL_ID)], ("Partial merge App",)),
+            (["--merge-app-id", str(MERGE_APP_ID)], ("Partial merge App",)),
+            (["--reviewer-app-id", str(mtl.OWNER_ID)], ("--reviewer-app-id must be a positive non-owner integer",)),
+            (["--reviewer-app-id", "0"], ("--reviewer-app-id must be a positive non-owner integer",)),
             (["--execute", "--merge-app-id", str(MERGE_APP_ID), "--merge-installation-id", str(INSTALL_ID),
-             "--merge-key-spec", "file:/tmp/forbidden-merge-key.pem"], "Partial merge App"),
+             "--merge-key-spec", "file:/tmp/forbidden-merge-key.pem"], ("Partial merge App",)),
             (["--execute", "--merge-app-id", str(MERGE_APP_ID), "--merge-installation-id", str(INSTALL_ID),
-             "--merge-key-spec", "file:/tmp/forbidden-merge-key.pem", "--reviewer-app-id", str(REVIEWER_APP_ID)], "symlink"),
+             "--merge-key-spec", "file:/tmp/forbidden-merge-key.pem", "--reviewer-app-id", str(REVIEWER_APP_ID)],
+             ("symlink", "does not exist", "forbidden temporary")),
             (["--execute", "--merge-app-id", str(MERGE_APP_ID), "--merge-installation-id", str(INSTALL_ID),
-             "--merge-key-spec", f"file:{tmp_key}", "--reviewer-app-id", str(REVIEWER_APP_ID)], "forbidden temporary"),
+             "--merge-key-spec", f"file:{tmp_key}", "--reviewer-app-id", str(REVIEWER_APP_ID)], ("forbidden temporary",)),
         ):
             proc = subprocess.run(
                 [sys.executable, script, *base_args, *bad_exec_args],
@@ -666,7 +699,66 @@ class MergeTokenLifecycleTests(unittest.TestCase):
             )
             self.assertNotEqual(proc.returncode, 0, msg=f"CLI unexpectedly exited 0 for {bad_exec_args}")
             self.assertNotIn("Traceback", proc.stderr, msg=f"CLI crashed with Traceback for {bad_exec_args}: {proc.stderr}")
-            self.assertIn(expected_substr, proc.stderr, msg=f"Unexpected CLI stderr for {bad_exec_args}: {proc.stderr}")
+            self.assertTrue(
+                any(s in proc.stderr for s in expected_substrs),
+                msg=f"Unexpected CLI stderr for {bad_exec_args}: {proc.stderr}",
+            )
+
+        # 2b. U9-B1 & U9-NB1: invalid --pr/--head-sha, same app ID, active STOP, and key in --state-dir refuse BEFORE key load
+        stop_dir = self.base / "cli-stop"
+        stop_dir.mkdir(mode=0o700)
+        (stop_dir / "STOP").write_text("halt\n", encoding="utf-8")
+        sentinel_key = "keychain:never-call-security:sentinel"
+        for cli_args, expected_substr in (
+            (["--pr", "0", "--head-sha", tmc.HEAD, "--reviewer-bot-id", str(tmc.BOT_ID),
+              "--reviewer-bot-login", tmc.BOT_LOGIN, "--execute",
+              "--merge-app-id", str(MERGE_APP_ID), "--merge-installation-id", str(INSTALL_ID),
+              "--merge-key-spec", sentinel_key, "--reviewer-app-id", str(REVIEWER_APP_ID)], "--pr must be a positive integer"),
+            (["--pr", "336", "--head-sha", "not-a-sha", "--reviewer-bot-id", str(tmc.BOT_ID),
+              "--reviewer-bot-login", tmc.BOT_LOGIN, "--execute",
+              "--merge-app-id", str(MERGE_APP_ID), "--merge-installation-id", str(INSTALL_ID),
+              "--merge-key-spec", sentinel_key, "--reviewer-app-id", str(REVIEWER_APP_ID)], "--head-sha must be a 40-character"),
+            ([*base_args, "--execute", "--merge-app-id", str(REVIEWER_APP_ID),
+              "--merge-installation-id", str(INSTALL_ID), "--merge-key-spec", sentinel_key,
+              "--reviewer-app-id", str(REVIEWER_APP_ID)], "--merge-app-id must be distinct"),
+            ([*base_args, "--state-dir", str(stop_dir), "--execute",
+              "--merge-app-id", str(MERGE_APP_ID), "--merge-installation-id", str(INSTALL_ID),
+              "--merge-key-spec", sentinel_key, "--reviewer-app-id", str(REVIEWER_APP_ID)], "kill switch"),
+        ):
+            proc = subprocess.run(
+                [sys.executable, script, *cli_args],
+                env={"PATH": "/usr/bin:/bin"},
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertNotIn("Keychain", proc.stderr, msg=f"Loaded key prematurely for {cli_args}: {proc.stderr}")
+            self.assertIn(expected_substr, proc.stderr, msg=f"Wrong refusal for {cli_args}: {proc.stderr}")
+
+        # U9-NB1: main() passes state_dir/local_ci_state/trusted_snapshot into extra_forbidden_roots
+        with patch.object(mtl, "FORBIDDEN_KEY_ROOTS", ()), patch.object(tempfile, "gettempdir", return_value="/nonexistent-tmp"):
+            st_key = self.state / "merge.pem"
+            st_key.write_bytes(self.pem)
+            os.chmod(st_key, 0o600)
+            with self.assertRaisesRegex(mc.MergeRefusedError, "forbidden"):
+                mc.main([
+                    *base_args, "--state-dir", str(self.state), "--execute",
+                    "--merge-app-id", str(MERGE_APP_ID), "--merge-installation-id", str(INSTALL_ID),
+                    "--merge-key-spec", f"file:{st_key}", "--reviewer-app-id", str(REVIEWER_APP_ID),
+                ])
+
+        # U9-B1: coordinate_merge refuses invalid pr_number/head_sha with 0 mint requests & 0 log writes
+        sdir_bad_args = self.base / "bad-args"
+        sdir_bad_args.mkdir(mode=0o700)
+        for bad_pr, bad_sha in ((0, tmc.HEAD), (True, tmc.HEAD), (336, "not-a-sha")):
+            h_bad = FakeAppApiHarness(revoke_statuses=[500], returned_perms_by_phase={"read": {**mtl.MERGE_READ_PERMISSIONS, "contents": "write"}})
+            with self.assertRaises(mc.MergeRefusedError):
+                mc.coordinate_merge(
+                    pr_number=bad_pr, head_sha=bad_sha, execute=True,
+                    token_provider=self._provider(h_bad), state_dir=sdir_bad_args,
+                    now=NOW, **tmc.PINNED,
+                )
+            self.assertEqual(h_bad.mint_requests, [])
+            self.assertFalse((sdir_bad_args / "merges.jsonl").exists())
 
         # 3. Python API execute=True without token_provider or explicit HTTPS client fails closed
         with self.assertRaisesRegex(mc.MergeRefusedError, "ephemeral token_provider"):
@@ -675,6 +767,32 @@ class MergeTokenLifecycleTests(unittest.TestCase):
                 client=None, token_provider=None, state_dir=self.state,
                 now=NOW, **tmc.PINNED,
             )
+
+        # 4. U9-B2: slow Phase 1 (>= 65s) with production now=None mints a FRESH Phase 2 App JWT (not expired!)
+        clock = [NOW]
+        advanced = [False]
+        def _advance_clock_in_phase1(path):
+            if not advanced[0] and "/statuses" in path:
+                clock[0] = NOW + 65
+                advanced[0] = True
+        exp_after = datetime.fromtimestamp(NOW + 65 + 3600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        h_slow = FakeAppApiHarness(returned_expires_at=exp_after, on_phase1_read=_advance_clock_in_phase1)
+        sdir_slow = self.base / "slow-phase1"
+        sdir_slow.mkdir(mode=0o700)
+        with patch.object(mc.time, "time", side_effect=lambda: clock[0]), \
+             patch.object(mtl.time, "time", side_effect=lambda: clock[0]):
+            res_slow = mc.coordinate_merge(
+                pr_number=336, head_sha=tmc.HEAD, execute=True,
+                token_provider=self._provider(h_slow), state_dir=sdir_slow,
+                now=None, **tmc.PINNED,
+            )
+        self.assertEqual(res_slow["state"], "merged")
+        self.assertEqual(len(h_slow.mint_requests), 2)
+        p1_payload = json.loads(base64.urlsafe_b64decode(h_slow.mint_requests[0]["jwt"].split(".")[1] + "=="))
+        p2_payload = json.loads(base64.urlsafe_b64decode(h_slow.mint_requests[1]["jwt"].split(".")[1] + "=="))
+        self.assertEqual(p1_payload["exp"], NOW + 60)
+        self.assertEqual(p2_payload["exp"], NOW + 65 + 60)
+        self.assertGreater(p2_payload["exp"], NOW + 65)
 
     def test_real_https_client_integration_with_fake_opener_for_201_204_and_error_redaction(self):
         class _FakeResp:

@@ -1409,6 +1409,10 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
        (any write-token revocation failure fences the coordinator as `"uncertain"`).
     """
     ts = _validate_timestamp(now)
+    if not _is_positive_int(pr_number):
+        raise MergeRefusedError("pr_number must be a positive integer")
+    if not isinstance(head_sha, str) or not HEX40.fullmatch(head_sha):
+        raise MergeRefusedError("head_sha must be a 40-character lowercase hex commit SHA")
     _check_kill_switch(state_dir, kill_switch=kill_switch)
     _validate_reviewer_identity(reviewer_bot_id, reviewer_bot_login)
     if client is not None and token_provider is not None:
@@ -1448,7 +1452,7 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
         # U9 Phase 1: strictly read-only single-repo installation token, revoked before Phase 2.
         read_rev = {}
         try:
-            with token_provider.read_client(now=ts, revocation_state=read_rev) as read_client:
+            with token_provider.read_client(now=now, revocation_state=read_rev) as read_client:
                 verified = verify_merge_candidate(
                     read_client, pr_number=pr_number, head_sha=head_sha,
                     reviewer_bot_id=reviewer_bot_id,
@@ -1497,7 +1501,7 @@ def coordinate_merge(*, pr_number, head_sha, execute=False, client=None,
         outcome = None
         phase2_exc = None
         try:
-            with token_provider.write_client(now=ts, revocation_state=write_rev) as write_client:
+            with token_provider.write_client(now=now, revocation_state=write_rev) as write_client:
                 exec_state["entered_write_scope"] = True
                 outcome = _execute_pre_put_and_merge(
                     write_client, dir_fd=dir_fd, verified=verified, pr_number=pr_number,
@@ -1628,6 +1632,10 @@ def main(argv=None):
             "Ambient static EA_MERGE_TOKEN environment variable is prohibited (U9); "
             "unset it and supply short-lived App credentials inside a Step 0 boundary"
         )
+    if not _is_positive_int(args.pr):
+        raise MergeRefusedError("--pr must be a positive integer")
+    if not isinstance(args.head_sha, str) or not HEX40.fullmatch(args.head_sha):
+        raise MergeRefusedError("--head-sha must be a 40-character lowercase hex commit SHA")
     _validate_reviewer_identity(args.reviewer_bot_id, args.reviewer_bot_login)
 
     if args.reviewer_app_id is not None:
@@ -1650,8 +1658,20 @@ def main(argv=None):
 
     token_provider = None
     if all_app:
+        if not _is_positive_int(args.merge_app_id) or args.merge_app_id == OWNER_ID:
+            raise MergeRefusedError("--merge-app-id must be a positive non-owner integer")
+        if args.merge_app_id == args.reviewer_app_id:
+            raise MergeRefusedError("--merge-app-id must be distinct from --reviewer-app-id")
+        if not _is_positive_int(args.merge_installation_id):
+            raise MergeRefusedError("--merge-installation-id must be a positive integer")
+        _check_kill_switch(args.state_dir, kill_switch=args.kill_switch)
+        extra_forbidden = tuple(
+            p for p in (args.state_dir, args.local_ci_state, args.trusted_snapshot) if p is not None
+        )
         try:
-            pem_bytes = mtl.load_merge_private_key(args.merge_key_spec)
+            pem_bytes = mtl.load_merge_private_key(
+                args.merge_key_spec, extra_forbidden_roots=extra_forbidden,
+            )
             token_provider = mtl.GitHubAppMergeTokenProvider(
                 app_id=args.merge_app_id,
                 installation_id=args.merge_installation_id,

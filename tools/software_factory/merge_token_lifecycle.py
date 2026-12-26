@@ -168,7 +168,7 @@ def _reject_path_symlinks(path):
         cur = cur / part
         try:
             st = os.lstat(cur)
-        except OSError:
+        except (OSError, ValueError):
             raise TokenLifecycleError("Private key path or ancestor does not exist") from None
         if stat.S_ISLNK(st.st_mode):
             raise TokenLifecycleError("Private key path and all ancestors must not be symlinks")
@@ -196,27 +196,27 @@ def _open_private_dir_fd(directory, label):
 
 def validate_key_file_path(raw_path, *, extra_forbidden_roots=()):
     """Reject relative, '..'-containing, symlinked, temp, shared-state, or git-repo key paths."""
-    if not raw_path or not isinstance(raw_path, str):
-        raise TokenLifecycleError("Key file path is required")
+    if not raw_path or not isinstance(raw_path, str) or "\x00" in raw_path:
+        raise TokenLifecycleError("Key file path is required and must not contain NUL bytes")
     path = Path(raw_path)
     if not path.is_absolute() or ".." in path.parts:
         raise TokenLifecycleError("Key file path must be canonical absolute without '..'")
     _reject_path_symlinks(path)
     try:
         resolved_parent = path.parent.resolve(strict=True)
-    except OSError:
+    except (OSError, ValueError):
         raise TokenLifecycleError("Key parent directory cannot be resolved") from None
     resolved = resolved_parent / path.name
     sys_tmp = Path(tempfile.gettempdir()).resolve(strict=False)
     forbidden = {
-        p.resolve(strict=False)
+        Path(p).resolve(strict=False)
         for p in (*FORBIDDEN_KEY_ROOTS, sys_tmp, *DEFAULT_FORBIDDEN_STATE_DIRS, *extra_forbidden_roots)
     }
     for root in forbidden:
         if _is_within(resolved, root):
             raise TokenLifecycleError("Key file path lies inside a forbidden temporary or shared state directory")
     for ancestor in (resolved_parent, *resolved_parent.parents):
-        if (ancestor / ".git").exists():
+        if os.path.lexists(ancestor / ".git"):
             raise TokenLifecycleError("Key file path must not lie inside any git repository")
     return resolved
 
@@ -254,9 +254,9 @@ def load_merge_private_key(spec, *, extra_forbidden_roots=()):
             )
             try:
                 fd = os.open(resolved.name, leaf_flags, dir_fd=dir_fd)
+                info = os.fstat(fd)
             except OSError:
                 raise TokenLifecycleError("Unable to open private key file safely") from None
-            info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
                 raise TokenLifecycleError("Private key path is not a regular file")
             if info.st_nlink != 1:
@@ -267,14 +267,17 @@ def load_merge_private_key(spec, *, extra_forbidden_roots=()):
                 raise TokenLifecycleError("Private key file size is out of bounds")
             chunks = []
             total = 0
-            while True:
-                chunk = os.read(fd, 4096)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_PEM_BYTES:
-                    raise TokenLifecycleError("Private key file exceeds size bound while reading")
-                chunks.append(chunk)
+            try:
+                while True:
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_PEM_BYTES:
+                        raise TokenLifecycleError("Private key file exceeds size bound while reading")
+                    chunks.append(chunk)
+            except OSError:
+                raise TokenLifecycleError("Unable to read private key file safely") from None
         finally:
             if fd is not None:
                 os.close(fd)
@@ -404,29 +407,31 @@ class GitHubAppMergeTokenProvider:
                 body={"repository_ids": [REPO_ID], "permissions": dict(permissions)},
             )
         except Exception as exc:
-            del app_jwt
             if isinstance(exc, TokenLifecycleError):
                 raise
             raise TokenLifecycleError("Failed to mint scoped installation token") from None
-        except BaseException:
-            del app_jwt
-            raise
-        del app_jwt
+        finally:
+            app_jwt = None
+            jwt_client = None
 
+        # Track minted immediately on HTTP 201 (even if token field is missing/corrupt) so Phase 2 fences.
+        if status == 201 and revocation_state is not None:
+            revocation_state["minted"] = True
         raw_token = resp.get("token") if isinstance(resp, dict) else None
         if status != 201 or not isinstance(raw_token, str) or not raw_token:
+            resp = None
+            raw_token = None
             raise TokenLifecycleError(f"Failed to mint scoped installation token (HTTP {status})")
 
-        # Track minted immediately once HTTP 201 returns a token so even interrupted over-scope revocations fence.
-        if revocation_state is not None:
-            revocation_state["minted"] = True
         token = validate_bearer_token_syntax(raw_token, label="Installation token")
+        raw_token = None
         token_client = self._client_factory(token)
         primary_exc = None
         revoked = False
         rev_status = None
         try:
             _, expires_at = verify_installation_token_response(resp, permissions, now=ts)
+            resp = None
             if revocation_state is not None:
                 revocation_state["scope_verified"] = True
                 revocation_state["expires_at"] = expires_at
@@ -435,6 +440,7 @@ class GitHubAppMergeTokenProvider:
             primary_exc = exc
             raise
         finally:
+            resp = None
             revoke_err = None
             try:
                 rev_status, _, _ = token_client.request("DELETE", "installation/token")
@@ -446,7 +452,8 @@ class GitHubAppMergeTokenProvider:
                 if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                     revoke_err = exc
             finally:
-                del token
+                token = None
+                token_client = None
                 if revocation_state is not None:
                     revocation_state["revoked"] = revoked
                     revocation_state["revoke_http_status"] = rev_status
