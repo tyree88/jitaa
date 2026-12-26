@@ -1,4 +1,4 @@
-"""Vercel Python Function entrypoint for Option A remote dev-merge[bot] authority.
+"""Vercel Python Function entrypoint for Option A remote `dev-merge[bot]` authority.
 
 Runs ONLY in isolated Vercel Production (deployed from maintainer-only `main`).
 Defaults strictly to dry-run (`EA_ALLOW_LIVE_MERGE != "1"`). Zero local private keys.
@@ -16,12 +16,31 @@ if str(_HERE) not in sys.path:
 import authority_core as core
 
 
-def _make_store_from_env():
-    url = os.environ.get("UPSTASH_REDIS_REST_URL", "").strip()
-    token = os.environ.get("UPSTASH_REDIS_REST_TOKEN", "").strip()
+def _make_store_from_env(environ=None):
+    env = os.environ if environ is None else environ
+    url = env.get("UPSTASH_REDIS_REST_URL", "").strip()
+    token = env.get("UPSTASH_REDIS_REST_TOKEN", "").strip()
     if not url or not token:
         raise core.FenceStoreError("Durable fence store credentials are not configured")
     return core.UpstashRestFenceStore(rest_url=url, rest_token=token)
+
+
+def _parse_content_length(headers):
+    """Require exactly one ASCII-digit Content-Length header within 1..MAX_WEBHOOK_BYTES."""
+    if hasattr(headers, "get_all"):
+        values = headers.get_all("Content-Length") or []
+    else:
+        val = headers.get("Content-Length")
+        values = [val] if val is not None else []
+    if len(values) != 1:
+        return None, 411, "content_length_required"
+    cl_raw = str(values[0]).strip()
+    if not cl_raw or not cl_raw.isascii() or not cl_raw.isdigit():
+        return None, 400, "invalid_content_length"
+    cl = int(cl_raw)
+    if cl <= 0 or cl > core.MAX_WEBHOOK_BYTES:
+        return None, 413, "payload_too_large"
+    return cl, None, None
 
 
 class handler(BaseHTTPRequestHandler):
@@ -35,37 +54,37 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self):
-        # Minimal liveness metadata only — never echoes secrets or App IDs.
-        self._send_json(200, {
-            "ok": True,
-            "service": "ea-remote-merge-authority",
-            "repo_id": core.REPO_ID,
-            "mode": "execute" if os.environ.get("EA_ALLOW_LIVE_MERGE", "0").strip() == "1" else "dry-run",
-            "kill_switch_active": os.environ.get("AUTHORITY_KILL_SWITCH", "").strip() == "1",
-        })
+        # Minimal unauthenticated liveness only — does not disclose mode, repo_id, or kill-switch state.
+        self._send_json(200, {"ok": True, "service": "ea-remote-merge-authority"})
 
     def do_POST(self):
-        cl_raw = self.headers.get("Content-Length", "")
-        if not cl_raw.isdigit():
-            self._send_json(411, {"ok": False, "error": "content_length_required"})
-            return
-        cl = int(cl_raw)
-        if cl <= 0 or cl > core.MAX_WEBHOOK_BYTES:
-            self._send_json(413, {"ok": False, "error": "payload_too_large"})
-            return
-        raw_body = self.rfile.read(cl)
         try:
-            store = _make_store_from_env()
-        except core.FenceStoreError:
-            self._send_json(503, {"ok": False, "error": "fence_store_unavailable"})
-            return
-        status, payload = core.handle_merge_webhook(
-            method="POST",
-            headers=dict(self.headers.items()),
-            raw_body=raw_body,
-            fence_store=store,
-        )
-        self._send_json(status, payload)
+            cl, err_status, err_code = _parse_content_length(self.headers)
+            if err_status is not None:
+                self._send_json(err_status, {"ok": False, "error": err_code})
+                return
+            try:
+                raw_body = self.rfile.read(cl)
+            except OSError:
+                self._send_json(400, {"ok": False, "error": "body_read_failed"})
+                return
+            if not isinstance(raw_body, (bytes, bytearray)) or len(raw_body) != cl:
+                self._send_json(400, {"ok": False, "error": "truncated_request_body"})
+                return
+            try:
+                store = _make_store_from_env()
+            except (core.FenceStoreError, core.mtl.TokenLifecycleError):
+                self._send_json(503, {"ok": False, "error": "fence_store_unavailable"})
+                return
+            status, payload = core.handle_merge_webhook(
+                method="POST",
+                headers=dict(self.headers.items()),
+                raw_body=raw_body,
+                fence_store=store,
+            )
+            self._send_json(status, payload)
+        except Exception:
+            self._send_json(500, {"ok": False, "error": "internal_authority_error"})
 
     def log_message(self, format, *args):  # noqa: A002 - suppress raw header/query logs
         return
