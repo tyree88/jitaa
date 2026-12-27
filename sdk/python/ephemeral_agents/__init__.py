@@ -1,5 +1,6 @@
 """Small blocking MCP client for the EA gateway: its JSON response mode on loopback, or the channel this process inherited."""
 from http.client import HTTPConnection
+from contextlib import suppress
 import json
 import os
 import socket
@@ -56,13 +57,13 @@ class Agent:
         if len(raw) > limit:
             raise RuntimeError("Gateway response exceeds the client limit")
         payload = json.loads(raw)
-        if payload.get("id") != req["id"]:
+        if type(payload) is not dict or payload.get("id") != req["id"]:
             raise RuntimeError("MCP request failed")
         return payload
 
     def _frame(self, req, limit):
         """One request on the channel at a time, also between threads."""
-        frame = json.dumps(req).encode() + b"\n"
+        frame = json.dumps(req, allow_nan=False).encode() + b"\n"
         with self._lock:
             if not self._channel:  # Another thread's request ended it meanwhile.
                 raise ConnectionError("The gateway ended the channel")
@@ -75,6 +76,8 @@ class Agent:
                     if req["method"] == "close":
                         return
                     raise ConnectionError("The gateway ended the channel")
+                if not raw.endswith(b"\n"):  # A frame that was cut short.
+                    raise RuntimeError("MCP request failed")
                 payload = self._answer(req, raw, limit)
             except BaseException:
                 # A late answer must never be read as the next one, so anything but a clear answer is the end.
@@ -92,7 +95,7 @@ class Agent:
         conn = HTTPConnection("127.0.0.1", self._port, timeout=self._timeout)
         try:
             conn.request("DELETE" if method == "close" else "POST", "/ops/mcp",
-                         None if method == "close" else json.dumps(req).encode(), headers)
+                         None if method == "close" else json.dumps(req, allow_nan=False).encode(), headers)
             res = conn.getresponse()
             if res.status in (401, 403, 404):
                 raise PermissionError("Gateway session refused")
@@ -112,9 +115,14 @@ class Agent:
     def __enter__(self):
         if self._session or not (self._key or self._channel):
             raise RuntimeError("Use a fresh execution")
-        self._send("initialize", {"protocolVersion": self._version, "capabilities": {},
-                                  "clientInfo": {"name": "ea-python", "version": "0.1.0"}})
-        self._send("notifications/initialized")
+        try:
+            self._send("initialize", {"protocolVersion": self._version, "capabilities": {},
+                                      "clientInfo": {"name": "ea-python", "version": "0.1.0"}})
+            self._send("notifications/initialized")
+        except BaseException:
+            with suppress(Exception):  # __exit__ never runs, so release the channel or the session here.
+                self.close()
+            raise
         return self
 
     def list_tools(self):
