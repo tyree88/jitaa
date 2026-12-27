@@ -153,7 +153,7 @@ impl Host {
             .asked
             .cases
             .iter()
-            .filter_map(|(number, (case, answer))| {
+            .filter_map(|(number, (_, answer))| {
                 let Answer::Accepted(terms, _, host_key) = answer else {
                     return None;
                 };
@@ -161,16 +161,18 @@ impl Host {
                     .requests
                     .get(&terms.owner, host_key)
                     .and_then(|serial| self.approvals.get(serial))
-                    .is_none_or(|held| !super::open(held.state));
-                (case.worker == worker && terminal).then_some(*number)
+                    // Nothing sweeps a lapsed assignment, so its deadline ends it here. An unusable clock releases nothing.
+                    .is_none_or(|held| {
+                        !super::open(held.state)
+                            || super::finite(now).is_some_and(|now| now >= held.deadline)
+                    });
+                terminal.then_some(*number)
             })
             .collect();
-        if !ended.is_empty() {
-            self.asked.cases.retain(|number, _| !ended.contains(number));
-            self.asked
-                .references
-                .retain(|_, number| !ended.contains(number));
-        }
+        self.asked.cases.retain(|number, _| !ended.contains(number));
+        self.asked
+            .references
+            .retain(|_, number| !ended.contains(number));
         if self.asked.holds(worker) >= REFERENCES {
             // This reference names no case. Taking it reads like any unanswered one.
             self.withheld(PHASE, "limit", worker, target, request_id, now);

@@ -2630,6 +2630,16 @@ class AuthorizationCases:
         self.escalate()
         self.assertEqual(self.auth.events[-1]["reason"], "pending")
         self.assertEqual(len(self.auth.escalations(self.owner)), 1)
+        # The slots of open assignments stay full until their deadline, also when the clock cannot be read.
+        self.escalate()
+        self.assertEqual(self.auth.events[-1]["reason"], "limit")
+        self.lab.now = float("nan")
+        self.escalate()
+        self.assertEqual(self.auth.events[-1]["reason"], "limit")
+        # An assignment that ended only by its deadline releases its slot, though no call touched its handle.
+        self.lab.now = 1000
+        self.escalate()
+        self.assertEqual(self.auth.events[-1]["reason"], "pending")
 
     # principle P29
     def test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call(self):

@@ -973,10 +973,13 @@ class Authority:
                                    request_id, worker, resource)
                 raise PermissionError("Access denied")
             reference = secrets.token_hex(12)
+            now = self._sample()
+            # Nothing sweeps a lapsed assignment, so its deadline ends it here. An unusable clock releases nothing.
             ended = {
                 name for name, case in self._escalations.items()
-                if case["worker"] == worker and case["state"] == "accepted"
-                and getattr(self._assignments.get(case.get("handle")), "state", None) not in OPEN
+                if case["state"] == "accepted"
+                and (getattr(self._assignments.get(case["handle"]), "state", None) not in OPEN
+                     or usable(now) and now >= self._assignments[case["handle"]].deadline)
             }
             for name in ended:
                 del self._escalations[name]

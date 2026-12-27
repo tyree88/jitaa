@@ -406,4 +406,19 @@ fn terminal_accepted_escalations_release_their_slots() {
         .unwrap();
     assert_eq!(last(&book), ("escalate", "pending"));
     assert_eq!(host.escalations("owner").len(), 1);
+
+    // Open assignments keep their slots until their deadline, also when the clock cannot be read.
+    let _ = host
+        .escalate("worker-a", "alpha", "Full again?", "e-full2", NOW)
+        .unwrap();
+    assert_eq!(last(&book), ("escalate", "limit"));
+    let _ = host
+        .escalate("worker-a", "alpha", "No clock?", "e-blind", Some(f64::NAN))
+        .unwrap();
+    assert_eq!(last(&book), ("escalate", "limit"));
+    // Assignments that ended only by their deadline release their slots, though no call touched their handles.
+    let _ = host
+        .escalate("worker-a", "alpha", "Late?", "e-late", Some(1000.0))
+        .unwrap();
+    assert_eq!(last(&book), ("escalate", "pending"));
 }

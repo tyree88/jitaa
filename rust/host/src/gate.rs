@@ -489,9 +489,8 @@ impl Turn<'_> {
             fn drop(&mut self) {
                 if self.turn.host.is_none() {
                     let gate = self.turn.gate;
-                    let turns = gate.turns();
-                    if turns.deciding != Some(thread::current().id()) {
-                        gate.take(turns);
+                    if gate.decider() != Some(thread::current().id()) {
+                        gate.block(&|| gate.take(gate.turns()));
                     }
                     self.turn.host = Some(gate.host.lock().unwrap_or_else(PoisonError::into_inner));
                 }
@@ -660,5 +659,96 @@ mod turn_tests {
             .with(|h| h.approvals.get(&serial).map(|a| a.stopping))
             .unwrap();
         assert_eq!(stopping, Some(0));
+    }
+
+    static INTERPRETER: Mutex<()> = Mutex::new(());
+    static STALL: AtomicBool = AtomicBool::new(false);
+    static STALL_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    thread_local!(static HELD: std::cell::RefCell<Option<MutexGuard<'static, ()>>> = const { std::cell::RefCell::new(None) });
+
+    /// Like the product's `idle`: let go of the interpreter lock during the wait and take it back after. When armed,
+    /// it panics while the thread still holds that lock.
+    fn interpreter_idle(step: &(dyn Fn() + Sync)) {
+        if STALL.swap(false, SeqCst) {
+            STALL_HOOK.lock().unwrap().take().unwrap()();
+            panic!("idle panicked holding the interpreter lock");
+        }
+        let held = HELD.with(|held| held.borrow_mut().take());
+        let had = held.is_some();
+        drop(held);
+        step();
+        if had {
+            HELD.with(|held| {
+                *held.borrow_mut() =
+                    Some(INTERPRETER.lock().unwrap_or_else(PoisonError::into_inner))
+            });
+        }
+    }
+
+    #[test]
+    fn drain_unwinds_without_holding_the_interpreter_lock_against_the_turn() {
+        let mut host = crate::tests::host();
+        let req = Request {
+            worker: "worker-a".into(),
+            action: "metadata.write".into(),
+            resource: "alpha".into(),
+            recipient: "worker-a".into(),
+            duration: 60,
+            request_key: "k-lock".into(),
+            reads: None,
+            capability: None,
+            adapter: None,
+            effect: None,
+        };
+        let handle = host
+            .approve("owner", None, false, req, || Some(0.0))
+            .unwrap()
+            .handle;
+        let ask = Use {
+            phase: Phase::Invoke,
+            worker: "worker-a",
+            action: "metadata.write",
+            resource: "alpha",
+            request_id: "r1",
+            adapter: None,
+            task: None,
+        };
+        host.authorize(&handle, ask, Some(0.0)).unwrap();
+        let release = Use {
+            phase: Phase::Release,
+            ..ask
+        };
+        host.authorize(&handle, release, Some(0.0)).unwrap();
+        let gate = Arc::new(Gate::new(host, Box::new(|| Some(0.0))).blocking_in(interpreter_idle));
+        let (idle_tx, idle_rx) = channel();
+        let (turn_tx, turn_rx) = channel();
+        let (done_tx, done_rx) = channel();
+        *STALL_HOOK.lock().unwrap() = Some(Box::new(move || {
+            idle_tx.send(()).unwrap();
+            turn_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        STALL.store(true, SeqCst);
+        let g1 = Arc::clone(&gate);
+        thread::spawn(move || {
+            HELD.with(|held| {
+                *held.borrow_mut() =
+                    Some(INTERPRETER.lock().unwrap_or_else(PoisonError::into_inner))
+            });
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let _ = g1.close("owner", &handle, Ending::Cancel, Duration::from_secs(5));
+            }));
+            done_tx.send(()).unwrap();
+        });
+        idle_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Another thread has the turn and needs the interpreter lock that the first thread still holds.
+        let g2 = Arc::clone(&gate);
+        thread::spawn(move || {
+            let _ = g2.with(|_| {
+                turn_tx.send(()).unwrap();
+                drop(INTERPRETER.lock().unwrap_or_else(PoisonError::into_inner));
+            });
+        });
+        // Without the wait inside `block`, the first thread waits for the turn with the lock and neither goes on.
+        assert!(done_rx.recv_timeout(Duration::from_secs(5)).is_ok());
     }
 }
