@@ -28,6 +28,7 @@ async function register(page,name,external=false,task='Monitor the readiness of 
     await page.getByRole('combobox',{name:'Local model'}).selectOption({label:model},{timeout:10000})
   }
   await page.getByLabel('Agent name').fill(name)
+  for(const box of await page.getByRole('group',{name:'What this agent can find'}).getByRole('checkbox').all()) await box.check()
   await expect(page.getByRole('combobox',{name:'Deployment',exact:true})).toHaveCount(0)
   await click(page,external?'Create connection key':'Start agent')
 }

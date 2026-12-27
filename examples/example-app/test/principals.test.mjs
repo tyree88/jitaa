@@ -7,7 +7,7 @@
 // worker processes, a real counting MCP provider on loopback, and a real local stdio command.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {createServer} from 'node:http'
+import {createServer,request} from 'node:http'
 import {spawn} from 'node:child_process'
 import {randomBytes,randomUUID} from 'node:crypto'
 import {once} from 'node:events'
@@ -217,7 +217,7 @@ test('owners sign in with hashed keys and wrong principals cannot see or act acr
   const added=await alice.post('feeds',{action:'add',config:{name:'Provider',type:'mcp',url:provider.url}})
   assert.equal(added.status,201)
   await until('provider synced',()=>aStream.latest().sources.find(s=>s.id===added.data.id)?.state==='Synced')
-  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker A',type:'gateway',route:{local:false}}})
+  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker A',type:'gateway',route:{local:false,discover:[added.data.id]}}})
   assert.equal(gw.status,201)
   const worker=await startWorker(t,origin,gw.data.credential)
 
@@ -268,6 +268,30 @@ test('owners sign in with hashed keys and wrong principals cannot see or act acr
   for(const secret of [aliceKey,bobKey,aliceHash,bobHash,sentinel]) assert.ok(!dump.includes(secret),'Leaked secret')
 })
 
+test('a key file with two active entries for one principal is refused, so no key gains the workspaces of another',async t=>{
+  const firstKey='ea_owner_'+randomBytes(24).toString('hex')
+  const secondKey='ea_owner_'+randomBytes(24).toString('hex')
+  const first={principal:'alice',keyHash:hashOwnerKey(firstKey),workspaces:['ws-a']}
+  const second={principal:'alice',keyHash:hashOwnerKey(secondKey),workspaces:['ws-b']}
+  const dir=mkdtempSync(join(tmpdir(),'ea-owners-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  async function signIn(owners,key){
+    const file=join(dir,randomUUID()+'.json')
+    writeFileSync(file,JSON.stringify({owners}))
+    const {origin}=await startHost(t,{verifier:loadPrincipals(file)})
+    const alice=clientFor(origin)
+    const login=await alice.post('session',{key})
+    return {login:login.status,switched:(await alice.post('session',{workspace:'ws-b'})).status}
+  }
+
+  // The first key may never open ws-b, and the host accepts no key from such a file.
+  assert.deepEqual(await signIn([first,second],firstKey),{login:503,switched:401})
+  // A replaced key can stay in the file as inactive. It opens nothing, and the new key keeps its own workspace.
+  const replaced=[{...first,active:false},second]
+  assert.deepEqual(await signIn(replaced,firstKey),{login:401,switched:401})
+  assert.deepEqual(await signIn(replaced,secondKey),{login:200,switched:200})
+})
+
 test('worker traffic and exporter credentials cannot perform owner actions',async t=>{
   const aliceKey='ea_owner_'+randomBytes(24).toString('hex')
   const verifier=keyVerifier([{principal:'alice',keyHash:hashOwnerKey(aliceKey),workspaces:['ws-a']}])
@@ -283,7 +307,7 @@ test('worker traffic and exporter credentials cannot perform owner actions',asyn
   const exp=await alice.post('feeds',{action:'add',config:{name:'Telemetry',type:'agent'}})
   assert.equal(exp.status,201)
   const exporterToken=exp.data.token
-  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker',type:'gateway',route:{local:false}}})
+  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker',type:'gateway',route:{local:false,discover:[mcp.data.id]}}})
   assert.equal(gw.status,201)
   const workerKey=gw.data.credential
   const worker=await startWorker(t,origin,workerKey)
@@ -355,8 +379,8 @@ test('missing verifier and expired session prevent new decisions without revokin
 
   const mcp=await alice.post('feeds',{action:'add',config:{name:'Provider',type:'mcp',url:provider.url}})
   await until('synced',()=>stream.latest().sources.find(s=>s.id===mcp.data.id)?.state==='Synced')
-  const gw1=await alice.post('feeds',{action:'add',config:{name:'Worker 1',type:'gateway',route:{local:false}}})
-  const gw2=await alice.post('feeds',{action:'add',config:{name:'Worker 2',type:'gateway',route:{local:false}}})
+  const gw1=await alice.post('feeds',{action:'add',config:{name:'Worker 1',type:'gateway',route:{local:false,discover:[mcp.data.id]}}})
+  const gw2=await alice.post('feeds',{action:'add',config:{name:'Worker 2',type:'gateway',route:{local:false,discover:[mcp.data.id]}}})
   const worker1=await startWorker(t,origin,gw1.data.credential)
   const worker2=await startWorker(t,origin,gw2.data.credential)
   const view=id=>stream.latest().sources.find(s=>s.id===id)?.gateway
@@ -437,7 +461,7 @@ test('authorized replacement owner inspects and stops a grant, and late clicks f
 
   const mcp=await alice.post('feeds',{action:'add',config:{name:'Provider',type:'mcp',url:provider.url}})
   await until('synced',()=>aStream.latest().sources.find(s=>s.id===mcp.data.id)?.state==='Synced')
-  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker',type:'gateway',route:{local:false}}})
+  const gw=await alice.post('feeds',{action:'add',config:{name:'Worker',type:'gateway',route:{local:false,discover:[mcp.data.id]}}})
   const worker=await startWorker(t,origin,gw.data.credential)
   const aView=()=>aStream.latest().sources.find(s=>s.id===gw.data.id)?.gateway
 
@@ -563,6 +587,76 @@ test('a permission withdrawn mid-session ends the session and its stream without
   assert.equal((await alice.stream()).status,401)
   withdrawn=false
   assert.equal((await alice.post('feeds',{action:'machine'})).status,401)
+})
+
+// A request that sends its head and the first part of its body, and the rest when the test says so.
+function slow(origin,path,cookie,first){
+  const req=request(origin+'/ops/'+path,{method:'POST',headers:{origin,'content-type':'application/json',...(cookie&&{cookie})}})
+  req.on('error',()=>{}).write(first)
+  return {req,reply:once(req,'response').then(([res])=>res.resume().statusCode)}
+}
+
+test('a permission withdrawn while a request body arrives stops the command',async t=>{
+  const aliceKey='ea_owner_'+randomBytes(24).toString('hex')
+  const inner=keyVerifier([{principal:'alice',keyHash:hashOwnerKey(aliceKey),workspaces:['ws-a']}])
+  let withdrawn=false
+  const verifier={authenticate:(k,w)=>inner.authenticate(k,w),authorize:(p,w)=>!withdrawn&&inner.authorize(p,w)}
+  const {origin}=await startHost(t,{verifier})
+  const alice=clientFor(origin)
+  assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
+  const body=JSON.stringify({action:'add',config:{name:'Late',type:'platform'}})
+  const {req,reply}=slow(origin,'feeds',alice.cookie(),body.slice(0,20))
+  await delay(200) // The host has the head of the request and waits for the rest.
+  withdrawn=true
+  req.end(body.slice(20))
+  assert.equal(await reply,403)
+  withdrawn=false
+  assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
+  const stream=await alice.stream()
+  t.after(()=>stream.close())
+  await until('the sources',()=>stream.latest().events)
+  assert.deepEqual(stream.latest().sources,[])
+})
+
+test('a permission withdrawn with no later request closes an open stream',async t=>{
+  const interval=globalThis.setInterval
+  t.mock.method(globalThis,'setInterval',(fn,ms)=>interval(fn,ms===15000?50:ms)) // Real timers, only faster
+  const aliceKey='ea_owner_'+randomBytes(24).toString('hex')
+  const inner=keyVerifier([{principal:'alice',keyHash:hashOwnerKey(aliceKey),workspaces:['ws-a']}])
+  let withdrawn=false
+  const verifier={authenticate:(k,w)=>inner.authenticate(k,w),authorize:(p,w)=>!withdrawn&&inner.authorize(p,w)}
+  const {origin}=await startHost(t,{verifier})
+  const alice=clientFor(origin)
+  assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
+  const stream=await alice.stream()
+  t.after(()=>stream.close())
+  await delay(300)
+  assert.equal(stream.isClosed(),false)
+  withdrawn=true
+  await until('the stream to close',()=>stream.isClosed(),5000)
+})
+
+test('a session ends after its time also when the clock of the host stands still',async t=>{
+  const aliceKey='ea_owner_'+randomBytes(24).toString('hex')
+  const verifier=keyVerifier([{principal:'alice',keyHash:hashOwnerKey(aliceKey),workspaces:['ws-a']}])
+  const {origin}=await startHost(t,{verifier,sessionTtlMs:500,clock:()=>0})
+  const alice=clientFor(origin)
+  assert.equal((await alice.post('session',{key:aliceKey,workspace:'ws-a'})).status,200)
+  const stream=await alice.stream()
+  t.after(()=>stream.close())
+  assert.equal(stream.status,200)
+  await until('the stream to close',()=>stream.isClosed(),5000)
+  assert.equal((await alice.stream()).status,401)
+})
+
+test('a body over the limit is refused and the host reads no more of it',async t=>{
+  const {origin}=await startHost(t,{verifier:{}}) // Nobody can sign in here.
+  const {req,reply}=slow(origin,'session','',' '.repeat(1025)) // Before any sign-in
+  assert.equal(await reply,413)
+  req.write(Buffer.alloc(32*1024*1024,' '))
+  await delay(500)
+  assert.ok(req.socket.destroyed||req.writableLength>16*1024*1024,'The host went on reading')
+  req.destroy()
 })
 
 test('a machine review token of one principal cannot connect a command for another in the same workspace',async t=>{

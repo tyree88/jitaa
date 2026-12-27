@@ -1,6 +1,6 @@
 # Enforce revocable task access for existing agents
 
-Status: implemented on `dev`. The [README](README.md#status) lists what is still open.
+Status: implemented on `dev`. The [guide](docs/guide.md#status) lists what is still open.
 
 ## Problem Statement
 

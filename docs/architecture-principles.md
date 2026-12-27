@@ -245,6 +245,8 @@ Verify the claim against the observation the worker received. The [host](../exam
 
 The [protected tool](../authorization.py) filters provider output to an allowed field. The Guided stock worker still receives a count. **Still to prove.** Bind the quantity to the approved order and disclose only sufficiency when that answers the question. Letting a caller vary quantities can reveal the count through repeated comparisons.
 
+A worker of the example gateway finds only the connections that the owner chose for its execution. Its lists hold nothing of the others, and a hidden entry answers like an unknown one ([two workers, one inventory](../examples/example-app/test/discovery.test.mjs)). Inside a chosen connection it sees every read tool and workload identity.
+
 **Test.**
 
 - <a id="p12-1"></a>**P12.1** The protected tool releases only the allowed field of a provider result, and only the host selects that field.

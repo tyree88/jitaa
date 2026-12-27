@@ -110,13 +110,19 @@ export function playground(origin, createRun = () => new Investigation(), base='
     }
     return { ok: true, owner: owners.get(sid), ...info }
   }
+  // An open stream sends no request, so its session is checked on a timer.
+  function watch(sid, res) {
+    if (!verified) return
+    const timer = setInterval(async () => { if (!(await verifySession(sid)).ok) res.destroy() }, 15000)
+    res.once('close', () => clearInterval(timer))
+  }
   function readJson(req, limit, optional = false) {
     return new Promise((resolve, reject) => {
       let text = ''
       req.setEncoding('utf8')
       req.on('data', chunk => {
         text += chunk
-        if (text.length > limit) reject({ status: 413 })
+        if (text.length > limit) reject({ status: 413 }) // This reply closes the connection.
       })
       req.on('end', () => {
         if (optional && !text) return resolve({})
@@ -127,7 +133,8 @@ export function playground(origin, createRun = () => new Investigation(), base='
   }
   async function handle(req, res) {
     const reply = (status, body = {}) => {
-      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store',
+        ...(status === 413 && { Connection: 'close' }) })
       res.end(JSON.stringify(body))
     }
     if (req.headers.host !== new URL(origin).host) return reply(403)
@@ -149,6 +156,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
       streams.set(sid, active)
       active.add(res)
       res.once('close', () => { active.delete(res); if (!active.size) streams.delete(sid) })
+      watch(sid, res)
       return hub.stream(auth.owner,res)
     }
     if (req.method === 'GET' && run && path === '/events/' + run.id) {
@@ -156,6 +164,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
         const auth = await verifySession(sid)
         if (!auth.ok) return reply(auth.status, auth.body)
       }
+      watch(sid, res)
       return stream(run, res)
     }
     if (req.method !== 'POST' || req.headers.origin !== origin ||
@@ -192,7 +201,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
           owners.set(token, 'ws:' + auth.workspace)
           principals.set(token, { principal: auth.principal, workspace: auth.workspace, workspaces: auth.workspaces, expiresAt })
           res.setHeader('Set-Cookie', ['ea=' + token + '; Path=' + base + '; HttpOnly; SameSite=Strict'])
-          const timer = setTimeout(() => { if (clock() >= expiresAt) evict(token) }, sessionTtlMs)
+          const timer = setTimeout(() => evict(token), sessionTtlMs)
           timer.unref()
           timers.set(token, timer)
           return reply(200, { run: null, mode: 'verified', authenticated: true,
@@ -215,7 +224,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
           principals.set(token, { principal, workspace: input.workspace, workspaces, expiresAt })
           res.setHeader('Set-Cookie', ['ea=' + token + '; Path=' + base + '; HttpOnly; SameSite=Strict'])
           const remaining = Math.max(1, expiresAt - clock())
-          const timer = setTimeout(() => { if (clock() >= expiresAt) evict(token) }, remaining)
+          const timer = setTimeout(() => evict(token), remaining)
           timer.unref()
           timers.set(token, timer)
           return reply(200, { run: null, mode: 'verified', authenticated: true,
@@ -242,12 +251,13 @@ export function playground(origin, createRun = () => new Investigation(), base='
       return reply(200, { run: null, ...(base === '/ops' && {
         mode: 'local', authenticated: true, principal: null, workspace: null, trustLimit: LOCAL_TRUST_LIMIT }) })
     }
-    const auth = await verifySession(sid)
-    if (!auth.ok) return reply(auth.status, auth.body)
     let input
     try {
       input = await readJson(req, ['/feeds','/research','/workloads'].includes(path) ? 4096 : 512)
     } catch (err) { return reply(err.status || 400) }
+    // Permission can end while the body arrives, so the check follows it.
+    const auth = await verifySession(sid)
+    if (!auth.ok) return reply(auth.status, auth.body)
     // A second request may have replaced the run while the body was streaming.
     run = sessions.get(sid)
     if (run === undefined) return reply(verified ? 401 : 403)

@@ -15,7 +15,7 @@
     "examples/example-app/runtime/worker.mjs"
   ],
   "b": [
-    "README.md",
+    "docs/guide.md",
     "CONTEXT.md",
     "ARD.md",
     "PRD.md",

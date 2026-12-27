@@ -22,6 +22,7 @@ test('local configuration is inert, reviewed per owner and bound to one gateway 
   const home=mkdtempSync(join(tmpdir(),'ea-machine-'))
   const previous={HOME:process.env.HOME,KUBECONFIG:process.env.KUBECONFIG}
   const log=join(home,'secret-marker')
+  const plugin=join(home,'secret-plugin')
   const db=join(home,'feeds.sqlite')
   const kube=join(home,'config')
   process.env.HOME=home
@@ -52,8 +53,9 @@ test('local configuration is inert, reviewed per owner and bound to one gateway 
   mkdirSync(join(home,'.cursor'))
   writeFileSync(join(home,'.cursor/mcp.json'),'{invalid')
   writeFileSync(kube,JSON.stringify({contexts:[{name:'East',context:{namespace:'apps',cluster:'secret-cluster',user:'secret-user'}}],
-    users:[{name:'secret-user',user:{exec:{command:'secret-plugin'}}}]}))
+    users:[{name:'secret-user',user:{exec:{apiVersion:'client.authentication.k8s.io/v1',interactiveMode:'Never',command:'touch',args:[plugin]}}}]}))
   const data=await scan()
+  assert.equal(existsSync(plugin),false) // The scan lists the context and does not run its auth plugin.
   assert.equal(data.contexts['host/East'],'East')
   assert.equal(data.namespaces['host/East'],'apps')
   assert.deepEqual(data.issues,['Cursor'])
@@ -77,7 +79,7 @@ test('local configuration is inert, reviewed per owner and bound to one gateway 
   await until(()=>source().state==='Synced')
   assert.equal((await connect(fresh)).status,409)
   assert.deepEqual(hub.snapshot('b').sources,[])
-  const {id:agent,credential}=await send({action:'add',config:{name:'Agent',type:'gateway',route:{local:false}}})
+  const {id:agent,credential}=await send({action:'add',config:{name:'Agent',type:'gateway',route:{local:false,discover:[id]}}})
   const client=new Client({name:'Test client',version:'1'})
   await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{headers:{authorization:'Bearer '+credential}}}))
   const {tools}=await client.listTools()

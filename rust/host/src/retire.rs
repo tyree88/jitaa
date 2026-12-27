@@ -2,7 +2,7 @@
 //! and confirms only when no call that it admitted is in flight, no store call that it allowed is unreported, no
 //! store still owes an answer about a write and no record is owed.
 
-use crate::{event, finite, name, open, Host, Refusal, State, APPROVED};
+use crate::{event, finite, name, open, Approval, Host, Refusal, State, APPROVED};
 use std::collections::HashSet;
 
 impl Host {
@@ -28,7 +28,7 @@ impl Host {
                 .owe(event(None, "", "retire", APPROVED, Some(now)));
             for held in self.approvals.values_mut() {
                 if open(held.state) {
-                    held.state = if now >= held.receipt.deadline {
+                    held.state = if now >= held.deadline {
                         State::Expired
                     } else {
                         State::Revoked
@@ -41,13 +41,13 @@ impl Host {
         for id in abandon {
             let started = self.invoked.get(id).map(|(serial, _)| *serial);
             let held = started.and_then(|serial| self.approvals.get(&serial));
-            let handle = held.map(|held| held.receipt.handle.clone());
+            let handle = held.map(Approval::handle_string);
             if let Some(handle) = handle.filter(|_| !self.writes.committing.contains_key(id)) {
                 self.fail(&handle, id, now);
             }
         }
         // Ask the store of each write whose outcome is unknown to refuse it.
-        let all: HashSet<u64> = self.approvals.keys().copied().collect();
+        let all: HashSet<u64> = self.approvals.keys().collect();
         self.drained(&all, &mut HashSet::new());
         let settled = self.audit.settled();
         let writes = &self.writes;

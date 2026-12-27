@@ -39,18 +39,18 @@ impl Link {
 
 impl Approval {
     pub(crate) fn above(&self) -> Option<u64> {
-        self.link.as_ref()?.above()
+        self.link()?.above()
     }
 
     pub(crate) fn upstream(&self) -> Option<&String> {
-        match self.link.as_ref()? {
+        match self.link()? {
             Link::Under { reference, .. } => Some(reference),
             Link::Allows { under, .. } => under.as_ref().map(|(_, reference)| reference),
         }
     }
 
     pub(crate) fn allows(&self) -> bool {
-        matches!(self.link, Some(Link::Allows { .. }))
+        matches!(self.link(), Some(Link::Allows { .. }))
     }
 }
 
@@ -83,8 +83,8 @@ impl Host {
                 let above = self.nested(owner, handle, &request, &task, &recipients, grants, now);
                 let above = above.ok_or(Refusal::NotPermitted)?;
                 let held = self.approvals.get(&above).ok_or(Refusal::NotPermitted)?;
-                request.adapter = held.receipt.adapter.clone();
-                Some((above, held.receipt.reference.clone()))
+                request.adapter = held.receipt_adapter().map(Into::into);
+                Some((above, held.reference_string()))
             }
         };
         let link = Link::Allows {
@@ -107,20 +107,22 @@ impl Host {
         grants: i64,
         now: Option<f64>,
     ) -> Option<u64> {
-        let held = self.held(handle).filter(|held| held.owner == owner)?;
+        let held = self
+            .held(handle)
+            .filter(|held| held.owner.as_ref() == owner)?;
         let Some(Link::Allows {
             recipients: listed,
             grants: most,
             under: None, // A third level would need every rule here to follow a longer chain.
-        }) = &held.link
+        }) = held.link()
         else {
             return None;
         };
         let covers = recipients.is_subset(listed)
             && grants <= *most
-            && held.task.as_ref() == Some(task)
-            && held.request.effect == asked.effect;
-        let (holder, serial) = (held.request.worker.clone(), *self.handles.get(handle)?);
+            && held.task() == Some(task)
+            && held.effect() == asked.effect.as_deref();
+        let (holder, serial) = (held.worker.clone(), *self.handles.get(handle)?);
         covers.then_some(())?;
         if let Some(now) = finite(now) {
             self.lapse(serial, now);
@@ -180,14 +182,14 @@ impl Host {
         let serial = *self.handles.get(handle).ok_or(UNKNOWN)?;
         let top = self.approvals.get(&self.top(serial)).ok_or(UNKNOWN)?.state;
         let held = self.approvals.get_mut(&serial).ok_or(UNKNOWN)?;
-        if held.request.worker != worker {
+        if held.worker.as_ref() != worker {
             return Err("wrong_worker");
         }
         let now = finite(now).ok_or("clock_unavailable")?;
-        let Some(Link::Allows { recipients, .. }) = &held.link else {
+        if !held.allows() {
             return Err("not_delegable");
-        };
-        if open(held.state) && now >= held.receipt.deadline {
+        }
+        if open(held.state) && now >= held.deadline {
             held.state = State::Expired;
         }
         // The owner resumes each link alone, so the one above may still be suspended.
@@ -202,13 +204,18 @@ impl Host {
         if held.stopping > 0 {
             return Err(Denied::Unavailable.reason());
         }
+        let Some(Link::Allows { recipients, .. }) = held.link() else {
+            return Err("not_delegable");
+        };
         if !recipients.contains(&asked.worker) {
             return Err("wrong_recipient");
         }
-        let own = &held.request;
-        if (&asked.action, &asked.resource, &asked.capability)
-            != (&own.action, &own.resource, &own.capability)
-            || asked.adapter.is_some() && asked.adapter != held.receipt.adapter
+        if (
+            asked.action.as_str(),
+            asked.resource.as_str(),
+            asked.capability.as_deref(),
+        ) != (held.action_str(), held.resource.as_ref(), held.capability())
+            || asked.adapter.is_some() && asked.adapter.as_deref() != held.receipt_adapter()
         {
             return Err("outside_assignment");
         }
@@ -225,8 +232,8 @@ impl Host {
     ) -> Result<Receipt, &'static str> {
         const DENIED: &str = "approval_denied";
         let held = self.approvals.get(&above).ok_or(DENIED)?;
-        let (owner, delegator) = (held.owner.clone(), held.request.worker.clone());
-        let (task, reference) = (held.task.clone(), held.receipt.reference.clone());
+        let (owner, delegator) = (held.owner.to_string(), held.worker.to_string());
+        let (task, reference) = (held.task().cloned(), held.reference_string());
         let named = (owner.clone(), delegator.clone(), asked.request_key.clone());
         let key = match self.asked.keys.get(&named) {
             Some(key) => key.clone(),
@@ -234,8 +241,8 @@ impl Host {
         };
         let request = Request {
             request_key: key.clone(),
-            adapter: held.receipt.adapter.clone(),
-            effect: held.request.effect.clone(),
+            adapter: held.receipt_adapter().map(Into::into),
+            effect: held.effect().map(Into::into),
             ..asked
         };
         let link = Some(Link::Under { above, reference });
@@ -249,7 +256,7 @@ impl Host {
     /// A due expiry becomes final and ends everything below it.
     fn lapse(&mut self, serial: u64, now: f64) {
         let held = self.approvals.get_mut(&serial);
-        let Some(held) = held.filter(|h| open(h.state) && now >= h.receipt.deadline) else {
+        let Some(held) = held.filter(|h| open(h.state) && now >= h.deadline) else {
             return;
         };
         held.state = State::Expired;
@@ -267,7 +274,7 @@ impl Host {
 
     /// Whether the allowance may have one more grant. Everything ever issued below it counts.
     fn roomy(&self, serial: u64) -> bool {
-        let link = self.approvals.get(&serial).and_then(|h| h.link.as_ref());
+        let link = self.approvals.get(&serial).and_then(Approval::link);
         // The branch holds the allowance itself, which stands here for the new grant.
         matches!(link, Some(Link::Allows { grants, .. }) if self.branch(serial).len() as i64 <= *grants)
     }
@@ -285,17 +292,17 @@ impl Host {
         let mut drawn = reads.ok_or(Refusal::Malformed)?;
         let direct = self.approvals.iter();
         let direct = direct.filter(|(_, held)| held.above() == Some(above));
-        let direct: Vec<u64> = direct.map(|(serial, _)| *serial).collect();
+        let direct: Vec<u64> = direct.map(|(serial, _)| serial).collect();
         for serial in direct {
             self.lapse(serial, now);
             let held = self.approvals.get(&serial).filter(|h| open(h.state));
-            let limit = held.and_then(|held| held.request.reads);
+            let limit = held.and_then(Approval::reads);
             drawn += limit.unwrap_or_else(|| self.spent(serial));
         }
         self.audit.settled();
         let held = self.approvals.get(&above).ok_or(Refusal::NotPermitted)?;
-        let within = deadline <= held.receipt.deadline;
-        let fits = held.request.reads.is_some_and(|reads| drawn <= reads);
+        let within = deadline <= held.deadline;
+        let fits = held.reads().is_some_and(|reads| drawn <= reads);
         (within && fits && self.roomy(above) && self.roomy(self.top(above)))
             .then_some(())
             .ok_or(Refusal::NotPermitted)
@@ -317,7 +324,7 @@ impl Host {
         link: Option<&Link>,
     ) -> Result<Option<Task>, Refusal> {
         let above = link.and_then(Link::above);
-        let above = above.and_then(|above| self.approvals.get(&above)?.branch.as_ref());
+        let above = above.and_then(|above| self.approvals.get(&above)?.branch());
         match link {
             None => Ok(None),
             Some(Link::Under { .. }) => Ok(above.cloned()),
@@ -332,7 +339,7 @@ impl Host {
     /// comes back, so an ending that is then refused leaves the branch stopped. The end of one grant stops no other.
     pub(crate) fn sever(&self, handle: &str, may: impl Fn(&Approval) -> bool) {
         let held = self.held(handle).filter(|held| held.allows() && may(held));
-        if let Some((held, branch)) = held.and_then(|held| Some((held, held.branch.as_ref()?))) {
+        if let Some((held, branch)) = held.and_then(|held| Some((held, held.branch()?))) {
             let _ = branch.stop(&held.owner);
         }
     }
@@ -345,9 +352,9 @@ impl Host {
             return branch;
         }
         // What is above another has the lower number, so one pass in that order finds all of it.
-        for (own, held) in &self.approvals {
+        for (own, held) in self.approvals.iter() {
             if held.above().is_some_and(|above| branch.contains(&above)) {
-                branch.insert(*own);
+                branch.insert(own);
             }
         }
         branch
@@ -359,9 +366,9 @@ impl Host {
         if branch.len() == 1 {
             return; // Only the one that has ended.
         }
-        for (own, held) in &mut self.approvals {
-            if branch.contains(own) && open(held.state) {
-                held.state = if now >= held.receipt.deadline {
+        for (own, held) in self.approvals.iter_mut() {
+            if branch.contains(&own) && open(held.state) {
+                held.state = if now >= held.deadline {
                     State::Expired
                 } else {
                     State::Cancelled
@@ -375,13 +382,16 @@ impl Host {
     /// Everything below an allowance of this owner, oldest first: each grant, and each allowance that the owner put
     /// under another. The trusted host gives each worker its handle, and the owner ends one link with it.
     pub fn delegated(&self, owner: &str) -> Vec<Delegated> {
-        let held = self.approvals.values().filter(|held| held.owner == owner);
+        let held = self
+            .approvals
+            .values()
+            .filter(|held| held.owner.as_ref() == owner);
         held.filter_map(|held| {
             Some(Delegated {
-                handle: held.receipt.handle.clone(),
-                reference: held.receipt.reference.clone(),
+                handle: held.handle_string(),
+                reference: held.reference_string(),
                 upstream: held.upstream()?.clone(),
-                worker: held.request.worker.clone(),
+                worker: held.worker.to_string(),
             })
         })
         .collect()
