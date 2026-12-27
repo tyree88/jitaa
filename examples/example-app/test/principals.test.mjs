@@ -268,6 +268,30 @@ test('owners sign in with hashed keys and wrong principals cannot see or act acr
   for(const secret of [aliceKey,bobKey,aliceHash,bobHash,sentinel]) assert.ok(!dump.includes(secret),'Leaked secret')
 })
 
+test('a key file with two active entries for one principal is refused, so no key gains the workspaces of another',async t=>{
+  const firstKey='ea_owner_'+randomBytes(24).toString('hex')
+  const secondKey='ea_owner_'+randomBytes(24).toString('hex')
+  const first={principal:'alice',keyHash:hashOwnerKey(firstKey),workspaces:['ws-a']}
+  const second={principal:'alice',keyHash:hashOwnerKey(secondKey),workspaces:['ws-b']}
+  const dir=mkdtempSync(join(tmpdir(),'ea-owners-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  async function signIn(owners,key){
+    const file=join(dir,randomUUID()+'.json')
+    writeFileSync(file,JSON.stringify({owners}))
+    const {origin}=await startHost(t,{verifier:loadPrincipals(file)})
+    const alice=clientFor(origin)
+    const login=await alice.post('session',{key})
+    return {login:login.status,switched:(await alice.post('session',{workspace:'ws-b'})).status}
+  }
+
+  // The first key may never open ws-b, and the host accepts no key from such a file.
+  assert.deepEqual(await signIn([first,second],firstKey),{login:503,switched:401})
+  // A replaced key can stay in the file as inactive. It opens nothing, and the new key keeps its own workspace.
+  const replaced=[{...first,active:false},second]
+  assert.deepEqual(await signIn(replaced,firstKey),{login:401,switched:401})
+  assert.deepEqual(await signIn(replaced,secondKey),{login:200,switched:200})
+})
+
 test('worker traffic and exporter credentials cannot perform owner actions',async t=>{
   const aliceKey='ea_owner_'+randomBytes(24).toString('hex')
   const verifier=keyVerifier([{principal:'alice',keyHash:hashOwnerKey(aliceKey),workspaces:['ws-a']}])
