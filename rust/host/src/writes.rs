@@ -101,8 +101,10 @@ impl Host {
     /// Refuse an effect that landed or still may, whichever grant attempted it. A live commit is only waited for. One
     /// that nothing waits for is asked about again.
     pub(crate) fn attemptable(&mut self, serial: u64) -> Result<(), Denied> {
-        let request = self.approvals.get(&serial).map(|held| &held.request);
-        let effect = request.and_then(|r| Some((r.resource.clone(), r.effect.clone()?)));
+        let effect = self
+            .approvals
+            .get(&serial)
+            .and_then(|held| Some((held.resource.to_string(), held.effect()?.to_string())));
         let Some(attempt) = effect.and_then(|effect| self.writes.effects.get(&effect)) else {
             return Ok(());
         };
@@ -166,7 +168,7 @@ impl Host {
             .collect();
         for (id, serial) in left {
             let held = self.approvals.get(&serial);
-            if let Some(handle) = held.map(|held| held.receipt.handle.clone()) {
+            if let Some(handle) = held.map(Approval::handle_string) {
                 self.fail(&handle, &id, now);
                 // Its store call has not reported, with a fence or without.
                 self.writes.late.insert(id, serial);
@@ -223,7 +225,7 @@ impl Host {
             return true;
         }
         let event = outcome_of(held, request_id, "quarantined", now);
-        let handle = held.map(|held| held.receipt.handle.clone());
+        let handle = held.map(Approval::handle_string);
         self.fail(&handle.unwrap_or_default(), request_id, now);
         self.audit.owe(event);
         self.audit.settled();
@@ -305,15 +307,15 @@ impl Host {
     /// The assignments on a resource, for an ending that applies to all of them.
     pub(crate) fn on(&self, resource: &str) -> HashSet<u64> {
         let held = self.approvals.iter();
-        held.filter(|(_, held)| held.request.resource == resource)
-            .map(|(serial, _)| *serial)
+        held.filter(|(_, held)| held.resource.as_ref() == resource)
+            .map(|(serial, _)| serial)
             .collect()
     }
 }
 
 fn receivable(held: &Approval, now: Option<f64>) -> bool {
     held.state == crate::State::Active
-        && now.is_some_and(|now| now.is_finite() && now < held.receipt.deadline)
+        && now.is_some_and(|now| now.is_finite() && now < held.deadline)
 }
 
 fn outcome_of(
@@ -322,10 +324,9 @@ fn outcome_of(
     reason: &'static str,
     now: Option<f64>,
 ) -> crate::Event {
-    let request = held.map(|held| &held.request);
-    let worker = request.map_or("", |request| &request.worker);
+    let worker = held.map_or("", |held| held.worker.as_ref());
     crate::Event {
-        requested_resource: request.map(|request| request.resource.clone()),
+        requested_resource: held.map(|held| held.resource.to_string()),
         ..called(id.into(), held, worker, "commit", reason, now)
     }
 }

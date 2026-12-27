@@ -169,6 +169,8 @@ By default Operations runs in **local evaluation mode** using an HTTP-only loopb
 }
 ```
 
+List each principal once, with all of its workspaces. An old entry can stay with `"active": false`. A file with two active entries for one principal is refused as a whole, and nobody can sign in until it is corrected.
+
 Generate hashes with `hashOwnerKey` in [`runtime/principals.mjs`](runtime/principals.mjs). When `EA_OWNER_KEYS` (or a configured principal verifier) is set:
 
 - Owners sign in with their key; the host binds the operator session to that principal and permitted workspace and rechecks live authorization on every command and stream.

@@ -973,6 +973,18 @@ class Authority:
                                    request_id, worker, resource)
                 raise PermissionError("Access denied")
             reference = secrets.token_hex(12)
+            now = self._sample()
+            # Nothing sweeps a lapsed assignment, so its deadline ends it here. An unusable clock releases nothing.
+            ended = {
+                name for name, case in self._escalations.items()
+                if case["state"] == "accepted"
+                and (getattr(self._assignments.get(case["handle"]), "state", None) not in OPEN
+                     or usable(now) and now >= self._assignments[case["handle"]].deadline)
+            }
+            for name in ended:
+                del self._escalations[name]
+            for given in [given for given, named in self._references.items() if named in ended]:
+                del self._references[given]
             held = sum(self._escalations[case]["worker"] == worker for case in self._references.values())
             if held >= self.ESCALATION_LIMIT:
                 # A reference that names no case. Taking it reads like any unanswered case.
@@ -1059,7 +1071,7 @@ class Authority:
                 # A retry after the assignment ended returns nothing and records no grant.
                 self.record_denial("take", "ended", request_id, worker, case["resource"])
                 raise PermissionError("Access denied")
-            case["state"], case["key"] = "accepted", key
+            case["state"], case["key"], case["handle"] = "accepted", key, handle
             # The assignment is committed. A clock fault now must not lose the handle.
             self._audit(self._event(None, worker, "take", "approved", request_id, case["resource"],
                                            self._sample()))
@@ -1344,6 +1356,8 @@ class Authority:
 
     def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
         """Return pinned fields, or None for the approval-time host projection."""
+        if type(phase) is not str or phase not in ("invoke", "release", "launch", "bind"):
+            raise ValueError("Invalid metadata phase")
         with self._lock:
             assignment = self._assignments.get(handle)
             now = self._sample()

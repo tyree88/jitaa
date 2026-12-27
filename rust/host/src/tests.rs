@@ -1438,3 +1438,401 @@ fn a_task_ends_with_each_task_above_it_and_with_no_other() {
         assert_eq!(refused("owner", task), no);
     }
 }
+
+#[test]
+fn compact_approval_invariants_and_strict_handle_decoding() {
+    assert!(
+        std::mem::size_of::<Approval>() <= 144,
+        "unexpected Approval size: {}",
+        std::mem::size_of::<Approval>()
+    );
+    // Deterministic strict lowercase hex decoding: uppercase hex, wrong prefix, wrong length, and non-hex fail.
+    let sample = [0xab; 32];
+    let lower = encode_handle(&sample);
+    assert_eq!(decode_handle(&lower), Some(sample));
+    let upper = format!("A{}", lower[1..].to_ascii_uppercase());
+    assert_ne!(upper, lower);
+    assert_eq!(decode_handle(&upper), None);
+    assert_eq!(decode_handle(&format!("B{}", &lower[1..])), None);
+    assert_eq!(decode_handle(&lower[..64]), None);
+    assert_eq!(decode_handle(&format!("{lower}0")), None);
+    assert_eq!(decode_handle(&format!("A{}g", &lower[1..64])), None);
+
+    // Live Host lookup rejects mutated handles and keeps ordinary approvals Extra-free.
+    let mut host = host();
+    let receipt = host
+        .approve("owner", None, false, request(), || Some(0.0))
+        .unwrap();
+    let flipped = format!("A{}", receipt.handle[1..].to_ascii_uppercase());
+    if flipped != receipt.handle {
+        assert_eq!(host.state(&flipped), None);
+    }
+    assert_eq!(host.state(&format!("B{}", &receipt.handle[1..])), None);
+    assert_eq!(host.state(&receipt.handle[..64]), None);
+    assert!(host.held(&receipt.handle).unwrap().extra.is_none());
+}
+
+#[test]
+fn compact_retry_equality_checks_every_request_and_metadata_field() {
+    let mut host = Host::new(
+        [
+            ("owner".into(), "worker-a".into(), "alpha".into()),
+            ("owner".into(), "worker-a".into(), "beta".into()),
+            ("owner".into(), "worker-b".into(), "alpha".into()),
+        ],
+        Box::new(|_| true),
+    );
+    host.define(region()).unwrap();
+    let digest = host.defined.get("region@1").unwrap().clone();
+    let adapter_a = format!("adapter-a@{digest}");
+    let adapter_b = format!("adapter-b@{digest}");
+    host.adapt([(adapter_a.clone(), digest.clone())]).unwrap();
+
+    // 1. Implicit adapter (`request.adapter = None`) resolves `receipt.adapter = Some(adapter_a)` while keeping
+    //    `request.adapter` distinct for retry matching: same `None` retries OK, explicit `Some(adapter_a)` conflicts.
+    let base_pinned = Request {
+        request_key: "pinned-implicit".into(),
+        reads: Some(3),
+        capability: Some("region@1".into()),
+        adapter: None,
+        ..request()
+    };
+    let pinned_rcpt = host
+        .approve("owner", None, false, base_pinned.clone(), || Some(0.0))
+        .unwrap();
+    assert_eq!(pinned_rcpt.adapter.as_deref(), Some(adapter_a.as_str()));
+    let retry_same = host
+        .approve("owner", Some("owner"), false, base_pinned.clone(), no_clock)
+        .unwrap();
+    assert!(retry_same == pinned_rcpt);
+
+    // Mutate every single field of `base_pinned` / requester / task and assert KeyReused.
+    host.adapt([
+        (adapter_a.clone(), digest.clone()),
+        (adapter_b.clone(), digest),
+    ])
+    .unwrap();
+    let variants: Vec<(&str, Request, Option<&str>)> = vec![
+        (
+            "worker",
+            Request {
+                worker: "worker-b".into(),
+                recipient: "worker-b".into(),
+                ..base_pinned.clone()
+            },
+            None,
+        ),
+        (
+            "action",
+            Request {
+                action: "metadata.write".into(),
+                ..base_pinned.clone()
+            },
+            None,
+        ),
+        (
+            "resource",
+            Request {
+                resource: "beta".into(),
+                ..base_pinned.clone()
+            },
+            None,
+        ),
+        (
+            "duration",
+            Request {
+                duration: 299,
+                ..base_pinned.clone()
+            },
+            None,
+        ),
+        (
+            "reads_some",
+            Request {
+                reads: Some(4),
+                ..base_pinned.clone()
+            },
+            None,
+        ),
+        (
+            "reads_none",
+            Request {
+                reads: None,
+                ..base_pinned.clone()
+            },
+            None,
+        ),
+        (
+            "capability",
+            Request {
+                capability: None,
+                ..base_pinned.clone()
+            },
+            None,
+        ),
+        (
+            "adapter_explicit",
+            Request {
+                adapter: Some(adapter_a.clone()),
+                ..base_pinned.clone()
+            },
+            None,
+        ),
+        ("requester", base_pinned.clone(), Some("worker-b")),
+    ];
+    for (label, changed, req_by) in variants {
+        assert_eq!(
+            host.approve("owner", req_by, false, changed, no_clock)
+                .err(),
+            Some(Refusal::KeyReused),
+            "retry mismatch undetected for {label}"
+        );
+    }
+
+    // Reverse cases: explicit requester (`Some("worker-b")`) and explicit adapter (`Some(adapter_a)`) must reject
+    // omitted/different values on retry and accept identical ones without reading the clock.
+    let explicit_req = Request {
+        request_key: "explicit-req-adapter".into(),
+        reads: Some(2),
+        capability: Some("region@1".into()),
+        adapter: Some(adapter_a.clone()),
+        ..request()
+    };
+    let explicit_rcpt = host
+        .approve(
+            "owner",
+            Some("worker-b"),
+            false,
+            explicit_req.clone(),
+            || Some(0.0),
+        )
+        .unwrap();
+    let explicit_retry = host
+        .approve(
+            "owner",
+            Some("worker-b"),
+            false,
+            explicit_req.clone(),
+            no_clock,
+        )
+        .unwrap();
+    assert!(explicit_retry == explicit_rcpt);
+    assert_eq!(
+        host.approve("owner", None, false, explicit_req.clone(), no_clock)
+            .err(),
+        Some(Refusal::KeyReused)
+    );
+    assert_eq!(
+        host.approve(
+            "owner",
+            Some("owner"),
+            false,
+            explicit_req.clone(),
+            no_clock
+        )
+        .err(),
+        Some(Refusal::KeyReused)
+    );
+    for (label, alt_adapter) in [("adapter_none", None), ("adapter_other", Some(adapter_b))] {
+        let mut changed = explicit_req.clone();
+        changed.adapter = alt_adapter;
+        assert_eq!(
+            host.approve("owner", Some("worker-b"), false, changed, no_clock)
+                .err(),
+            Some(Refusal::KeyReused),
+            "explicit adapter retry mismatch undetected for {label}"
+        );
+    }
+
+    // 2. Named write effect must also match exactly on retry.
+    let write_base = Request {
+        action: "metadata.write".into(),
+        request_key: "write-effect".into(),
+        effect: Some("eff-1".into()),
+        ..request()
+    };
+    let write_rcpt = host
+        .approve("owner", None, false, write_base.clone(), || Some(0.0))
+        .unwrap();
+    assert!(
+        host.approve("owner", None, false, write_base.clone(), no_clock)
+            .unwrap()
+            == write_rcpt
+    );
+    for (label, eff) in [
+        ("effect_other", Some("eff-2".into())),
+        ("effect_none", None),
+    ] {
+        let mut changed = write_base.clone();
+        changed.effect = eff;
+        assert_eq!(
+            host.approve("owner", None, false, changed, no_clock).err(),
+            Some(Refusal::KeyReused),
+            "write retry mismatch undetected for {label}"
+        );
+    }
+
+    // 3. Task and delegation link must also match exactly on retry.
+    let task_a = Task::new("owner".into()).unwrap();
+    let task_b = Task::new("owner".into()).unwrap();
+    let task_req = Request {
+        request_key: "task-link-key".into(),
+        reads: Some(3),
+        capability: Some("region@1".into()),
+        adapter: Some(adapter_a),
+        ..request()
+    };
+    let task_rcpt = host
+        .approve_in(
+            "owner",
+            None,
+            false,
+            task_req.clone(),
+            Some(task_a.clone()),
+            || Some(0.0),
+        )
+        .unwrap();
+    assert!(
+        host.approve_in(
+            "owner",
+            None,
+            false,
+            task_req.clone(),
+            Some(task_a.clone()),
+            no_clock,
+        )
+        .unwrap()
+            == task_rcpt
+    );
+    assert_eq!(
+        host.approve_in(
+            "owner",
+            None,
+            false,
+            task_req.clone(),
+            Some(task_b),
+            no_clock
+        )
+        .err(),
+        Some(Refusal::KeyReused),
+        "retry mismatch undetected for task"
+    );
+    assert_eq!(
+        host.allow_delegation(
+            "owner",
+            None,
+            task_req,
+            task_a,
+            BTreeSet::from(["worker-b".into()]),
+            1,
+            Some(0.0),
+        )
+        .err(),
+        Some(Refusal::KeyReused),
+        "retry mismatch undetected for link"
+    );
+}
+
+#[test]
+fn fixed_intern_pool_never_grows_across_untrusted_commissioned_or_delegated_calls() {
+    let mut host = Host::new(
+        [
+            ("owner".into(), "worker-a".into(), "alpha".into()),
+            ("owner".into(), "worker-a".into(), "beta".into()),
+            ("owner".into(), "worker-b".into(), "alpha".into()),
+        ],
+        Box::new(|_| true),
+    );
+    host.define(region()).unwrap();
+    let digest = host.defined.get("region@1").unwrap().clone();
+    host.adapt([(format!("adapter@{digest}"), digest)]).unwrap();
+    let initial_pool = host.strings.len();
+    assert!(initial_pool > 0);
+
+    // Malformed & unauthorized requests with arbitrary fresh strings never touch `host.strings`.
+    for i in 0..25 {
+        let bad = Request {
+            worker: format!("untrusted-worker-{i}"),
+            recipient: format!("untrusted-worker-{i}"),
+            resource: format!("untrusted-res-{i}"),
+            request_key: format!("bad-key-{i}"),
+            ..request()
+        };
+        assert!(host
+            .approve(
+                &format!("rogue-owner-{i}"),
+                Some(&format!("req-{i}")),
+                false,
+                bad,
+                || Some(0.0)
+            )
+            .is_err());
+    }
+    assert_eq!(host.strings.len(), initial_pool);
+    assert!(host.requests.is_empty());
+
+    // Ordinary approvals, retries, delegations, commissioned specialist runs (fresh worker alias outside permissions),
+    // and retirement all keep `host.strings` strictly constant.
+    for i in 0..5 {
+        let req = Request {
+            request_key: format!("ok-{i}"),
+            ..request()
+        };
+        let r1 = host
+            .approve("owner", None, false, req.clone(), || Some(0.0))
+            .unwrap();
+        let r2 = host.approve("owner", None, false, req, no_clock).unwrap();
+        assert!(r1 == r2);
+    }
+    let task = Task::new("owner".into()).unwrap();
+    let allow_req = Request {
+        request_key: "allow-1".into(),
+        reads: Some(5),
+        capability: Some("region@1".into()),
+        ..request()
+    };
+    let allowance = host
+        .allow_delegation(
+            "owner",
+            None,
+            allow_req,
+            task.clone(),
+            BTreeSet::from(["worker-b".into()]),
+            2,
+            Some(0.0),
+        )
+        .unwrap();
+    let del_req = Request {
+        worker: "worker-b".into(),
+        recipient: "worker-b".into(),
+        request_key: "del-1".into(),
+        reads: Some(2),
+        capability: Some("region@1".into()),
+        ..request()
+    };
+    host.delegate("worker-a", &allowance.handle, del_req, "d-1", Some(0.0))
+        .unwrap();
+    // Commissioned run mints a fresh specialist alias not in `permissions` or `host.strings`.
+    host.route([("worker-a".into(), ("discovery".into(), "reviewer".into()))]);
+    let run = host
+        .commission(
+            "owner",
+            "comm-1",
+            Proposal {
+                requester: "discovery".into(),
+                specialist: "worker-a".into(),
+                resource: "alpha".into(),
+                recipient: "reviewer".into(),
+                action: "metadata.read".into(),
+            },
+            true,
+            60,
+            Some(0.0),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(!host.strings.contains(run.worker.as_str()));
+    assert_eq!(host.strings.len(), initial_pool);
+    host.retire(&[], Some(1.0)).unwrap();
+    assert_eq!(host.strings.len(), initial_pool);
+}

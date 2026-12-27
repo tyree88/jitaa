@@ -34,6 +34,14 @@ Compiled decisions in the cases that Rust decides: approve 341, authorize 14, cl
 
 Two cases are new since the record below, and Rust decides both: `test_a_definition_that_gives_the_digest_of_another_is_refused` (approve 1, read 1) and `test_an_adapter_approved_later_serves_no_existing_grant` (approve 7, read 7). `retire` was 60 in each of three runs and is 61 there. The difference of one was not traced. The seven uncovered cases are the same. The [generated table](#the-generated-table) at the end is the one of `7cf3af9` and was not replaced.
 
+### Worker proof on example routes ([#329](https://github.com/tyree88/ephemeral-agents/issues/329))
+
+Per the [#329](https://github.com/tyree88/ephemeral-agents/issues/329) route decisions, compiled `Workers` now decides which worker a channel proves on two additional routes when `EPHEMERAL_ENGINE=rust` is selected:
+
+- **Playground (`examples/example-app/runtime/host.py`):** `Host.verify` delegates to compiled `Workers` (`WorkerProofTests` in [`examples/example-app/test/relay.py`](../examples/example-app/test/relay.py)).
+- **Kubernetes watch, diagnosis, repair and research (`examples/example-app/runtime/pod.py`):** `PodAgent.verify` delegates to compiled `Workers` (`PodWorkerProofTests` in [`examples/example-app/test/workloads_test.py`](../examples/example-app/test/workloads_test.py)).
+- **MCP gateway (`examples/example-app/runtime/gateway.mjs`, `feeds.mjs`, `gateway_authority.py`):** stays outside the Rust default with its JavaScript session-key identity limit stated in [the compatibility record](rust-m9-compatibility.md#what-still-runs-on-python-only).
+
 ## With #142: the retirement cases
 
 [#142](https://github.com/tyree88/ephemeral-agents/issues/142) adds `retire` on both engines and thirteen shared cases about it ([cutover page](rust-m10-cutover.md)). This section records them. Where it differs from a section below, this section is the current one.
