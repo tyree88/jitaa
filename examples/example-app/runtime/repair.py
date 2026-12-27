@@ -121,32 +121,45 @@ class ProbeStore:
 def apply_and_verify(agent, change):
     """One decision funds two separate assignments. Only the write store can send a patch."""
     target = change["target"]
-    uid, alias = target["uid"], agent.alias
+    uid, owner = target["uid"], agent.owner_ref
+    execution = agent.execution_ref
+    if not owner or not execution:
+        raise PermissionError
+    channel = agent.channel
+
+    def verify(candidate):
+        if (candidate is channel and agent.execution_ref == execution and agent.owner_ref == owner
+                and agent.verify(candidate) == agent.alias):
+            return execution
+        return None
+
     config = dict(context=CONTEXT, change=change, samples=SAMPLES, seconds=DURATION)
     write = Capability("k8s-repair-probe", 1, ("status",))
     read = Capability("k8s-rollout", 1, ("status",))
-    auth = Authority({("owner",alias,uid)}, time.monotonic, engine=ENGINE, capabilities=[write,read],
+    auth = Authority({(owner,execution,uid)}, time.monotonic, engine=ENGINE, capabilities=[write,read],
                      adapters={binding("probe",config):{write.digest}, binding("rollout",config):{read.digest}})
     store = ProbeStore(agent.api, change, agent.emit)
-    writer = MetadataTool(auth, agent.verify, None, field="status", adapter="probe",
+    writer = MetadataTool(auth, verify, None, field="status", adapter="probe",
                           configuration=config, store=store)
 
     def sample(resource, request):
         agent.emit("checking", tool="k8s.status", target=target, request=request)
         return {"status":rollout(status_object(agent.api,target), change)}
 
-    reader = MetadataTool(auth, agent.verify, sample, field="status", adapter="rollout", configuration=config)
-    ticket = agent.wait_for_decision(tool="metadata.write", check="repair", items=[target], change=change,
+    reader = MetadataTool(auth, verify, sample, field="status", adapter="rollout", configuration=config)
+    ticket = agent.wait_for_decision(tool="metadata.write", check="repair", ownerRef=owner,
+                                     executionRef=execution, context=CONTEXT, items=[target], change=change,
                                      reason="Readiness failed on a different port from the container’s only declared TCP port.",
                                      fields=["readiness probe port", "rollout status"], limit=1)
     with agent.lock:
         agent.check()
-        if agent.verify(agent.channel) != alias:
+        if verify(agent.channel) != execution:
             raise PermissionError
+        agent.grant_owner = owner
         agent.auth = auth
         for name, cap, count in (("write",write,1), ("read",read,SAMPLES)):
             agent.handles[name] = auth.approve(
-                "owner", requester=alias, worker=alias, recipient=alias, resource=uid,
+                owner, requester=execution, worker=execution, recipient=execution, resource=uid,
                 action="metadata."+name, request_key=ticket+"-"+name, reads=count,
                 duration=DURATION, capability=cap.reference)
         writing, reading = agent.handles["write"], agent.handles["read"]

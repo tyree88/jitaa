@@ -118,7 +118,7 @@ class PodAgent:
         self._worker = None
         self._uid = None
         self._channel = None
-        self.handle = None
+        self.handle = self.execution_ref = None
         self.lock = threading.Lock()
         self.ended = False
 
@@ -191,6 +191,7 @@ class PodAgent:
                 self.verify_pod(uid)
                 with self.lock:
                     self.check()
+                    self.execution_ref = uid
                     self.emit("bound", pod=self.pod, uid=uid)
                     self.reply(self.plan)
                 self.inspect(cleanup)

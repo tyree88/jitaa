@@ -17,11 +17,13 @@ from repair import apply_and_verify, proposal, SAMPLES, DURATION
 
 
 class Investigator(PodAgent):
-    def __init__(self, alias, question=None, upstream=None, infer=None, target=None):
+    def __init__(self, alias, question=None, upstream=None, infer=None, target=None, owner_ref=None):
         role = "triage" if upstream is None else "diagnosis"
         super().__init__(alias, role, "diagnostic.py", {"role":role})
         self.question = upstream.question if upstream else question
         self.infer = upstream.infer if upstream else infer
+        self.owner_ref = upstream.owner_ref if upstream else owner_ref
+        self.grant_owner = "owner"
         self.upstream = upstream
         self.target = target
         self.done = threading.Event()
@@ -50,7 +52,7 @@ class Investigator(PodAgent):
 
     def close_handles(self, outcome):
         for handle in self.handles.values():
-            self.auth.close("owner", handle, outcome)
+            self.auth.close(self.grant_owner, handle, outcome)
         self.handles.clear()
 
     def cancel(self, *, cleanup=False):
@@ -119,6 +121,7 @@ class Investigator(PodAgent):
         fields = FIELDS[self.operation]
         config = dict(context=CONTEXT, targets=targets, check=self.operation, fields=fields)
         cap = Capability("k8s-"+self.operation, 1, ("status",))
+        self.grant_owner = "owner"
         permissions = {("owner", self.alias, t["uid"]) for t in targets}
         self.auth = Authority(permissions, time.monotonic, engine=ENGINE, capabilities=[cap],
                               adapters={binding("k8s", config): {cap.digest}})
@@ -271,5 +274,6 @@ def decide(agents, message):
 if __name__ == "__main__":
     with ExitStack() as cleanup:
         plan = json.loads(input())
-        triage = Investigator("a", plan["question"], infer=LocalModel(cleanup, plan["selection"]), target=plan.get("target"))
+        triage = Investigator("a", plan["question"], infer=LocalModel(cleanup, plan["selection"]), target=plan.get("target"),
+                              owner_ref=plan["ownerRef"])
         supervise({"a":triage, "b":Investigator("b", upstream=triage)}, decide)
