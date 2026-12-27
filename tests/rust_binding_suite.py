@@ -722,17 +722,25 @@ class RustHostTests(unittest.TestCase):
             RustAuthority(self.permissions, self.lab.clock, engine="python")
 
     def test_a_subclass_cannot_replace_a_decision_that_rust_never_asks_for(self):
-        # Rust runs the whole read, so an `authorize` of a subclass would never be called: a rule skipped silently.
-        for name in ("authorize", "status", "surrender", "discover", "request", "escalate", "take"):
+        # Rust runs the whole read, so an `authorize` or `mediate_*` of a subclass would skip or replace Rust silently.
+        for name in ("authorize", "status", "surrender", "discover", "request", "escalate", "take",
+                     "mediate_read", "mediate_write", "mediate_status", "mediate_surrender",
+                     "mediate_discover", "mediate_request", "mediate_escalate", "mediate_take", "mediate_delegate"):
             with self.subTest(name=name), self.assertRaisesRegex(TypeError, f"^Rust decides {name}, "):
                 type("Extra", (RustAuthority,), {name: lambda self, *args: None})
 
-        class Mixed:
-            def authorize(self, *args):
-                raise PermissionError("My own rule")
+        for name in ("authorize", "mediate_read"):
+            mixed = type("Mixed", (), {name: lambda self, *args: (_ for _ in ()).throw(PermissionError("My own rule"))})
+            with self.subTest(mixed=name), self.assertRaisesRegex(TypeError, f"^Rust decides {name}, "):
+                type("Extra", (mixed, RustAuthority), {})
 
-        with self.assertRaisesRegex(TypeError, "^Rust decides authorize, "):
-            type("Extra", (Mixed, RustAuthority), {})
+        late = type("Late", (RustAuthority,), {})
+        late.mediate_read = lambda self, *args: None
+        with self.assertRaisesRegex(ValueError, "^This authority has no Rust engine$"):
+            late(self.permissions, self.lab.clock, engine="rust")
+
+        plain = type("Plain", (RustAuthority,), {"note": "ok"})
+        self.assertIsInstance(plain(self.permissions, self.lab.clock, engine="rust"), RustAuthority)
 
     def test_the_permissions_rust_copied_cannot_be_replaced_afterwards(self):
         # Rust took its copy when the host was built. A change here would decide nothing: with the permissions
