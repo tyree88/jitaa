@@ -158,12 +158,16 @@ class DeclassificationTests(unittest.TestCase):
             with self.subTest(callback=name):
                 ref, delivered[:], nested[:] = [], [], []
                 gate = Declassifier(self.policy, self.lab.clock, self.host.verify, release=release, engine=self.engine)
+                gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3)}
                 self.gate, self.evidence = gate, gate.record("stock-alpha", 5, self.specialist)
                 ref.append(self.propose())
                 with self.assertRaises(PermissionError):
                     self.collect(ref[0])
                 self.assertEqual(gate.events[-1]["reason"], "release_refused")
                 self.assertLessEqual(len(delivered), 1)
+                if not delivered:
+                    self.refused(self.other, "recall", "not_established", source="stock-alpha",
+                                 transform="at-least", threshold="3", purpose="order-1001")
 
     # principle P14.1
     def test_a_clock_too_large_to_count_seconds_refuses_evidence(self):
