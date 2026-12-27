@@ -16,7 +16,7 @@ It does not show:
 
 ## Revision and environment
 
-- Tested revision: `1bc0c3c1d0409ca3de6655da470da8638cee3888`, on branch `test/216-operations-acceptance`, based on `dev` `a5fd23fba22936009523adb4732a1f84b1d2ea6e`. A later commit adds only this report.
+- Tested revision: `1bc0c3c1d0409ca3de6655da470da8638cee3888`, on branch `test/216-operations-acceptance`, based on `dev` `a5fd23fba22936009523adb4732a1f84b1d2ea6e`. Later commits add this report and merge `dev` `4fe00227be66f0b8e31ffd58b947d0a15b2e8578`, which moved one polling helper of two test files into its own file and changed nothing else.
 - Every command ran in a fresh `git archive` of that revision. Node 26.7.0, Python 3.12.3, Chrome for the browser tests, one macOS machine.
 - For the Rust rows, the extension was built from the same archive (`python3.12 -m venv .venv`, then `.venv/bin/python -m pip install --no-deps ./rust/python`). That venv's `bin` came first in `PATH`, and `EPHEMERAL_ENGINE=rust` was set.
 - Commands start at the repository root unless a row says `examples/example-app`. In `examples/example-app`, `npm ci --prefer-offline` ran first, and `npm run build` ran before the browser tests.
@@ -37,17 +37,17 @@ Counts are tests run, not assertions. "Pass" means that no test failed. A skippe
 
 | RQ | Check (file and test) | Revision | Command | Expected | Observed | Environment |
 | --- | --- | --- | --- | --- | --- | --- |
-| RQ1 | [`tests/test_authorization.py`](../tests/test_authorization.py): `test_bounded_request`, `test_approval_requires_owner_scope`, `test_simultaneous_retries_issue_one_handle` (T1) | `1bc0c3c` | `python3 -B -m unittest discover -s tests -p test_authorization.py` | All pass, 0 skipped | Ran 206 tests, OK, 0 skipped. The whole file ran, not the three tests alone. | Offline · Python engine |
+| RQ1 | [`tests/test_authorization.py`](../tests/test_authorization.py): `test_owner_scoped_retries`, `test_simultaneous_retries_issue_one_handle`, `test_bounded_request`, `test_approval_requires_owner_scope` (T1) | `1bc0c3c` | `python3 -B -m unittest discover -s tests -p test_authorization.py` | All pass, 0 skipped | Ran 206 tests, OK, 0 skipped. The whole file ran, not these tests alone. | Offline · Python engine |
 | RQ2 | The same file: `test_scope_and_filter` (T2), `test_channel_identity_is_independent_of_handle` (T3) | `1bc0c3c` | The same command | All pass, 0 skipped | The same run | Offline · Python engine |
 | RQ3 | The same file: `test_cancel_only_one_assignment` (T4), `test_completion_and_expiry_are_terminal` (T5) | `1bc0c3c` | The same command | All pass, 0 skipped | The same run | Offline · Python engine |
-| RQ4 | The same file: `test_outage_recovery_and_restart` (T6), `test_cancellation_during_read_withholds_result` (T7) | `1bc0c3c` | The same command | All pass, 0 skipped | The same run | Offline · Python engine |
+| RQ4 | The same file: `test_outage_recovery_and_restart` (T6), `test_cancellation_during_read_withholds_result` and `test_recipient_is_reverified` (T7) | `1bc0c3c` | The same command | All pass, 0 skipped | The same run | Offline · Python engine |
 | RQ5 | The same file: `test_redacted_trace` (T8) | `1bc0c3c` | The same command | All pass, 0 skipped | The same run | Offline · Python engine |
-| RQ6 | The same file: `test_frozen_permissions_admit_the_stale_read` (T9) | `1bc0c3c` | The same command | Pass, 0 skipped | The same run | Offline · Python engine |
+| RQ6 | The same file: `test_frozen_permissions_admit_the_stale_read` (T9) | `1bc0c3c` | The same command | Pass, 0 skipped. Provider calls for the cancelled worker's two reads, a peer and an independent assignment: 1, 0, 1, 1 live and 1, 1, 1, 1 with frozen permissions. | The same run. The test compares these counts exactly. | Offline · Python engine |
 | RQ1 to RQ6 | [`tests/rust_binding_suite.py`](../tests/rust_binding_suite.py), the shared cases on the compiled engine | `1bc0c3c` | `python3 -B -m unittest discover -s tests -p rust_binding_suite.py`, with the venv first in `PATH` | All pass, 0 skipped | Ran 515 tests, OK, 0 skipped | Offline · Rust extension |
 | RQ6 | [`examples/example-app/test/reference.test.mjs`](../examples/example-app/test/reference.test.mjs): three tests, the two real ends and the stale strategy | `1bc0c3c` | In `examples/example-app`: `node --test test/reference.test.mjs` | 3 pass, 0 fail, 0 skipped | 3 pass, 0 fail, 0 skipped. The same clean-checkout run printed the provider counts below. | Offline · Python engine |
 | RQ6 | The same file | `1bc0c3c` | The same command with `EPHEMERAL_ENGINE=rust` | 3 pass, 0 fail, 0 skipped | 3 pass, 0 fail, 0 skipped. The log shows that the Rust engine wrote all 13 and all 14 audit records. | Offline · Rust extension |
 
-The T numbers come from the test names and [SPEC.md](../SPEC.md#testing-decisions). They were matched by name, not by reading each test body.
+The T numbers come from the test names and [SPEC.md](../SPEC.md#testing-decisions). The body of each named test was read against its outcome in [PRD.md](../PRD.md#release-criteria).
 
 ### Client evidence: what workers and a standard MCP client received
 
@@ -150,7 +150,6 @@ When the run happens, it must also check that no worker pod and no grant is left
 
 - The test provider answers like an honest read-only MCP server. A hosted provider can behave differently.
 - The loopback gateway, the workers and the owner run on one host. Workers on other hosts need another proof of identity.
-- The mapping of tests to RQ1 to RQ6 is by test name and SPEC.md. A different reading of a test could move a row.
 - The counts are of tests, run once each. The report has no repeat runs, so it says nothing about flaky tests.
 - The stale strategy is one way to be stale. It shows that this comparison detects that one. It does not show that every stale design would be found.
 
