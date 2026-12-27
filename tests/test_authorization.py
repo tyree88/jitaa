@@ -113,6 +113,19 @@ class AuthorizationCases:
         self.assertEqual(self.read(first), {"region": "east"})
         self.assertEqual([target for target, _ in self.lab.calls], ["beta", "alpha"])
 
+    def paused_provider(self):
+        """Install a provider that reads, signals `entered`, then waits for `resume`."""
+        entered, resume = Event(), Event()
+
+        def paused_read(resource, request_id):
+            result = self.lab.metadata(resource, request_id)
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return result
+
+        self.tool.provider = paused_read
+        return entered, resume
+
     def approval(self, **changes):
         return self.auth.approve(self.owner, **{**EXAMPLE, **changes})
 
@@ -674,16 +687,9 @@ class AuthorizationCases:
 
     # principle P06.2 P08.1 P28.1
     def test_cancellation_during_read_withholds_result(self):
-        entered, resume = Event(), Event()
         handle = self.approval()
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
@@ -1996,17 +2002,10 @@ class AuthorizationCases:
 
     # principle P37.2
     def test_surrender_during_read_withholds_result(self):
-        entered, resume = Event(), Event()
         handle = self.approval()
         independent = self.approval(request_key="independent")
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
@@ -2119,17 +2118,10 @@ class AuthorizationCases:
     # principle P31.1 P31.2 P31.3
     def test_restriction_withholds_a_pending_release_and_blocks_new_work(self):
         self.auth.stewards = self.STEWARDS
-        entered, resume = Event(), Event()
         alpha = self.approval()
         beta = self.approval(resource="beta", request_key="beta")
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, alpha)
             try:
@@ -2272,16 +2264,9 @@ class AuthorizationCases:
 
     # principle P24.1
     def test_only_one_request_gets_the_last_read(self):
-        entered, resume = Event(), Event()
         handle = self.approval(reads=1)
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
@@ -2398,16 +2383,9 @@ class AuthorizationCases:
     # principle P24.2
     def test_withheld_release_still_spends_the_read(self):
         self.auth.organization_reads = 3
-        entered, resume = Event(), Event()
         handle = self.approval(reads=2)
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
@@ -2686,18 +2664,11 @@ class AuthorizationCases:
 
     # principle P29
     def test_a_requirement_that_settles_during_a_read_withholds_the_release(self):
-        entered, resume = Event(), Event()
         self.auth.narrower = {"beta": "require"}
         handle = self.approval(resource="beta", request_key="held")
         sibling = self.approval()
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle, resource="beta")
             try:
@@ -2759,17 +2730,10 @@ class AuthorizationCases:
     def test_a_suspension_still_outranks_a_requirement_at_release(self):
         # Replay expects "suspended" for any release whose invoke came before a suspension.
         self.auth.stewards = self.STEWARDS
-        entered, resume = Event(), Event()
         self.auth.narrower = {"alpha": "require"}
         handle = self.approval()
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
@@ -2980,16 +2944,9 @@ class AuthorizationCases:
     # principle P32.1
     def test_suspension_withholds_a_pending_release_and_blocks_reads(self):
         self.auth.stewards = self.STEWARDS
-        entered, resume = Event(), Event()
         handle = self.approval()
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
@@ -3076,16 +3033,9 @@ class AuthorizationCases:
     # principle P32.4
     def test_resumption_never_releases_a_result_read_before_suspension(self):
         self.auth.stewards = self.STEWARDS
-        entered, resume = Event(), Event()
         handle = self.approval()
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
@@ -3560,15 +3510,8 @@ class AuthorizationCases:
     def test_withdrawing_an_adapter_withholds_a_pending_result(self):
         self.wire(self.REGION)
         handle = self.approval(capability="metadata-region@1")
-        entered, resume = Event(), Event()
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
@@ -3590,15 +3533,8 @@ class AuthorizationCases:
         self.auth.stewards = self.STEWARDS
         self.wire(self.REGION)
         handle = self.approval(capability="metadata-region@1")
-        entered, resume = Event(), Event()
 
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        entered, resume = self.paused_provider()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
