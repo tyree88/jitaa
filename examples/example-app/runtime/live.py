@@ -12,12 +12,18 @@ from local_models import WEIGHTS
 from planner import LocalModel, PlanningError
 
 
-def start(cleanup):
+def start_model(cleanup):
     path = Path(os.getenv("EA_MODEL", Path(__file__).resolve().parents[3] / ".scratch/qwen.gguf"))
     try:
-        port = LocalModel(cleanup).load(path, WEIGHTS, context=2048)
+        return LocalModel(cleanup).load(path, WEIGHTS, context=2048), None
     except PlanningError as error:
         return None, error.reason
+
+
+def start(cleanup):
+    port, error = start_model(cleanup)
+    if error:
+        return None, error
     try:
         proposals = propose([dict(resource="alpha", classification="confidential",
                                   environment="production", status="unknown")], Session(port))
