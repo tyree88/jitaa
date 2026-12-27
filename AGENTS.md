@@ -15,7 +15,7 @@
 
 **GitHub rules.** Both branches require pull requests, merge commits and the five [offline checks](.github/workflows/offline.yml). Both block direct pushes, force pushes and deletion. `dev` also requires an up-to-date branch and the `agent-review` status. `main` adds the three [release checks](.github/workflows/release.yml) and restricts updates to repository admins. It does not require an up-to-date branch or `agent-review`.
 
-**Reviewer and maintainer responsibilities.** Neither branch requires a native approving review. Agents and the maintainer share one account.
+**Reviewer and maintainer responsibilities.** Neither branch requires a native approving review, except for a Copilot pull request that is not attributed to a person. Agents and the maintainer share one account.
 
 - The admin restriction cannot distinguish an agent using the maintainer's account from the maintainer. Only the maintainer may approve and merge a release.
 - The `agent-review` status has no required publisher. It cannot prove reviewer independence. Never set the review mark on your own work.
