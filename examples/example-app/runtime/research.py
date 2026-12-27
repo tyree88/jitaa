@@ -10,7 +10,6 @@ from contextlib import ExitStack
 
 from authorization import Authority, Capability, MetadataTool, binding
 from examples.postgres.inference import completion
-from local_models import resolve_model
 from planner import LocalModel, PlanningError
 
 from pod import HERE, ROOT, PodAgent, Stopped, supervise
@@ -104,8 +103,9 @@ def finding(candidates, selection):
 
 
 class Agent(PodAgent):
-    def __init__(self, alias, question, selection=None):
+    def __init__(self, alias, question, selection=None, infer=None):
         self.selection = selection
+        self.infer = infer
         self.resource = "code" if alias == "a" else "docs"
         super().__init__(alias, self.resource, "research-worker.py", {"question": question})
         self.question = question
@@ -238,14 +238,13 @@ class Agent(PodAgent):
             raise ValueError
         self.check()
         self.emit("loading", model=self.selection["name"])
-        infer = LocalModel(cleanup, self.selection)
+        infer = self.infer or LocalModel(cleanup, self.selection)
         try:
-            infer.load(*resolve_model(self.selection))
+            self.port = infer.start()
         except PlanningError as error:
             self.check()
             self.emit("inconclusive", reason=str(error))
             return
-        self.port = infer.port
         self.check()
         extra = self.ask("keywords", "Return only six relevant English search terms as plain words. No prose.",
                          self.question, 36)
@@ -307,8 +306,10 @@ class Agent(PodAgent):
 
 def main():
     plan = json.loads(input())
-    agents = {id: Agent(id, plan["question"], plan["selection"]) for id in ("a","b")}
-    supervise(agents, lambda agents, alias: agents[alias].cancel())
+    with ExitStack() as cleanup:
+        infer = LocalModel(cleanup, plan["selection"])
+        agents = {id: Agent(id, plan["question"], plan["selection"], infer) for id in ("a", "b")}
+        supervise(agents, lambda agents, alias: agents[alias].cancel())
 
 
 if __name__ == "__main__":

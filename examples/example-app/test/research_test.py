@@ -135,6 +135,46 @@ class ResearchTest(EngineProof, unittest.TestCase):
                 with self.assertRaises((ValueError, OSError)):
                     research.source(path)
 
+    def test_shared_local_model_loads_once_and_live_preserves_error_reasons(self):
+        from contextlib import ExitStack, contextmanager
+        import hashlib
+        import live
+        from local_models import WEIGHTS
+        from planner import LocalModel
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            # 1) live.start preserves missing_weights, invalid_weights, and model_unavailable via LocalModel.
+            missing = root / "missing.gguf"
+            with patch.dict("os.environ", EA_MODEL=str(missing)), ExitStack() as cleanup:
+                self.assertEqual(live.start(cleanup), (None, "missing_weights"))
+            bad = root / "bad.gguf"
+            bad.write_bytes(b"not-qwen")
+            with patch.dict("os.environ", EA_MODEL=str(bad)), ExitStack() as cleanup:
+                self.assertEqual(live.start(cleanup), (None, "invalid_weights"))
+
+            # 2) Two concurrent research agents sharing one LocalModel hash and spawn llama-server once.
+            weights = root / "model.gguf"
+            data = b"shared-weights"
+            weights.write_bytes(data)
+            digest = hashlib.sha256(data).hexdigest()
+            spawns = []
+
+            @contextmanager
+            def fake_server(path, context=2048):
+                spawns.append((path, context))
+                yield 18080
+
+            selection = {"name": "TestModel", "id": digest}
+            with ExitStack() as cleanup, \
+                 patch("planner.resolve_model", return_value=(weights, digest)), \
+                 patch("planner.model", fake_server):
+                infer = LocalModel(cleanup, selection)
+                with ThreadPoolExecutor(2) as pool:
+                    ports = list(pool.map(lambda _: infer.start(), range(2)))
+                self.assertEqual(ports, [18080, 18080])
+                self.assertEqual(spawns, [(str(weights), 8192)])
+
 
 if __name__ == "__main__":
     unittest.main()
