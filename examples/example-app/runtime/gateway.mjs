@@ -19,6 +19,9 @@ const hash=value=>createHash('sha256').update(value).digest('hex')
 const providerName=rule=>rule.address||new URL(rule.provider).host
 const deny=()=>({isError:true,content:[{type:'text',text:'Access denied or result withheld'}]})
 const empty={type:'object',properties:{},additionalProperties:false}
+// A machine command belongs to its connection. Never lend its state to a second
+// execution, even after the first ends. Reconnecting creates a new client.
+const machineOwners=new WeakMap()
 const terminal=new Set(['Expired','Revoked','Ended','Denied','Unavailable'])
 // How the engine records that an assignment is over.
 const endings=new Set(['cancelled','completed','expired','surrendered','revoked'])
@@ -417,12 +420,14 @@ export class Gateway {
   }
   // The owner removed this source or its listing failed. Ends what waits or is approved on it, and nothing else.
   // Every source has its own client, but all Kubernetes feeds share one and a local server belongs to its source.
-  async lose(source){
+  async lose(source,tools){
     if(this.closed) return this.over||this.closing
-    const lost=[...this.grants.values()].filter(g=>g.rule.source===source)
+    const lost=[...this.grants.values()].filter(g=>g.rule.source===source&&(!tools||tools.has(g.rule.tool)))
     const ends=lost.map(p=>this.retire(p,'Request ended'))
-    this.clients.get(source)?.client.close().catch(()=>{})
-    this.clients.delete(source)
+    if(!tools){
+      this.clients.get(source)?.client.close().catch(()=>{})
+      this.clients.delete(source)
+    }
     return !(await Promise.all(ends)).includes('unconfirmed')
   }
   // Ends one request, with its assignment if it has one, and keeps the session. The command alone stops every use here,
@@ -487,8 +492,8 @@ export class Gateway {
   current(rule){
     if(!rule.source) return true
     const feed=this.inventory().find(s=>s.id===rule.source)
-    if(!feed||feed.verified&&!this.supervised) return false
-    if(rule.remote||rule.fixed) return feed.type==='mcp' && feed.url===rule.provider &&
+    if(!feed||feed.revision!==rule.revision||feed.verified&&!this.supervised) return false
+    if(rule.remote||rule.fixed) return feed.type==='mcp' && feed.url===rule.provider && feed.address===rule.address &&
       feed.items.some(t=>t.name===rule.tool && t.detail==='Read-only hint' && t.digest===rule.digest)
     return feed.type==='k8s' && feed.context===rule.input.context && feed.cluster===rule.provider &&
       feed.items.some(t=>['uid','name','namespace','kind'].every(k=>t[k]===rule.input[k]))
@@ -503,13 +508,13 @@ export class Gateway {
       for(const item of feed.items){
         // An overlapping watch is still a distinct, independently revocable route.
         if(item.kind!==args.kind) continue
-        matches.push({...item,source:feed.id,connection:feed.name,cluster:feed.cluster,context:feed.context})
+        matches.push({...item,revision:feed.revision,source:feed.id,connection:feed.name,cluster:feed.cluster,context:feed.context})
       }
       note('Discovered',{connection:feed.id,target:feed.name,provider:feed.cluster,resource:args.kind,
         count:matches.length-count,fields:'source, cluster, kind, namespace, name, uid'})
     }
     this.catalog.set(args.kind,matches)
-    return response({workloads:matches.map(({context,...item})=>item)})
+    return response({workloads:matches.map(({context,revision,...item})=>item)})
   }
   tools(){
     if(this.closed) return []
@@ -531,7 +536,7 @@ export class Gateway {
         if(t.detail!=='Read-only hint'||!/^[-.\w]{1,128}$/.test(t.name)) continue
         // Stable connection-qualified names keep same-named upstream tools separate.
         const name='mcp_'+hash(JSON.stringify([s.id,t.name,t.digest])).slice(0,20)
-        const rule={tool:t.name,provider:s.url,address:s.address,source:s.id,connection:s.name,digest:t.digest,
+        const rule={tool:t.name,provider:s.url,revision:s.revision,address:s.address,source:s.id,connection:s.name,digest:t.digest,
           remote:true,input:{},projection:[],inputs:t.inputs,outputs:t.outputs}
         this.remote.set(name,rule)
         tools.push({name,title:t.name,description:s.name+' · '+t.name+' · Owner supplies fixed inputs and allowed output fields at approval.',
@@ -553,25 +558,37 @@ export class Gateway {
         worker:{type:'string',enum:[...new Set(open.flatMap(p=>p.recipients))]},
         reads:{type:'integer',minimum:1},seconds:{type:'integer',minimum:1}}}}]
   }
+  // A listed HTTP tool never requested can ask for its first approval after a retry, at the source's revision.
+  // A grant, pending, approved or ended, keeps the revision it was made with, so a later source change refuses it.
+  first(rule){
+    if(!rule.address){
+      const from=this.grants.get(route(rule))?.rule??this.inventory().find(s=>s.id===rule.source)
+      if(from) rule.revision=from.revision
+    }
+    return rule
+  }
   route(name,args){
     if(!this.cfg.dynamic) return name===this.cfg.tool&&!Object.keys(args).length?
-      {tool:name,provider:this.cfg.url,address:this.cfg.address,projection:this.cfg.fields,input:this.cfg.input,
-        fixed:true,source:this.cfg.server,connection:this.cfg.connection,digest:this.cfg.digest}:null
-    if(this.remote.has(name)&&!Object.keys(args).length) return {...this.remote.get(name)}
+      this.first({tool:name,provider:this.cfg.url,revision:this.cfg.revision,address:this.cfg.address,projection:this.cfg.fields,input:this.cfg.input,
+        fixed:true,source:this.cfg.server,connection:this.cfg.connection,digest:this.cfg.digest}):null
+    if(this.remote.has(name)&&!Object.keys(args).length) return this.first({...this.remote.get(name)})
     if(!Object.hasOwn(checks,name)||Object.keys(args).some(k=>k!=='uid'&&k!=='source')) return
     const spec=checks[name]
     const matches=this.catalog.get(spec.kind)?.filter(t=>t.uid===args.uid &&
       (args.source===undefined||t.source===args.source))
     if(matches?.length!==1) return
-    const {source,connection,cluster,...input}=matches[0]
-    return {source,connection,provider:cluster,tool:name,projection:spec.projection,input,kubernetes:true}
+    const {source,connection,cluster,revision,...input}=matches[0]
+    return {source,connection,revision,provider:cluster,tool:name,projection:spec.projection,input,kubernetes:true}
   }
   async connect(rule){
     // The source owns this session. Revoking an execution cancels its calls
     // without closing another execution's approved route to the same source.
     if(rule.address){
       const feed=this.inventory().find(s=>s.id===rule.source&&s.url===rule.provider)
-      if(!feed?.client) throw Error('Disconnected')
+      if(!feed?.client || !this.current(rule)) throw Error('Disconnected')
+      const owner=machineOwners.get(feed.client)
+      if(owner && owner!==this.execution) throw Error('This connection requires a separate session')
+      machineOwners.set(feed.client,this.execution)
       return feed.client
     }
     const signal=this.stop.signal
@@ -638,7 +655,7 @@ export class Gateway {
     try{
       grant=await this.access(rule,call,note,signal)
       // The clock of the authority can stop while the machine sleeps, so the deadline is checked on this one too.
-      const allowed=()=>this.live(signal)&&performance.now()<grant.until&&this.current(rule)
+      const allowed=()=>this.live(signal)&&performance.now()<grant.until&&this.current(rule)&&this.current(grant.rule)
       if(!grant?.active||!allowed()) return deny()
       const client=await this.connect(grant.rule)
       if(!allowed()) return deny()
