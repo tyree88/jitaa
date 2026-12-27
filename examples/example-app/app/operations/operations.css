@@ -9,18 +9,10 @@
 .ops :is(button,a,select,input) { touch-action:manipulation }
 .ops input:focus-visible { outline:2px solid var(--gold-hi); outline-offset:3px }
 .ops button:disabled { cursor:default }
-.opRail { position:sticky; top:0; height:100dvh; padding:0 15px 20px; background:var(--black-a22); border-right:var(--rule); overflow:auto }
-.opBrand,.opRail :is(button,a),.opBar,.opRow,.opStatus,.opSummary,.opButtons,.opFilters,.opCommands,.opGate,.opRelated { display:flex; align-items:center }
+.opBrand,.opBar,.opRow,.opStatus,.opSummary,.opButtons,.opFilters,.opCommands,.opGate,.opRelated { display:flex; align-items:center }
 .opBrand { gap:11px; padding:24px 5px; line-height:1.15; font-size:16px; font-weight:750; letter-spacing:-.02em }
 .opBrand svg { width:31px; color:var(--gold-hi) }
 .opBrand small { display:block; margin-top:5px; color:var(--akaroa); text-transform:uppercase; font-weight:600; font-stretch:85%; font-size:11px; letter-spacing:.1em }
-.opRail h3 { padding:30px 12px 14px; font-size:12px }
-.opRail :is(button,a) { width:100%; justify-content:flex-start; gap:13px; padding:11px 13px; font-size:15px; font-weight:500; border:none; color:var(--ink-dim); border-radius:6px }
-.opRail button { margin-bottom:4px }
-.opRail :is(button,a):hover { background:var(--black-a26) }
-.opRail button[aria-current] { color:var(--gold-hi); background:var(--gold-hi-a08); box-shadow:inset 2px 0 var(--gold-hi) }
-.opLinks { margin-top:auto; border-top:var(--rule); padding-top:12px }
-.opLinks a { justify-content:space-between }
 .opBar { gap:12px; height:64px; padding:0 var(--gutter); border-bottom:var(--rule); color:var(--ink-dim); font-size:14px }
 .opBar b { color:var(--ink); font-weight:550 }
 .opStatus { margin-left:auto; gap:9px; font:400 12px var(--font-data); margin-right:8px }
@@ -122,14 +114,7 @@
 }
 @media(max-width:1040px) {
   .ops { display:block }
-  .opRail { position:static; height:auto; border-right:0; border-bottom:var(--rule); display:grid; grid-template-columns:1fr auto; padding:0 var(--gutter) }
-  .opRail h3 { display:none }
-  .opRail nav { grid-row:2; grid-column:1/-1; display:flex; overflow:auto; padding:4px 0 }
-  .opRail button { gap:7px; font-size:14px; padding:10px 12px; margin:0 }
-  .opRail button[aria-current] { box-shadow:inset 0 -2px var(--gold-hi) }
   .opBrand { padding:15px 0 }
-  .opLinks { margin:auto 0; border:0; padding:0; display:flex }
-  .opLinks a { font-size:14px; gap:4px }
   .opBar { height:53px }
   .opTitle { margin:16px 0 }
 }
@@ -147,10 +132,8 @@
   .opSummary { gap:12px }
 }
 @media(max-width:640px) {
-  .opBar>:is(span:first-child,svg,b),.opLinks a:last-child { display:none }
+  .opBar>:is(span:first-child,svg,b) { display:none }
   .opStatus { margin-left:0; margin-right:auto }
-  .opRail nav button { flex-direction:column; font-size:12px; gap:5px; padding:8px 4px }
-  .opRail nav { margin:0 -10px }
   .opTitle { gap:6px }
   .opTitle h1 { font-size:26px }
   .opSetup { display:flex; flex-direction:column; padding:10px var(--edge) }
@@ -217,9 +200,6 @@
 .opLive { position:sticky; z-index:4; top:6px; background:var(--panel); border:1px solid var(--gold-a38); border-radius:8px; overflow:hidden; box-shadow:0 6px 22px var(--black-a26) }
 .opLive .opCommands { flex-wrap:nowrap; min-height:134px }
 .opBrief { flex:1; min-width:0 }
-.opClock { display:block; margin-top:6px; font:400 12px/1.4 var(--font-data); color:var(--gold-hi) }
-.opCountdown { height:3px; position:absolute; bottom:0; left:0; width:100%; background:var(--gold-hi-a08) }
-.opCountdown span { display:block; height:100%; background:var(--gold-hi); transition:width .1s linear }
 .opCuts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; width: min(40%,390px); flex-shrink:0 }
 .opCuts button { text-align:left; font-size:15px; font-weight:600; padding:11px 14px; gap:12px; border:1px solid color-mix(in srgb,var(--accent) 47%,transparent); border-radius:7px; justify-content:flex-start; color:var(--accent) }
 .opCuts button b { display:block; font-size:14px; font-weight:550; color:var(--ink); text-decoration:underline; text-underline-offset:3px }
