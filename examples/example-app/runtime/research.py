@@ -10,7 +10,6 @@ from contextlib import ExitStack
 
 from authorization import Authority, Capability, MetadataTool, binding
 from examples.postgres.inference import completion
-from local_models import resolve_model
 from planner import LocalModel, PlanningError
 
 from pod import HERE, ROOT, PodAgent, Stopped, supervise
@@ -104,8 +103,8 @@ def finding(candidates, selection):
 
 
 class Agent(PodAgent):
-    def __init__(self, alias, question, selection=None):
-        self.selection = selection
+    def __init__(self, alias, question, infer=None):
+        self.infer = infer
         self.resource = "code" if alias == "a" else "docs"
         super().__init__(alias, self.resource, "research-worker.py", {"question": question})
         self.question = question
@@ -196,7 +195,7 @@ class Agent(PodAgent):
     def ask(self, op, system, text, tokens):
         with self.lock:
             self.check()
-            self.emit("inference", tool="llm."+op, model=self.selection["name"], prompt=text, instruction=system)
+            self.emit("inference", tool="llm."+op, model=self.infer.name, prompt=text, instruction=system)
         result = completion(self.port, {"messages": [{"role":"system", "content":system},
                                                     {"role":"user", "content":text}]},
                             sampling={"max_tokens": tokens})
@@ -237,15 +236,14 @@ class Agent(PodAgent):
         if self.receive() != {"tool": "keywords"}:
             raise ValueError
         self.check()
-        self.emit("loading", model=self.selection["name"])
-        infer = LocalModel(cleanup, self.selection)
+        self.emit("loading", model=self.infer.name)
+        infer = self.infer
         try:
-            infer.load(*resolve_model(self.selection))
+            self.port = infer.start()
         except PlanningError as error:
             self.check()
             self.emit("inconclusive", reason=str(error))
             return
-        self.port = infer.port
         self.check()
         extra = self.ask("keywords", "Return only six relevant English search terms as plain words. No prose.",
                          self.question, 36)
@@ -307,8 +305,10 @@ class Agent(PodAgent):
 
 def main():
     plan = json.loads(input())
-    agents = {id: Agent(id, plan["question"], plan["selection"]) for id in ("a","b")}
-    supervise(agents, lambda agents, alias: agents[alias].cancel())
+    with ExitStack() as cleanup:
+        infer = LocalModel(cleanup, plan["selection"])
+        agents = {id: Agent(id, plan["question"], infer) for id in ("a", "b")}
+        supervise(agents, lambda agents, alias: agents[alias].cancel())
 
 
 if __name__ == "__main__":

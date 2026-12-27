@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path
 
 from examples.postgres.agent import unique_fields
@@ -74,7 +75,9 @@ def resolve(question, items, infer, check):
 
 
 class PlanningError(Exception):
-    pass
+    def __init__(self, message, reason="model_unavailable"):
+        super().__init__(message)
+        self.reason = reason
 
 
 class LocalModel:
@@ -83,24 +86,35 @@ class LocalModel:
         self.name = selection["name"] if selection else MODEL
         self.cleanup = cleanup
         self.port = None
+        self._lock = threading.Lock()
 
-    def load(self, path, digest):
+    def load(self, path, digest, *, context=8192):
         if self.port is not None:
             raise PlanningError("A running agent cannot change its local model.")
         try:
             with path.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                    raise ValueError
-            self.port = self.cleanup.enter_context(model(str(path), context=8192))
+                ok = hashlib.file_digest(stream, "sha256").hexdigest() == digest
+        except OSError as error:
+            raise PlanningError("Check llama-server and the configured model file and digest.", "missing_weights") from error
+        if not ok:
+            raise PlanningError("Check llama-server and the configured model file and digest.", "invalid_weights")
+        try:
+            self.port = self.cleanup.enter_context(model(str(path), context=context))
         except Exception as error:
             raise PlanningError("Check llama-server and the configured model file and digest.") from error
+        return self.port
+
+    def start(self):
+        with self._lock:
+            if self.port is None:
+                if self.selection:
+                    self.load(*resolve_model(self.selection))
+                else:
+                    self.load(Path(os.getenv("EA_PLANNER_MODEL", ROOT / ".scratch/planner.gguf")), DIGEST)
+            return self.port
 
     def __call__(self, context, schema, system=SYSTEM):
-        if self.port is None:
-            if self.selection:
-                self.load(*resolve_model(self.selection))
-            else:
-                self.load(Path(os.getenv("EA_PLANNER_MODEL", ROOT / ".scratch/planner.gguf")), DIGEST)
+        self.start()
         messages = [{"role":"system", "content":system}, {"role":"user", "content":context}]
         try:
             result = completion(self.port, {"messages":messages}, sampling={
