@@ -5,27 +5,48 @@
 ```mermaid
 flowchart LR
     O(["👤 Owner"]) -->|"approves or revokes"| T
-    A["🤖 Agent A<br/>revoked"] --x|"❌ denied, 0 reads"| T
+    A["🤖 Agent A<br/>retry after revocation"] --x|"❌ denied, 0 provider calls"| T
     B["🤖 Agent B<br/>approved"] -->|"✅ allowed"| T
     T{"🛡️ Tool<br/>checks access"} --> S[("🗄️ Storage")]
 ```
 
-The tool checks access **2 times**: before the call, and before a result leaves or a write commits.
+The tool checks access **twice**. It checks before calling the provider and again before releasing a result or committing a write.
 
 > [!IMPORTANT]
 > Revocation cannot recall delivered data.
 
-## See it
+## Start here
 
-![Playground recording: the owner approves 2 agents, both read, the owner revokes Agent A, then A is denied and B completes.](docs/playground-revoke.gif)
+| You are | Go to |
+| --- | --- |
+| 🆕 A new user | [Try it](#try-it) |
+| 🔧 An engineer | [Protect a Python read](docs/python.md) · [Advanced: a Rust Task with Kubernetes](docs/first-protected-tool.md) |
+| 🤖 An AI engineer | [Connect an agent with the Python gateway SDK](sdk/python/README.md) |
+| 🛡️ A security evaluator | [Threat model and trust boundaries](docs/guide.md#deep-dive) · [Verification evidence](docs/guide.md#what-has-been-verified) |
+| 📊 A stakeholder | [Product goals](PRD.md) · [Long-term direction](PRD.md#long-term-product-direction) |
+| 🧑‍💻 A contributor | [Branch and review rules](AGENTS.md) · [Issue flow](docs/agents/issue-tracker.md) |
 
 ## Try it
 
-**Terminal:** Python 3.12+
+From the repository root with **Python 3.12+**, run the [offline example](quickstart.py). No installation, model or cloud account is needed.
 
 ```sh
 python3 quickstart.py
 ```
+
+```text
+A during cancellation withheld provider calls 1
+A retry withheld provider calls 0
+B independent {'region': 'east'} provider calls 1
+```
+
+A’s first read reaches the provider. Cancellation during that read blocks the result. A’s retry stops before the provider runs. B keeps access and receives only the region.
+
+The identities and provider are synthetic. The example uses the [Python authorization core](authorization.py) to approve and revoke individual assignments. Explicit Tasks group grants and require the [opt-in Rust engine](rust/README.md#run-the-protected-tool-with-rust).
+
+## See it
+
+![Playground recording: the owner approves 2 agents, both read, the owner revokes Agent A, then A is denied and B completes.](docs/playground-revoke.gif)
 
 **Playground:** Node 26, Python 3.12, macOS or Linux
 
@@ -69,37 +90,5 @@ flowchart LR
 ```
 
 [Full status](docs/guide.md#status)
-
-## How a change ships
-
-```mermaid
-flowchart LR
-    I["📋 Issue<br/>maintainer authorizes"] --> B["🤖 Build<br/>agent, branch from dev"] --> T["🧪 Test and review<br/>5 suites + a second agent"] --> D["dev"] --> R["🚀 Release<br/>maintainer only"]
-```
-
-Agents build, test, review and merge into `dev`. Only the maintainer authorizes an issue and merges a release. [Rules](AGENTS.md)
-
-Tests for `dev` run on a disposable local VM ([guide](tools/local_ci/README.md)). Not merged yet: security scans ([#334](https://github.com/tyree88/ephemeral-agents/pull/334)) and a host program that sets the review mark ([#335](https://github.com/tyree88/ephemeral-agents/pull/335)).
-
-### Planned: the line feeds itself
-
-```mermaid
-flowchart LR
-    A["👤 Maintainer<br/>authorizes an issue"] --> B["⚡ A trigger<br/>starts an agent"]:::plan --> C["🏭 The line runs"] --> D["📓 A failure is logged<br/>in PITFALLS.md"] --> E["📝 An agent opens<br/>an issue for it"]:::plan --> A
-    classDef plan stroke-dasharray: 5 5
-```
-
-This loop is a proposal. The dashed steps are not built. The maintainer still decides which issues agents take, and what is released.
-
-## Start here
-
-| You are | Go to |
-| --- | --- |
-| 🆕 A new user | [Try it](#try-it) |
-| 🔧 An engineer | [Protect a tool](docs/first-protected-tool.md) |
-| 🤖 An AI engineer | [Connect an agent](sdk/python/README.md) |
-| 🛡️ A security evaluator | [Threat model](docs/guide.md#deep-dive) |
-| 📊 A stakeholder | [Product goals](PRD.md) |
-| 🧑‍💻 A contributor | [Branch and review rules](AGENTS.md) |
 
 More: [Full guide](docs/guide.md) · [Architecture](ARD.md) · [Principles](docs/architecture-principles.md) · [Rust](rust/README.md) · [Pitfalls](PITFALLS.md)
