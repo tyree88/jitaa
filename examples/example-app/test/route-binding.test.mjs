@@ -3,7 +3,10 @@ import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import {feeds} from '../runtime/feeds.mjs'
+import {mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {delimiter,join} from 'node:path'
+import {binding,feeds,revision} from '../runtime/feeds.mjs'
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -262,4 +265,26 @@ for(const dynamic of [false,true]) test((dynamic?'a dynamic':'a fixed')+' HTTP t
   await failAndRecover(id)
   assert.equal((await read()).isError,true)
   assert.deepEqual(calls,['stable','stable'])
+})
+
+// The effect on discovery, dispatch and release needs real servers: PLAY_K3S in gateway-live.test.mjs.
+test('a kubeconfig that changes under the same context name has another binding',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'ea-binding-')),previous=process.env.KUBECONFIG
+  t.after(async()=>{if(previous===undefined) delete process.env.KUBECONFIG
+    else process.env.KUBECONFIG=previous
+    await rm(dir,{recursive:true})})
+  const files=['one','two'].map(name=>join(dir,name))
+  process.env.KUBECONFIG=files.join(delimiter)
+  await writeFile(files[0],'server: east')
+  const before=binding('host/first'),approved=revision('host/first')
+  assert.equal(revision('host/first'),approved)
+  assert.equal(binding('host/first'),before)
+  await writeFile(files[1],'server: west')
+  assert.notEqual(binding('host/first'),before)
+  assert.notEqual(revision('host/first'),approved)
+  await rm(files[1])
+  assert.equal(binding('host/first'),before)
+  assert.notEqual(revision('host/first'),approved)
+  await writeFile(files[0],'server: west')
+  assert.notEqual(binding('host/first'),before)
 })
