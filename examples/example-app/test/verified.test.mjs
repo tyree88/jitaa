@@ -795,6 +795,39 @@ print(json.dumps(out))
   })
 })
 
+// #351. A handshake that is interrupted, and a close that fails after it: the caller still gets the first error, and no session is left.
+test('an interrupt in the handshake reaches the caller, even when the close that follows fails',()=>{
+  const cases=`
+import json
+from ephemeral_agents import Agent
+
+
+class Stand(Agent):
+    "Its HTTP layer is a stand-in: it opens a session, is interrupted on the notification and fails to close."
+    calls = []
+
+    def _post(self, req, limit):
+        self.calls.append(req["method"])
+        if req["method"] == "initialize":
+            self._session = "s1"
+        elif req["method"] == "notifications/initialized":
+            raise KeyboardInterrupt
+        else:
+            raise RuntimeError("close failed")
+
+
+agent = Stand("http://127.0.0.1:1/ops/mcp", "k")
+try:
+    agent.__enter__()
+    caught = "entered"
+except BaseException as error:
+    caught = type(error).__name__
+print(json.dumps([caught, Stand.calls, agent._session]))
+`
+  assert.deepEqual(JSON.parse(execFileSync(python,['-B','-c',cases],{env:{...process.env,PYTHONPATH:sdk},encoding:'utf8',timeout:30000})),
+    ['KeyboardInterrupt',['initialize','notifications/initialized','close'],null])
+})
+
 // #214 stays true: the channel is only in the memory of the host that started the worker.
 test('a host that is killed takes the channel along, and the next host knows no such worker',{timeout:60000},async t=>{
   const {calls,url,control}=await setup(t)
