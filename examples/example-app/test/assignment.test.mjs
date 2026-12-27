@@ -1597,47 +1597,65 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     assert.deepEqual(await owner.command({action:'remove',id:a.id}),{status:200})
   })
 
-  run('the reads of one local server share its connection, and only its loss ends them all',async t=>{
+  run('machine sessions refuse cross-execution reuse and independent reads survive cancellation and disconnect',async t=>{
     const {calls,login}=await setup(t)
-    const home=mkdtempSync(join(tmpdir(),'assignment-home-')),log=join(home,'log'),before=process.env.HOME
+    const home=mkdtempSync(join(tmpdir(),'assignment-home-')),before=process.env.HOME
     process.env.HOME=home
     t.after(()=>{process.env.HOME=before;rmSync(home,{recursive:true})})
-    writeFileSync(join(home,'.claude.json'),JSON.stringify({mcpServers:{Status:{command:process.execPath,
-      args:[fileURLToPath(new URL('machine-fixture.mjs',import.meta.url))],env:{TEST_LOG:log}}}}))
-    const heard=()=>readFileSync(log,'utf8').split('\n').filter(Boolean)
+    const names=['Local','Peer']
+    const log=name=>join(home,name)
+    const heard=name=>readFileSync(log(name),'utf8').split('\n').filter(Boolean)
+    const command=name=>({command:process.execPath,
+      args:[fileURLToPath(new URL('machine-fixture.mjs',import.meta.url))],env:{TEST_LOG:log(name)}})
+    writeFileSync(join(home,'.claude.json'),JSON.stringify({mcpServers:Object.fromEntries(names.map(n=>[n,command(n)]))}))
     const owner=await login()
-    const {servers:[entry]}=await owner.command({action:'machine'})
-    const {id:local}=await owner.command({action:'connect',config:{name:'Local',id:entry.id,version:entry.version,confirmed:true}})
-    await settles(()=>owner.source(local)?.state,'Synced')
+    const {servers}=await owner.command({action:'machine'})
+    const ids={}
+    for(const name of names){
+      const entry=servers.find(s=>s.label===name)
+      const {id}=await owner.command({action:'connect',config:{name,id:entry.id,version:entry.version,confirmed:true}})
+      ids[name]=id
+      await settles(()=>owner.source(id)?.state,'Synced')
+    }
     const server=await owner.connect('Provider')
     const [a,b]=[await owner.agent('A',first),await owner.agent('B',second)]
-    const assignments=[]
-    for(const who of [a,b]){
-      const read=who.call('Local/read_status')
-      const {status,assignment}=await who.decide('approve',await who.pending('read_status'),scope(local,'read_status',['ready']))
+    const read=(who,name)=>who.call(name+'/read_status')
+    async function approve(who,name,expected){
+      const pending=read(who,name)
+      const {status,assignment}=await who.decide('approve',await who.pending('read_status'),scope(ids[name],'read_status',['ready']))
       assert.equal(status,200)
-      assert.deepEqual(await read,{ready:3})
-      assignments.push(assignment)
-      await who.approve('alpha',server)
+      assert.deepEqual(await pending,expected)
+      return assignment
     }
-    // Both read at once over the one connection. The end of A's read stops neither B's nor the listing.
-    writeFileSync(log+'.hold','')
-    const [ended,other]=[a.call('Local/read_status'),b.call('Local/read_status')]
-    await settles(()=>heard().length,5)
-    assert.equal((await a.end(assignments[0])).outcome,'cancelled')
+    const assignment=await approve(a,'Local',{ready:3})
+    await approve(b,'Local',null)
+    assert.deepEqual(heard('Local'),['started','called'])
+    await approve(b,'Peer',{ready:3})
+    for(const who of [a,b]) await who.approve('alpha',server)
+    for(const name of names) writeFileSync(log(name)+'.hold','')
+    const ended=read(a,'Local'),other=read(b,'Peer')
+    for(const name of names) await settles(()=>heard(name),['started','called','called'])
+    assert.equal((await a.end(assignment)).outcome,'cancelled')
     assert.equal(await ended,null)
-    rmSync(log+'.hold')
+    for(const name of names) rmSync(log(name)+'.hold')
     assert.deepEqual(await other,{ready:3})
-    assert.deepEqual(await b.call('Local/read_status'),{ready:3})
-    assert.deepEqual([heard().filter(row=>row==='started').length,owner.source(local).state],[1,'Synced'])
-    // The local server stops, so its reads end. The reads of the other source and the sessions stay.
-    process.kill(Number(readFileSync(log+'.pid','utf8')))
-    await settles(()=>owner.source(local).state,'Stale')
+    assert.deepEqual(await read(b,'Peer'),{ready:3})
+    assert.equal(await read(b,'Local'),null)
+    assert.deepEqual(heard('Local'),['started','called','called'])
+    assert.deepEqual(heard('Peer'),['started','called','called','called'])
+    for(const name of names) assert.equal(owner.source(ids[name]).state,'Synced')
+    // Losing Local ends its remaining assignment without interrupting Peer.
+    process.kill(Number(readFileSync(log('Local')+'.pid','utf8')))
+    await settles(()=>owner.source(ids.Local).state,'Stale')
+    await settles(()=>b.view().grants.map(g=>g.source).sort(),[ids.Peer,server].sort())
+    assert.equal(await read(b,'Local'),null)
+    assert.deepEqual(await read(b,'Peer'),{ready:3})
+    process.kill(Number(readFileSync(log('Peer')+'.pid','utf8')))
+    await settles(()=>owner.source(ids.Peer).state,'Stale')
     await settles(()=>b.view().grants.map(g=>g.source),[server])
-    const count=heard().length
-    assert.equal(await b.call('Local/read_status'),null)
+    assert.equal(await read(b,'Peer'),null)
     for(const who of [a,b]) assert.deepEqual(await who.call('alpha'),ready('alpha'))
-    assert.deepEqual([heard().length,calls.alpha],[count,4])
+    assert.deepEqual([heard('Local').length,heard('Peer').length,calls.alpha],[3,5,4])
     assert.deepEqual([await a.now(),await b.now()],[a.session,b.session])
   })
   // One branch: A passes one approved read on to B. C is unrelated and reads the same tool with its own approval.
