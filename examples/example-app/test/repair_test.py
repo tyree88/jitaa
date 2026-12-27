@@ -97,17 +97,27 @@ class RepairTests(EngineProof, unittest.TestCase):
         self.assertEqual(self.events[-3:],["applied","checking","verified"])
 
     def test_replaced_execution_or_owner_cannot_use_pending_ticket(self):
-        for field in ("execution_ref", "owner_ref"):
+        for field in ("execution_ref", "owner_ref", "_channel"):
             with self.subTest(field=field):
                 self.pending.clear()
                 task=self.pool.submit(apply_and_verify,self.agent,CHANGE)
                 self.assertTrue(self.pending.wait(3))
-                with patch.object(self.agent,field,"replacement"):
+                with patch.object(self.agent,field,SimpleNamespace(poll=lambda:None)):
                     self.agent.decide("apply",self.agent.ticket)
                     with self.assertRaises(PermissionError):
                         task.result(3)
                 self.agent.api.call_api.assert_not_called()
                 self.status.assert_not_called()
+
+    def test_a_repair_without_an_owner_or_worker_reference_is_never_requested(self):
+        for field in ("execution_ref", "owner_ref"):
+            with self.subTest(field=field), patch.object(self.agent,field,None):
+                task=self.pool.submit(apply_and_verify,self.agent,CHANGE)
+                requested=self.pending.wait(.2)
+                self.agent.cancel()
+                with self.assertRaises(PermissionError):
+                    task.result(3)
+                self.assertFalse(requested)
 
     def test_denial_never_reads_or_writes(self):
         with self.assertRaises(Stopped):
