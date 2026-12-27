@@ -3497,15 +3497,8 @@ class AuthorizationCases:
     def test_withdrawing_an_adapter_withholds_a_pending_result(self):
         self.wire(self.REGION)
         handle = self.approval(capability="metadata-region@1")
-        entered, resume = Event(), Event()
-
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        self.tool.provider = self.lab.metadata
+        entered, resume = self.held_read()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
@@ -3527,15 +3520,8 @@ class AuthorizationCases:
         self.auth.stewards = self.STEWARDS
         self.wire(self.REGION)
         handle = self.approval(capability="metadata-region@1")
-        entered, resume = Event(), Event()
-
-        def paused_read(resource, request_id):
-            result = self.lab.metadata(resource, request_id)
-            entered.set()
-            self.assertTrue(resume.wait(5))
-            return result
-
-        self.tool.provider = paused_read
+        self.tool.provider = self.lab.metadata
+        entered, resume = self.held_read()
         with ThreadPoolExecutor(1) as executor:
             future = executor.submit(self.read, handle)
             try:
