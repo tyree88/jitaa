@@ -1,8 +1,8 @@
 ## Branches and releases
 
-All work goes to `dev` by pull request. `main` holds releases and accepts only `dev`. There is no staging branch until Rust runs as its own service.
+`dev` is the default branch. All work enters `dev` by pull request. `main` holds releases and accepts only `dev`. If we need staging later, validate the release candidate in an environment without adding a permanent branch. A merge to `main` alone does not prove deployment.
 
-1. Check [ownership and file overlap](docs/agents/issue-tracker.md#select-one-eligible-issue) before branching. Branch from the latest `dev`. Open the pull request with `gh pr create --base dev`, because GitHub suggests `main`. Stack on another open pull request only if you need its code, and point yours at `dev` once that one merges.
+1. Check [ownership and file overlap](docs/agents/issue-tracker.md#select-one-eligible-issue) before branching. Branch from the latest `dev`. Set the target explicitly with `gh pr create --base dev`. Stack on another open pull request only if you need its code, and point yours at `dev` once that one merges.
 2. Before merging into `dev`, get a review from a second agent that wrote none of the change. The reviewer reads the current head commit, posts its findings as a pull request comment and names itself there. When nothing blocks the merge, the reviewer, never the author, marks that commit:
 
    ```sh
@@ -11,14 +11,16 @@ All work goes to `dev` by pull request. `main` holds releases and accepts only `
 
 3. Merge into `dev` only when `agent-review` and every other check pass on the head commit. A new commit needs a new review and mark. Do not change another session's branch or pull request without its agreement.
 4. A release is a pull request from `dev` to `main`. It also checks the source branch and runs the Docker and SPIRE suites (`release-source`, `release-docker`, `release-spire`). Only the maintainer, `tyree88`, approves and merges it. Agents never merge into `main`, even when every check passes. Use a merge commit, so `dev` and `main` keep one history.
-5. `Closes #N` closes an issue only when the change reaches `main`.
+5. Use `Refs #N` in pull requests and commits. Closing keywords and linked pull requests can close issues on merge to `dev`. Keep release-dependent issues open through the maintainer's release and follow the [evidence and closure rules](docs/agents/issue-tracker.md#maintain-metadata-and-evidence).
 
-GitHub refuses direct pushes, force pushes and deletion on both branches, and merges without the required checks. These parts rest on you, because agents and the maintainer share one account:
+**GitHub rules.** Both branches require pull requests, merge commits and the five [offline checks](.github/workflows/offline.yml). Both block direct pushes, force pushes and deletion. `dev` also requires an up-to-date branch and the `agent-review` status. `main` adds the three [release checks](.github/workflows/release.yml) and restricts updates to repository admins. It does not require an up-to-date branch or `agent-review`.
 
-- GitHub would let an agent merge a release once its checks pass. Rule 4 is the only thing that stops it.
-- GitHub cannot tell a reviewer from an author. Never set the review mark on your own work.
+**Reviewer and maintainer responsibilities.** Neither branch requires a native approving review. Agents and the maintainer share one account.
+
+- The admin restriction cannot distinguish an agent using the maintainer's account from the maintainer. Only the maintainer may approve and merge a release.
+- The `agent-review` status has no required publisher. It cannot prove reviewer independence. Never set the review mark on your own work.
 - A pull request can edit the workflows that check it. The reviewer reads every change under `.github/workflows` and confirms that no check became weaker.
-- Checks do not rerun when `dev` moves. Record the current base, reviewed head and tested merge SHA. Before merging, confirm the base and head are still current and are the tested merge’s parents in that order. If the base moved, refresh your branch and rerun checks. Stop on a checkout mismatch or missing evidence. Runner admission alone cannot guarantee freshness at merge time. If the checks on `dev` fail after a merge, fix that before merging anything else.
+- A push to `dev` triggers its own checks. It does not automatically rerun checks on open pull requests targeting `dev`. Record the current base, reviewed head and tested merge SHA. Before merging, confirm the base and head are still current and are the tested merge’s parents in that order. If the base moved, refresh your branch and rerun checks. Stop on a checkout mismatch or missing evidence. Runner admission alone cannot guarantee freshness at merge time. If the checks on `dev` fail after a merge, fix that before merging anything else.
 - Never change or bypass the branch rules.
 
 ## Agent skills
