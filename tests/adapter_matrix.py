@@ -105,8 +105,8 @@ ADAPTERS = {
                                                 "no password or address in a worker's container"],
                             "around": ["the same write of A without the engine"]}),
             (PARTIAL, ONE_PROCESS, dict(denied=["denied: retired host"])),
-            (PARTIAL, "The run pauses the database and cuts one connection. The adapter alone cannot be lost, "
-                      "because it runs in the process of the engine.",
+            (PARTIAL, "The run pauses the database, and once makes the client's call fail before it is sent. The "
+                      "adapter alone cannot be lost, because it runs in the process of the engine.",
              dict(withheld=["the database is paused before the write", "the connection fails before the request"])),
             (ENFORCED, "", dict(served=["one approved write of one resource", "task B writes"],
                                 around=["the same write of A without the engine"])),
