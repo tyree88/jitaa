@@ -147,7 +147,7 @@ def lifecycle(vm, run, job, log):
     # Re-read eligibility after provisioning, immediately before issuing credentials.
     latest = api(repo_path(f"actions/runs/{run['id']}"))
     current = api(repo_path(f"actions/jobs/{job['id']}"))
-    if current.get("runner_id") is not None or current.get("runner_name") is not None:
+    if current.get("runner_id") or current.get("runner_name"):
         raise RuntimeError("Queued job was already claimed by an unexpected runner")
     expected = authorize(latest, current, fail_on_workflow_mismatch=True)
     if not expected or latest["run_attempt"] != run["run_attempt"]:
@@ -177,7 +177,7 @@ def lifecycle(vm, run, job, log):
     # inside the runner before checkout or candidate steps.
     prelisten_run = api(repo_path(f"actions/runs/{run['id']}"))
     prelisten_job = api(repo_path(f"actions/jobs/{job['id']}"))
-    if prelisten_job.get("runner_id") is not None or prelisten_job.get("runner_name") is not None:
+    if prelisten_job.get("runner_id") or prelisten_job.get("runner_name"):
         raise RuntimeError("Queued job was claimed by an unexpected runner before listening")
     if authorize(prelisten_run, prelisten_job, fail_on_workflow_mismatch=True) != expected:
         raise JobStaleError("Job changed after registration")
@@ -202,6 +202,10 @@ def lifecycle(vm, run, job, log):
     raise TimeoutError("Runner exceeded its bounded lifetime")
 
 
+RUNNER_OFFLINE_ATTEMPTS = 5
+RUNNER_OFFLINE_DELAY = 3
+
+
 def cleanup(vm, log):
     # Capture runner service logs privately, then delete only this controller's VM.
     try:
@@ -217,11 +221,17 @@ def cleanup(vm, log):
         command("limactl", "delete", "--force", vm, timeout=120)
     if vm in command("limactl", "list", "-q").decode().split():
         raise RuntimeError("Temporary VM still listed after deletion")
-    for runner in pages(repo_path("actions/runners?per_page=100"), "runners"):
-        if runner["name"] == vm:
-            if runner["busy"] or runner["status"] != "offline":
-                raise RuntimeError("Temporary runner still appears online or busy; inspect before continuing")
-            command("gh", "api", "--method", "DELETE", repo_path(f"actions/runners/{runner['id']}"))
+    runners = []
+    for attempt in range(RUNNER_OFFLINE_ATTEMPTS):
+        runners = [r for r in pages(repo_path("actions/runners?per_page=100"), "runners") if r["name"] == vm]
+        if not runners or all(not r["busy"] and r["status"] == "offline" for r in runners):
+            break
+        if attempt + 1 < RUNNER_OFFLINE_ATTEMPTS:
+            time.sleep(RUNNER_OFFLINE_DELAY)
+    for runner in runners:
+        if runner["busy"] or runner["status"] != "offline":
+            raise RuntimeError("Temporary runner still appears online or busy; inspect before continuing")
+        command("gh", "api", "--method", "DELETE", repo_path(f"actions/runners/{runner['id']}"))
     if any(runner["name"] == vm for runner in pages(repo_path("actions/runners?per_page=100"), "runners")):
         raise RuntimeError("Temporary runner still listed after deletion")
 
