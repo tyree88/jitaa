@@ -28,6 +28,16 @@ When a commit fails, the host asks PostgreSQL what happened. If the write was re
 
 This needs PostgreSQL 17 and an effect that shares a transaction with the ledger. An email or payment API cannot give this guarantee. Nothing prunes the ledger: deleting a `revoked` row would let a very late commit with that ID land.
 
+## Check the matrix
+
+[`prove.py`](prove.py) is the PostgreSQL counterpart of the Kubernetes run in [#267](https://github.com/tyree88/ephemeral-agents/issues/267). It runs the write path of [`store.py`](store.py) on the compiled Rust engine, with Tasks, real Docker workers and a real PostgreSQL 17 container. It prints one row for each case and records them for [the matrix](../../docs/adapter-matrix.md). A result counts only for the commit that built the engine, so build one commit as that page says, then run from its root:
+
+```sh
+PYTHONPATH=.:tests .venv/bin/python -B -m examples.postgres.prove --record postgres.json
+```
+
+Each row has four counts. The engine's records give the writes that it admitted. PostgreSQL's own server log gives the requests that reached it: the run sets `log_statement = 'all'` for the writer role, and the log shows a request when it starts, so a held or rolled-back one counts. The ledger `writes` and the rows of `records`, read as the administrator, give the commits. Workers give the replies. The run needs Docker and takes about a minute. It never prints the writer's password, and the record holds no password, address or value.
+
 ## Run the agent
 
 Install [llama.cpp](https://github.com/ggml-org/llama.cpp) with `llama-server` on your PATH. On macOS with Homebrew, use `brew install llama.cpp`. Check `llama-server --version` before running. The commands below use curl and shasum to fetch and verify a [Qwen3 0.6B Q4_K_M model](https://huggingface.co/unsloth/Qwen3-0.6B-GGUF) of about 397 MB.
