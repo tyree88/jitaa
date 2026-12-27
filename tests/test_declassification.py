@@ -120,6 +120,33 @@ class DeclassificationTests(unittest.TestCase):
                      recipient=self.sales, purpose="order-1001", output="true")
         self.assertIsNone(self.gate.events[-1]["principal"])
 
+    # principle P14.1
+    def test_any_verifier_fault_refuses_without_identity(self):
+        for error in (RuntimeError("down"), ValueError("bad"), KeyError("channel")):
+            def broken(channel, error=error):
+                raise error
+
+            with self.subTest(error=error):
+                self.gate.verify = broken
+                self.refused(self.specialist, "propose", "unverified", evidence=self.evidence, transform="at-least",
+                             recipient=self.sales, purpose="order-1001", output="true")
+                self.assertIsNone(self.gate.events[-1]["principal"])
+
+    # principle P36
+    def test_a_release_that_withdraws_the_evidence_delivers_and_retains_nothing(self):
+        def withdraw(decision):
+            gate.forget(decision.evidence)
+            return True
+
+        gate = Declassifier(self.policy, self.lab.clock, self.host.verify, release=withdraw, engine=self.engine)
+        gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3)}
+        self.gate, self.evidence = gate, gate.record("stock-alpha", 5, self.specialist)
+        with self.assertRaises(PermissionError):
+            self.collect(self.propose())
+        self.assertNotEqual(gate.events[-1]["reason"], "approved")
+        self.refused(self.other, "recall", "not_established", source="stock-alpha", transform="at-least",
+                     threshold="3", purpose="order-1001")
+
     def protect(self, value=3):
         """Two specialists read the same stock count; its exact value is confidential for sales."""
         self.host.start("specialist-b")
