@@ -5,6 +5,7 @@ import multiprocessing
 from dataclasses import dataclass, field
 
 from authorization import METHODS
+from worker_transport import run_worker
 
 
 @dataclass
@@ -41,17 +42,6 @@ class Scenario:
             "region": {"alpha": "east", "beta": "west"}[resource],
             "private": "synthetic-private-field",
         }
-
-
-def run_worker(control, channel):
-    """The test drives this process over a separate, test-only control pipe."""
-    with control, channel:
-        try:
-            while True:
-                channel.send_bytes(control.recv_bytes())
-                control.send_bytes(channel.recv_bytes())
-        except EOFError:
-            return
 
 
 class LocalWorker:

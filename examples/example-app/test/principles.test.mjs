@@ -6,7 +6,6 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { playground } from '../runtime/api.mjs'
 import { CheckRequired, axes, check, checks, classes, evidence, js, register, status, strays, tagged } from '../runtime/principles.mjs'
 
 test('the register lists every principle once with its documented status', () => {
@@ -152,9 +151,14 @@ test('tags in shared cases, relay tests and JS tests each reach a command', () =
   assert.ok(argv('P02').includes('--test-name-pattern=^status checks respond to changed data on either side of each threshold$'))
 })
 
-test('every mapped check runs at least one real test and passes', { timeout: 300_000 }, async () => {
-  for (const p of register().filter(p => p.runnable)) {
-    const result = await check(p.id)
+test('every mapped check runs at least one real test and passes', { timeout: 300_000 }, async t => {
+  // Only this sweep shares a scan. A Playground request still discovers its own evidence.
+  const found = evidence(), table = checks(found)
+  for (const p of register(found).filter(p => p.runnable)) {
+    const result = await check(p.id, table, (index, label) => {
+      t.diagnostic(`${p.id} starting ${index + 1}/${table[p.id].length} ${label.slice(0, 100)}`)
+    })
+    t.diagnostic(`${p.id} ran ${result.ran} tests in ${result.seconds}s`)
     assert.ok(result.ran > 0, p.id + ' matched no test')
     // The SQLite recovery check has no Rust engine. Its own skip is the only result other than a pass allowed here.
     const skipped = c => process.env.EPHEMERAL_ENGINE === 'rust' && c.tail.includes("skipped 'The SQLite store decides in Python only'") && /^OK/m.test(c.tail)
@@ -215,6 +219,7 @@ test('coloured runner output still yields the test count', async t => {
 
 test('a principle without an implementation reports that a check is required', async t => {
   await assert.rejects(check('P19'), CheckRequired)
+  const { playground } = await import('../runtime/api.mjs')
   const server = createServer()
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')

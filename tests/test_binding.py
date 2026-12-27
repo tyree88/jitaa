@@ -50,11 +50,22 @@ class SelectionTests(unittest.TestCase):
 
 class WorkerStartTests(unittest.TestCase):
     def test_a_worker_process_loads_no_test_tools(self):
-        # Every local worker is a new process that imports scenario, so a slow import there slows every suite.
+        # Keep the shared fixture free of test tools even for custom worker targets.
         code = "import sys, scenario; print(*sorted({'asyncio', 'unittest'} & set(sys.modules)))"
         started = subprocess.run([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "..:."}, capture_output=True,
                                  text=True, cwd=Path(__file__).resolve().parent)
         self.assertEqual((started.stdout, started.stderr), ("\n", ""))
+
+    def test_default_worker_target_loads_no_host_or_test_tools(self):
+        from inspect import signature
+        from scenario import LocalWorker
+
+        # Spawn imports the target's module in every child (PFL-227).
+        module = signature(LocalWorker).parameters["target"].default.__module__
+        code = f"import sys, {module}; print(*sorted({{'authorization', 'asyncio', 'unittest'}} & set(sys.modules)))"
+        loaded = subprocess.check_output([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "..:."},
+                                         text=True, cwd=Path(__file__).resolve().parent)
+        self.assertEqual(loaded, "\n")
 
 
 class BindingTests(unittest.TestCase):
