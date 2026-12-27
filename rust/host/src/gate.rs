@@ -468,27 +468,53 @@ impl Turn<'_> {
         true
     }
 
+    fn wait_and_abandon(&mut self, patience: Duration, covered: &impl Fn(&Host) -> HashSet<u64>) {
+        let mut asked = HashSet::new();
+        if !self.wait(patience, |host| host.drained(&covered(host), &mut asked)) {
+            let now = (self.gate.clock)();
+            let left = covered(self);
+            self.abandon(&left, now);
+        }
+    }
+
     /// Wait for the writes of these assignments, so that none lands after the ending that follows. An assignment
     /// can start one meanwhile, so `covered` is read again each time. The host stays locked from here on.
     /// What was approved before the wait starts nothing new during it, also when the ending is then refused.
     fn drain(&mut self, patience: Duration, covered: impl Fn(&Host) -> HashSet<u64>) {
-        let mut asked = HashSet::new();
+        struct Stopping<'a, 'b> {
+            turn: &'b mut Turn<'a>,
+            serials: HashSet<u64>,
+        }
+        impl Drop for Stopping<'_, '_> {
+            fn drop(&mut self) {
+                if self.turn.host.is_none() {
+                    let gate = self.turn.gate;
+                    let turns = gate.turns();
+                    if turns.deciding != Some(thread::current().id()) {
+                        gate.take(turns);
+                    }
+                    self.turn.host = Some(gate.host.lock().unwrap_or_else(PoisonError::into_inner));
+                }
+                if let Some(host) = self.turn.host.as_mut() {
+                    for serial in &self.serials {
+                        if let Some(held) = host.approvals.get_mut(serial) {
+                            held.stopping -= 1;
+                        }
+                    }
+                }
+            }
+        }
         let stopping = covered(self);
         for serial in &stopping {
             if let Some(held) = self.approvals.get_mut(serial) {
                 held.stopping += 1;
             }
         }
-        if !self.wait(patience, |host| host.drained(&covered(host), &mut asked)) {
-            let now = (self.gate.clock)();
-            let left = covered(self);
-            self.abandon(&left, now);
-        }
-        for serial in &stopping {
-            if let Some(held) = self.approvals.get_mut(serial) {
-                held.stopping -= 1;
-            }
-        }
+        let guard = Stopping {
+            turn: self,
+            serials: stopping,
+        };
+        guard.turn.wait_and_abandon(patience, &covered);
     }
 }
 
@@ -509,8 +535,130 @@ impl<T: Send> Drop for Turn<'_, T> {
     fn drop(&mut self) {
         self.host = None;
         let mut turns = self.gate.turns();
-        turns.over += 1;
-        self.gate.leave(turns);
-        self.gate.changed.notify_all();
+        if turns.deciding == Some(thread::current().id()) {
+            turns.over += 1;
+            self.gate.leave(turns);
+            self.gate.changed.notify_all();
+        }
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
+
+    static DROP_PANIC: AtomicBool = AtomicBool::new(false);
+    static DROP_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    static DRAIN_PANIC: AtomicBool = AtomicBool::new(false);
+
+    fn panicking_drop_idle(step: &(dyn Fn() + Sync)) {
+        if DROP_PANIC.swap(false, SeqCst) {
+            if let Some(hook) = DROP_HOOK.lock().unwrap().take() {
+                hook();
+            }
+            panic!("idle panicked before re-taking turn");
+        }
+        step();
+    }
+
+    fn panicking_drain_idle(step: &(dyn Fn() + Sync)) {
+        if DRAIN_PANIC.swap(false, SeqCst) {
+            panic!("idle panicked during drain");
+        }
+        step();
+    }
+
+    #[test]
+    fn turn_drop_does_not_release_another_threads_turn_after_block_panic() {
+        let gate = Arc::new(
+            Gate::new(crate::tests::host(), Box::new(|| Some(0.0)))
+                .blocking_in(panicking_drop_idle),
+        );
+        let (t2_inside_tx, t2_inside_rx) = channel();
+        let (t2_release_tx, t2_release_rx) = channel();
+        let (t1_entered_tx, t1_entered_rx) = channel();
+
+        *DROP_HOOK.lock().unwrap() = Some(Box::new(move || {
+            t1_entered_tx.send(()).unwrap();
+            t2_inside_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        DROP_PANIC.store(true, SeqCst);
+
+        thread::scope(|scope| {
+            let g1 = Arc::clone(&gate);
+            let t1 = scope.spawn(move || {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let mut turn = g1.enter().unwrap();
+                    let _ = turn.wait(Duration::from_secs(5), |_| false);
+                }))
+            });
+            t1_entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let g2 = Arc::clone(&gate);
+            let t2 = scope.spawn(move || {
+                let me = thread::current().id();
+                g2.with(|_| {
+                    t2_inside_tx.send(()).unwrap();
+                    t2_release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    // T1 has already unwound and dropped its Turn; T2 must STILL be the sole decider!
+                    assert_eq!(g2.decider(), Some(me));
+                })
+                .unwrap();
+            });
+            assert!(t1.join().unwrap().is_err());
+            t2_release_tx.send(()).unwrap();
+            t2.join().unwrap();
+        });
+        assert_eq!(gate.decider(), None);
+    }
+
+    #[test]
+    fn drain_clears_stopping_when_wait_panics() {
+        let mut host = crate::tests::host();
+        let req = Request {
+            worker: "worker-a".into(),
+            action: "metadata.write".into(),
+            resource: "alpha".into(),
+            recipient: "worker-a".into(),
+            duration: 60,
+            request_key: "k-drain".into(),
+            reads: None,
+            capability: None,
+            adapter: None,
+            effect: None,
+        };
+        let handle = host
+            .approve("owner", None, false, req, || Some(0.0))
+            .unwrap()
+            .handle;
+        let serial = *host.handles.get(&handle).unwrap();
+        let ask = Use {
+            phase: Phase::Invoke,
+            worker: "worker-a",
+            action: "metadata.write",
+            resource: "alpha",
+            request_id: "r1",
+            adapter: None,
+            task: None,
+        };
+        host.authorize(&handle, ask, Some(0.0)).unwrap();
+        let rel = Use {
+            phase: Phase::Release,
+            ..ask
+        };
+        host.authorize(&handle, rel, Some(0.0)).unwrap();
+        let gate = Gate::new(host, Box::new(|| Some(0.0))).blocking_in(panicking_drain_idle);
+        DRAIN_PANIC.store(true, SeqCst);
+        let res = catch_unwind(AssertUnwindSafe(|| {
+            let _ = gate.close("owner", &handle, Ending::Cancel, Duration::from_secs(5));
+        }));
+        assert!(res.is_err());
+        let stopping = gate
+            .with(|h| h.approvals.get(&serial).map(|a| a.stopping))
+            .unwrap();
+        assert_eq!(stopping, Some(0));
     }
 }

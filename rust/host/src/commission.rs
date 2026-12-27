@@ -57,7 +57,7 @@ const UNSUPPORTED: &str = "unsupported_finding";
 #[derive(Default)]
 pub(crate) struct Commissions {
     /// (owner, request key), what the owner answered, and the run if it approved.
-    answers: HashMap<(String, String), (Answer, Option<Commission>)>,
+    pub(crate) answers: HashMap<(String, String), (Answer, Option<Commission>)>,
     /// How far the run of an approval has come, by the approval's number.
     stages: HashMap<u64, Stage>,
     /// Who may propose a run of each role, and who its finding is for. A role that policy leaves out gets no run.
@@ -130,6 +130,9 @@ impl Host {
             } else {
                 Err(Refusal::KeyReused)
             };
+        }
+        if self.requests.get(owner, request_key).is_some() {
+            return Err(Refusal::KeyReused);
         }
         let proposal = &answer.0;
         if !allow {

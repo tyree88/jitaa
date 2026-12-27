@@ -367,3 +367,43 @@ fn a_take_whose_own_record_is_refused_still_issues_one_assignment() {
     assert_eq!(host.approvals.len(), 1);
     assert_eq!(host.state(&handle), Some(State::Active));
 }
+
+#[test]
+fn terminal_accepted_escalations_release_their_slots() {
+    let (mut host, book) = host();
+    let mut handles = Vec::new();
+    for i in 0..32 {
+        let reference = host
+            .escalate("worker-a", "alpha", "May I?", &format!("e{i}"), NOW)
+            .unwrap();
+        assert_eq!(last(&book), ("escalate", "pending"));
+        assert_eq!(host.offer(&reference, terms("owner"), NOW), Ok(()));
+        let h = host
+            .take(
+                "worker-a",
+                &reference,
+                &format!("k{i}"),
+                &format!("t{i}"),
+                NOW,
+            )
+            .unwrap();
+        handles.push(h);
+    }
+    // While all 32 accepted assignments remain active, the 33rd still hits the limit.
+    let _ = host
+        .escalate("worker-a", "alpha", "Still full?", "e-full", NOW)
+        .unwrap();
+    assert_eq!(last(&book), ("escalate", "limit"));
+    assert!(host.escalations("owner").is_empty());
+
+    // Once an accepted assignment reaches a terminal state, its slot is released.
+    assert_eq!(
+        host.close("owner", &handles[0], Ending::Cancel, NOW),
+        Ok(State::Cancelled)
+    );
+    let _ = host
+        .escalate("worker-a", "alpha", "Now free?", "e-free", NOW)
+        .unwrap();
+    assert_eq!(last(&book), ("escalate", "pending"));
+    assert_eq!(host.escalations("owner").len(), 1);
+}
