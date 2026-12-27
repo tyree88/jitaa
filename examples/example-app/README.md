@@ -269,7 +269,7 @@ The test does not cover the end of an execution during a provider call, which [t
 
 The gateway cannot name the engine that decides. The test therefore starts its private authority process under a Python profiler, which copies each audit record as an engine writes it, and requires the selected engine to have written all of them. To check Rust, install the extension as in [Developer verification](#developer-verification) and set `EPHEMERAL_ENGINE=rust`.
 
-A third test runs the same comparison with a test-only stale strategy: the gateway keeps an approval as it was when given, and the engine answers each later use with its first answer. The comparison must then fail at the count of provider calls after `alpha` ended. It covers the assignment case only, because ending an execution closes the worker's channel before any call arrives. Product code has no switch for this strategy.
+A third test runs the same comparison with a test-only stale strategy: the gateway keeps an approval as it was when given, and the engine answers each later use with its first answer. The comparison must then fail at the count of provider calls after `alpha` ended. It covers the assignment case only. After an execution ends, calls still arrive and the gateway refuses them by its own state of the execution, which this test does not make stale. Product code has no switch for this strategy.
 
 The one command for the offline comparison, after `npm ci` here and with `python3` on PATH, is `node --test test/reference.test.mjs`. The [operations acceptance report](../../docs/operations-acceptance.md) lists its results by revision, what they show and what they leave open.
 

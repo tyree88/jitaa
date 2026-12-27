@@ -53,7 +53,7 @@ The T numbers come from the test names and [SPEC.md](../SPEC.md#testing-decision
 
 | Check | Revision | Command | Expected | Observed | Environment |
 | --- | --- | --- | --- | --- | --- |
-| [`assignment.test.mjs`](../examples/example-app/test/assignment.test.mjs) runs a Python SDK worker and a plain MCP client, each in both roles. [`discovery.test.mjs`](../examples/example-app/test/discovery.test.mjs) and [`gateway.test.mjs`](../examples/example-app/test/gateway.test.mjs) do the same through the gateway. | `1bc0c3c` | In `examples/example-app`: `node --test test/assignment.test.mjs test/principals.test.mjs test/gateway.test.mjs test/discovery.test.mjs` | 0 fail. Skips named. | 114 tests: 113 pass, 0 fail, 1 skipped | Offline · Python engine |
+| [`assignment.test.mjs`](../examples/example-app/test/assignment.test.mjs) runs a Python SDK worker and a plain MCP client, each in both roles. [`discovery.test.mjs`](../examples/example-app/test/discovery.test.mjs) also runs a Python SDK worker and a plain MCP client. [`gateway.test.mjs`](../examples/example-app/test/gateway.test.mjs) runs plain MCP clients only. | `1bc0c3c` | In `examples/example-app`: `node --test test/assignment.test.mjs test/principals.test.mjs test/gateway.test.mjs test/discovery.test.mjs` | 0 fail. Skips named. | 114 tests: 113 pass, 0 fail, 1 skipped | Offline · Python engine |
 | The same four files | `1bc0c3c` | The same command with `EPHEMERAL_ENGINE=rust` | 0 fail. Skips named. | 154 tests: 153 pass, 0 fail, 1 skipped | Offline · Rust extension |
 
 The one skipped test is `local agent selects the connected MCP listing from a task and waits for owner fields`. It needs `PLAY_GATEWAY=1`, a local model and a cluster. It did not run.
@@ -62,7 +62,7 @@ What the workers received in the reference comparison, from its printed table: a
 
 ### Dashboard evidence: owner decisions and browser tests
 
-The owner acts only through the HTTP routes of the dashboard in `reference.test.mjs`, `assignment.test.mjs`, `principals.test.mjs`, `gateway.test.mjs` and `discovery.test.mjs`. The first row of the client table is the route evidence. The browser tests below drive the page.
+The owner acts only through the HTTP routes of the dashboard in `reference.test.mjs`, `assignment.test.mjs` and `principals.test.mjs`. These are the route evidence. In `gateway.test.mjs` and `discovery.test.mjs` the owner calls the hub inside the test process, so they are not. The browser tests below drive the page.
 
 | Check | Revision | Command | Expected | Observed | Environment |
 | --- | --- | --- | --- | --- | --- |
@@ -109,7 +109,7 @@ The check also fails when the strategy is not stale. In a throwaway copy of the 
 
 So a read after the end reaches the provider only if both layers are stale. Each layer alone holds the provider count at 0.
 
-The stale test covers the assignment end only. It has no variant for the end of an execution. Ending an execution also closes the worker's channel (`finish` in `runtime/gateway.mjs`), so a later call has no path to a stale decision. This is a reading of the code and was not tested.
+The stale test covers the assignment end only. It has no variant for the end of an execution. After an execution ends, the calls of an HTTP worker still arrive, and the gateway refuses them by its own state of the execution. A gateway that forgot that state would need its own stale test. That case is **not covered** here.
 
 ### Clean checkout
 
@@ -152,6 +152,16 @@ When the run happens, it must also check that no worker pod and no grant is left
 - The loopback gateway, the workers and the owner run on one host. Workers on other hosts need another proof of identity.
 - The counts are of tests, run once each. The report has no repeat runs, so it says nothing about flaky tests.
 - The stale strategy is one way to be stale. It shows that this comparison detects that one. It does not show that every stale design would be found.
+
+## Stop conditions
+
+Stop, and do not rely on this report, when one of these is true:
+
+- the comparison fails, or a provider count differs from the expected one
+- the stale strategy no longer fails the comparison
+- a required check was skipped, or ran on another revision than the one in use
+- a private value reaches a worker, the owner's stream or a log
+- in the lab run: the target is not the disposable one, or a worker pod or a grant is left
 
 ## Blockers
 
