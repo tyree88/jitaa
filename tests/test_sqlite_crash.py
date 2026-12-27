@@ -112,7 +112,7 @@ class SQLiteCrashTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             host.approve("owner", **EXAMPLE)
         with self.assertRaises(PermissionError):
-            host.authorize(EXAMPLE["worker"], old, "metadata.read", "alpha", "old", "invoke")
+            host.authorize(EXAMPLE["worker"], old, "metadata.read", "alpha", "0" * 24, "invoke")
         self.check_store(["approve", "cancelled"], ["cancelled"])
 
     def test_second_process_cannot_start_until_host_exits(self):
