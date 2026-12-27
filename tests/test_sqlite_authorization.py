@@ -1451,6 +1451,141 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         phases = [e["phase"] for e in self.auth.events if e["decision"] == "allow"]
         self.assertEqual([phases.count(p) for p in ("approve", "lift", "resume", "review")], [1, 1, 1, 1])
 
+    def test_sqlite_authorize_refuses_launch_and_bind_without_fencing(self):
+        # SQLite replay() only accepts invoke/release; reject launch/bind/typo up front without fencing.
+        for phase in ("launch", "bind", "typo"):
+            with self.subTest(phase=phase):
+                self.setUp()
+                handle = self.approval()
+                with self.assertRaisesRegex(ValueError, "^Invalid metadata phase$"):
+                    self.auth.authorize(self.a, handle, "metadata.read", "alpha", "a" * 24, phase)
+                self.assertFalse(self.auth._fenced)
+                self.assertEqual(self.auth.history("reviewer"), [])
+                # The store stays healthy: new approvals and valid invoke/release still succeed (unpinned returns None).
+                fresh = self.approval(request_key="after-bad-phase")
+                self.assertIsNone(self.auth.authorize(self.a, fresh, "metadata.read", "alpha", "b" * 24, "invoke"))
+                self.assertIsNone(self.auth.authorize(self.a, fresh, "metadata.read", "alpha", "b" * 24, "release"))
+
+    def test_sqlite_authorize_refuses_malformed_request_id_without_fencing(self):
+        # SQLite replay() requires 24 lowercase hex chars for request_id; reject others up front without fencing.
+        for bad_id in ("short", "g" * 24, "A" * 24, "", None):
+            with self.subTest(request_id=bad_id):
+                self.setUp()
+                handle = self.approval()
+                with self.assertRaisesRegex(ValueError, "^Invalid request ID$"):
+                    self.auth.authorize(self.a, handle, "metadata.read", "alpha", bad_id, "invoke")
+                self.assertFalse(self.auth._fenced)
+                self.assertEqual(self.auth.history("reviewer"), [])
+                fresh = self.approval(request_key="after-bad-request-id")
+                self.assertIsNone(self.auth.authorize(self.a, fresh, "metadata.read", "alpha", "c" * 24, "invoke"))
+                self.assertIsNone(self.auth.authorize(self.a, fresh, "metadata.read", "alpha", "c" * 24, "release"))
+
+    def test_fenced_and_stopped_sqlite_store_refuses_escalations_and_settle(self):
+        # Accepted controls before fencing.
+        first = self.auth.escalate(self.a, "alpha", "Need read?", "a" * 24)["reference"]
+        second = self.auth.escalate(self.a, "beta", "Need beta?", "b" * 24)["reference"]
+        self.assertEqual(len(self.auth.escalations(self.owner)), 2)
+        self.auth.offer(self.owner, first, duration=10, reads=1)
+        self.auth.decline(self.owner, first)
+        self.auth.settle(self.owner, "alpha")
+        # Fence via real store dispute, then check all five methods fail closed (P22, PFL-088).
+        handle = self.approval(request_key="to-tamper")
+        self.auth.close(self.owner, handle, "cancelled")
+        self.change("UPDATE assignments SET state='active' WHERE state='cancelled'")
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="trigger-fence")
+        self.assertTrue(self.auth._fenced)
+        for name, call in (
+            ("escalate", lambda: self.auth.escalate(self.a, "alpha", "After fence?", "c" * 24)),
+            ("escalations", lambda: self.auth.escalations(self.owner)),
+            ("offer", lambda: self.auth.offer(self.owner, second, duration=10, reads=1)),
+            ("decline", lambda: self.auth.decline(self.owner, second)),
+            ("settle", lambda: self.auth.settle(self.owner, "beta")),
+        ):
+            with self.subTest(state="fenced", call=name), self.assertRaises(PermissionError):
+                call()
+        # Same for a stopped (shutdown) host that is not fenced via dispute.
+        self.setUp()
+        third = self.auth.escalate(self.a, "alpha", "Before stop?", "d" * 24)["reference"]
+        self.auth.shutdown()
+        for name, call in (
+            ("escalate", lambda: self.auth.escalate(self.a, "alpha", "After stop?", "e" * 24)),
+            ("escalations", lambda: self.auth.escalations(self.owner)),
+            ("offer", lambda: self.auth.offer(self.owner, third, duration=10, reads=1)),
+            ("decline", lambda: self.auth.decline(self.owner, third)),
+            ("settle", lambda: self.auth.settle(self.owner, "alpha")),
+        ):
+            with self.subTest(state="stopped", call=name), self.assertRaises(PermissionError):
+                call()
+
+    def test_sqlite_unsettled_tracks_restrictions_across_restart_and_lift(self):
+        # P45: unsettled()["restrictions"] reflects live SQLite restrictions across restrict, suspend, restart, lift.
+        self.auth.stewards = self.STEWARDS
+        self.assertEqual(self.auth.unsettled()["restrictions"], [])
+        self.auth.restrict("organization", "organization", "alpha")
+        self.assertEqual(set(self.auth.unsettled()["restrictions"]), {"organization/alpha"})
+        self.auth.suspend("alpha-owner", "owner", "alpha")
+        self.assertEqual(set(self.auth.unsettled()["restrictions"]), {"organization/alpha", "owner/alpha"})
+        self.restart_authority()
+        self.auth.stewards = self.STEWARDS
+        self.assertEqual(set(self.auth.unsettled()["restrictions"]), {"organization/alpha", "owner/alpha"})
+        self.auth.lift("organization", "organization", "alpha")
+        self.assertEqual(set(self.auth.unsettled()["restrictions"]), {"owner/alpha"})
+        self.auth.lift("alpha-owner", "owner", "alpha")
+        self.assertEqual(self.auth.unsettled()["restrictions"], [])
+
+    def test_sqlite_unsettled_tracks_registry_restriction_on_startup(self):
+        # A registry entry applied on startup via _apply_registry() also populates unsettled()["restrictions"].
+        self.use_registry()
+        with self.journal_down():
+            self.auth.restrict("organization", "organization", "alpha")
+        self.assertEqual(set(self.auth.unsettled()["restrictions"]), {"organization/alpha"})
+        self.restarted()
+        self.assertEqual(set(self.auth.unsettled()["restrictions"]), {"organization/alpha"})
+
+    def test_close_does_not_self_fence_on_permission_error_from_refresh(self):
+        # PFL-073: PermissionError from _refresh must deny close() without fencing the host.
+        handle = self.approval(request_key="one")
+        other = self.approval(request_key="two")
+        self.auth._assignments[handle].state = "cancelled"
+        with self.assertRaises(PermissionError):
+            self.auth.close(self.owner, handle, "cancelled")
+        self.assertFalse(self.auth._fenced)
+        self.assertEqual(self.auth.history("reviewer"), [])
+        self.assertEqual(self.read(other), {"region": "east"})
+        self.assertEqual(self.auth.close(self.owner, other, "completed"), "completed")
+        # Control: real store tampering still fences on close() and writes a dispute.
+        third = self.approval(request_key="three")
+        self.auth.close(self.owner, third, "cancelled")
+        self.change("UPDATE assignments SET state='active' WHERE state='cancelled'")
+        with self.assertRaises(PermissionError):
+            self.auth.close(self.owner, third, "cancelled")
+        self.assertTrue(self.auth._fenced)
+        self.assertEqual(len(self.auth.history("reviewer")), 1)
+
+    def test_events_reference_index_is_used_by_holdings(self):
+        self.auth.owner_reads = {self.owner: 3}
+        handle = self.approval(reads=2)
+        self.assertEqual(self.read(handle), {"region": "east"})
+        with closing(sqlite3.connect(self.path)) as db:
+            indexes = {row[1] for row in db.execute("PRAGMA index_list(events)").fetchall()}
+            self.assertIn("events_reference", indexes)
+            plan = [row[3] for row in db.execute("""
+                EXPLAIN QUERY PLAN
+                SELECT reference, owner, reads, state, deadline, generation,
+                       (SELECT count(*) FROM events e WHERE e.reference = a.reference AND e.phase = 'invoke'
+                          AND json_extract(e.snapshot, '$.decision') = 'allow') AS charges
+                FROM assignments a WHERE reads IS NOT NULL
+            """).fetchall()]
+        self.assertTrue(any("events_reference" in step for step in plan), plan)
+        self.assertFalse(any(step == "SCAN e" for step in plan), plan)
+        # Budget accounting through _holdings() remains intact across restart.
+        self.restart_authority()
+        self.auth.owner_reads = {self.owner: 3}
+        self.approval(request_key="fits", reads=2)
+        with self.assertRaises(PermissionError):
+            self.approval(request_key="over", reads=1)
+
 
 K1, K2 = b"1" * 32, b"2" * 32
 

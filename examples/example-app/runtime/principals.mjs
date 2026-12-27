@@ -10,7 +10,7 @@ const scryptPattern=/^scrypt\$([0-9a-f]{32})\$([0-9a-f]{64})$/
 const sha256Pattern=/^sha256\$([0-9a-f]{64})$/
 const scryptOpts={N:16384,r:8,p:1}
 
-export class VerifierUnavailableError extends Error {
+class VerifierUnavailableError extends Error {
   constructor(message='Principal verifier unavailable'){
     super(message)
     this.name='VerifierUnavailableError'
@@ -25,7 +25,7 @@ export function hashOwnerKey(key){
   return `scrypt$${salt}$${derived}`
 }
 
-export function verifyOwnerHash(key,stored){
+function verifyOwnerHash(key,stored){
   if(typeof key!=='string'||key.length<16||key.length>256||typeof stored!=='string') return false
   let match=scryptPattern.exec(stored)
   if(match){
@@ -40,7 +40,7 @@ export function verifyOwnerHash(key,stored){
   return false
 }
 
-export function unavailableVerifier(reason='Principal verifier unavailable'){
+function unavailableVerifier(reason='Principal verifier unavailable'){
   const fail=()=>{throw new VerifierUnavailableError(reason)}
   return {authenticate:fail,authorize:fail}
 }
@@ -60,6 +60,9 @@ export function keyVerifier(entries){
     if(typeof active!=='boolean') throw new Error('Invalid active flag')
     return {principal,keyHash,workspaces:[...new Set(workspaces)],active}
   })
+  // authorize() knows only the name, so a second active entry would lend its workspaces to the first key.
+  const names=records.filter(r=>r.active).map(r=>r.principal)
+  if(new Set(names).size!==names.length) throw new Error('One active entry per principal')
   return {
     authenticate(key,workspace){
       if(typeof key!=='string'||key.length<16||key.length>256) return null

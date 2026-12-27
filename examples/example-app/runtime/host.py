@@ -58,14 +58,6 @@ if ENGINE == "rust":
             super()._write(event)
             self.by_rust += event["phase"] in ("invoke", "release", "publish") and event["decision"] == "allow"
 
-        def mediate_read(self, tool, channel, message):
-            """Rust runs a whole read and never calls `authorize`, so an injected outage starts here."""
-            if self.unavailable:
-                self.record_denial("invoke", "authority_unavailable", secrets.token_hex(12), tool.verify(channel),
-                                   message["resource"])
-                raise PermissionError("Access denied")
-            return super().mediate_read(tool, channel, message)
-
 
 INVENTORIES = {"release": ["build", "backup"], "order": ["stock", "pickup"]}
 
@@ -290,6 +282,10 @@ class Host:
         prior_events = len(self.authority.events)
         self.interrupt = message["handle"] if checkpoint == "afterSQL" else None
         try:
+            if ENGINE == "rust" and self.authority.unavailable:
+                self.authority.record_denial("invoke", "authority_unavailable", secrets.token_hex(12),
+                                             self.tool.verify(channel), message["resource"])
+                raise PermissionError("Access denied")
             result = self.tool.invoke(channel, message)
         except PermissionError:
             result = {"denied": True}
