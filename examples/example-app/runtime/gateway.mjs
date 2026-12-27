@@ -558,12 +558,12 @@ export class Gateway {
         worker:{type:'string',enum:[...new Set(open.flatMap(p=>p.recipients))]},
         reads:{type:'integer',minimum:1},seconds:{type:'integer',minimum:1}}}}]
   }
-  // A listed HTTP tool never requested can ask for its first approval after a retry.
-  // Never migrate a pending or existing assignment.
+  // A listed HTTP tool never requested can ask for its first approval after a retry, at the source's revision.
+  // A grant, pending, approved or ended, keeps the revision it was made with, so a later source change refuses it.
   first(rule){
-    if(!rule.address && !this.grants.has(route(rule))){
-      const feed=this.inventory().find(s=>s.id===rule.source)
-      if(feed) rule.revision=feed.revision
+    if(!rule.address){
+      const from=this.grants.get(route(rule))?.rule??this.inventory().find(s=>s.id===rule.source)
+      if(from) rule.revision=from.revision
     }
     return rule
   }

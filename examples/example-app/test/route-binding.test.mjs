@@ -202,7 +202,7 @@ test('refresh retires the changed tool only, even when its old definition return
   assert.deepEqual(calls,['stable','changing','stable','stable'])
 })
 
-test('a fixed HTTP tool still asks for its first approval after a failed listing, and only once',{timeout:20000},async t=>{
+for(const dynamic of [false,true]) test((dynamic?'a dynamic':'a fixed')+' HTTP tool still asks for its first approval after a failed listing, and only once',{timeout:20000},async t=>{
   let refresh,down=false
   const timer=globalThis.setTimeout
   t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
@@ -243,20 +243,23 @@ test('a fixed HTTP tool still asks for its first approval after a failed listing
   }
   const {id}=await send({action:'add',config:{name:'Directory',type:'mcp',url:origin+'/provider'}})
   await until(()=>source(id)?.state==='Synced')
-  const route={server:id,tool:'stable',fields:['ready'],input:{},trusted:true}
+  const scope={server:id,tool:'stable',fields:['ready'],input:{},trusted:true}
+  const route=dynamic?{local:false,discover:[id]}:scope
   const reg=await send({action:'add',config:{name:'Reader',type:'gateway',route}})
   const c=new Client({name:'Reader',version:'1'})
   await c.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{
     headers:{authorization:'Bearer '+reg.credential}}}))
   t.after(()=>c.close())
+  const name=dynamic?(await c.listTools()).tools.find(x=>x.title==='stable').name:'stable'
   await failAndRecover(id)
-  const read=()=>c.callTool({name:'stable',arguments:{}})
+  const read=()=>c.callTool({name,arguments:{}})
   const first=read()
   await until(()=>source(reg.id).state==='Needs approval')
   const execution=source(reg.id).gateway.execution
-  assert.equal((await send({action:'decision',decision:'approve',execution,id:reg.id})).status,200)
+  assert.equal((await send({action:'decision',decision:'approve',execution,id:reg.id,request:source(reg.id).gateway.request,scope})).status,200)
   assert.deepEqual((await first).structuredContent,{ready:true})
+  assert.deepEqual((await read()).structuredContent,{ready:true})
   await failAndRecover(id)
   assert.equal((await read()).isError,true)
-  assert.deepEqual(calls,['stable'])
+  assert.deepEqual(calls,['stable','stable'])
 })
