@@ -1,4 +1,4 @@
-"""Check hosted PR routing and release parity without adding a YAML dependency."""
+"""Check local PR routing and release parity without adding a YAML dependency."""
 from pathlib import Path
 import re
 import subprocess
@@ -36,6 +36,22 @@ class DevIntegrationTests(unittest.TestCase):
         self.assertEqual(jobs.count(guard + "./lab/run.sh\n"), 2)
         self.assertEqual(jobs.count("EPHEMERAL_ENGINE: rust"), 2)
         expected = suites.replace("  release-docker:", "  dev-docker:").replace("  release-spire:", "  dev-spire:")
+        for name in ("dev-docker", "dev-spire"):
+            label = "ea-dev-${{ github.run_id }}-${{ github.run_attempt }}-" + name
+            expected = expected.replace("runs-on: ubuntu-latest", "runs-on: " + label, 1)
+        offline = (WORKFLOWS / "offline.yml").read_text()
+        start = offline.index("      - name: Verify local interpreter")
+        end = offline.index("      - run: ", start)
+        python_check = offline[start:end].replace("        if: runner.environment == 'self-hosted'\n", "")
+        checkout = """      - name: Verify local checkout
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+"""
+        for command, check in (("python3 -B", python_check), ("./lab/run.sh", checkout)):
+            step = "      - run: " + command
+            expected = expected.replace(step, check + step, 1)
         self.assertEqual(jobs.replace(guard, ""), expected)
 
     def test_suite_must_run_and_pass_without_skips(self):

@@ -9,7 +9,7 @@ case "$phase" in
     ;;
   run)
     test ! -e /root/ea-ci-token
-    sudo -u ea-ci -H bash -c 'cd ~/runner; export PATH="$HOME/.cargo/bin:$PATH" AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/ea-ci-prejob.sh; if [[ "$1" == postgres ]]; then export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"; fi; exec ./run.sh' bash "$job"
+    sudo -u ea-ci -H bash -c 'cd ~/runner; export PATH="$HOME/.cargo/bin:$PATH" AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache RUNNER_TOOL_CACHE=/opt/hostedtoolcache ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/ea-ci-prejob.sh; if [[ "$1" == postgres || "$1" == dev-docker || "$1" == dev-spire ]]; then export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"; fi; exec ./run.sh' bash "$job"
     ;;
   *) exit 1 ;;
 esac

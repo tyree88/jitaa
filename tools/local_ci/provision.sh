@@ -36,7 +36,7 @@ sudo -u ea-ci -H bash -c '
   if curl -fsS --connect-timeout 2 --max-time 3 http://192.168.5.2/ >/dev/null 2>&1; then echo "Host egress restriction failed"; exit 1; fi
   echo "Runner user cannot sudo; private-address egress rejected"
 '
-if [[ "$job" == postgres ]]; then
+if [[ "$job" == postgres || "$job" == dev-docker || "$job" == dev-spire ]]; then
   # Use the official signed Docker apt repository in this disposable guest only.
   sudo install -m 0755 -d /etc/apt/keyrings
   curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker-archive.asc
@@ -45,6 +45,9 @@ if [[ "$job" == postgres ]]; then
   echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
   sudo apt-get update -qq
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-ce-rootless-extras uidmap dbus-user-session slirp4netns
+  if [[ "$job" == dev-spire ]]; then
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-buildx-plugin
+  fi
   sudo systemctl disable --now docker.socket docker.service containerd.service
   # Docker's disabled socket unit may leave a stale filesystem socket.
   # Remove it only after verifying no rootful daemon or socket listener exists.
@@ -58,6 +61,9 @@ if [[ "$job" == postgres ]]; then
   for attempt in $(seq 1 30); do test -S "/run/user/$uid/bus" && break; sleep 1; done
   sudo -u ea-ci -H env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" dockerd-rootless-setuptool.sh install
   sudo -u ea-ci -H env DOCKER_HOST="unix:///run/user/$uid/docker.sock" docker info --format '{{json .SecurityOptions}}' | grep -q rootless
+  if [[ "$job" == dev-spire ]]; then
+    sudo -u ea-ci -H env DOCKER_HOST="unix:///run/user/$uid/docker.sock" docker buildx version
+  fi
   echo 'Guest rootless Docker verified'
 fi
 if [[ "$job" == playground ]]; then
