@@ -14,7 +14,6 @@ import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {delimiter,join} from 'node:path'
 import {createInterface} from 'node:readline'
-import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 import {isDeepStrictEqual} from 'node:util'
 import {Server} from '@modelcontextprotocol/sdk/server/index.js'
@@ -23,6 +22,7 @@ import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotoco
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {merge,record} from '../app/operations/network.mjs'
+import {until} from './until.mjs'
 
 const app=fileURLToPath(new URL('..',import.meta.url))
 const sdk=fileURLToPath(new URL('../../../sdk/python',import.meta.url))
@@ -65,14 +65,6 @@ for line in sys.stdin:
     except Exception as error:
         say(type(error).__name__)
 `
-
-async function until(what,fn,ms=20000){
-  for(const end=Date.now()+ms;Date.now()<end;await delay(10)){
-    const value=await fn()
-    if(value) return value
-  }
-  throw Error('Timed out: '+what)
-}
 
 // A worker says one of three things of a call: the value, 'refused' by the gateway, or 'lost' with the connection.
 const clients={

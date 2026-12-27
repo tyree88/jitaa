@@ -24,6 +24,7 @@ import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/st
 import {playground} from '../runtime/api.mjs'
 import {ending,evidence,merge,paths,record} from '../app/operations/network.mjs'
 import {advise,ask as query,check,told} from '../app/operations/authority.mjs'
+import {until} from './until.mjs'
 
 const sdk=fileURLToPath(new URL('../../../sdk/python',import.meta.url))
 const root=fileURLToPath(new URL('../../..',import.meta.url))
@@ -112,14 +113,6 @@ if(key){
 }
 console.log(JSON.stringify(said))
 `
-
-async function until(what,fn,ms=20000){
-  for(const end=Date.now()+ms;Date.now()<end;await delay(10)){
-    const value=await fn()
-    if(value) return value
-  }
-  throw Error('Timed out: '+what)
-}
 
 // Wait for a state, then compare what is there, so that a failure shows the state and not only a timeout.
 async function settles(read,expected,ms){
