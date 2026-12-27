@@ -250,6 +250,19 @@ def end_while_held(lab, stage, handle, task, shipped):
         lab.admin(f"ALTER ROLE writer SET transaction_timeout = '{shipped}'")
 
 
+def end_while_staged(stage, handle, task):
+    """End the task once its value is staged. Only the engine's check before the commit can stop this write."""
+    prepare = stage.writes.prepare
+
+    def staged(*value):
+        ready = prepare(*value)
+        stage.auth.end_task("ann", task)
+        return ready
+
+    with patch.object(stage.writes, "prepare", staged):
+        return stage.write(handle)
+
+
 def losing(landed, after=lambda: None):
     """The client loses the reply of `commit_write`. PostgreSQL has run it, or has not, as `landed` says."""
     run = store.docker
@@ -312,8 +325,10 @@ def prove(proof, evidence, shipped):
             row("engine", f"denied: {name}", reason, act)
 
     with evidence.stage() as stage:
-        one, two = stage.auth.task("ann"), stage.auth.task("ann")
+        one, two, three = (stage.auth.task("ann") for _ in range(3))
         a, b = stage.grant(task=one), stage.grant("beta", worker="worker-b", task=two)
+        row("engine", "a task ends while its write is staged", "cancelled",
+            lambda: end_while_staged(stage, stage.grant(task=three), three), admitted=1)
         row("engine", "task A ends while its write is held at the row", ("revoked", "old"),
             lambda: end_while_held(lab, stage, a, one, shipped), admitted=1, asked=1)
         row("engine", "task A tries again", "cancelled", lambda: stage.write(a))
