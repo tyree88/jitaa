@@ -5,8 +5,9 @@ import {spawn,execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
 import {createInterface} from 'node:readline'
-import {mkdirSync,chmodSync} from 'node:fs'
-import {dirname} from 'node:path'
+import {mkdirSync,chmodSync,readFileSync} from 'node:fs'
+import {homedir} from 'node:os'
+import {delimiter,dirname} from 'node:path'
 import {z} from 'zod'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {machine} from './machine.mjs'
@@ -16,6 +17,20 @@ import {receive} from './telemetry.mjs'
 const observer=fileURLToPath(new URL('./observe.py',import.meta.url))
 const digest=value=>createHash('sha256').update(value).digest('hex')
 const key=()=>randomBytes(32).toString('hex')
+const lab=fileURLToPath(new URL('../../../.scratch/operations/kubeconfig',import.meta.url))
+// The provider reads the kubeconfig again on each call, so a context can get another server under the same name.
+// shortcut: any edit of the files counts, also one that leaves this context alone. Compare its entry when that gets in the way.
+export const binding=context=>digest(JSON.stringify(
+  (context==='lab'?[lab]:(process.env.KUBECONFIG??'~/.kube/config').split(delimiter)).map(file=>{
+    try{return readFileSync(file.replace(/^~(?=\/)/,homedir()),'utf8')}catch{return null}
+  })))
+// The same until a check sees other contents, and never again after that. A change back must not bring an approval back.
+const revisions=new Map()
+export function revision(context){
+  const now=binding(context)
+  if(revisions.get(context)?.now!==now) revisions.set(context,{now,id:crypto.randomUUID()})
+  return revisions.get(context).id
+}
 const name=z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N} ._:@/-]+$/u)
 // The owner lets only executions read here whose process the host started itself.
 const verified=z.boolean().optional()
@@ -168,6 +183,7 @@ export function feeds(file=':memory:',origin){
   }
   function watch(s){
     const {context,kind,namespace}=s.cfg
+    s.binding=binding(context) // Before the watch reads them, so that a change in between counts.
     const child=spawn('python3',['-B','-u',observer,context,kind,namespace],{stdio:['ignore','pipe','ignore']})
     s.child=child
     const lines=createInterface({input:child.stdout})
@@ -276,6 +292,8 @@ export function feeds(file=':memory:',origin){
       if(!active(s)||s.problem||!s.records) continue
       const {type,name,kind,namespace,context,url,verified}=s.cfg
       if(type==='k8s'&&['Listed','Watching'].includes(s.state)&&Date.now()-s.seen<15000){
+        // The watch still has its old connection. Its end takes the approvals along and lists again later.
+        if(s.binding!==binding(context)){s.child.kill();continue}
         current.push({id:s.id,type,name,verified,revision:s.revision,cluster:s.cluster,context,items:s.records.map(
           ({name,uid})=>({name,uid,kind,namespace}))})
       }
@@ -285,7 +303,7 @@ export function feeds(file=':memory:',origin){
     }
     const catalog=local?.()
     if(catalog&&Date.now()-catalog.observedAt<45000){
-      current.push({id:'lab',name:catalog.context,type:'k8s',context:'lab',cluster:catalog.context,items:catalog.items})
+      current.push({id:'lab',name:catalog.context,type:'k8s',revision:catalog.revision,context:'lab',cluster:catalog.context,items:catalog.items})
     }
     return current
   }
