@@ -3,8 +3,8 @@
     PYTHONPATH=.:tests python3 -B tests/adapter_matrix.py [RESULT ...]
 
 RESULT is what a run wrote with `--record`: `examples/example-app/test/task_status_live.py` against Kubernetes and
-`examples/postgres/prove.py` against PostgreSQL. A line counts only by the rows of such a run, made with the engine and the
-adapter files of this tree. Everything else is unverified. Exits 1 when a line is unverified, when any row of a run
+`examples/postgres/prove.py` against PostgreSQL. A line counts only by the rows of such a run, made with the engine
+and the adapter files of this tree. Everything else is unverified. Exits 1 when a line is unverified, when any row of a run
 failed, or when the installed engine is not the commit of this tree. docs/adapter-matrix.md explains the words."""
 
 import hashlib
