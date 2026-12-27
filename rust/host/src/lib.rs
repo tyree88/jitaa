@@ -959,6 +959,13 @@ impl Host {
             }
             return Ok(held.receipt());
         }
+        if self
+            .commissions
+            .answers
+            .contains_key(&(owner.to_string(), request.request_key.clone()))
+        {
+            return Err(Refusal::KeyReused);
+        }
 
         let definition = match &request.capability {
             None => None,

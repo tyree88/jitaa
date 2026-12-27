@@ -12,7 +12,7 @@ from weakref import ref
 
 import authorization
 from _ephemeral_authorization import BUILD as EXTENSION
-from authorization import _RUST, TERMINAL, Authority, Request, Unconfirmed, _only_rust, _uncopied, binding
+from authorization import _RUST, Authority, Request, Unconfirmed, _only_rust, _uncopied, binding
 
 # rust/package.sh builds from `git archive`, which writes the commit here, in authorization.py and in the extension
 # (PFL-198). An authorization.py that a host loaded before this build was installed may have none.
@@ -63,6 +63,8 @@ def _ending():
 # Rust runs a worker's whole call and never asks these, so a check added to one would be skipped silently. It never
 # reads a limit of a subclass either, and `_host` is where each call asks whether that still holds.
 _DECIDED = ("authorize", "status", "surrender", "discover", "request", "escalate", "take",
+            "mediate_read", "mediate_write", "mediate_status", "mediate_surrender",
+            "mediate_discover", "mediate_request", "mediate_escalate", "mediate_take", "mediate_delegate",
             "QUESTION_LIMIT", "ESCALATION_LIMIT", "_host")
 
 
