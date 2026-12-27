@@ -24,7 +24,7 @@ sudo -u ea-ci -H bash -c '
   tar -xzf runner.tar.gz
   rm runner.tar.gz
   ./bin/Runner.Listener --version
-  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://static.rust-lang.org/rustup/dist/aarch64-unknown-linux-gnu/rustup-init -o rustup-init
+  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-unknown-linux-gnu/rustup-init -o rustup-init
   echo "62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125  rustup-init" | sha256sum -c
   chmod 700 rustup-init
   ./rustup-init -y --no-modify-path --default-toolchain 1.97.0 --profile minimal --component clippy,rustfmt

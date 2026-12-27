@@ -77,8 +77,10 @@ class DownloadRetryTests(unittest.TestCase):
         text = SCRIPT.read_text()
         self.assertNotIn("rustup-init.sha256", text)
         self.assertNotIn("SHASUMS256.txt", text)
-        self.assertIn("62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125  rustup-init", text)
-        self.assertIn("9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af  node-v26.15.0-linux-arm64.tar.xz", text)
+        self.assertIn("https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-unknown-linux-gnu/rustup-init", text)
+        self.assertNotIn("rustup/dist/", text)
+        self.assertIn('"62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125  rustup-init" | sha256sum -c', text)
+        self.assertIn('"9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af  node-v26.15.0-linux-arm64.tar.xz" | sha256sum -c', text)
 
 if __name__ == "__main__":
     unittest.main()
