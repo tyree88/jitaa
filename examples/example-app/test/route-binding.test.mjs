@@ -288,3 +288,134 @@ test('a kubeconfig that changes under the same context name has another binding'
   await writeFile(files[0],'server: west')
   assert.notEqual(binding('host/first'),before)
 })
+
+for(const [change,apply] of [
+  ['nothing',undefined],
+  ['tool definition',feed=>{feed.items=[{...feed.items[0],digest:'v2'}]}],
+  ['transport',feed=>{feed.address='other command'}],
+  // The owner cannot edit an approval, so this changes the gateway's own record. The engine has the approved fields.
+  ['allowed fields',(feed,g)=>{for(const p of g.grants.values()) p.rule={...p.rule,projection:['count','private']}}],
+]) test('a held tool answer after a change of '+change,async t=>{
+  const {feed,state,scope}=await provider(t,'catalog'),barrier=Promise.withResolvers()
+  const g=worker(t,[feed]),[name]=tools(g)
+  state.entered=Promise.withResolvers()
+  state.wait=barrier.promise
+  const result=approved(g,name,{},scope)
+  try{
+    await Promise.race([state.entered.promise,result.then(()=>assert.fail('no provider call'))])
+    apply?.(feed,g)
+  }finally{barrier.resolve()}
+  if(!apply){
+    assert.deepEqual((await result).structuredContent,{count:1})
+    assert.deepEqual((await call(g,name)).structuredContent,{count:2})
+    return
+  }
+  assert.equal((await result).isError,true)
+  assert.equal((await call(g,name)).isError,true)
+  assert.deepEqual([g.released,state.calls],[0,1])
+})
+
+test('changed allowed fields stop the next call before the provider',async t=>{
+  const {feed,state,scope}=await provider(t,'catalog'),g=worker(t,[feed]),[name]=tools(g)
+  assert.deepEqual((await approved(g,name,{},scope)).structuredContent,{count:1})
+  for(const p of g.grants.values()) p.rule={...p.rule,projection:['count','private']}
+  assert.equal((await call(g,name)).isError,true)
+  assert.equal(state.calls,1)
+})
+
+test('a replaced workload UID withholds a held answer',async t=>{
+  const job={kind:'Job',name:'batch',uid:'original',namespace:'shop'}
+  const feed={type:'k8s',id:'east',name:'east',context:'east',cluster:'lab',items:[job]}
+  const g=worker(t,[feed]),entered=Promise.withResolvers(),barrier=Promise.withResolvers()
+  let calls=0
+  g.clients.set('k8s',{client:{async close(){},async callTool(){
+    calls++
+    entered.resolve()
+    await barrier.promise
+    return {structuredContent:{count:1,desired:1}}
+  }}})
+  await call(g,'discover_workloads',{kind:'Job'})
+  const args={uid:job.uid,source:feed.id},result=approved(g,'job_completions',args)
+  try{
+    await Promise.race([entered.promise,result.then(()=>assert.fail('no provider call'))])
+    feed.items=[{...job,uid:'replacement'}]
+  }finally{barrier.resolve()}
+  assert.equal((await result).isError,true)
+  assert.equal((await call(g,'job_completions',args)).isError,true)
+  assert.deepEqual([g.released,calls],[0,1])
+})
+
+test('two executions never share the session of a stateful HTTP server, and a reconnect revives no approval',{timeout:20000},async t=>{
+  let refresh,down=false
+  const timer=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
+    if(ms===60000 && fn.name==='refreshFeed') refresh=fn
+    return timer(fn,ms,...args)
+  })
+  // Each session has its own ID and its own count of reads.
+  const sessions=new Map(),reads=[]
+  const server=createServer(async(req,res)=>{
+    if(req.url!=='/provider') return hub.mcp(req,res,status=>{res.writeHead(status);res.end()})
+    if(down){res.writeHead(500);return res.end()}
+    const id=req.headers['mcp-session-id']
+    if(id&&!sessions.has(id)){res.writeHead(404);return res.end()}
+    if(id) return sessions.get(id).handleRequest(req,res)
+    let count=0
+    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:randomUUID,enableJsonResponse:true,
+      onsessioninitialized:session=>{sessions.set(session,transport)}})
+    const service=new McpServer({name:'Counter',version:'1'})
+    service.registerTool('visits',{annotations:{readOnlyHint:true}},async({sessionId})=>{
+      reads.push(sessionId)
+      return {content:[],structuredContent:{session:sessionId,count:++count}}
+    })
+    await service.connect(transport)
+    await transport.handleRequest(req,res)
+  }).listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const origin='http://127.0.0.1:'+server.address().port
+  const hub=feeds(':memory:',origin)
+  t.after(()=>{hub.close();server.closeAllConnections();server.close()})
+  const send=input=>hub.command('owner',input,(status,data)=>({status,...data}))
+  const source=id=>hub.snapshot('owner').sources.find(s=>s.id===id)
+  async function until(fn){
+    for(let i=0;i<500;i++){if(fn()) return;await delay(10)}
+    assert.fail('timed out')
+  }
+  const {id}=await send({action:'add',config:{name:'Counter',type:'mcp',url:origin+'/provider'}})
+  await until(()=>source(id)?.state==='Synced')
+  const route={server:id,tool:'visits',fields:['session','count'],input:{},trusted:true}
+  async function open(name){
+    const reg=await send({action:'add',config:{name,type:'gateway',route}})
+    const c=new Client({name,version:'1'})
+    await c.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{
+      headers:{authorization:'Bearer '+reg.credential}}}))
+    t.after(()=>c.close())
+    const read=()=>c.callTool({name:'visits',arguments:{}})
+    const first=read()
+    await until(()=>source(reg.id).state==='Needs approval')
+    const {execution}=source(reg.id).gateway
+    assert.equal((await send({action:'decision',decision:'approve',execution,id:reg.id})).status,200)
+    return {read,first:(await first).structuredContent}
+  }
+  const a=await open('A')
+  assert.deepEqual((await a.read()).structuredContent,{session:a.first.session,count:2})
+  const b=await open('B')
+  assert.notEqual(b.first.session,a.first.session)
+  assert.deepEqual([a.first.count,b.first.count],[1,1])
+  assert.deepEqual((await a.read()).structuredContent,{session:a.first.session,count:3})
+  assert.deepEqual((await b.read()).structuredContent,{session:b.first.session,count:2})
+  // The source fails and lists again. The server keeps both sessions, so a revived approval would get an answer.
+  down=true
+  refresh()
+  await until(()=>source(id).state==='Stale')
+  down=false
+  refresh() // Without the owner's Retry, which makes a new source.
+  await until(()=>source(id).state==='Synced')
+  const before=reads.length
+  for(const who of [a,b]) assert.equal((await who.read()).isError,true)
+  assert.equal(reads.length,before)
+  // A new execution needs its own approval and starts with a new session.
+  const c=await open('C')
+  assert.equal(c.first.count,1)
+  assert.ok(![a.first.session,b.first.session].includes(c.first.session))
+})
