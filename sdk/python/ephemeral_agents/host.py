@@ -65,7 +65,7 @@ class Worker:
         if task is not None:
             request["task"] = task
         # A value that JSON cannot carry is the caller's error. It is raised here, before the channel is touched.
-        json.dumps(request)
+        json.dumps(request, allow_nan=False)
         # One request at a time. The host ends a channel that sends a second one before its answer.
         with self._lock, self._or_end():
             self._serial += 1
