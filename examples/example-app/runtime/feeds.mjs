@@ -24,6 +24,13 @@ export const binding=context=>digest(JSON.stringify(
   (context==='lab'?[lab]:(process.env.KUBECONFIG??'~/.kube/config').split(delimiter)).map(file=>{
     try{return readFileSync(file.replace(/^~(?=\/)/,homedir()),'utf8')}catch{return null}
   })))
+// The same until a check sees other contents, and never again after that. A change back must not bring an approval back.
+const revisions=new Map()
+export function revision(context){
+  const now=binding(context)
+  if(revisions.get(context)?.now!==now) revisions.set(context,{now,id:crypto.randomUUID()})
+  return revisions.get(context).id
+}
 const name=z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N} ._:@/-]+$/u)
 // The owner lets only executions read here whose process the host started itself.
 const verified=z.boolean().optional()
@@ -296,7 +303,7 @@ export function feeds(file=':memory:',origin){
     }
     const catalog=local?.()
     if(catalog&&Date.now()-catalog.observedAt<45000){
-      current.push({id:'lab',name:catalog.context,type:'k8s',revision:catalog.binding,context:'lab',cluster:catalog.context,items:catalog.items})
+      current.push({id:'lab',name:catalog.context,type:'k8s',revision:catalog.revision,context:'lab',cluster:catalog.context,items:catalog.items})
     }
     return current
   }

@@ -333,4 +333,13 @@ test('two real clusters stay separate and a context that gets a new server keeps
     assert.deepEqual({released:view().released-released,held:!!withheld.isError,again:!!again.isError,calls:both()},
       {released:0,held:true,again:true,calls:before})
   })
+
+  await t.test('the old server under the same context name again',async()=>{
+    const before=both()
+    await bind({first:'east',second:'west'})
+    assert.equal((await read(east.uid,first)).isError,true)
+    await delay(1000)
+    assert.deepEqual(both(),before)
+    assert.deepEqual(view().grants.filter(g=>g.source===first),[])
+  })
 })

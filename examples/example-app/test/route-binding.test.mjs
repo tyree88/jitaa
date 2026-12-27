@@ -6,7 +6,7 @@ import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/st
 import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {delimiter,join} from 'node:path'
-import {binding,feeds} from '../runtime/feeds.mjs'
+import {binding,feeds,revision} from '../runtime/feeds.mjs'
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -276,12 +276,15 @@ test('a kubeconfig that changes under the same context name has another binding'
   const files=['one','two'].map(name=>join(dir,name))
   process.env.KUBECONFIG=files.join(delimiter)
   await writeFile(files[0],'server: east')
-  const before=binding('host/first')
+  const before=binding('host/first'),approved=revision('host/first')
+  assert.equal(revision('host/first'),approved)
   assert.equal(binding('host/first'),before)
   await writeFile(files[1],'server: west')
   assert.notEqual(binding('host/first'),before)
+  assert.notEqual(revision('host/first'),approved)
   await rm(files[1])
   assert.equal(binding('host/first'),before)
+  assert.notEqual(revision('host/first'),approved)
   await writeFile(files[0],'server: west')
   assert.notEqual(binding('host/first'),before)
 })
