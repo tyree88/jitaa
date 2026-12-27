@@ -219,12 +219,15 @@ function run({ label, cwd, env, argv }) {
   })
 }
 
-export async function check(id, table = checks()) {
+export async function check(id, table = checks(), onStart) {
   // PRINCIPLE CHECK REQUIRED: implement the principle, then tag its tests with its id.
   if (!Object.hasOwn(table, id)) throw new CheckRequired(id)
   const started = Date.now()
   const commands = []
-  for (const command of table[id]) commands.push(await run(command))
+  for (const command of table[id]) {
+    onStart?.(commands.length, command.label)
+    commands.push(await run(command))
+  }
   return {
     ok: commands.every(c => c.ok), ran: commands.reduce((sum, c) => sum + c.ran, 0),
     seconds: (Date.now() - started) / 1000, commands,
