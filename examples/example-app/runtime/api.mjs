@@ -1,6 +1,6 @@
 import {createHmac, randomBytes} from 'node:crypto'
 import {selectModel} from './gateway.mjs'
-import {feeds} from './feeds.mjs'
+import {feeds,binding} from './feeds.mjs'
 import {loadPrincipals} from './principals.mjs'
 import { inventoryAgent, cardPath } from './inventory-agent.mjs'
 import { configured, readSource } from './sources.mjs'
@@ -262,7 +262,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
     run = sessions.get(sid)
     if (run === undefined) return reply(verified ? 401 : 403)
     if(hub && path==='/feeds') return hub.command(auth.owner,input,reply,
-      ()=>catalogs.get(sid),()=>!catalogs.has(sid)&&syncing.get(sid),{principal:auth.principal,verified})
+      ()=>catalogs.get(sid)?.binding===binding('lab')?catalogs.get(sid):undefined,()=>!catalogs.has(sid)&&syncing.get(sid),{principal:auth.principal,verified})
     if (agent && path==='/sources') {
       if (!input || typeof input.source!=='string' || Object.keys(input).length!==1) return reply(400)
       if (input.source==='config') return reply(200,configured())
@@ -319,12 +319,13 @@ export function playground(origin, createRun = () => new Investigation(), base='
     }
     if (path === '/workloads') {
       if (Object.keys(input).length === 1 && agent) {
+        const bound = binding('lab')
         const pending = agent.discover()
         syncing.set(sid,pending)
         try {
           const catalog = await pending
           if (sessions.get(sid) !== run || syncing.get(sid)!==pending) return reply(409)
-          catalogs.set(sid, {items:catalog.items,context:catalog.context,observedAt:catalog.observedAt})
+          catalogs.set(sid, {items:catalog.items,context:catalog.context,observedAt:catalog.observedAt,binding:bound})
           return reply(200, catalog)
         } catch {
           if(syncing.get(sid)===pending) catalogs.delete(sid)
