@@ -32,7 +32,7 @@ class OrderCases:
             for sock in (server, worker):
                 cleanup.enter_context(sock)
                 sock.settimeout(5)
-            host.channels[alias] = server
+            self.assertTrue(host._bind_worker(alias, server))
             self.workers[alias] = worker
         self.host = host
         return host

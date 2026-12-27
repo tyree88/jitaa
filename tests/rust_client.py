@@ -62,7 +62,7 @@ with worker:
             reply = {"denied": str(error)}
         except ConnectionError as error:
             reply = {"lost": str(error)}
-        except TypeError as error:
+        except (TypeError, ValueError) as error:
             reply = {"unsent": type(error).__name__}
         except KeyboardInterrupt:
             reply = {"interrupted": True}

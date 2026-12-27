@@ -78,18 +78,6 @@ class _SocketWorker:
         return channel.fileno() >= 0 and not select.select([channel], [], [], 0)[0]
 
 
-class _Channels(dict):
-    """Maps alias -> socket for Python I/O. First bind registers the worker in Rust."""
-
-    def __init__(self, on_bind):
-        super().__init__()
-        self._on_bind = on_bind
-
-    def __setitem__(self, alias, channel):
-        self._on_bind(alias, channel)
-        super().__setitem__(alias, channel)
-
-
 class Host:
     def __init__(self, listener, cleanup, postgres=False, example="storage", preset="standard"):
         if example != "storage" and postgres:
@@ -115,7 +103,7 @@ class Host:
         self.port = None
         self._bindings = bindings()
         self._workers = {}
-        self.channels = _Channels(self._bind_worker)
+        self.channels = {}
         self.handles = {}
         self.deadlines = {}
         self.evidence = {}
@@ -167,6 +155,7 @@ class Host:
         if self._bindings is not None and not self._bindings.bind(alias, worker):
             return False
         self._workers[alias] = worker
+        self.channels[alias] = channel
         return True
 
     def bind(self, alias, pid):
@@ -179,7 +168,6 @@ class Host:
         if not self._bind_worker(alias, channel):
             channel.close()
             raise PermissionError
-        dict.__setitem__(self.channels, alias, channel)
         return {"bound": True}
 
     def verify(self, channel):
