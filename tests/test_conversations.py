@@ -303,6 +303,25 @@ class ConversationTests(Mediated, unittest.TestCase):
         with self.assertRaises(ValueError):
             self.permit()
 
+    # principle P14.1
+    def test_clock_readings_at_or_past_exact_float_limit_are_refused(self):
+        for bad in (2 ** 53, 2 ** 53 + 1, 2 ** 60, -2 ** 53, 2.0 ** 53, -(2.0 ** 53), 1e300):
+            with self.subTest(op="permit", now=bad):
+                self.setUp()
+                self.lab.now = bad
+                with self.assertRaises(ValueError):
+                    self.permit()
+            with self.subTest(op="ask", now=bad):
+                self.setUp()
+                conversation = self.permit()
+                self.lab.now = bad
+                self.refused(self.a, "ask", "invalid_time", conversation=conversation, text="hi")
+        # Positive control: readings below 2**53 are still usable.
+        self.setUp()
+        self.lab.now = 2 ** 53 - 400
+        conversation = self.permit()
+        self.assertEqual(self.ask(conversation), {"sent": True})
+
     def test_a_verifier_outage_refuses_without_identity(self):
         conversation = self.permit()
 
@@ -312,6 +331,21 @@ class ConversationTests(Mediated, unittest.TestCase):
         self.talk.verify = outage
         self.refused(self.a, "ask", "unverified", conversation=conversation, text="hi")
         self.assertIsNone(self.talk.events[-1]["principal"])
+
+    # principle P14.1
+    def test_any_verifier_fault_refuses_without_identity(self):
+        conversation = self.permit()
+        for error in (RuntimeError("down"), ValueError("bad"), KeyError("channel")):
+            def broken(channel, error=error):
+                raise error
+
+            with self.subTest(error=error):
+                self.talk.verify = broken
+                self.refused(self.a, "ask", "unverified", conversation=conversation, text="hi")
+                self.assertIsNone(self.talk.events[-1]["principal"])
+                with self.assertRaises(PermissionError):
+                    self.handoff(conversation, self.a, self.c)
+                self.assertEqual(self.talk.events[-1]["reason"], "unverified")
 
     # principle P35 P05.3
     def test_only_listed_methods_route_and_a_wrong_one_exchanges_nothing(self):

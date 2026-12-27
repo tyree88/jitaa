@@ -1,5 +1,6 @@
 """Exercise the real authorization boundary without a cluster or inference server."""
 from concurrent.futures import ThreadPoolExecutor
+import json
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -134,6 +135,53 @@ class ResearchTest(EngineProof, unittest.TestCase):
             for path in ["alias", "linked/file", "../file", "/file", "."]:
                 with self.assertRaises((ValueError, OSError)):
                     research.source(path)
+
+    def test_agents_share_one_local_model_and_live_preserves_error_reasons(self):
+        from contextlib import ExitStack, contextmanager
+        import hashlib
+        import live
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            weights = root / "model.gguf"
+            data = b"shared-weights"
+            weights.write_bytes(data)
+            digest = hashlib.sha256(data).hexdigest()
+            spawns = []
+
+            @contextmanager
+            def fake_server(path, context=2048):
+                spawns.append((path, context))
+                yield 18080
+
+            # live.start_model keeps the missing_weights, invalid_weights and model_unavailable reasons.
+            with patch.dict("os.environ", EA_MODEL=str(root / "missing.gguf")), ExitStack() as cleanup:
+                self.assertEqual(live.start(cleanup), (None, "missing_weights"))
+            with patch.dict("os.environ", EA_MODEL=str(weights)), patch("live.WEIGHTS", "0" * 64), ExitStack() as cleanup:
+                self.assertEqual(live.start(cleanup), (None, "invalid_weights"))
+            with patch.dict("os.environ", EA_MODEL=str(weights)), patch("live.WEIGHTS", digest), \
+                 patch("planner.model", side_effect=OSError), ExitStack() as cleanup:
+                self.assertEqual(live.start_model(cleanup), (None, "model_unavailable"))
+            with patch.dict("os.environ", EA_MODEL=str(weights)), patch("live.WEIGHTS", digest), \
+                 patch("planner.model", fake_server), ExitStack() as cleanup:
+                self.assertEqual(live.start_model(cleanup), (18080, None))
+            self.assertEqual(spawns, [(str(weights), 2048)])
+            spawns.clear()
+
+            # research.main hands agents "a" and "b" one model object, and the model starts once.
+            seen = {}
+            plan = {"question": "q", "selection": {"name": "TestModel", "id": digest}}
+            with patch("builtins.input", return_value=json.dumps(plan)), \
+                 patch("research.supervise", lambda agents, decide: seen.update(agents)), \
+                 patch("planner.resolve_model", return_value=(weights, digest)), \
+                 patch("planner.model", fake_server):
+                research.main()
+                self.assertEqual(set(seen), {"a", "b"})
+                self.assertIs(seen["a"].infer, seen["b"].infer)
+                with ThreadPoolExecutor(2) as pool:
+                    ports = list(pool.map(lambda agent: agent.infer.start(), seen.values()))
+            self.assertEqual(ports, [18080, 18080])
+            self.assertEqual(spawns, [(str(weights), 8192)])
 
 
 if __name__ == "__main__":

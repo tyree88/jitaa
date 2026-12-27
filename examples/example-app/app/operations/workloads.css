@@ -76,17 +76,7 @@ main.ivWidth { padding-bottom:60px }
 .ivWorkspace :is(section,div,button,details,summary,span) { min-width:0 }
 .ivWorkspace :is(h1,strong,p,code,button,small) { overflow-wrap:anywhere }
 .ivWorkspace :is(.ivFeed,.wkScope>div,.ivTrail>ul) { scrollbar-width:thin; scrollbar-color:var(--gold-a38) transparent }
-.ivMast { background:var(--black-a22); border-bottom:var(--rule) }
-.ivMast>div,.ivMast nav,.ivContext,.ivTag,.ivRole>div,.ivBy,.ivLinks { display:flex; align-items:center }
-.ivMast>div { gap:24px }
-.ivMast .opBrand { padding:18px 0; margin-right:20px }
-.ivMast nav { align-self:stretch; gap:22px }
-.ivMast :is(button,a) { font-size:14px; color:var(--ink-dim); font-weight:500 }
-.ivMast button { height:100%; border-bottom:2px solid transparent; padding-top:2px }
-.ivMast button[aria-current] { color:var(--gold-hi); border-color:currentColor }
-.ivMast a { border:0 }
-.ivContext { gap:8px; margin-left:auto }
-.ivContext svg { width:18px }
+.ivTag,.ivRole>div,.ivBy,.ivLinks { display:flex; align-items:center }
 .ivWorkspace .opTitle { margin:27px 0 20px }
 .ivWorkspace .opTitle h1 { margin:0 }
 .ivWorkspace .wkQuestion { background:linear-gradient(115deg,#211f1a66,transparent 55%),#101113; padding:22px var(--edge) }
@@ -95,9 +85,6 @@ main.ivWidth { padding-bottom:60px }
 .ivWorkspace .wkQuestion .opPrimary { padding:11px 23px; font-size:15px }
 .wkInventory .opButtons { width:auto }
 .wkInventory .opButtons button,.ivToggle { font-size:13px; padding:6px 12px }
-.ivTeam .wkRole { cursor:default; padding-block:22px; border-bottom:var(--line) }
-.ivTeam>p { margin:20px 0 0 }
-.ivTeam h2 { font-size:21px; margin:0 }
 .wkPlan>code,.wkList code,.wkActions code { display:block; margin-top:4px }
 .ivWorkspace .agent { background:var(--tint); border-color:color-mix(in srgb,var(--accent) 40%,transparent); font-size:15px; border-radius:8px }
 .ivUse,.ivHistory details button,.ivLinks button { color:var(--gold-hi); text-align:left; font-size:13px; margin-top:10px; font-weight:550 }
@@ -187,10 +174,6 @@ main.ivWidth { padding-bottom:60px }
 .ivLinks { flex-wrap:wrap; column-gap:12px }
 .ivFeed pre { font:400 12px/1.6 var(--font-data); white-space:pre-wrap; background:var(--black-a26); padding:14px; max-height:320px; overflow:auto }
 @media(max-width:1050px) {
-  .ivMast>div { gap:18px }
-  .ivMast .opBrand { margin:0 }
-  .ivMast nav { gap:15px }
-  .ivMast a { display:none }
   .ivAgents .wkAgent { padding:12px 10px; gap:8px }
   .ivColumns { grid-template-columns:minmax(0,1.25fr) minmax(315px,1fr) }
   .ivAgents .agent { width:26px; height:26px }
@@ -203,9 +186,6 @@ main.ivWidth { padding-bottom:60px }
   .ivActivity { position:static; grid-row:auto }
   .ivHistory { order:1 }
   .ivFeed { max-height:440px }
-  .ivMast>div { flex-wrap:wrap; gap:0 15px }
-  .ivMast .opBrand { padding:13px 0 }
-  .ivMast nav { order:3; width:100%; height:40px; gap:20px }
   .ivAgents { gap:7px }
   .ivAgents .wkAgent { flex-wrap:wrap }
   .ivAgents .agent { display:none }
@@ -228,10 +208,6 @@ main.ivWidth { padding-bottom:60px }
   .ivRequest .wkActions { gap:10px }
   .ivRequest .opButtons { width:100% }
   .ivWorkspace .wkQuestion textarea { font-size:20px; min-height:68px }
-  .ivMast nav { gap:16px }
-  .ivMast button,.ivContext { font-size:13px }
-  .ivMast .opBrand { font-size:14px; gap:6px }
-  .ivMast .opBrand svg { width:25px }
 }
 .ivAnnounce { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .ivRequest { scroll-margin-top:146px }

@@ -77,7 +77,7 @@ flowchart LR
     I["📋 Issue<br/>maintainer authorizes"] --> B["🤖 Build<br/>agent, branch from dev"] --> T["🧪 Test and review<br/>5 suites + a second agent"] --> D["dev"] --> R["🚀 Release<br/>maintainer only"]
 ```
 
-Agents build, test, review and merge into `dev`. Only the maintainer authorizes an issue and merges a release. [Rules](CLAUDE.md)
+Agents build, test, review and merge into `dev`. Only the maintainer authorizes an issue and merges a release. [Rules](AGENTS.md)
 
 Tests for `dev` run on a disposable local VM ([guide](tools/local_ci/README.md)). Not merged yet: security scans ([#334](https://github.com/tyree88/ephemeral-agents/pull/334)) and a host program that sets the review mark ([#335](https://github.com/tyree88/ephemeral-agents/pull/335)).
 
@@ -100,6 +100,6 @@ This loop is a proposal. The dashed steps are not built. The maintainer still de
 | 🤖 An AI engineer | [Connect an agent](sdk/python/README.md) |
 | 🛡️ A security evaluator | [Threat model](docs/guide.md#deep-dive) |
 | 📊 A stakeholder | [Product goals](PRD.md) |
-| 🧑‍💻 A contributor | [Branch and review rules](CLAUDE.md) |
+| 🧑‍💻 A contributor | [Branch and review rules](AGENTS.md) |
 
 More: [Full guide](docs/guide.md) · [Architecture](ARD.md) · [Principles](docs/architecture-principles.md) · [Rust](rust/README.md) · [Pitfalls](PITFALLS.md)
