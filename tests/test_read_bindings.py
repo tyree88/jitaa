@@ -117,7 +117,7 @@ class ReadBindingTests(unittest.IsolatedAsyncioTestCase):
     async def test_documentation(self):
         root = Path(__file__).resolve().parents[1]
         examples = re.findall(r"```python\n(.*?)```", (root / "docs/python.md").read_text(), re.S)
-        self.assertIn(examples[0], (root / "README.md").read_text())
+        self.assertIn(examples[0], (root / "docs/guide.md").read_text())
         scope = {}
         exec("\n".join(examples), scope)
         handle = scope["ea"].approve_read("owner", worker="agent", resource="item", duration=60, request_key="two")

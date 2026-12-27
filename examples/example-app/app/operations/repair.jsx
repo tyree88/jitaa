@@ -73,6 +73,9 @@ export function Repair({scope,events,session,select,replay}) {
       <span>Available<b>{observed ? observed.availableReplicas+' / '+observed.desired:'—'}</b></span>
     </div>
     <details><summary><span>Patch scope and evidence</span></summary>
+      <code>Cluster {event.trace.context} · {target.namespace}</code>
+      <code>Owner reference {event.trace.ownerRef}</code>
+      <code>Worker pod UID {event.trace.executionRef}</code>
       <code>Deployment UID {target.uid}</code><code>replace {path} → {after}</code>
       <p>The host checks ownership, readiness, version and the old port before sending one patch.
       The declared port is a candidate. The rollout may fail if the service listens elsewhere.</p>

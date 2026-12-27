@@ -1,42 +1,12 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { Icon, download } from '../icons'
 import {useFeeds} from './registry'
 import { useRun } from '../use-run'
 import './operations.css'
 import Research from './research'
 import Workloads from './workloads'
-
-const icons = {
-  'Live graph':'M2 12h4l3-9 5 18 3-9h5',
-  Connections:'M3 7h6v6H3zM15 11h6v6h-6zM9 10h4V7h5v4M6 13v5h6v-4h3',
-  'Access map':'M5 12h6m0 0 5-7m-5 7 5 7M1 10h4v4H1zM16 3h5v5h-5zM16 16h5v5h-5z',
-  Requests:'M3 6h18v13H3zM3 12h5l2 3h4l2-3h5',
-  Resources:'m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',
-  Search:'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0zm-2 6 6 6',
-  menu:'M3 6h18M3 12h18M3 18h18', Investigations:'M3 18V7l6-4 6 4 6-4v14l-6 4-6-4-6 4zm6-15v14m6-10v14',
-  Research:'M4 3h12l4 4v14H4zM8 10h8M8 14h8M8 18h5',
-  Overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
-  Decisions: 'M2 12h5l3-8 4 16 3-8h5',
-  Assignments: 'M12 2 3 6v6q1 7 9 10 8-3 9-10V6zM8 12l3 3 5-6',
-  Workers: 'm12 2 9 5v10l-9 5-9-5V7zm-9 5 9 5 9-5m-9 5v10',
-  Replay: 'M4 10a9 9 0 1 1 1 7M4 4v6h6m2-3v6l4 2',
-  export: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
-  next: 'M9 5l7 7-7 7', back: 'M15 5l-7 7 7 7', close:'M5 5l14 14M5 19 19 5',
-  open: 'M6 18 18 6M6 6h12v12', play:'M6 4v16l14-8Z',
-}
-function Icon({ name, size = 17 }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={icons[name]}/></svg>
-}
-
-function download(events) {
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(new Blob([JSON.stringify(events, null, 2)], { type:'application/json' }))
-  link.download = 'run-' + events[0].run + '.json'
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 2000)
-}
 
 const tools = ['Overview','Access map','Requests','Decisions','Assignments','Workers','Resources','Replay']
 const slug = name=>name.toLowerCase().replaceAll(' ','-')
@@ -50,9 +20,40 @@ function readSelection(query) {
   return {...id('source'),...(query.get('source')==='run' && /^[ab]$/.test(query.get('agent')) && id('agent')),...id('call')}
 }
 
+function OwnerSignIn({login, initialError}) {
+  const [key, setKey] = useState('')
+  const [workspace, setWorkspace] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState(initialError || '')
+  async function submit(e) {
+    e.preventDefault()
+    setPending(true)
+    setError('')
+    try {
+      await login(key, workspace.trim() || undefined)
+      setKey('')
+    } catch (err) {
+      setError(err.message || 'Sign in failed.')
+    } finally {
+      setPending(false)
+    }
+  }
+  return <section className="ivBox" aria-label="Owner sign in">
+    <h2>Owner sign in</h2>
+    <p>Sign in with your workspace owner key. Keys are verified against stored hashes on the host and never saved in the browser.</p>
+    <form onSubmit={submit}>
+      <label>Owner key<input type="password" name="key" value={key} onChange={e=>setKey(e.target.value)} required autoComplete="off"/></label>
+      <label>Workspace (optional)<input type="text" name="workspace" value={workspace} onChange={e=>setWorkspace(e.target.value)} maxLength={64} autoComplete="off"/></label>
+      {error && <p role="alert">{error}</p>}
+      <div className="opButtons"><button type="submit" className="opPrimary" disabled={pending || !key}>{pending ? 'Signing in…' : 'Sign in'}</button></div>
+    </form>
+  </section>
+}
+
 export default function Operations() {
   const live = useRun('/ops')
-  const feeds=useFeeds(live.run!==undefined)
+  const needsSignIn = live.auth?.mode === 'verified' && !live.auth.authenticated
+  const feeds=useFeeds(live.run!==undefined && !needsSignIn)
   const waiting=feeds.sources.filter(s=>s.gateway && s.state==='Needs approval').length
   const [choice, setChoice] = useState(null)
   const [draft,setDraft] = useState({})
@@ -143,10 +144,15 @@ export default function Operations() {
       {!workspace && waiting>0 && <button className="gwAlert" onClick={()=>choose('workloads','Live graph')}>Review agent access ↗</button>}
       {!canSwitch && <small className="dbLock">Finish this task to start another.</small>}
       <div className="dbLinks">
-        <code><Icon name="Workers"/>{live.error?'Host unavailable':live.run===undefined?'Connecting…':'Local session'}</code>
+        <code><Icon name="Workers"/>{live.error?'Host unavailable':live.run===undefined?'Connecting…':
+          live.auth?.mode==='verified'?(live.auth.authenticated?live.auth.principal+' · '+live.auth.workspace:'Sign in required'):
+          'Local evaluation · unverified loopback cookie'}</code>
+        {live.auth?.mode==='verified' && live.auth.authenticated &&
+          <button type="button" onClick={live.logout}>Sign out</button>}
       </div>
     </div>
   </aside>
+  if (needsSignIn) return <div className="ops dbShell">{mast}<main className="opBody"><OwnerSignIn login={live.login} initialError={live.auth?.error}/></main></div>
   if (mode === 'workloads') return <Workloads {...{selection,select,graph,setGraph}} feeds={feeds} session={session} panel={panel} focus={(name,replace)=>choose('workloads',name,replace)} draft={draft} setDraft={setDraft} mast={mast} download={download}/>
   return <Research task={researchDraft} setTask={setResearchDraft} session={session} mast={mast} download={download}/>
 }

@@ -50,7 +50,7 @@ While the inventory is visible it refreshes every 15 seconds. The last 12 sample
 
 Choose **Review** on a trusted MCP entry. Verify the full command and settings in the original app before confirming. **Start and connect** runs a separate process as your OS user, with the configured arguments, environment and working directory (home by default). Package runners may fetch and execute code. No sandbox is provided. For Streamable HTTP, the normal endpoint restrictions below apply. The dashboard cannot reuse other apps’ sign-in sessions, custom headers or variable substitution. A compatible configuration still needs a working command or reachable server.
 
-The host checks the reviewed settings again, lists tools immediately and refreshes the listing every minute. The connection owns one session shared by its approved gateway calls. **Disconnect** closes it and ends those reads. A host restart leaves imported entries paused until you review them again. The browser and saved connection receive the app, display label or address and opaque identifiers. Command arguments, configured environment values and endpoint paths stay out of the review and saved settings. Treat server names and returned tool metadata as visible to the workspace. A synced listing gives no permission to call a tool. See [machine checks](test/machine.test.mjs) and the [browser flow](test/machine.spec.mjs).
+The host checks the reviewed settings again, lists tools immediately and refreshes the listing every minute. The first execution to use a machine connection keeps its MCP session. Another execution needs a separate connection, even after the first execution ends. Reusing the session is refused before the provider receives a call. For concurrent work, connect two independently configured entries. To replace a session, disconnect and review the connection again. **Disconnect** closes it and ends those reads. A host restart leaves imported entries paused until you review them again. The browser and saved connection receive the app, display label or address and opaque identifiers. Command arguments, configured environment values and endpoint paths stay out of the review and saved settings. Treat server names and returned tool metadata as visible to the workspace. A synced listing gives no permission to call a tool. See [machine checks](test/machine.test.mjs) and the [browser flow](test/machine.spec.mjs).
 
 Choose **Connect source**, select a type, give it a unique name and connect. **Live graph** combines those connections with the current investigation and local sync history. The current task's host stream stays separate from external telemetry. Search a UID or trace ID, select an event for its evidence, or follow a trace across services. Select a connection to see its observations and the gateway calls routed through it. Pausing the view keeps the collectors running.
 
@@ -66,11 +66,11 @@ The Kubernetes menu reads the lab and trusted contexts from the host's KUBECONFI
 
 The other pull connectors refresh every minute. Use a public HTTPS endpoint or 127.0.0.1, without embedded credentials, queries, fragments or redirects. For a private endpoint, use a trusted local bridge. Configure only URLs safe to store locally. A2A cards, tools and runtime listings describe availability. The gateway records calls it mediates. For other calls, select **Trace key** on that connection and instrument the caller or server.
 
-Each connection has one label for what you can see there and what you can stop there. Only its type decides the label.
+Each connection has one label for what you can see there and what you can stop there. Only its type decides the label. A connected agent has a second word that only the host sets, see [Who is behind an execution](#who-is-behind-an-execution).
 
 | Label | Connections | What you can stop |
 | --- | --- | --- |
-| Mediated | A connected agent | Its reads through the gateway, one at a time or all together |
+| Mediated · Supervised, or Mediated · Session only | A connected agent | Its reads through the gateway, one at a time or all together |
 | Mediated reads | Kubernetes, MCP server | A supported read that an agent sends through the gateway |
 | Directory only | A2A card, AWS AgentCore | Nothing. A listed skill or runtime is available, not used. |
 | Reported only | Agent telemetry, managed platform | Nothing. An exporter reported the activity. |
@@ -105,9 +105,9 @@ Open [Live graph](http://127.0.0.1:3100/operations?view=live-graph) and select *
 
 ### Run the local agent
 
-**Bring my own agent** is the default. Your application supplies the task and model. For a dashboard task, choose **Run locally**, enter a name and task, select a model and press **Start agent**. Both modes default to discovery across current Kubernetes and MCP connections. Neither requires a Deployment at registration. A session can discover identities before requesting protected reads.
+**Bring my own agent** is the default. Your application supplies the task and model. For a dashboard task, choose **Run locally**, enter a name and task, select a model and press **Start agent**. In both modes the owner chooses under **What this agent can find** the connections that the agent may discover, and nothing is chosen at first. Neither requires a Deployment at registration. A session can discover identities before requesting protected reads.
 
-The [local agent](runtime/gateway_agent.py) interprets the task and uses the [Python SDK](../../sdk/python/README.md) to select MCP reads from synced tool names and discover workloads from the current dashboard feeds. It can request both in one task. It supports one Kubernetes kind per task, including StatefulSet and DaemonSet readiness and Job completions. It matches literal names and namespaces against the returned identities and stops on an empty result or more than 12 matches. Review each proposed target. A model can misunderstand scope. For “Why is my deployment unhealthy?” the agent requests replica counts for matching Deployments and asks for readiness probe and declared TCP ports only where released counts show a shortfall. A port difference is a clue, not proof of cause. For a monitoring task it requests a separate metadata watch on an unready Deployment. A ready Deployment requires no watch. Pod tasks can request container readiness or cumulative restart counts. Use **Investigations** for deeper diagnosis and repair.
+The [local agent](runtime/gateway_agent.py) interprets the task and uses the [Python SDK](../../sdk/python/README.md) to select MCP reads from synced tool names and discover workloads from the feeds that the owner chose for it. It can request both in one task. It supports one Kubernetes kind per task, including StatefulSet and DaemonSet readiness and Job completions. It matches literal names and namespaces against the returned identities and stops on an empty result or more than 12 matches. Review each proposed target. A model can misunderstand scope. For “Why is my deployment unhealthy?” the agent requests replica counts for matching Deployments and asks for readiness probe and declared TCP ports only where released counts show a shortfall. A port difference is a clue, not proof of cause. For a monitoring task it requests a separate metadata watch on an unready Deployment. A ready Deployment requires no watch. Pod tasks can request container readiness or cumulative restart counts. Use **Investigations** for deeper diagnosis and repair.
 
 ### Local model selection
 
@@ -119,11 +119,64 @@ Reopen the agent dialog or reload the question form after editing the manifest. 
 
 Select **Bring my own agent**. Connect an existing Streamable HTTP MCP client to the displayed loopback URL with the displayed key as a Bearer credential, or follow the [Python installation and usage guide](../../sdk/python/README.md). Use one client session per execution. The key must be used within five minutes, and each new protected scope waits up to 45 seconds for an owner decision. A denial refuses that one read for the rest of the session, without another prompt, and the other approved reads continue. A request that nobody decides in time ends in the same way. Set the client timeout above that interval. Use **End assignment** beside an approved read to end that read alone. The agent keeps its session and its other reads. The dashboard's local agent stops its task when a read is refused. Use **End execution** to end the whole execution. A fresh execution needs its own name and registration. Remove previous connections only when their local event history is no longer needed.
 
-For Kubernetes, the gateway uses the current workspace’s namespace and kind watches and the existing dashboard inventory sync. Discovery waits for an in-progress initial sync. It does not query another cluster or enumerate host contexts. A watch must have reported within 15 seconds, and local inventory must have synced within 45 seconds. Keep the live graph visible for that local sync. Agent discovery returns identities with a source ID and cluster name. Overlapping watches each return a route. The local agent applies the named connection filter first, then reads each context and UID once. An ambiguous UID requires an explicit source ID. The host pins source, context, namespace, kind, name, UID and tool. For Jobs with no fixed completion target the gateway reports the successful count and a null desired count. After approval, the existing adapter checks metadata against the chosen context before a live read and verifies the returned identity. A trusted host and stable kubeconfig are assumed. A missing context, stale feed or missing RBAC can prevent release. The gateway never grants Kubernetes permissions.
+For Kubernetes, the gateway uses the current workspace’s namespace and kind watches and the existing dashboard inventory sync. Discovery waits for an in-progress initial sync. It does not query another cluster or enumerate host contexts. A watch must have reported within 15 seconds, and local inventory must have synced within 45 seconds. Keep the live graph visible for that local sync. Agent discovery returns identities with a source ID and cluster name. Overlapping watches each return a route. The local agent applies the named connection filter first, then reads each context and UID once. An ambiguous UID requires an explicit source ID. The host pins source, context, namespace, kind, name, UID and tool. For Jobs with no fixed completion target the gateway reports the successful count and a null desired count. After approval, the existing adapter checks metadata against the chosen context before a live read and verifies the returned identity. A trusted host is assumed. A change to the kubeconfig files, also one that leaves the context alone, stops the reads that were approved before it. Those reads need a new execution, also when the files change back. The gateway compares the files when an agent asks for something, so an edit that is undone before that has no effect. Each host watch lists again about a minute after the gateway saw the change. A change in the moment between the last check and the provider's start can still send the metadata check to the new server. Its answer is never released. A missing context, stale feed or missing RBAC can prevent release. The gateway never grants Kubernetes permissions.
 
-For MCP, `tools/list` offers tools with a read-only hint from the workspace’s synced servers. Each has a connection-specific name, the upstream tool title and the connection label. The owner verifies read-only behavior and supplies fixed non-sensitive scalar arguments and permitted top-level scalar output fields when the agent requests the tool. Advertised fields are hints. An external client can also opt into a fixed tool on one server at registration. This fixes the arguments and projection in the stored local connection settings. The gateway does not forward agent-supplied upstream arguments, credentials, arbitrary response text, nested objects or provider error details. Only use trusted read providers. A synced tool description cannot attest a remote endpoint. The gateway checks the last synced tool digest before dispatch and release. Changes between syncs may go undetected. Raw remote results stay out of the graph.
+For MCP, `tools/list` offers tools with a read-only hint from the synced servers that the owner chose for this execution. Each has a connection-specific name, the upstream tool title and the connection label. The owner verifies read-only behavior and supplies fixed non-sensitive scalar arguments and permitted top-level scalar output fields when the agent requests the tool. Advertised fields are hints. An external client can also opt into a fixed tool on one server at registration. This fixes the arguments and projection in the stored local connection settings. The gateway does not forward agent-supplied upstream arguments, credentials, arbitrary response text, nested objects or provider error details. Only use trusted read providers. A synced tool description cannot attest a remote endpoint. The gateway checks the last synced tool digest before dispatch and release. Changes between syncs may go undetected. Raw remote results stay out of the graph.
 
 A session supports up to 10 Kubernetes discovery calls and 24 distinct grants. The local planner considers up to 12 matching workloads and 12 MCP reads. Each approval applies to one tool and source, including the exact workload UID where applicable. Each approval has its own 20 calls and its own five minutes, and the session lasts as long as the last one. When the owner ends the assignment with the latest deadline, the session gets the deadline of the last one that is left. When none is left, the session keeps the time it has, and the agent can ask for another read. The card shows each request and each approval with its tool, target, input, fields, recipient, limit, deadline and references. The external client states no purpose, so the card shows none for it. **End execution** ends pending requests, active grants and discovery together. Disconnecting a source ends the pending and approved reads on that source, in every execution of the owner. The executions keep their sessions and their reads on other sources. Optional host directories, traces, A2A cards and AWS listings are not gateway routes.
+
+### What an agent can find
+
+Three listings are separate. The owner's scan of this machine reads saved settings and starts nothing. An approved connection syncs names and gives no agent a read. An agent finds only what the owner chose for its execution.
+
+The registration holds the IDs of the chosen connections: `route.discover` in the request, with `lab` for the local cluster. Without the list the agent finds nothing. One view of the inventory, limited to that list, serves the tool list, the workload discovery, the choice of a route, the check before each call and release, and the grants that another agent passes on. So a connection that is hidden from an agent answers it like one that does not exist, and so does a listing that is too old. The agent never learns how many connections it cannot see.
+
+The list cannot change while the execution is open. A connection that is added later is not in it, also when it has the name and address of an earlier one. Register a new execution for it. The [discovery tests](test/discovery.test.mjs) compare what two agents see of one inventory. The replies are the same. Their timing is not measured.
+
+### Who is behind an execution
+
+The cards, **Live graph**, **My connections** and the export say what the host knows about the sender.
+
+| Word | Source | What the host knows |
+| --- | --- | --- |
+| Supervised | An agent of **Run locally** | The host started this process and gave it one end of a private channel. The channel is the execution, and it has no key. |
+| Session only | An agent of **Bring my own agent** | Somebody sent the key, and then the session ID. The host does not know which process that is, or whether it is still the same one. |
+| Reported only | Agent telemetry, managed platform | An exporter sent a report. It can read nothing here. |
+
+A name, a trace, a header, `_meta` or a claimed ID changes none of these, and nobody can open a supervised execution over HTTP. After a restart of the host the agent row says only **Mediated**, because the new host started nothing.
+
+A supervised execution ends when its process ends, when the channel ends, or when it sends more than 32 KiB without a newline or leaves more than 16 MiB of replies unread. Its reads end with it, also one that is still at the provider. A new process is a new execution with a new channel, and it asks again. A new key also makes a new execution. No key and no session adds a read or time to an earlier approval.
+
+**Only a supervised execution can read here** is a choice for each Kubernetes or MCP connection when you add it or connect it again. It is off by default. The gateway then refuses a session-only agent before it asks you and before it calls the provider, and an agent cannot pass such a read on to one. The gateway checks this with the connection itself, at the request, at the approval, before the call and before the release. So it also holds for an approval that is older than the choice.
+
+Limits:
+
+- This assumes that the inherited channel is enough proof on one machine. Workers on other machines need another proof, such as [SPIRE](../../lab/README.md).
+- It proves which process the host started. It does not prove which program or model runs in it, and it does not stop code in that process from handing the channel to another one. A forked child shares the channel. The SDK keeps it from a program that the worker starts with `exec`.
+- The host trusts its own user account. Another process of the same user can debug the worker or change its files.
+- The choice belongs to one connection. Another connection to the same server or namespace without it is another route. The inventory of the lab cluster has no such choice.
+- A session-only agent still sees the tools and workloads of such a connection. Only the read is refused.
+
+### Owner sign-in
+
+By default Operations runs in **local evaluation mode** using an HTTP-only loopback cookie without verifying who the owner is, and shows that limit in the sidebar. To require verified owner principals, set `EA_OWNER_KEYS` to a JSON file listing each principal's salted key hash (never plaintext keys) and permitted workspaces:
+
+```json
+{
+  "owners": [
+    { "principal": "alice", "keyHash": "scrypt$<32-hex-salt>$<64-hex-hash>", "workspaces": ["ws-a"] }
+  ]
+}
+```
+
+List each principal once, with all of its workspaces. An old entry can stay with `"active": false`. A file with two active entries for one principal is refused as a whole, and nobody can sign in until it is corrected.
+
+Generate hashes with `hashOwnerKey` in [`runtime/principals.mjs`](runtime/principals.mjs). When `EA_OWNER_KEYS` (or a configured principal verifier) is set:
+
+- Owners sign in with their key; the host binds the operator session to that principal and permitted workspace and rechecks live authorization on every command and stream.
+- Wrong principals, worker gateway keys (`EA_MCP_KEY`), and OTLP exporter bearer tokens cannot inspect private run details, connect local commands, or approve, deny, or revoke grants.
+- A missing/unavailable verifier or an expired operator session blocks new decisions (`503` / `401`) without revoking existing grants or claiming they were revoked.
+- Any authorized replacement owner for the same workspace can inspect current state and stop permitted grants, while late clicks from a prior session (or omitting the exact `request` ID) cannot authorize a different request.
 
 ### Enforcement and evidence
 
@@ -137,21 +190,65 @@ Choose a call under **Calls and decisions**, or select an event and use **Follow
 
 The engine writes its own record of each decision. The private process sends every new record with its next reply, and the graph shows it with **Engine** as the evidence type: phase, decision, reason, assignment and the call that it is about, and never a handle. An approval or an end has an ID that only the engine knows, shown as `engineRequest`. The time is when the gateway got the record, because the engine has its own clock. The gateway shows no record that the engine did not write. When a reply is lost, its records are lost too. These records are a separate history in the memory of the host, up to 1,200 for all executions of one browser workspace, so no other event can push them out of the graph. Above that, the execution with the longest history loses its oldest one and shows the gap. A host restart removes the history, and the graph then says so.
 
-**Assignments** lists each assignment of these records with the state that the engine confirmed last and the live state at the gateway. They differ while an end is not confirmed, after the engine is lost and when the stream is disconnected, where the live state is `unknown`. An assignment past its own deadline is `Not allowed`, also while its execution goes on. The page reads that from the clock, because no event comes. `Allowed` does not count the reads: a worker that used all of them is refused.
+**Assignments** lists each assignment of these records with the state that the engine confirmed last and the live state at the gateway. They differ while an end is not confirmed, after the engine is lost and when the stream is disconnected, where the live state is `unknown`. An assignment past its own deadline is `Not allowed`, also while its execution goes on. The page reads that from the clock, because no event comes. `No calls left` means that the engine recorded a use for each call of the grant, so it refuses the next one. When the engine's record of a grant is no longer in the history, its live state is `unknown`, because its calls cannot be counted. The cards of the agents and the disconnect dialog show the same state.
+
+**Tasks and delegation** need the Rust engine (`EPHEMERAL_ENGINE=rust`). Each execution is then one task of the owner in the private process, from its first approval. Its approvals name that task, and **End execution** ends it in the engine, so an approval that arrives later is refused. The Python engine has no tasks and no delegation, and the page says so.
+
+With **Let … pass on** below an approved read, the owner lets that agent ask for grants of this read for other open executions of the same owner, with a number of grants, a number of calls and a time. The agent then has one more tool, `delegate_read`, which takes `allowance`, `worker` (an execution ID), `reads` and `seconds`. The gateway refuses a call without a recipient of that allowance or with anything but positive whole numbers, because all agents of the owner share the engine's process. The engine decides the rest. The gateway gives the new grant to the execution that the engine named, which then reads without a prompt. A machine connection serves only the first execution that uses it, so a delegated read there is refused if another execution came first. The task of the first agent owns that grant.
+
+- A read has one allowance, also after its end. An allowance gives one grant to each recipient.
+- The number of calls is one budget for all grants under the allowance.
+- A read that came by delegation cannot be passed on.
+- When the recipient is over, or has asked for the same read itself, the grant ends at once. It still counts as one of the grants.
+- The engine compares the worker with the execution that the gateway names. It does not prove the process behind it. The gateway knows that only for a [supervised execution](#who-is-behind-an-execution).
+
+The page says before each control what it ends. **End assignment** ends one grant. **End allowance** ends the allowance and every grant under it, also during a provider call, and leaves the agent its own read. **End execution** ends the task: its reads, its allowances and the grants under them. The confirmation of **Disconnect** lists the same items, also the reads of other agents that end with it. The end of the agent's own read does not end the allowance. No other task is affected. A call that the provider already got shows as **Withheld**, and the end does not undo what it did.
+
+A followed call shows its agent, task, allowance, grant, who asked and the authority now. **Assignments** groups the rows by task and puts each grant below its allowance. The task, the allowance and who asked come only from the engine's records, never from a trace or from equal names. What no record says is **Not known**, for example after a host restart. When the stream is disconnected, the page says since when the authority is not known and calls no access allowed.
 
 **Export JSON** saves the record of the current view: the rows that the search and the filters leave, or those of the paused graph. For each gateway call in them it lists every phase that somebody recorded, also those that a filter hides, and leaves out the others. A call whose first row is gone has `incomplete`, and one without a final row has the outcome `unknown`. The gateway does not see whether an agent received a result, so a released call has the receipt `unknown`. It publishes nothing, so the record has no publication. The export also holds the sources with their gaps and the assignments.
 
 The stream and the export leave out the task text, credentials, handles, tool arguments, the values of approved or configured inputs, provider errors and output fields without approval. Names of inputs and fields stay. A tool name that no source offers is shown as `Unrecognized tool`. **Show task and input values** on the card reads the two kinds of value that the owner entered, for this page only. The registration of a fixed tool keeps its inputs in the local host file.
 
-This is a single-host prototype. Bearer possession plus the MCP session identifies a connection and does not attest the process. An agent with another provider route or credentials can bypass it. Run the agent without those routes for mandatory mediation. Do not expose the local listener as an enterprise identity service. The graph and its export are operational history. The copy of the engine's records in them is not a signed or durable audit.
+This is a single-host prototype. For a session-only agent, possession of the key plus the MCP session identifies a connection and does not attest the process. For a supervised agent the host knows the process that it started, and [no more than that](#who-is-behind-an-execution). An agent with another provider route or credentials can bypass it. Run the agent without those routes for mandatory mediation. Do not expose the local listener as an enterprise identity service. The graph and its export are operational history. The copy of the engine's records in them is not a signed or durable audit.
+
+### After a restart of the host
+
+A restart ends all access, also after a crash. No approval, key or session comes back, and the new host does not repeat a call or a decision.
+
+| Kept in the stored file on port 3100 | Gone with the host |
+| --- | --- |
+| Connections. An endpoint is listed again, which calls no tool. An imported command stays **Paused** until you review it again. | Every execution, approval, allowance and waiting request, with the private process that decided them |
+| The latest 300 rows of your browser workspace and a count of the rows that were lost, shown as a **Gap** | The engine's records. The graph says that they are gone, and **Assignments** is empty. |
+| Exporter keys, which can only send reports | Agent keys, MCP sessions and the channels of supervised agents. A worker is refused. It needs a new key, or you start it again. |
+
+On another port nothing is stored. The kept rows are for reading only: no command acts on an execution that has ended, and only **Disconnect** removes its rows. Another browser workspace does not see them. An open page shows no access while the host is away. The new host does not know that page, so reload it.
+
+Look at the last row of each call under **Calls and decisions** when you do not know what happened:
+
+- **Released**, **Withheld**, **Blocked** or **Failed**: that is the outcome. It does not show whether the agent received a released result.
+- **Invoked** or **Provider answered** without one of these: the provider may have got the call and finished it. The host cannot know. Check at the provider before you repeat it.
+- **Approving** without **Approved**: the engine may have approved it, but that approval is gone and the call was not sent.
+
+When only the answer to your decision is lost and the host still runs, send the decision again. An approval then returns the first assignment. A new host refuses it. To go on after a restart, connect the agent again and approve each read again.
+
+### Facts about access
+
+**Who can do what now, and the record of each fact** lists for the selected agent or connection, or for all, who can do what now, who gave it, until when, how many calls are left and what an end takes along. Code writes every line (`app/operations/authority.mjs`), and no model takes part. Each line names the engine records and gateway events that show it, or says that it is not known. The deadline, the tool and the target come from what the gateway holds now and are named so, because no engine record has them. What a call changed at the provider is always not known. A report of an exporter never counts as access.
+
+For a selected agent the first line names the narrowest end that covers all that it holds, and what else ends with it. When two ends are as narrow, it says so and names none. It ends nothing itself.
+
+`check` in the same file compares claims about access with the records. It refuses a claim without its record, with a wrong record, or whose facts have changed. Only the tests use it now: it is for an agent that answers questions about access. No such agent is included. In a trial, Qwen3-4B-Instruct-2507 (Q4_K_M) chose the right facts for 14 of 16 fixed questions. The two wrong answers used true facts that did not answer the question, and this check cannot find that ([#269](https://github.com/tyree88/ephemeral-agents/issues/269)).
 
 ### Gateway checks
 
-Run from this directory. The first two commands use MCP servers on loopback, and `npm test` includes them. The second checks each approval as one assignment, and the end of one assignment before the engine admits a call, during the provider call and after the release, with a Python SDK process and a plain MCP client in both roles, on a clock that the test sets. It also applies each of the four controls while four reads are at two providers and a fifth waits for a decision, connects the source again, and prints for each control what it ended and what went on. For the end during a provider call it prints one trace of the engine's records, the provider's log, the owner's events and the receipts of both workers. It compares the export of a denied, a withheld and a released call with the engine's own records, the provider's log and those receipts, one of which is lost on the way, and looks for private marker values in the stream, a reload, the replies to the owner and the export. It calls one tool once through the gateway and once directly, and compares the provider's own count with the one mediated call and the one reported call. The exporters there are test processes that send OTLP over HTTP. Set `EPHEMERAL_ENGINE=rust` to check Rust. The other two commands require the local unready checkout, the two pinned model files and kind. The last command also uses Chrome and kubectl to compare the checkout and CoreDNS Deployments to the Python result and graph before and after a page reload.
+Run from this directory. The first four commands use MCP servers on loopback, and `npm test` includes them. The second checks each approval as one assignment, and the end of one assignment before the engine admits a call, during the provider call and after the release, with a Python SDK process and a plain MCP client in both roles, on a clock that the test sets. It also applies each of the four controls while four reads are at two providers and a fifth waits for a decision, connects the source again, and prints for each control what it ended and what went on. For the end during a provider call it prints one trace of the engine's records, the provider's log, the owner's events and the receipts of both workers. It compares the export of a denied, a withheld and a released call with the engine's own records, the provider's log and those receipts, one of which is lost on the way, and looks for private marker values in the stream, a reload, the replies to the owner and the export. On Rust it also follows a delegated call of three worker processes from the task to the provider's log, and ends one grant, one allowance and one task alone, before and during a provider call, while an unrelated worker reads on. It calls one tool once through the gateway and once directly, and compares the provider's own count with the one mediated call and the one reported call. The exporters there are test processes that send OTLP over HTTP. Set `EPHEMERAL_ENGINE=rust` to check Rust. The third kills the host process before a call, during a held provider reply and after a decision whose answer the owner never got, and starts it again on the same stored file. It runs the host without the Next.js pages. [One browser check](test/restart.spec.mjs) kills the whole application. The fourth compares supervised and session-only workers: copied names, IDs, keys and sessions, a killed or replaced worker, a lost channel during a held provider reply, raw and endless frames, and each way to a connection that needs a supervised execution. A small worker replaces the program with the local model there. The process start, the channel, the SDK and the gateway are the real ones. The other two commands require the local unready checkout, the two pinned model files and kind. The last command also uses Chrome and kubectl to compare the checkout and CoreDNS Deployments to the Python result and graph before and after a page reload.
 
 ```sh
 node --test test/gateway.test.mjs
 node --test test/assignment.test.mjs
+node --test test/restart.test.mjs
+node --test test/verified.test.mjs
 PLAY_GATEWAY=1 node --test test/gateway-live.test.mjs
 npm run build && PLAY_GATEWAY=1 npm run browser:chrome -- gateway.spec.mjs
 ```
@@ -171,6 +268,10 @@ Each run prints one table with the execution alias, the route, the decision, the
 The test does not cover the end of an execution during a provider call, which [the gateway test](test/gateway.test.mjs) checks, the end of an assignment during one, which [the assignment test](test/assignment.test.mjs) checks, or a worker that has another route to the provider.
 
 The gateway cannot name the engine that decides. The test therefore starts its private authority process under a Python profiler, which copies each audit record as an engine writes it, and requires the selected engine to have written all of them. To check Rust, install the extension as in [Developer verification](#developer-verification) and set `EPHEMERAL_ENGINE=rust`.
+
+A third test runs the same comparison with a test-only stale strategy: the gateway keeps an approval as it was when given, and the engine answers each later use with its first answer. The comparison must then fail at the count of provider calls after `alpha` ended. It covers the assignment case only. After an execution ends, calls still arrive and the gateway refuses them by its own state of the execution, which this test does not make stale. Product code has no switch for this strategy.
+
+The one command for the offline comparison, after `npm ci` here and with `python3` on PATH, is `node --test test/reference.test.mjs`. The [operations acceptance report](../../docs/operations-acceptance.md) lists its results by revision, what they show and what they leave open.
 
 ## Project research
 

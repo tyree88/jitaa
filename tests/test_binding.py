@@ -3,6 +3,8 @@
 import json
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -10,7 +12,7 @@ from unittest.mock import patch
 from authorization import Authority, MetadataTool
 from scenario import Scenario
 
-from workers import Host
+from workers import Host, StreamWorker
 
 
 class Proof:
@@ -48,11 +50,22 @@ class SelectionTests(unittest.TestCase):
 
 class WorkerStartTests(unittest.TestCase):
     def test_a_worker_process_loads_no_test_tools(self):
-        # Every local worker is a new process that imports scenario, so a slow import there slows every suite.
+        # Keep the shared fixture free of test tools even for custom worker targets.
         code = "import sys, scenario; print(*sorted({'asyncio', 'unittest'} & set(sys.modules)))"
         started = subprocess.run([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "..:."}, capture_output=True,
                                  text=True, cwd=Path(__file__).resolve().parent)
         self.assertEqual((started.stdout, started.stderr), ("\n", ""))
+
+    def test_default_worker_target_loads_no_host_or_test_tools(self):
+        from inspect import signature
+        from scenario import LocalWorker
+
+        # Spawn imports the target's module in every child (PFL-227).
+        module = signature(LocalWorker).parameters["target"].default.__module__
+        code = f"import sys, {module}; print(*sorted({{'authorization', 'asyncio', 'unittest'}} & set(sys.modules)))"
+        loaded = subprocess.check_output([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "..:."},
+                                         text=True, cwd=Path(__file__).resolve().parent)
+        self.assertEqual(loaded, "\n")
 
 
 class BindingTests(unittest.TestCase):
@@ -119,3 +132,243 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(len(lab.calls), 2)
         for secret in (key, "fresh-request", handle, fresh):
             self.assertNotIn(secret, json.dumps(auth.events))
+
+
+class _SubprocessStream(StreamWorker):
+    def __init__(self, script):
+        self.process = subprocess.Popen(
+            [sys.executable, "-u", "-c", script],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+        self.channel = self.process.stdout
+
+    def close(self):
+        try:
+            if self.process.stdin:
+                self.process.stdin.close()
+        except OSError:
+            pass
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait(timeout=5)
+        if self.process.stdout:
+            self.process.stdout.close()
+
+
+class StreamWorkerFramingTests(unittest.TestCase):
+    def test_pipelined_replies_are_not_lost_to_buffered_readahead(self):
+        w = _SubprocessStream(
+            "import sys, time\n"
+            "sys.stdin.readline()\n"
+            "sys.stdout.buffer.write(b'\"first\"\\n\"second\"\\n')\n"
+            "sys.stdout.buffer.flush()\n"
+            "time.sleep(15)\n"
+        )
+        self.addCleanup(w.close)
+        self.assertEqual((w.exchange("one"), w.exchange("two")), ("first", "second"))
+
+    def test_partial_line_trickle_without_newline_times_out_at_deadline(self):
+        w = _SubprocessStream(
+            "import sys, time\n"
+            "sys.stdin.readline()\n"
+            "for _ in range(8):\n"
+            "    sys.stdout.buffer.write(b'x')\n"
+            "    sys.stdout.buffer.flush()\n"
+            "    time.sleep(0.2)\n"
+        )
+        w.TIMEOUT = 0.5
+        self.addCleanup(w.close)
+        start = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            w.exchange("one")
+        self.assertLess(time.monotonic() - start, 1.3)
+
+    def test_default_64kib_cap_accepts_exact_65536_and_refuses_65537(self):
+        w = _SubprocessStream(
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    n = json.loads(line)\n"
+            "    payload = '\"' + ('a' * (n - 3)) + '\"\\n'\n"
+            "    sys.stdout.buffer.write(payload.encode())\n"
+            "    sys.stdout.buffer.flush()\n"
+        )
+        self.addCleanup(w.close)
+        self.assertEqual(len(w.exchange(65536)), 65533)
+        with self.assertRaises(PermissionError):
+            w.exchange(65537)
+
+    def test_explicit_limit_poisons_stream_and_eof_refuses(self):
+        w1 = _SubprocessStream(
+            "import sys, time\n"
+            "sys.stdin.readline()\n"
+            "sys.stdout.buffer.write(b'\"1234567890\"\\n')\n"
+            "sys.stdout.buffer.flush()\n"
+            "time.sleep(15)\n"
+        )
+        self.addCleanup(w1.close)
+        with self.assertRaises(PermissionError):
+            w1.exchange("one", limit=5)
+        with self.assertRaises(PermissionError):
+            w1.exchange("two")
+
+        w2 = _SubprocessStream(
+            "import sys\n"
+            "sys.stdin.readline()\n"
+            "sys.stdout.buffer.write(b'\"partial')\n"
+            "sys.stdout.buffer.flush()\n"
+        )
+        self.addCleanup(w2.close)
+        with self.assertRaises(PermissionError):
+            w2.exchange("one")
+
+
+class _HookProof(Proof):
+    def __init__(self, hook=None):
+        super().__init__()
+        self.closed = False
+        self._hook = hook
+
+    def proves(self, channel):
+        return self._hook(self, channel) if self._hook else super().proves(channel)
+
+    def close(self):
+        self.closed = True
+        super().close()
+
+
+class HostConcurrencyTests(unittest.TestCase):
+    def _join(self, thread, errors):
+        thread.join(timeout=3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+
+    def test_concurrent_start_during_verify_preserves_live_peer(self):
+        entered, release, calls = threading.Event(), threading.Event(), [0]
+
+        def hook(w, ch):
+            calls[0] += 1
+            if calls[0] == 1:
+                entered.set()
+                assert release.wait(2)
+            return ch is w.channel
+
+        host = Host(lambda a: _HookProof(hook if a == "live" else None))
+        self.addCleanup(host.close)
+        live = host.start("live")
+        errors = []
+
+        def starter():
+            try:
+                assert entered.wait(2)
+                host.start("peer")
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                release.set()
+
+        t = threading.Thread(target=starter)
+        t.start()
+        verdict = host.verify(live.channel)
+        self._join(t, errors)
+        self.assertEqual(verdict, "live")
+
+    def test_peers_starting_and_retiring_during_each_proves_keep_live_worker_verified(self):
+        host, count = None, [0]
+
+        def churn(w, ch):
+            count[0] += 1
+            host.start(f"peer-{count[0]}")
+            if count[0] > 1:
+                host.retire(f"peer-{count[0] - 1}")
+            return ch is w.channel
+
+        host = Host(lambda a: _HookProof(churn if a == "live" else None))
+        self.addCleanup(host.close)
+        live = host.start("live")
+        for _ in range(3):
+            self.assertEqual(host.verify(live.channel), "live")
+        self.assertEqual(count[0], 3)
+
+    def test_unbind_and_retirement_during_proves_never_return_stale_alias(self):
+        # Case 1: unbind leaves channel open (proves still True) -> verify returns None.
+        entered, release = threading.Event(), threading.Event()
+        host = Host(lambda _: _HookProof(lambda w, ch: (entered.set(), release.wait(2), ch is w.channel)[2]))
+        self.addCleanup(host.close)
+        w = host.start("a")
+        errors = []
+
+        def unbinder():
+            try:
+                assert entered.wait(2)
+                host.unbind("a")
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                release.set()
+
+        t = threading.Thread(target=unbinder)
+        t.start()
+        verdict = host.verify(w.channel)
+        self._join(t, errors)
+        self.assertIsNone(verdict)
+        self.assertFalse(w.closed)
+
+        # Case 2: retire + replacement during proves -> original returns None, replacement verifies.
+        entered2, release2 = threading.Event(), threading.Event()
+        host2 = Host(lambda a: _HookProof((lambda w, ch: (entered2.set(), release2.wait(2), True)[2]) if a == "a" else None))
+        self.addCleanup(host2.close)
+        orig = host2.start("a")
+        orig_ch = orig.channel
+        repl, errors2 = [], []
+
+        def replacer():
+            try:
+                assert entered2.wait(2)
+                host2.retire("a")
+                repl.append(host2.start("b"))
+            except BaseException as exc:
+                errors2.append(exc)
+            finally:
+                release2.set()
+
+        t2 = threading.Thread(target=replacer)
+        t2.start()
+        verdict2 = host2.verify(orig_ch)
+        self._join(t2, errors2)
+        self.assertIsNone(verdict2)
+        self.assertTrue(orig.closed)
+        self.assertEqual(host2.verify(repl[0].channel), "b")
+
+    def test_duplicate_start_and_lifecycle_races_during_launch(self):
+        entered, release, launches = threading.Event(), threading.Event(), []
+
+        def launch(alias):
+            launches.append(alias)
+            entered.set()
+            assert release.wait(2)
+            return _HookProof()
+
+        host = Host(launch)
+        self.addCleanup(host.close)
+        errors, started = [], []
+
+        def run_start():
+            try:
+                started.append(host.start("w"))
+            except BaseException as exc:
+                errors.append(exc)
+
+        t = threading.Thread(target=run_start)
+        t.start()
+        self.assertTrue(entered.wait(2))
+        with self.assertRaises(ValueError):
+            host.start("w")
+        with self.assertRaises(KeyError):
+            host.worker("w")
+        with self.assertRaises(KeyError):
+            host.retire("w")
+        release.set()
+        self._join(t, errors)
+        self.assertEqual(len(launches), 1)
+        self.assertEqual(host.verify(started[0].channel), "w")

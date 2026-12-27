@@ -36,6 +36,8 @@ pub use gate::{Clock, Failed, Gate, Store};
 pub use requests::{Case, Terms};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
+use std::num::NonZeroU16;
+use std::sync::Arc;
 pub use tasks::Task;
 pub use workers::{Unavailable, Worker, Workers};
 use writes::Writes;
@@ -133,34 +135,355 @@ impl Phase {
     }
 }
 
-struct Approval {
+const CHUNK: usize = 256;
+
+/// Append-only approvals indexed by 1-based serial number. Fixed 256-entry chunks avoid both BTreeMap empty-leaf
+/// waste and doubling-Vec slack while preserving O(1) lookup and exact issue-order iteration.
+#[derive(Default)]
+struct Approvals {
+    chunks: Vec<Vec<Approval>>,
+    len: u64,
+}
+
+impl Approvals {
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn push(&mut self, approval: Approval) -> u64 {
+        let last = self.chunks.last_mut().filter(|chunk| chunk.len() < CHUNK);
+        match last {
+            Some(chunk) => chunk.push(approval),
+            None => self.chunks.push(vec![approval]),
+        }
+        self.len += 1;
+        self.len
+    }
+
+    fn get(&self, serial: &u64) -> Option<&Approval> {
+        let idx = usize::try_from(serial.checked_sub(1)?).ok()?;
+        self.chunks.get(idx / CHUNK)?.get(idx % CHUNK)
+    }
+
+    fn get_mut(&mut self, serial: &u64) -> Option<&mut Approval> {
+        let idx = usize::try_from(serial.checked_sub(1)?).ok()?;
+        self.chunks.get_mut(idx / CHUNK)?.get_mut(idx % CHUNK)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u64, &Approval)> {
+        self.chunks
+            .iter()
+            .flat_map(|chunk| chunk.iter())
+            .enumerate()
+            .map(|(idx, held)| (idx as u64 + 1, held))
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = (u64, &mut Approval)> {
+        self.chunks
+            .iter_mut()
+            .flat_map(|chunk| chunk.iter_mut())
+            .enumerate()
+            .map(|(idx, held)| (idx as u64 + 1, held))
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Approval> {
+        self.chunks.iter().flat_map(|chunk| chunk.iter())
+    }
+
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut Approval> {
+        self.chunks.iter_mut().flat_map(|chunk| chunk.iter_mut())
+    }
+
+    fn keys(&self) -> std::ops::RangeInclusive<u64> {
+        1..=self.len
+    }
+}
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+/// Prefix keeping every handle at 65 characters so it can never pass as an alias (PFL-181).
+const HANDLE_PREFIX: &str = "A";
+
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn encode_handle(bytes: &[u8; 32]) -> String {
+    let mut out = String::with_capacity(HANDLE_PREFIX.len() + 64);
+    out.push_str(HANDLE_PREFIX);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_handle(handle: &str) -> Option<[u8; 32]> {
+    let raw = handle.strip_prefix(HANDLE_PREFIX)?.as_bytes();
+    if raw.len() != 64 {
+        return None;
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let hi = nibble(raw[i * 2])?;
+        let lo = nibble(raw[i * 2 + 1])?;
+        *slot = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+#[derive(Default)]
+struct Handles(HashMap<[u8; 32], u64>);
+
+impl Handles {
+    fn get(&self, handle: &str) -> Option<&u64> {
+        self.0.get(&decode_handle(handle)?)
+    }
+
+    fn insert(&mut self, handle: [u8; 32], serial: u64) {
+        self.0.insert(handle, serial);
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Default)]
+struct RequestIndex(HashMap<Arc<str>, HashMap<Box<str>, u64>>);
+
+impl RequestIndex {
+    fn get(&self, owner: &str, key: &str) -> Option<&u64> {
+        self.0.get(owner)?.get(key)
+    }
+
+    fn insert(&mut self, owner: Arc<str>, key: String, serial: u64) {
+        self.0
+            .entry(owner)
+            .or_default()
+            .insert(key.into_boxed_str(), serial);
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Read,
+    Write,
+}
+
+impl Action {
+    fn parse(action: &str) -> Option<Self> {
+        match action {
+            "metadata.read" => Some(Action::Read),
+            "metadata.write" => Some(Action::Write),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Action::Read => "metadata.read",
+            Action::Write => "metadata.write",
+        }
+    }
+}
+
+fn projection_index(field: &str) -> Option<u8> {
+    FIELDS.iter().position(|f| *f == field).map(|i| i as u8)
+}
+
+#[derive(Default)]
+struct Extra {
+    requester: Option<String>,
+    capability: Option<String>,
+    adapter: Option<String>,
+    effect: Option<String>,
+    definition: Option<String>,
+    receipt_adapter: Option<String>,
     task: Option<Task>,
-    owner: String,
-    request: Request,
-    requester: String,
-    receipt: Receipt,
-    state: State,
-    /// Reads charged before the provider call, whatever came of them.
-    charges: i64,
-    /// How often it was suspended, so a release can tell that its invoke came before one.
-    suspensions: u32,
-    /// A provider failure its owner has not reviewed.
-    unreviewed: bool,
-    /// The field an unpinned approval may release: the host's choice when it was approved.
-    projection: Option<String>,
-    /// How many endings that cover it wait for a commit. While one does, it starts nothing new (PFL-254).
-    stopping: u32,
-    /// Its part in a delegation, and the live flag that an allowance shares with every grant under it.
     link: Option<Link>,
     branch: Option<Task>,
+}
+
+impl Extra {
+    fn is_empty(&self) -> bool {
+        self.requester.is_none()
+            && self.capability.is_none()
+            && self.adapter.is_none()
+            && self.effect.is_none()
+            && self.definition.is_none()
+            && self.receipt_adapter.is_none()
+            && self.task.is_none()
+            && self.link.is_none()
+            && self.branch.is_none()
+    }
+}
+
+struct Approval {
+    owner: Arc<str>,
+    worker: Arc<str>,
+    resource: Arc<str>,
+    handle: [u8; 32],
+    reference: [u8; 12],
+    deadline: f64,
+    /// Reads charged before the provider call, whatever came of them.
+    charges: i64,
+    /// Optional fields boxed out of line so ordinary approvals pay one pointer and zero heap allocations.
+    extra: Option<Box<Extra>>,
+    /// How often it was suspended, so a release can tell that its invoke came before one.
+    suspensions: u32,
+    /// How many endings that cover it wait for a commit. While one does, it starts nothing new (PFL-254).
+    stopping: u32,
+    duration: u16,
+    reads: Option<NonZeroU16>,
+    action: Action,
+    state: State,
+    /// Index into `FIELDS` for an unpinned approval's projection.
+    projection: Option<u8>,
+    /// A provider failure its owner has not reviewed.
+    unreviewed: bool,
 }
 
 impl Approval {
     /// Whether its task or the allowance above it ended, also while that ending waits or could not be recorded. The
     /// flag of an allowance is below its task, so it answers for both.
     fn stopped(&self) -> bool {
-        let flag = self.branch.as_ref().or(self.task.as_ref());
+        let flag = self.branch().or_else(|| self.task());
         flag.is_some_and(|flag| !flag.live())
+    }
+
+    pub(crate) fn action_str(&self) -> &'static str {
+        self.action.as_str()
+    }
+
+    pub(crate) fn reads(&self) -> Option<i64> {
+        self.reads.map(|n| i64::from(n.get()))
+    }
+
+    pub(crate) fn handle_string(&self) -> String {
+        encode_handle(&self.handle)
+    }
+
+    pub(crate) fn reference_string(&self) -> String {
+        encode_hex(&self.reference)
+    }
+
+    pub(crate) fn requester(&self) -> &str {
+        self.extra
+            .as_deref()
+            .and_then(|e| e.requester.as_deref())
+            .unwrap_or(&self.owner)
+    }
+
+    pub(crate) fn capability(&self) -> Option<&str> {
+        self.extra.as_deref().and_then(|e| e.capability.as_deref())
+    }
+
+    pub(crate) fn request_adapter(&self) -> Option<&str> {
+        self.extra.as_deref().and_then(|e| e.adapter.as_deref())
+    }
+
+    pub(crate) fn effect(&self) -> Option<&str> {
+        self.extra.as_deref().and_then(|e| e.effect.as_deref())
+    }
+
+    pub(crate) fn definition(&self) -> Option<&str> {
+        self.extra.as_deref().and_then(|e| e.definition.as_deref())
+    }
+
+    pub(crate) fn receipt_adapter(&self) -> Option<&str> {
+        self.extra
+            .as_deref()
+            .and_then(|e| e.receipt_adapter.as_deref())
+    }
+
+    pub(crate) fn task(&self) -> Option<&Task> {
+        self.extra.as_deref().and_then(|e| e.task.as_ref())
+    }
+
+    pub(crate) fn link(&self) -> Option<&Link> {
+        self.extra.as_deref().and_then(|e| e.link.as_ref())
+    }
+
+    pub(crate) fn branch(&self) -> Option<&Task> {
+        self.extra.as_deref().and_then(|e| e.branch.as_ref())
+    }
+
+    fn receipt(&self) -> Receipt {
+        Receipt {
+            handle: self.handle_string(),
+            reference: self.reference_string(),
+            deadline: self.deadline,
+            definition: self.definition().map(Into::into),
+            adapter: self.receipt_adapter().map(Into::into),
+        }
+    }
+
+    fn matches_request(&self, request: &Request) -> bool {
+        self.worker.as_ref() == request.worker
+            && self.worker.as_ref() == request.recipient
+            && self.action.as_str() == request.action
+            && self.resource.as_ref() == request.resource
+            && i64::from(self.duration) == request.duration
+            && self.reads() == request.reads
+            && self.capability() == request.capability.as_deref()
+            && self.request_adapter() == request.adapter.as_deref()
+            && self.effect() == request.effect.as_deref()
+    }
+
+    fn matches(
+        &self,
+        request: &Request,
+        requester: &str,
+        task: &Option<Task>,
+        link: &Option<Link>,
+    ) -> bool {
+        self.matches_request(request)
+            && self.requester() == requester
+            && self.task() == task.as_ref()
+            && self.link() == link.as_ref()
+    }
+
+    #[cfg(test)]
+    fn extra_mut(&mut self) -> &mut Extra {
+        self.extra.get_or_insert_with(Box::default)
+    }
+
+    #[cfg(test)]
+    fn to_request(&self, request_key: String) -> Request {
+        Request {
+            worker: self.worker.to_string(),
+            action: self.action.as_str().into(),
+            resource: self.resource.to_string(),
+            recipient: self.worker.to_string(),
+            duration: i64::from(self.duration),
+            request_key,
+            reads: self.reads(),
+            capability: self.capability().map(Into::into),
+            adapter: self.request_adapter().map(Into::into),
+            effect: self.effect().map(Into::into),
+        }
     }
 }
 
@@ -272,11 +595,13 @@ pub struct Host {
     /// Every reference ever registered and its digest. Never forgotten.
     defined: HashMap<String, String>,
     /// Every approval of this generation by serial number, so records come out in the order of issue.
-    approvals: BTreeMap<u64, Approval>,
+    approvals: Approvals,
     issued: u64,
+    /// Fixed pool of policy aliases (owners, workers, resources) shared across approvals without growing per call.
+    strings: HashSet<Arc<str>>,
     /// (owner, request key) and its one approval, kept for the generation so a retry never issues another.
-    requests: HashMap<(String, String), u64>,
-    handles: HashMap<String, u64>,
+    requests: RequestIndex,
+    handles: Handles,
     /// (actor, level, resource) the organization lets impose restrictions.
     stewards: HashSet<(String, String, String)>,
     /// (level, resource) in force. Any one refuses new approvals, retries and resumption.
@@ -311,16 +636,29 @@ pub struct Host {
 impl Host {
     pub fn new(permissions: impl IntoIterator<Item = (String, String, String)>, log: Log) -> Self {
         let permissions: HashSet<_> = permissions.into_iter().collect();
+        let mut strings: HashSet<Arc<str>> = HashSet::new();
+        for (owner, worker, resource) in &permissions {
+            if !strings.contains(owner.as_str()) {
+                strings.insert(Arc::from(owner.as_str()));
+            }
+            if !strings.contains(worker.as_str()) {
+                strings.insert(Arc::from(worker.as_str()));
+            }
+            if !strings.contains(resource.as_str()) {
+                strings.insert(Arc::from(resource.as_str()));
+            }
+        }
         Host {
             audit: Audit::new(log),
             resources: permissions.iter().map(|(_, _, r)| r.clone()).collect(),
             permissions,
             capabilities: HashMap::new(),
             defined: HashMap::new(),
-            approvals: BTreeMap::new(),
+            approvals: Approvals::default(),
             issued: 0,
-            requests: HashMap::new(),
-            handles: HashMap::new(),
+            strings,
+            requests: RequestIndex::default(),
+            handles: Handles::default(),
             stewards: HashSet::new(),
             restrictions: HashSet::new(),
             adapters: HashSet::new(),
@@ -352,14 +690,18 @@ impl Host {
         (state == State::Active, ended)
     }
 
+    fn intern(&self, s: &str) -> Arc<str> {
+        self.strings.get(s).cloned().unwrap_or_else(|| Arc::from(s))
+    }
+
     /// The field that later unpinned approvals release. Approvals made before the first choice take it too.
     pub fn project(&mut self, field: &str) -> Result<(), Refusal> {
-        if !FIELDS.contains(&field) {
+        let Some(index) = projection_index(field) else {
             return Err(Refusal::Malformed);
-        }
+        };
         if self.projection.is_none() {
             for held in self.approvals.values_mut() {
-                held.projection = Some(field.into());
+                held.projection = Some(index);
             }
         }
         self.projection = Some(field.into());
@@ -418,9 +760,13 @@ impl Host {
         let Some(held) = self.held(handle) else {
             return Vec::new();
         };
-        match &held.request.capability {
+        match held.capability() {
             Some(name) => self.capabilities.get(name).cloned().unwrap_or_default(),
-            None => held.projection.iter().cloned().collect(),
+            None => held
+                .projection
+                .map(|i| FIELDS[i as usize].into())
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -471,7 +817,7 @@ impl Host {
         organization: Option<i64>,
         owners: HashMap<String, i64>,
     ) -> Result<(), Refusal> {
-        let unbudgeted = |held: &Approval| open(held.state) && held.request.reads.is_none();
+        let unbudgeted = |held: &Approval| open(held.state) && held.reads.is_none();
         let pooled = organization.is_some() || !owners.is_empty();
         if organization
             .iter()
@@ -600,23 +946,25 @@ impl Host {
             && self.reviewed.contains(&request.resource)
             && self.approvals.iter().any(|(serial, held)| {
                 held.unreviewed
-                    && (held.request.worker == request.worker || chain.contains(serial))
-                    && held.request.resource == request.resource
+                    && (held.worker.as_ref() == request.worker || chain.contains(&serial))
+                    && held.resource.as_ref() == request.resource
             })
         {
             return Err(Refusal::NotPermitted);
         }
-        let key = (owner.to_string(), request.request_key.clone());
-        let held = self.requests.get(&key);
+        let held = self.requests.get(owner, &request.request_key);
         if let Some(held) = held.and_then(|serial| self.approvals.get(serial)) {
-            if held.request != request
-                || held.requester != requester
-                || held.task != task
-                || held.link != link
-            {
+            if !held.matches(&request, requester, &task, &link) {
                 return Err(Refusal::KeyReused);
             }
-            return Ok(held.receipt.clone());
+            return Ok(held.receipt());
+        }
+        if self
+            .commissions
+            .answers
+            .contains_key(&(owner.to_string(), request.request_key.clone()))
+        {
+            return Err(Refusal::KeyReused);
         }
 
         let definition = match &request.capability {
@@ -641,28 +989,56 @@ impl Host {
         };
         self.reserve(owner, reads, now)?;
         let branch = self.flag(owner, task.as_ref(), link.as_ref())?;
+        let handle_bytes = random_bytes::<32>()?;
+        let reference_bytes = random_bytes::<12>()?;
         let receipt = Receipt {
             // 65 characters, so a handle can never pass as an alias and reach the audit log as a name.
-            handle: format!("A{}", random_hex::<32>()?),
-            reference: random_hex::<12>()?,
+            handle: encode_handle(&handle_bytes),
+            reference: encode_hex(&reference_bytes),
             deadline,
-            definition,
-            adapter,
+            definition: definition.clone(),
+            adapter: adapter.clone(),
         };
-        let approval = Approval {
+        let owner_arc = self.intern(owner);
+        let worker_arc = self.intern(&request.worker);
+        let resource_arc = self.intern(&request.resource);
+        let action = Action::parse(&request.action).ok_or(Refusal::Malformed)?;
+        let duration = u16::try_from(request.duration).map_err(|_| Refusal::Malformed)?;
+        let reads_compact = match request.reads {
+            None => None,
+            Some(r) => {
+                let r = u16::try_from(r).map_err(|_| Refusal::Malformed)?;
+                Some(NonZeroU16::new(r).ok_or(Refusal::Malformed)?)
+            }
+        };
+        let extra = Extra {
+            requester: (requester != owner).then(|| requester.into()),
+            capability: request.capability,
+            adapter: request.adapter,
+            effect: request.effect,
+            definition,
+            receipt_adapter: adapter,
             task,
-            owner: owner.into(),
-            request,
-            requester: requester.into(),
-            receipt: receipt.clone(),
-            state: State::Active,
-            charges: 0,
-            suspensions: 0,
-            unreviewed: false,
-            projection: self.projection.clone(),
-            stopping: 0,
             link,
             branch,
+        };
+        let approval = Approval {
+            owner: Arc::clone(&owner_arc),
+            worker: worker_arc,
+            resource: resource_arc,
+            handle: handle_bytes,
+            reference: reference_bytes,
+            deadline,
+            charges: 0,
+            extra: (!extra.is_empty()).then(|| Box::new(extra)),
+            suspensions: 0,
+            stopping: 0,
+            duration,
+            reads: reads_compact,
+            action,
+            state: State::Active,
+            projection: self.projection.as_deref().and_then(projection_index),
+            unreviewed: false,
         };
         // An allowance is no approval of a use, so its record does not read like one.
         let phase = if approval.allows() {
@@ -674,10 +1050,10 @@ impl Host {
             adapter: receipt.adapter.clone(),
             ..event(Some(&approval), owner, phase, APPROVED, Some(now))
         })?;
-        self.issued += 1;
-        self.requests.insert(key, self.issued);
-        self.handles.insert(receipt.handle.clone(), self.issued);
-        self.approvals.insert(self.issued, approval);
+        self.issued = self.approvals.push(approval);
+        self.requests
+            .insert(owner_arc, request.request_key, self.issued);
+        self.handles.insert(handle_bytes, self.issued);
         Ok(receipt)
     }
 
@@ -706,7 +1082,8 @@ impl Host {
 
     /// Whether this owner approved the assignment. It changes nothing and records nothing.
     pub fn owns(&self, owner: &str, handle: &str) -> bool {
-        self.held(handle).is_some_and(|held| held.owner == owner)
+        self.held(handle)
+            .is_some_and(|held| held.owner.as_ref() == owner)
     }
 
     /// Decide one use from the host's own state and record the decision. `now` is one reading in seconds, or
@@ -788,7 +1165,7 @@ impl Host {
             },
             verified_worker: ask.worker,
             // The evaluator knows one operation, so the approved one is matched here and passed under that name.
-            action: if held.request.action == ask.action {
+            action: if held.action_str() == ask.action {
                 "metadata.read"
             } else {
                 ""
@@ -796,15 +1173,15 @@ impl Host {
             resource: ask.resource,
             now,
             assignment: Some(MetadataAssignment {
-                worker: &held.request.worker,
-                recipient: &held.request.recipient,
-                resource: &held.request.resource,
+                worker: &held.worker,
+                recipient: &held.worker,
+                resource: &held.resource,
                 state: if stopped && open(held.state) {
                     State::Cancelled
                 } else {
                     held.state
                 },
-                deadline: held.receipt.deadline,
+                deadline: held.deadline,
             }),
         });
         if let Decision::Deny { reason, transition } = decision {
@@ -814,7 +1191,7 @@ impl Host {
             return Err(Denied::Decision(reason));
         }
         // Both ways: a grant of a task needs its task named, and a grant outside every task takes none.
-        if held.task.as_ref().and_then(Task::reference) != ask.task {
+        if held.task().and_then(Task::reference) != ask.task {
             return Err(Denied::Refused("wrong_task"));
         }
         // A bind reads nothing, and refusing it would end the run even if the ending is then refused.
@@ -831,19 +1208,19 @@ impl Host {
         if invoked.is_some_and(|(_, suspensions)| suspensions != held.suspensions) {
             return Err(Denied::Decision(Denial::Suspended));
         }
-        if let Some(name) = &held.request.capability {
+        if let Some(name) = held.capability() {
             if !self.capabilities.contains_key(name) {
                 return Err(Denied::CapabilityUnverified);
             }
-            let approved = ask.adapter.zip(held.receipt.definition.as_deref());
+            let approved = ask.adapter.zip(held.definition());
             if !approved.is_some_and(|(adapter, digest)| {
                 self.adapters.contains(&(adapter.into(), digest.into()))
-            }) || ask.adapter != held.receipt.adapter.as_deref()
+            }) || ask.adapter != held.receipt_adapter()
             {
                 return Err(Denied::AdapterUnapproved);
             }
         }
-        if self.narrower_required(&held.owner, &held.request.resource) {
+        if self.narrower_required(&held.owner, &held.resource) {
             return Err(Denied::NarrowerRequired);
         }
         if self.undecided(serial) {
@@ -852,9 +1229,9 @@ impl Host {
         self.attemptable(serial)?;
         let held = self.approvals.get(&serial).ok_or(unknown)?;
         if ask.phase == Phase::Release {
-            if let Some(effect) = &held.request.effect {
+            if let Some(effect) = held.effect() {
                 // From here the effect may land, so no other grant may attempt it before this outcome is known.
-                let effect = (held.request.resource.clone(), effect.clone());
+                let effect = (held.resource.to_string(), effect.to_string());
                 self.writes.attempt(effect, ask.request_id, serial);
             }
             if let Some(started) = invoked.filter(|_| ask.action == "metadata.write") {
@@ -865,10 +1242,10 @@ impl Host {
             }
             return Ok(());
         }
-        if held.unreviewed && self.reviewed.contains(&held.request.resource) {
+        if held.unreviewed && self.reviewed.contains(held.resource.as_ref()) {
             return Err(Denied::ReviewRequired);
         }
-        let limit = held.request.reads;
+        let limit = held.reads();
         if limit.is_some_and(|reads| held.charges >= reads) {
             return Err(Denied::BudgetExhausted);
         }
@@ -905,12 +1282,12 @@ impl Host {
             Some(true) => return,
             // A lost reply to a named effect is no failure and permits no retry.
             Some(false) => ("commit", "outcome_unknown"),
-            None if self.reviewed.contains(&held.request.resource) => ("failed", "review_required"),
+            None if self.reviewed.contains(held.resource.as_ref()) => ("failed", "review_required"),
             None => ("failed", "retry_permitted"),
         };
-        let (id, worker) = (request_id.into(), &held.request.worker);
+        let (id, worker) = (request_id.into(), held.worker.as_ref());
         self.audit.owe(Event {
-            requested_resource: Some(held.request.resource.clone()),
+            requested_resource: Some(held.resource.to_string()),
             ..called(id, Some(held), worker, phase, reason, now)
         });
         self.audit.settled();
@@ -919,10 +1296,10 @@ impl Host {
     /// The owner has reviewed a failure. It restores no deadline, read or access.
     pub fn review(&mut self, owner: &str, handle: &str, now: Option<f64>) -> Result<(), Refusal> {
         let open = self.held(handle).filter(|held| {
-            held.owner == owner
+            held.owner.as_ref() == owner
                 && held.unreviewed
                 && open(held.state)
-                && now.is_some_and(|now| now.is_finite() && now < held.receipt.deadline)
+                && now.is_some_and(|now| now.is_finite() && now < held.deadline)
         });
         let Some(held) = open else {
             self.denied(owner, "review", "nothing_to_review", None, now);
@@ -947,12 +1324,12 @@ impl Host {
         let serial = *self.handles.get(handle).ok_or(Refusal::NotPermitted)?;
         let held = self.approvals.get_mut(&serial);
         let held = held
-            .filter(|held| held.owner == owner)
+            .filter(|held| held.owner.as_ref() == owner)
             .ok_or(Refusal::NotPermitted)?;
         if open(held.state) {
             let now = finite(now).ok_or(Refusal::InvalidTime)?;
             held.state = match how {
-                _ if now >= held.receipt.deadline => State::Expired,
+                _ if now >= held.deadline => State::Expired,
                 Ending::Cancel => State::Cancelled,
                 Ending::Complete => State::Completed,
             };
@@ -970,14 +1347,14 @@ impl Host {
     pub fn end_task(&mut self, owner: &str, task: &Task, now: Option<f64>) -> Result<(), Refusal> {
         task.stop(owner)?;
         let mut ended = HashSet::new();
-        for (&serial, held) in &mut self.approvals {
-            if !held.task.as_ref().is_some_and(|own| own.within(task)) {
+        for (serial, held) in self.approvals.iter_mut() {
+            if !held.task().is_some_and(|own| own.within(task)) {
                 continue;
             }
             ended.insert(serial);
             if open(held.state) {
                 let time = finite(now).ok_or(Refusal::InvalidTime)?;
-                held.state = if time >= held.receipt.deadline {
+                held.state = if time >= held.deadline {
                     State::Expired
                 } else {
                     State::Cancelled
@@ -1029,14 +1406,14 @@ impl Host {
         // Time counts only after the handle and worker match, so a peer cannot make an expiry final.
         let answer = match (self.held_mut(handle), now) {
             (None, _) => Err(Denied::Decision(Denial::UnknownAssignment)),
-            (Some(held), _) if held.request.worker != worker => {
+            (Some(held), _) if held.worker.as_ref() != worker => {
                 Err(Denied::Decision(Denial::WrongWorker))
             }
             (Some(_), None) => Err(Denied::ClockUnavailable),
             (Some(held), Some(_)) if !open(held.state) => Ok(held.state),
             (Some(_), Some(now)) if !now.is_finite() => Err(Denied::Decision(Denial::InvalidTime)),
             (Some(held), Some(now)) => {
-                if now >= held.receipt.deadline {
+                if now >= held.deadline {
                     held.state = State::Expired;
                 } else if phase == "surrender" {
                     held.state = State::Surrendered;
@@ -1081,16 +1458,17 @@ impl Host {
         let held = self.held(handle);
         // Access ended with the task, also while the owner's ending waits to be recorded.
         let held = held.filter(|h| !h.stopped());
-        let Some(held) = held.filter(|h| h.owner == owner && h.state == State::Suspended) else {
+        let Some(held) = held.filter(|h| h.owner.as_ref() == owner && h.state == State::Suspended)
+        else {
             self.denied(owner, "resume", "not_resumable", None, now);
             return Err(Refusal::NotPermitted);
         };
-        let resource = held.request.resource.clone();
+        let resource = held.resource.to_string();
         let Some(now) = finite(now) else {
             self.denied(owner, "resume", "invalid_time", Some(&resource), None);
             return Err(Refusal::InvalidTime);
         };
-        let (state, reason) = if now >= held.receipt.deadline {
+        let (state, reason) = if now >= held.deadline {
             (State::Expired, "expired")
         } else if self.restricted(&resource) {
             (State::Suspended, "restricted")
@@ -1138,13 +1516,13 @@ impl Host {
             ..event(None, actor, phase, APPROVED, Some(now))
         });
         let mut lapsed = Vec::new();
-        for (serial, held) in &mut self.approvals {
+        for (serial, held) in self.approvals.iter_mut() {
             let applies = match how {
                 Narrowing::Restrict => open(held.state),
                 Narrowing::Suspend => held.state == State::Active,
             };
-            if applies && held.request.resource == resource {
-                held.state = if now >= held.receipt.deadline {
+            if applies && held.resource.as_ref() == resource {
+                held.state = if now >= held.deadline {
                     State::Expired
                 } else {
                     stopped
@@ -1155,7 +1533,7 @@ impl Host {
                 let ended = event(Some(held), actor, name(held.state), APPROVED, Some(now));
                 self.audit.owe(ended);
                 if held.state == State::Expired && held.allows() {
-                    lapsed.push(*serial);
+                    lapsed.push(serial);
                 }
             }
         }
@@ -1267,11 +1645,11 @@ impl Host {
         let reads = reads.ok_or(Refusal::Malformed)?;
         let (mut shared, mut own) = (reads, reads);
         let mut allowances = HashSet::new();
-        for (serial, held) in &mut self.approvals {
-            let Some(limit) = held.request.reads else {
+        for (serial, held) in self.approvals.iter_mut() {
+            let Some(limit) = held.reads() else {
                 continue;
             };
-            if open(held.state) && now >= held.receipt.deadline {
+            if open(held.state) && now >= held.deadline {
                 held.state = State::Expired;
                 let expired = event(Some(held), owner, "expired", APPROVED, Some(now));
                 self.audit.owe(expired);
@@ -1287,14 +1665,14 @@ impl Host {
                 .above()
                 .is_some_and(|above| allowances.contains(&above))
             {
-                allowances.insert(*serial);
+                allowances.insert(serial);
                 continue;
             }
             if held.allows() && open(held.state) {
-                allowances.insert(*serial);
+                allowances.insert(serial);
             }
             shared += holds;
-            if held.owner == owner {
+            if held.owner.as_ref() == owner {
                 own += holds;
             }
         }
@@ -1336,26 +1714,25 @@ fn called(
     reason: &'static str,
     now: Option<f64>,
 ) -> Event {
-    let request = held.map(|held| &held.request);
-    let task = held.and_then(|held| held.task.as_ref());
+    let task = held.and_then(Approval::task);
     Event {
         time: finite(now),
         request_id,
         task: task.map(|task| task.label().into()),
         parents: task.map(Task::parents).unwrap_or_default(),
         upstream: held.and_then(|held| held.upstream().cloned()),
-        assignment: held.map(|held| held.receipt.reference.clone()),
+        assignment: held.map(Approval::reference_string),
         principal: (!principal.is_empty()).then(|| principal.into()),
-        worker: request.map(|request| request.worker.clone()),
-        operation: request.map(|request| request.action.clone()),
-        approved_resource: request.map(|request| request.resource.clone()),
+        worker: held.map(|held| held.worker.to_string()),
+        operation: held.map(|held| held.action_str().into()),
+        approved_resource: held.map(|held| held.resource.to_string()),
         requested_resource: None,
         phase,
         reason,
-        capability: held.and_then(|held| held.receipt.definition.clone()),
+        capability: held.and_then(|held| held.definition().map(Into::into)),
         adapter: None,
-        requester: held.map(|held| held.requester.clone()),
-        effect: request.and_then(|request| request.effect.clone()),
+        requester: held.map(|held| held.requester().into()),
+        effect: held.and_then(|held| held.effect().map(Into::into)),
     }
 }
 
@@ -1436,8 +1813,12 @@ fn valid_capability(reference: &str) -> bool {
     })
 }
 
-fn random_hex<const N: usize>() -> Result<String, Refusal> {
+fn random_bytes<const N: usize>() -> Result<[u8; N], Refusal> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|_| Refusal::NoRandomness)?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(bytes)
+}
+
+fn random_hex<const N: usize>() -> Result<String, Refusal> {
+    Ok(encode_hex(&random_bytes::<N>()?))
 }

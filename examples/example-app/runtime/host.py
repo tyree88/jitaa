@@ -19,7 +19,7 @@ from examples.delegation.review import publishable
 from examples.postgres.agent import unique_fields
 from examples.postgres.fixture import fixture
 from storage import MeasuredStorage
-from workers import ENGINE
+from workers import ENGINE, bindings
 import live
 import release
 
@@ -58,16 +58,24 @@ if ENGINE == "rust":
             super()._write(event)
             self.by_rust += event["phase"] in ("invoke", "release", "publish") and event["decision"] == "allow"
 
-        def mediate_read(self, tool, channel, message):
-            """Rust runs a whole read and never calls `authorize`, so an injected outage starts here."""
-            if self.unavailable:
-                self.record_denial("invoke", "authority_unavailable", secrets.token_hex(12), tool.verify(channel),
-                                   message["resource"])
-                raise PermissionError("Access denied")
-            return super().mediate_read(tool, channel, message)
-
 
 INVENTORIES = {"release": ["build", "backup"], "order": ["stock", "pickup"]}
+
+
+class _SocketWorker:
+    """One bound Playground socket for the compiled Workers table."""
+
+    def __init__(self, host, channel, instance_id):
+        self._host = host
+        self._channel = channel
+        self.instance_id = instance_id
+
+    def proves(self, channel):
+        if self._host.fault == "verifier":
+            raise OSError("Verifier unavailable")
+        if channel is None or channel is not self._channel:
+            return False
+        return channel.fileno() >= 0 and not select.select([channel], [], [], 0)[0]
 
 
 class Host:
@@ -93,6 +101,8 @@ class Host:
         self.listener = listener
         self.cleanup = cleanup
         self.port = None
+        self._bindings = bindings()
+        self._workers = {}
         self.channels = {}
         self.handles = {}
         self.deadlines = {}
@@ -138,6 +148,16 @@ class Host:
             self.handles["receipt"] = row[0]
             return {"reference": row[0], "cancelled": True}
 
+    def _bind_worker(self, alias, channel, instance_id=None):
+        if channel is None or alias in self._workers:
+            return False
+        worker = _SocketWorker(self, channel, object() if instance_id is None else instance_id)
+        if self._bindings is not None and not self._bindings.bind(alias, worker):
+            return False
+        self._workers[alias] = worker
+        self.channels[alias] = channel
+        return True
+
     def bind(self, alias, pid):
         channel, _ = self.listener.accept()
         self.cleanup.callback(channel.close)
@@ -145,14 +165,18 @@ class Host:
         if alias in self.channels or peer(channel) != (pid, os.getuid()):
             channel.close()
             raise PermissionError
-        self.channels[alias] = channel
+        if not self._bind_worker(alias, channel):
+            channel.close()
+            raise PermissionError
         return {"bound": True}
 
     def verify(self, channel):
         # A closed stream or extra pipelined bytes make this turn ambiguous.
         if self.fault == "verifier":
             raise OSError("Verifier unavailable")
-        if channel.fileno() < 0 or select.select([channel], [], [], 0)[0]:
+        if self._bindings is not None:
+            return self._bindings.verify(channel)
+        if channel is None or channel.fileno() < 0 or select.select([channel], [], [], 0)[0]:
             return None
         return next((alias for alias, sock in self.channels.items() if sock is channel), None)
 
@@ -246,6 +270,10 @@ class Host:
         prior_events = len(self.authority.events)
         self.interrupt = message["handle"] if checkpoint == "afterSQL" else None
         try:
+            if ENGINE == "rust" and self.authority.unavailable:
+                self.authority.record_denial("invoke", "authority_unavailable", secrets.token_hex(12),
+                                             self.tool.verify(channel), message["resource"])
+                raise PermissionError("Access denied")
             result = self.tool.invoke(channel, message)
         except PermissionError:
             result = {"denied": True}
@@ -403,7 +431,10 @@ class Host:
         if op == "cancel":
             return {"state": self.authority.close(params.get("owner", "owner"), self.handles[params["key"]], "cancelled")}
         if op == "retire":
-            self.channels[params["alias"]].close()
+            alias = params["alias"]
+            if self._bindings is not None:
+                self._bindings.unbind(alias)
+            self.channels[alias].close()
             return {"retired": True}
         actions = {"bind": self.bind, "approve": self.approve, "read": self.read, "publish": self.publish,
                    "experiment": self.experiment, "surrender": self.surrender, "report": self.report}

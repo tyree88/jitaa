@@ -491,6 +491,14 @@ class PythonClientTests(ClientCases, unittest.TestCase):
                     "resource": changes.get("resource", "alpha")})
         return receipt
 
+    def test_a_number_that_json_cannot_carry_costs_no_channel(self):
+        # NaN and Infinity are not JSON. A host's parser may take them, so the client must not send them.
+        start = len(self.lab.events())
+        for number in (float("nan"), float("inf")):
+            self.assertEqual(self.a.ask({"name": "a", "invoke": ["metadata.read", number]}), {"unsent": "ValueError"})
+        self.assertEqual(self.trace(start), [])
+        self.released(self.a.ask({"name": "a"}))
+
     def test_one_task_ends_and_the_other_continues(self):
         a, b = self.lab.task(), self.lab.task()
         first, second = self.grant("first", a), self.grant("second", b, resource="beta")

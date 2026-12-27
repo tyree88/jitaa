@@ -11,6 +11,14 @@ use std::time::{Duration, Instant};
 /// One reading in seconds, or `None` when it cannot be read. It is called while the host decides.
 pub type Clock = Box<dyn Fn() -> Option<f64> + Send + Sync>;
 
+/// Runs a step that blocks until another thread goes on. It lets go of what that thread may need meanwhile, such as
+/// an interpreter lock.
+pub type Idle = fn(&(dyn Fn() + Sync));
+
+/// How long a thread waits for its turn before it looks again by itself. On macOS a signal can make `notify_one`
+/// pass one waiting thread over for as long as others come.
+const PASSED_OVER: Duration = Duration::from_millis(20);
+
 /// Why a protected call gave the worker nothing. Only `Denied` may reach the worker.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failed<E> {
@@ -35,28 +43,80 @@ pub trait Store {
 }
 
 /// `T` is what decides behind it: the host, or another mediator with the same lock, clock and log rules.
-pub struct Gate<T = Host> {
+pub struct Gate<T: Send = Host> {
+    /// Only the thread whose turn it is locks the host, so nobody ever waits for this lock.
     host: Mutex<T>,
-    /// The thread that is deciding, so its own log or clock cannot call back and wait for itself.
-    deciding: Mutex<Option<ThreadId>>,
+    turns: Mutex<Turns>,
+    /// Wakes one thread that waits for its turn.
+    free: Condvar,
+    /// Wakes every ending that waits, after each decision.
     changed: Condvar,
     clock: Clock,
+    idle: Option<Idle>,
+}
+
+#[derive(Default)]
+struct Turns {
+    /// The thread that is deciding. Its own log or clock cannot call back and wait for itself.
+    deciding: Option<ThreadId>,
+    /// How many decisions are over.
+    over: u64,
 }
 
 /// The host, held for one decision.
-struct Turn<'a, T = Host> {
+struct Turn<'a, T: Send = Host> {
     gate: &'a Gate<T>,
     host: Option<MutexGuard<'a, T>>,
 }
 
-impl<T> Gate<T> {
+impl<T: Send> Gate<T> {
     pub fn new(host: T, clock: Clock) -> Self {
         Gate {
             host: Mutex::new(host),
-            deciding: Mutex::default(),
+            turns: Mutex::default(),
+            free: Condvar::new(),
             changed: Condvar::new(),
             clock,
+            idle: None,
         }
+    }
+
+    /// Block only inside `idle`, for callers that hold a lock which the deciding thread may need.
+    pub fn blocking_in(self, idle: Idle) -> Self {
+        let idle = Some(idle);
+        Gate { idle, ..self }
+    }
+
+    fn block(&self, step: &(dyn Fn() + Sync)) {
+        match self.idle {
+            Some(idle) => idle(step),
+            None => step(),
+        }
+    }
+
+    fn turns(&self) -> MutexGuard<'_, Turns> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn decider(&self) -> Option<ThreadId> {
+        self.turns().deciding
+    }
+
+    /// Take the turn once no thread is deciding. A thread that had to wait has its turn before it leaves `idle`. It
+    /// then competes for the interpreter lock only with threads that do not wait for this host.
+    fn take(&self, mut turns: MutexGuard<'_, Turns>) {
+        while turns.deciding.is_some() {
+            let woken = self.free.wait_timeout(turns, PASSED_OVER);
+            turns = woken.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        turns.deciding = Some(thread::current().id());
+    }
+
+    /// Give the turn back, after the host is unlocked.
+    fn leave(&self, mut turns: MutexGuard<'_, Turns>) {
+        turns.deciding = None;
+        drop(turns);
+        self.free.notify_one();
     }
 
     /// After a panic cut a decision short the host answers nothing, so every use is denied.
@@ -64,20 +124,19 @@ impl<T> Gate<T> {
         if self.decider() == Some(thread::current().id()) {
             return Err(Refusal::Unavailable);
         }
-        let host = self.host.lock().map_err(|_| Refusal::Unavailable)?;
-        self.decides(Some(thread::current().id()));
-        let host = Some(host);
-        Ok(Turn { gate: self, host })
-    }
-
-    fn decider(&self) -> Option<ThreadId> {
-        let deciding = self.deciding.lock();
-        *deciding.unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn decides(&self, thread: Option<ThreadId>) {
-        let mut deciding = self.deciding.lock().unwrap_or_else(PoisonError::into_inner);
-        *deciding = thread;
+        let turns = self.turns();
+        if turns.deciding.is_none() {
+            self.take(turns);
+        } else {
+            drop(turns);
+            self.block(&|| self.take(self.turns()));
+        }
+        let mut turn = Turn {
+            gate: self,
+            host: None,
+        };
+        turn.host = Some(self.host.lock().map_err(|_| Refusal::Unavailable)?);
+        Ok(turn)
     }
 
     /// Run one step on the host, such as a change of policy.
@@ -137,9 +196,9 @@ impl Gate {
         patience: Duration,
     ) -> Result<State, Refusal> {
         let mut host = self.enter()?;
-        host.sever(handle, |held| held.owner == owner);
+        host.sever(handle, |held| held.owner.as_ref() == owner);
         host.drain(patience, |host| {
-            host.serial(handle, |held| held.owner == owner)
+            host.serial(handle, |held| held.owner.as_ref() == owner)
         });
         // An ended assignment needs no reading: nothing is left to decide.
         let now = host.state(handle).filter(|state| open(*state));
@@ -156,9 +215,9 @@ impl Gate {
         patience: Duration,
     ) -> Result<State, Denied> {
         let mut host = self.enter().map_err(|_| Denied::Unavailable)?;
-        host.sever(handle, |held| held.request.worker == worker);
+        host.sever(handle, |held| held.worker.as_ref() == worker);
         host.drain(patience, |host| {
-            host.serial(handle, |held| held.request.worker == worker)
+            host.serial(handle, |held| held.worker.as_ref() == worker)
         });
         let now = (self.clock)();
         host.surrender(worker, handle, request_id, now)
@@ -392,59 +451,304 @@ impl Turn<'_> {
             if left.is_zero() {
                 return false;
             }
-            let Some(host) = self.host.take() else {
-                return false;
-            };
-            self.gate.decides(None);
-            let woken = self.gate.changed.wait_timeout(host, left);
+            let gate = self.gate;
+            self.host = None;
+            // Read before the turn is given back, so no decision after that is missed.
+            let turns = gate.turns();
+            let seen = turns.over;
+            gate.leave(turns);
+            gate.block(&|| {
+                let waiting = |turns: &mut Turns| turns.over == seen;
+                let woken = gate.changed.wait_timeout_while(gate.turns(), left, waiting);
+                gate.take(woken.unwrap_or_else(PoisonError::into_inner).0);
+            });
             // An ending still applies after another decision was cut short.
-            self.host = Some(woken.unwrap_or_else(PoisonError::into_inner).0);
-            self.gate.decides(Some(thread::current().id()));
+            self.host = Some(gate.host.lock().unwrap_or_else(PoisonError::into_inner));
         }
         true
+    }
+
+    fn wait_and_abandon(&mut self, patience: Duration, covered: &impl Fn(&Host) -> HashSet<u64>) {
+        let mut asked = HashSet::new();
+        if !self.wait(patience, |host| host.drained(&covered(host), &mut asked)) {
+            let now = (self.gate.clock)();
+            let left = covered(self);
+            self.abandon(&left, now);
+        }
     }
 
     /// Wait for the writes of these assignments, so that none lands after the ending that follows. An assignment
     /// can start one meanwhile, so `covered` is read again each time. The host stays locked from here on.
     /// What was approved before the wait starts nothing new during it, also when the ending is then refused.
     fn drain(&mut self, patience: Duration, covered: impl Fn(&Host) -> HashSet<u64>) {
-        let mut asked = HashSet::new();
+        struct Stopping<'a, 'b> {
+            turn: &'b mut Turn<'a>,
+            serials: HashSet<u64>,
+        }
+        impl Drop for Stopping<'_, '_> {
+            fn drop(&mut self) {
+                if self.turn.host.is_none() {
+                    let gate = self.turn.gate;
+                    if gate.decider() != Some(thread::current().id()) {
+                        gate.block(&|| gate.take(gate.turns()));
+                    }
+                    self.turn.host = Some(gate.host.lock().unwrap_or_else(PoisonError::into_inner));
+                }
+                if let Some(host) = self.turn.host.as_mut() {
+                    for serial in &self.serials {
+                        if let Some(held) = host.approvals.get_mut(serial) {
+                            held.stopping -= 1;
+                        }
+                    }
+                }
+            }
+        }
         let stopping = covered(self);
         for serial in &stopping {
             if let Some(held) = self.approvals.get_mut(serial) {
                 held.stopping += 1;
             }
         }
-        if !self.wait(patience, |host| host.drained(&covered(host), &mut asked)) {
-            let now = (self.gate.clock)();
-            let left = covered(self);
-            self.abandon(&left, now);
-        }
-        for serial in &stopping {
-            if let Some(held) = self.approvals.get_mut(serial) {
-                held.stopping -= 1;
-            }
-        }
+        let guard = Stopping {
+            turn: self,
+            serials: stopping,
+        };
+        guard.turn.wait_and_abandon(patience, &covered);
     }
 }
 
-impl<T> Deref for Turn<'_, T> {
+impl<T: Send> Deref for Turn<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
         self.host.as_ref().expect("held except while it waits")
     }
 }
 
-impl<T> DerefMut for Turn<'_, T> {
+impl<T: Send> DerefMut for Turn<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         self.host.as_mut().expect("held except while it waits")
     }
 }
 
-impl<T> Drop for Turn<'_, T> {
+impl<T: Send> Drop for Turn<'_, T> {
     fn drop(&mut self) {
-        self.gate.decides(None);
         self.host = None;
-        self.gate.changed.notify_all();
+        let mut turns = self.gate.turns();
+        if turns.deciding == Some(thread::current().id()) {
+            turns.over += 1;
+            self.gate.leave(turns);
+            self.gate.changed.notify_all();
+        }
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
+
+    static DROP_PANIC: AtomicBool = AtomicBool::new(false);
+    static DROP_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    static DRAIN_PANIC: AtomicBool = AtomicBool::new(false);
+
+    fn panicking_drop_idle(step: &(dyn Fn() + Sync)) {
+        if DROP_PANIC.swap(false, SeqCst) {
+            if let Some(hook) = DROP_HOOK.lock().unwrap().take() {
+                hook();
+            }
+            panic!("idle panicked before re-taking turn");
+        }
+        step();
+    }
+
+    fn panicking_drain_idle(step: &(dyn Fn() + Sync)) {
+        if DRAIN_PANIC.swap(false, SeqCst) {
+            panic!("idle panicked during drain");
+        }
+        step();
+    }
+
+    #[test]
+    fn turn_drop_does_not_release_another_threads_turn_after_block_panic() {
+        let gate = Arc::new(
+            Gate::new(crate::tests::host(), Box::new(|| Some(0.0)))
+                .blocking_in(panicking_drop_idle),
+        );
+        let (t2_inside_tx, t2_inside_rx) = channel();
+        let (t2_release_tx, t2_release_rx) = channel();
+        let (t1_entered_tx, t1_entered_rx) = channel();
+
+        *DROP_HOOK.lock().unwrap() = Some(Box::new(move || {
+            t1_entered_tx.send(()).unwrap();
+            t2_inside_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        DROP_PANIC.store(true, SeqCst);
+
+        thread::scope(|scope| {
+            let g1 = Arc::clone(&gate);
+            let t1 = scope.spawn(move || {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let mut turn = g1.enter().unwrap();
+                    let _ = turn.wait(Duration::from_secs(5), |_| false);
+                }))
+            });
+            t1_entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let g2 = Arc::clone(&gate);
+            let t2 = scope.spawn(move || {
+                let me = thread::current().id();
+                g2.with(|_| {
+                    t2_inside_tx.send(()).unwrap();
+                    t2_release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    // T1 has already unwound and dropped its Turn; T2 must STILL be the sole decider!
+                    assert_eq!(g2.decider(), Some(me));
+                })
+                .unwrap();
+            });
+            assert!(t1.join().unwrap().is_err());
+            t2_release_tx.send(()).unwrap();
+            t2.join().unwrap();
+        });
+        assert_eq!(gate.decider(), None);
+    }
+
+    #[test]
+    fn drain_clears_stopping_when_wait_panics() {
+        let mut host = crate::tests::host();
+        let req = Request {
+            worker: "worker-a".into(),
+            action: "metadata.write".into(),
+            resource: "alpha".into(),
+            recipient: "worker-a".into(),
+            duration: 60,
+            request_key: "k-drain".into(),
+            reads: None,
+            capability: None,
+            adapter: None,
+            effect: None,
+        };
+        let handle = host
+            .approve("owner", None, false, req, || Some(0.0))
+            .unwrap()
+            .handle;
+        let serial = *host.handles.get(&handle).unwrap();
+        let ask = Use {
+            phase: Phase::Invoke,
+            worker: "worker-a",
+            action: "metadata.write",
+            resource: "alpha",
+            request_id: "r1",
+            adapter: None,
+            task: None,
+        };
+        host.authorize(&handle, ask, Some(0.0)).unwrap();
+        let rel = Use {
+            phase: Phase::Release,
+            ..ask
+        };
+        host.authorize(&handle, rel, Some(0.0)).unwrap();
+        let gate = Gate::new(host, Box::new(|| Some(0.0))).blocking_in(panicking_drain_idle);
+        DRAIN_PANIC.store(true, SeqCst);
+        let res = catch_unwind(AssertUnwindSafe(|| {
+            let _ = gate.close("owner", &handle, Ending::Cancel, Duration::from_secs(5));
+        }));
+        assert!(res.is_err());
+        let stopping = gate
+            .with(|h| h.approvals.get(&serial).map(|a| a.stopping))
+            .unwrap();
+        assert_eq!(stopping, Some(0));
+    }
+
+    static INTERPRETER: Mutex<()> = Mutex::new(());
+    static STALL: AtomicBool = AtomicBool::new(false);
+    static STALL_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+    thread_local!(static HELD: std::cell::RefCell<Option<MutexGuard<'static, ()>>> = const { std::cell::RefCell::new(None) });
+
+    /// Like the product's `idle`: let go of the interpreter lock during the wait and take it back after. When armed,
+    /// it panics while the thread still holds that lock.
+    fn interpreter_idle(step: &(dyn Fn() + Sync)) {
+        if STALL.swap(false, SeqCst) {
+            STALL_HOOK.lock().unwrap().take().unwrap()();
+            panic!("idle panicked holding the interpreter lock");
+        }
+        let held = HELD.with(|held| held.borrow_mut().take());
+        let had = held.is_some();
+        drop(held);
+        step();
+        if had {
+            HELD.with(|held| {
+                *held.borrow_mut() =
+                    Some(INTERPRETER.lock().unwrap_or_else(PoisonError::into_inner))
+            });
+        }
+    }
+
+    #[test]
+    fn drain_unwinds_without_holding_the_interpreter_lock_against_the_turn() {
+        let mut host = crate::tests::host();
+        let req = Request {
+            worker: "worker-a".into(),
+            action: "metadata.write".into(),
+            resource: "alpha".into(),
+            recipient: "worker-a".into(),
+            duration: 60,
+            request_key: "k-lock".into(),
+            reads: None,
+            capability: None,
+            adapter: None,
+            effect: None,
+        };
+        let handle = host
+            .approve("owner", None, false, req, || Some(0.0))
+            .unwrap()
+            .handle;
+        let ask = Use {
+            phase: Phase::Invoke,
+            worker: "worker-a",
+            action: "metadata.write",
+            resource: "alpha",
+            request_id: "r1",
+            adapter: None,
+            task: None,
+        };
+        host.authorize(&handle, ask, Some(0.0)).unwrap();
+        let release = Use {
+            phase: Phase::Release,
+            ..ask
+        };
+        host.authorize(&handle, release, Some(0.0)).unwrap();
+        let gate = Arc::new(Gate::new(host, Box::new(|| Some(0.0))).blocking_in(interpreter_idle));
+        let (idle_tx, idle_rx) = channel();
+        let (turn_tx, turn_rx) = channel();
+        let (done_tx, done_rx) = channel();
+        *STALL_HOOK.lock().unwrap() = Some(Box::new(move || {
+            idle_tx.send(()).unwrap();
+            turn_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        STALL.store(true, SeqCst);
+        let g1 = Arc::clone(&gate);
+        thread::spawn(move || {
+            HELD.with(|held| {
+                *held.borrow_mut() =
+                    Some(INTERPRETER.lock().unwrap_or_else(PoisonError::into_inner))
+            });
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                let _ = g1.close("owner", &handle, Ending::Cancel, Duration::from_secs(5));
+            }));
+            done_tx.send(()).unwrap();
+        });
+        idle_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Another thread has the turn and needs the interpreter lock that the first thread still holds.
+        let g2 = Arc::clone(&gate);
+        thread::spawn(move || {
+            let _ = g2.with(|_| {
+                turn_tx.send(()).unwrap();
+                drop(INTERPRETER.lock().unwrap_or_else(PoisonError::into_inner));
+            });
+        });
+        // Without the wait inside `block`, the first thread waits for the turn with the lock and neither goes on.
+        assert!(done_rx.recv_timeout(Duration::from_secs(5)).is_ok());
     }
 }

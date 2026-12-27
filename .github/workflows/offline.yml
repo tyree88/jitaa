@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   acceptance:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-acceptance"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -17,15 +17,28 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Verify local interpreter under a restricted environment
+        if: runner.environment == 'self-hosted'
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          expected="$(python3 -I -c 'import sys; print(sys.version)')"
+          actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
+          test "$expected" = "$actual"
+          actual_lib="$(env -i PATH="$PATH" ldd "$(command -v python3)" | awk '/libpython3[.]12[.]so/ {print $3}')"
+          case "$actual_lib" in "$pythonLocation"/lib/*) ;; *) exit 1 ;; esac
+          test -f "$actual_lib"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: python3 -m unittest discover -s tests -v
       - name: Install the Python core and run the guide outside the checkout
         run: |
           python3 -m pip install .
           python3 -I -c 'from pathlib import Path; exec(Path("docs/python.md").read_text().split("```python")[1].split("```")[0])'
       - run: python3 -B -m unittest discover -s rust/bench -v
+      - run: python3 -B -m unittest discover -s tools/local_ci -v
 
   rust-decisions:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-rust-decisions"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     defaults:
       run:
@@ -37,6 +50,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Verify local interpreter under a restricted environment
+        if: runner.environment == 'self-hosted'
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          expected="$(python3 -I -c 'import sys; print(sys.version)')"
+          actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
+          test "$expected" = "$actual"
+          actual_lib="$(env -i PATH="$PATH" ldd "$(command -v python3)" | awk '/libpython3[.]12[.]so/ {print $3}')"
+          case "$actual_lib" in "$pythonLocation"/lib/*) ;; *) exit 1 ;; esac
+          test -f "$actual_lib"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: cargo fmt --check
       - run: cargo clippy --locked --offline --all-targets -- -D warnings
       - run: cargo test --locked --offline
@@ -63,7 +88,7 @@ jobs:
       - run: ./package.sh "$RUNNER_TEMP/packages"
 
   rust-python-binding:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-rust-python-binding"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +97,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Verify local interpreter under a restricted environment
+        if: runner.environment == 'self-hosted'
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          expected="$(python3 -I -c 'import sys; print(sys.version)')"
+          actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
+          test "$expected" = "$actual"
+          actual_lib="$(env -i PATH="$PATH" ldd "$(command -v python3)" | awk '/libpython3[.]12[.]so/ {print $3}')"
+          case "$actual_lib" in "$pythonLocation"/lib/*) ;; *) exit 1 ;; esac
+          test -f "$actual_lib"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: cargo fmt --manifest-path rust/python/Cargo.toml --check
       - run: cargo clippy --manifest-path rust/python/Cargo.toml --locked --all-targets -- -D warnings
       - run: python3 -m pip install --no-deps ./rust/python
@@ -86,7 +123,7 @@ jobs:
       - run: python3 -B -m unittest discover -s tests -p cutover_rehearsal.py -v
 
   postgres:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-postgres"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,15 +132,31 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Verify local interpreter under a restricted environment
+        if: runner.environment == 'self-hosted'
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          expected="$(python3 -I -c 'import sys; print(sys.version)')"
+          actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
+          test "$expected" = "$actual"
+          actual_lib="$(env -i PATH="$PATH" ldd "$(command -v python3)" | awk '/libpython3[.]12[.]so/ {print $3}')"
+          case "$actual_lib" in "$pythonLocation"/lib/*) ;; *) exit 1 ;; esac
+          test -f "$actual_lib"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: examples/postgres/run.sh
       # Again with the compiled host deciding. tests/engine.py fails a case if any record came from another engine.
       - run: python3 -m pip install --no-deps ./rust/python
       - run: examples/postgres/run.sh
         env:
           EPHEMERAL_ENGINE: rust
+      # The code and output of docs/first-protected-tool.md, with a real API server in a container.
+      # The first line gets the image, without which the test skips the server.
+      - run: python3 -B examples/task/first_tool.py
+      - run: python3 -B -m unittest discover -s tests -p test_first_tool.py -v
 
   playground:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-playground"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
     timeout-minutes: 25  # Both engines took 14 minutes on a slow runner.
     defaults:
       run:
@@ -115,6 +168,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Verify local interpreter under a restricted environment
+        if: runner.environment == 'self-hosted'
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          expected="$(python3 -I -c 'import sys; print(sys.version)')"
+          actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
+          test "$expected" = "$actual"
+          actual_lib="$(env -i PATH="$PATH" ldd "$(command -v python3)" | awk '/libpython3[.]12[.]so/ {print $3}')"
+          case "$actual_lib" in "$pythonLocation"/lib/*) ;; *) exit 1 ;; esac
+          test -f "$actual_lib"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '26'
@@ -128,6 +193,9 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx playwright install --with-deps chromium
+        if: runner.environment == 'github-hosted'
+      - run: npx playwright install chromium
+        if: runner.environment == 'self-hosted'
       - run: npm run browser
       # Both again with the compiled host deciding. test/engine.test.mjs and the browser suite fail if it did not.
       - run: python3 -m pip install --no-deps ../../rust/python

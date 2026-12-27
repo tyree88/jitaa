@@ -23,12 +23,12 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import {playground} from '../runtime/api.mjs'
+import {register} from 'node:module'
 
 const file=fileURLToPath(import.meta.url)
 const sdk=fileURLToPath(new URL('../../../sdk/python',import.meta.url))
 const engine=process.env.EPHEMERAL_ENGINE??'python'
-const [,,role,setting]=process.argv
+const [,,role,setting,stale]=process.argv
 
 async function listen(){
   const server=createServer()
@@ -62,8 +62,21 @@ async function provider(sentinel){
 }
 
 // As server.mjs serves /ops, without the pages. Events go to a file, as they do on port 3100.
-async function gateway(events){
+async function gateway(events,stale){
   const {server,origin}=await listen()
+  // TEST-ONLY stale strategy, the other half: the gateway keeps its own view of an approval as it was when given, so
+  // ending an assignment no longer stops the next call before it asks the engine. This hook changes the source that the
+  // test loads, not the file. It fails loudly when that source changes, so a stale gateway cannot quietly turn real.
+  if(stale) register('data:text/javascript,'+encodeURIComponent(`
+    export async function load(url,context,next){
+      const result=await next(url,context)
+      if(!url.endsWith('/runtime/gateway.mjs')) return result
+      const halt='function halt(p){\\n  p.active=false\\n  p.ending=true\\n'
+      const source=String(result.source)
+      if(!source.includes(halt)) throw Error('The gateway no longer has the function that the stale strategy replaces')
+      return {...result,source:source.replace(halt,'function halt(p){\\n')}
+    }`))
+  const {playground}=await import('../runtime/api.mjs')
   const {handle}=playground(origin,undefined,'/ops',events)
   server.on('request',(req,res)=>handle(req,res).catch(()=>{
     if(!res.headersSent) res.writeHead(500)
@@ -100,7 +113,28 @@ with Recorded() as agent:
 // _rust_authority.py, and the Python engine alone calls _logged in authorization.py.
 const watcher=`
 import json, os, runpy, sys
-script, log = sys.argv[1:]
+script, log, *stale = sys.argv[1:]
+if stale:
+    # TEST-ONLY stale strategy: a decision is taken once, at the first use of an approval, and every later use gets that
+    # answer again. Nothing that ends the assignment afterwards reaches the engine's next decision.
+    import authorization
+    classes = [authorization.Authority]
+    if os.environ.get("EPHEMERAL_ENGINE") == "rust":
+        import _rust_authority
+        classes.append(_rust_authority.RustAuthority)
+
+    def frozen(authorize):
+        taken = {}
+
+        def decide(self, worker, handle, action, resource, request_id, phase, adapter=None):
+            key = worker, handle, action, resource, adapter
+            if key not in taken:
+                taken[key] = authorize(self, worker, handle, action, resource, request_id, phase, adapter)
+            return taken[key]
+        return decide
+
+    for cls in classes:
+        cls.authorize = frozen(cls.authorize)
 log = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
 
 def watch(frame, event, _):
@@ -125,7 +159,7 @@ async function until(what,fn){
   throw Error('Timed out: '+what)
 }
 
-async function investigation(t){
+async function investigation(t,stale){
   const sentinel='private-'+randomBytes(16).toString('hex')
   const dir=mkdtempSync(join(tmpdir(),'reference-'))
   const path=name=>join(dir,name)
@@ -153,10 +187,10 @@ async function investigation(t){
   const python=execFileSync('python3',['-c','import sys; print(sys.executable)'],{encoding:'utf8'}).trim()
   writeFileSync(path('watcher.py'),watcher)
   // The gateway starts "python3 -B -u gateway_authority.py" and discards its stderr. Keep that too.
-  writeFileSync(path('python3'),`#!/bin/sh\nexec "${python}" -B -u "${path('watcher.py')}" "$3" "${path('records')}" 2>>"${path('stderr')}"\n`,{mode:0o700})
+  writeFileSync(path('python3'),`#!/bin/sh\nexec "${python}" -B -u "${path('watcher.py')}" "$3" "${path('records')}" ${stale?'stale':''} 2>>"${path('stderr')}"\n`,{mode:0o700})
   for(const name of ['records','stderr']) writeFileSync(path(name),'')
   const upstream=await start(null,process.execPath,[file,'provider',sentinel]).next()
-  const origin=await start('logs',process.execPath,[file,'gateway',path('events')],
+  const origin=await start('logs',process.execPath,[file,'gateway',path('events'),...stale?['stale']:[]],
     {PATH:dir+delimiter+process.env.PATH}).next()
 
   const counts=async()=>(await fetch(upstream+'/counts')).json()
@@ -200,7 +234,7 @@ async function investigation(t){
   await until('the directory listing',()=>sources.find(s=>s.id===server)?.state==='Synced')
 
   async function execution(alias){
-    const {id,credential}=await command({action:'add',config:{name:alias,type:'gateway',route:{local:false}}},201)
+    const {id,credential}=await command({action:'add',config:{name:alias,type:'gateway',route:{local:false,discover:[server]}}},201)
     const {child,next}=start('workers','python3',['-B','-u','-c',worker],
       {PYTHONPATH:sdk,EA_MCP_GATEWAY:origin+'/ops/mcp',EA_MCP_KEY:credential})
     const hello=await next()
@@ -239,9 +273,24 @@ function print(rows){
 
 if(role==='provider'||role==='gateway'){
   process.stdin.resume().on('end',()=>process.exit()) // Never outlive the test.
-  await (role==='provider'?provider:gateway)(setting)
-}else for(const ends of ['execution','assignment']) test('two workers hold separate approvals, and ending one '+ends+' leaves the others their reads',{timeout:90000},async t=>{
-  const {sentinel,upstream,counts,records,unleaked,execution}=await investigation(t)
+  await (role==='provider'?provider:gateway)(setting,stale)
+}else{
+for(const ends of ['execution','assignment']) test('two workers hold separate approvals, and ending one '+ends+' leaves the others their reads',{timeout:90000},t=>compare(t,ends))
+
+// A strategy that keeps the permission as it was at the approval must fail the very same comparison, and only at the
+// count of provider calls. Any other error is a broken test and does not count.
+test('a stale decision strategy fails the same comparison at the provider',{timeout:90000},async t=>{
+  await assert.rejects(compare(t,'assignment',true),error=>{
+    assert.equal(error.name,'AssertionError')
+    assert.ok(error.message.startsWith('A alpha · assignment ended: provider calls\n'),error.message)
+    assert.deepEqual([error.actual,error.expected],[{alpha:1,beta:0},{alpha:0,beta:0}])
+    return true
+  })
+})
+}
+
+async function compare(t,ends,stale){
+  const {sentinel,upstream,counts,records,unleaked,execution}=await investigation(t,stale)
   const rows=[]
   // One step of a run: count at the provider before and after, and compare before anything else.
   async function step(who,route,decision,expected,act){
@@ -344,4 +393,4 @@ if(role==='provider'||role==='gateway'){
   console.log(`Directory listings at the provider, counted apart: ${before.listings}. Engine that wrote all ${log.length} audit records: ${engine}.`)
   console.log(whole?`Ending the execution of A ended all ${held.length} of its assignments (${held.join(', ')}).`:
     'Ending the alpha assignment of A left its beta assignment and its session, and the session of B.')
-})
+}

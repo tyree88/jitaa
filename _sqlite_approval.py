@@ -8,6 +8,7 @@ from pathlib import Path
 from _sqlite_history import ALGORITHM, event_values, replay, restriction_values, rotation_values, signature
 import json
 import math
+import re
 import secrets
 import sqlite3
 import time
@@ -95,6 +96,7 @@ CREATE TABLE IF NOT EXISTS events (
     algorithm TEXT,
     signature TEXT
 );
+CREATE INDEX IF NOT EXISTS events_reference ON events(reference);
 """
 
 
@@ -185,6 +187,9 @@ class _SQLiteApprovals(Authority):
                             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 db.execute("BEGIN IMMEDIATE")
                 self._fenced = not self._consistent(db)
+                if not self._fenced:
+                    self._restrictions = {(r["level"], r["resource"])
+                                          for r in db.execute("SELECT level, resource FROM restrictions")}
             if self._keys is not None and not self._fenced and self._order[-1:] != [self._signing]:
                 # A host configured back to an older key would sign records its own replay rejects.
                 if self._signing in self._order:
@@ -270,6 +275,38 @@ class _SQLiteApprovals(Authority):
                 self.record_denial("discover", "authority_unavailable", request_id, worker)
                 raise PermissionError("Access denied")
             return super().discover(worker, resource, request_id)
+
+    def escalate(self, worker, resource, question, request_id):
+        with self._lock:
+            if not self._live() or self._fenced:
+                self.record_denial("escalate", "unverified" if worker is None else "authority_unavailable",
+                                   request_id, worker, resource)
+                raise PermissionError("Access denied")
+            return super().escalate(worker, resource, question, request_id)
+
+    def escalations(self, owner):
+        with self._lock:
+            if not self._live() or self._fenced:
+                raise PermissionError("Escalations denied")
+            return super().escalations(owner)
+
+    def offer(self, owner, reference, *, duration, reads):
+        with self._lock:
+            if not self._live() or self._fenced:
+                raise PermissionError("Offer denied")
+            return super().offer(owner, reference, duration=duration, reads=reads)
+
+    def decline(self, owner, reference):
+        with self._lock:
+            if not self._live() or self._fenced:
+                raise PermissionError("Decline denied")
+            return super().decline(owner, reference)
+
+    def settle(self, owner, resource):
+        with self._lock:
+            if not self._live() or self._fenced:
+                raise PermissionError("Settle denied")
+            return super().settle(owner, resource)
 
     def history(self, actor):
         """Trusted host supplies authenticated actors. No approval confers inspection."""
@@ -568,6 +605,8 @@ class _SQLiteApprovals(Authority):
             except (_InvalidTime, _ClockUnavailable):
                 # An owner's change that cannot be dated is refused without fencing, as in memory (PFL-054).
                 raise ValueError("Invalid authority time") from None
+            except PermissionError:
+                raise
             except (sqlite3.Error, ValueError, OSError):
                 self._fenced = True
                 raise
@@ -643,6 +682,7 @@ class _SQLiteApprovals(Authority):
                 elif (latest[0], action) != ("suspend", "restrict"):
                     continue  # Journaled already. An escalation the journal missed is journaled below.
                 self._journal_restriction(db, action, level, resource, actor, recorded_at)
+        self._restrictions.update((level, resource) for _, level, resource, _, _ in entries)
 
     def _restriction(self, actor, level, resource, change):
         """Commit one restriction change and its journal entry, or fence the host.
@@ -683,6 +723,10 @@ class _SQLiteApprovals(Authority):
                 if not (registered and isinstance(error, Exception)):
                     self.record_denial(phase, "authority_unavailable", secrets.token_hex(12), actor, resource)
                     raise
+            if phase == "lift":
+                self._restrictions.discard((level, resource))
+            else:
+                self._restrictions.add((level, resource))
             self._record(None, actor, phase, "approved", secrets.token_hex(12), resource, now=now)
             for assignment, state in ended:
                 self._apply(assignment, state)
@@ -803,6 +847,10 @@ class _SQLiteApprovals(Authority):
     def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
         # Commit intent before returning to MetadataTool. A provider call or
         # receipt by a worker is a separate observation, never inferred here.
+        if type(phase) is not str or phase not in ("invoke", "release"):
+            raise ValueError("Invalid metadata phase")
+        if type(request_id) is not str or not re.fullmatch(r"[a-f0-9]{24}", request_id):
+            raise ValueError("Invalid request ID")
         with self._lock:
             if not self._live() or self._fenced:
                 self.record_denial(phase, "authority_unavailable", request_id, worker, resource)

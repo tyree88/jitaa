@@ -97,8 +97,8 @@ impl Task {
     pub(crate) fn serials(&self, host: &Host) -> HashSet<u64> {
         host.approvals
             .iter()
-            .filter(|(_, held)| held.task.as_ref().is_some_and(|task| task.within(self)))
-            .map(|(serial, _)| *serial)
+            .filter(|(_, held)| held.task().is_some_and(|task| task.within(self)))
+            .map(|(serial, _)| serial)
             .collect()
     }
 }

@@ -121,26 +121,85 @@ fn readings(clock: Py<PyAny>) -> Clock {
     Box::new(move || ask(|py| Ok(reading(clock.bind(py).call0()?.as_any())))?)
 }
 
+/// Python strings built once from one host's permissions and fixed operations, then reused across its records.
+/// Never interned globally and never grown from caller input, so every string is freed with the host.
+type RecordStrings = HashMap<String, Py<PyString>>;
+
+fn seed_strings(py: Python<'_>, permissions: &HashSet<(String, String, String)>) -> RecordStrings {
+    let mut strings = RecordStrings::new();
+    let mut keep = |text: &str| {
+        if !strings.contains_key(text) {
+            strings.insert(text.into(), PyString::new(py, text).unbind());
+        }
+    };
+    for operation in ["metadata.read", "metadata.write"] {
+        keep(operation);
+    }
+    for (owner, worker, resource) in permissions {
+        keep(owner);
+        keep(worker);
+        keep(resource);
+    }
+    strings
+}
+
+fn shared_text<'py>(
+    py: Python<'py>,
+    strings: &RecordStrings,
+    value: Option<&str>,
+) -> Bound<'py, PyAny> {
+    match value {
+        Some(text) => strings
+            .get(text)
+            .map(|cached| cached.bind(py).clone())
+            .unwrap_or_else(|| PyString::new(py, text))
+            .into_any(),
+        None => py.None().into_bound(py),
+    }
+}
+
 /// The record with the fields and names of the Python host's own. Every record shares one Python string for each field
-/// name and each fixed value. Other text gets a copy, because an interned string is never freed on some versions of
-/// Python, such as 3.12.3.
-fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
+/// name and each fixed value, and reuses per-host strings seeded from permissions. Other text gets a copy, because an
+/// interned string is never freed on some versions of Python, such as 3.12.3.
+fn entry<'py>(
+    py: Python<'py>,
+    event: &Event,
+    strings: &RecordStrings,
+) -> PyResult<Bound<'py, PyDict>> {
     let entry = PyDict::new(py);
     let decision = if event.allowed() { "allow" } else { "deny" };
     entry.set_item(intern!(py, "time"), event.time)?;
     entry.set_item(intern!(py, "request_id"), &event.request_id)?;
     entry.set_item(intern!(py, "assignment"), &event.assignment)?;
-    entry.set_item(intern!(py, "principal"), &event.principal)?;
-    entry.set_item(intern!(py, "worker"), &event.worker)?;
-    entry.set_item(intern!(py, "operation"), &event.operation)?;
-    entry.set_item(intern!(py, "approved_resource"), &event.approved_resource)?;
-    entry.set_item(intern!(py, "requested_resource"), &event.requested_resource)?;
+    entry.set_item(
+        intern!(py, "principal"),
+        shared_text(py, strings, event.principal.as_deref()),
+    )?;
+    entry.set_item(
+        intern!(py, "worker"),
+        shared_text(py, strings, event.worker.as_deref()),
+    )?;
+    entry.set_item(
+        intern!(py, "operation"),
+        shared_text(py, strings, event.operation.as_deref()),
+    )?;
+    entry.set_item(
+        intern!(py, "approved_resource"),
+        shared_text(py, strings, event.approved_resource.as_deref()),
+    )?;
+    entry.set_item(
+        intern!(py, "requested_resource"),
+        shared_text(py, strings, event.requested_resource.as_deref()),
+    )?;
     entry.set_item(intern!(py, "phase"), PyString::intern(py, event.phase))?;
     entry.set_item(intern!(py, "decision"), PyString::intern(py, decision))?;
     entry.set_item(intern!(py, "reason"), PyString::intern(py, event.reason))?;
     entry.set_item(intern!(py, "capability"), &event.capability)?;
     entry.set_item(intern!(py, "adapter"), &event.adapter)?;
-    entry.set_item(intern!(py, "requester"), &event.requester)?;
+    entry.set_item(
+        intern!(py, "requester"),
+        shared_text(py, strings, event.requester.as_deref()),
+    )?;
     // The Python engine has none of these, so a record holds only the ones that apply.
     for (name, value) in [
         (intern!(py, "task"), &event.task),
@@ -157,9 +216,16 @@ fn entry<'py>(py: Python<'py>, event: &Event) -> PyResult<Bound<'py, PyDict>> {
     Ok(entry)
 }
 
-/// Run one call on the host without the interpreter lock, because the host may wait for a thread that needs it.
-fn run<T: Send>(py: Python<'_>, call: impl FnOnce() -> T + Send) -> PyResult<T> {
-    let answer = py.detach(call);
+/// The host may wait for a thread that needs the interpreter lock, so it lets go of the lock while it waits, and only
+/// then: a thread that had to take the lock again while it holds the host would make every other one wait.
+fn gate<T: Send>(decides: T, clock: Py<PyAny>) -> Gate<T> {
+    let idle = |step: &(dyn Fn() + Sync)| Python::attach(|py| py.detach(step));
+    Gate::new(decides, readings(clock)).blocking_in(idle)
+}
+
+/// Run one call on the host.
+fn run<T>(_py: Python<'_>, call: impl FnOnce() -> T) -> PyResult<T> {
+    let answer = call();
     INTERRUPT.take().map_or(Ok(answer), Err)
 }
 
@@ -368,14 +434,17 @@ impl Host {
     /// host back. The log refuses a record by raising.
     #[new]
     fn new(
+        py: Python<'_>,
         permissions: HashSet<(String, String, String)>,
         log: Py<PyAny>,
         clock: Py<PyAny>,
     ) -> Self {
-        let log =
-            Box::new(move |event: &Event| ask(|py| log.call1(py, (entry(py, event)?,))).is_some());
+        let strings = seed_strings(py, &permissions);
+        let log = Box::new(move |event: &Event| {
+            ask(|py| log.call1(py, (entry(py, event, &strings)?,))).is_some()
+        });
         let host = ephemeral_host::Host::new(permissions, log);
-        let gate = Gate::new(host, readings(clock));
+        let gate = gate(host, clock);
         Host { gate }
     }
 
@@ -1185,18 +1254,31 @@ impl Worker for Client {
     type Instance = Py<PyAny>;
 
     fn instance(&self) -> Result<Py<PyAny>, Unavailable> {
-        ask(|py| Ok(self.0.bind(py).getattr("instance_id")?.unbind())).ok_or(Unavailable)
+        ask(|py| {
+            Ok(self
+                .0
+                .bind(py)
+                .getattr(intern!(py, "instance_id"))?
+                .unbind())
+        })
+        .ok_or(Unavailable)
     }
 
     fn is(&self, instance: &Py<PyAny>) -> Result<bool, Unavailable> {
-        ask(|py| self.0.bind(py).getattr("instance_id")?.eq(instance)).ok_or(Unavailable)
+        ask(|py| {
+            self.0
+                .bind(py)
+                .getattr(intern!(py, "instance_id"))?
+                .eq(instance)
+        })
+        .ok_or(Unavailable)
     }
 
     fn proves(&self, channel: &Py<PyAny>) -> Result<bool, Unavailable> {
         ask(|py| {
             self.0
                 .bind(py)
-                .call_method1("proves", (channel,))?
+                .call_method1(intern!(py, "proves"), (channel,))?
                 .is_truthy()
         })
         .ok_or(Unavailable)

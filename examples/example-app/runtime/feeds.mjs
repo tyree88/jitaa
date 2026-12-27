@@ -5,8 +5,9 @@ import {spawn,execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
 import {createInterface} from 'node:readline'
-import {mkdirSync,chmodSync} from 'node:fs'
-import {dirname} from 'node:path'
+import {mkdirSync,chmodSync,readFileSync} from 'node:fs'
+import {homedir} from 'node:os'
+import {delimiter,dirname} from 'node:path'
 import {z} from 'zod'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {machine} from './machine.mjs'
@@ -16,8 +17,24 @@ import {receive} from './telemetry.mjs'
 const observer=fileURLToPath(new URL('./observe.py',import.meta.url))
 const digest=value=>createHash('sha256').update(value).digest('hex')
 const key=()=>randomBytes(32).toString('hex')
+const lab=fileURLToPath(new URL('../../../.scratch/operations/kubeconfig',import.meta.url))
+// The provider reads the kubeconfig again on each call, so a context can get another server under the same name.
+// shortcut: any edit of the files counts, also one that leaves this context alone. Compare its entry when that gets in the way.
+export const binding=context=>digest(JSON.stringify(
+  (context==='lab'?[lab]:(process.env.KUBECONFIG??'~/.kube/config').split(delimiter)).map(file=>{
+    try{return readFileSync(file.replace(/^~(?=\/)/,homedir()),'utf8')}catch{return null}
+  })))
+// The same until a check sees other contents, and never again after that. A change back must not bring an approval back.
+const revisions=new Map()
+export function revision(context){
+  const now=binding(context)
+  if(revisions.get(context)?.now!==now) revisions.set(context,{now,id:crypto.randomUUID()})
+  return revisions.get(context).id
+}
 const name=z.string().trim().min(1).max(64).regex(/^[\p{L}\p{N} ._:@/-]+$/u)
-const selection=z.strictObject({name,id:z.string().length(64),version:z.string().length(64),confirmed:z.literal(true)})
+// The owner lets only executions read here whose process the host started itself.
+const verified=z.boolean().optional()
+const selection=z.strictObject({name,id:z.string().length(64),version:z.string().length(64),confirmed:z.literal(true),verified})
 const url=z.string().trim().min(1).max(512).refine(value=>{
   try {dashboardURL(value);return true} catch{return false}
 })
@@ -25,15 +42,20 @@ const property=z.string().regex(/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/).refine(v=>!Obj
 const external=z.strictObject({server:z.uuid(),tool:z.string().regex(/^[\w.-]{1,128}$/),
   fields:z.array(property).min(1).max(12),trusted:z.literal(true),
   input:z.record(property,z.union([z.string().max(256),z.number(),z.boolean()]))})
+// The engine sets the limits. This is only their shape.
+const amount=z.int().min(1).max(1000)
+const terms=z.strictObject({recipients:z.array(z.uuid()).min(1).max(255),grants:amount,reads:amount,seconds:amount})
+// The connections that the owner lets a worker find, by ID. Without the list it finds none.
+const discover=z.array(z.union([z.uuid(),z.literal('lab')])).max(17).default([])
 const config=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('gateway'),name,route:z.union([external,
-    z.strictObject({local:z.literal(false)}),
-    z.strictObject({task:z.string().trim().min(1).max(500),local:z.literal(true),modelId:z.string().regex(/^[0-9a-f]{64}$/)})])}),
-  z.strictObject({type:z.literal('k8s'),name,context:z.string().max(512),kind:z.string(),
+    z.strictObject({local:z.literal(false),discover}),
+    z.strictObject({task:z.string().trim().min(1).max(500),local:z.literal(true),discover,modelId:z.string().regex(/^[0-9a-f]{64}$/)})])}),
+  z.strictObject({type:z.literal('k8s'),name,verified,context:z.string().max(512),kind:z.string(),
     namespace:z.string().max(63).regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)}),
   z.strictObject({type:z.literal('aws'),name,profile:z.string().regex(/^[\w@.+-]{1,128}$/),
     region:z.string().regex(/^[a-z]{2}(-[a-z]+){1,3}-\d+$/)}),
-  z.strictObject({type:z.literal('mcp'),name,url}),
+  z.strictObject({type:z.literal('mcp'),name,verified,url}),
   z.strictObject({type:z.literal('a2a'),name,url}),
   z.strictObject({type:z.enum(['agent','platform']),name}),
 ])
@@ -71,7 +93,7 @@ export function feeds(file=':memory:',origin){
   const forOwner=owner=>[...sources.values()].filter(s=>s.owner===owner)
   function view(owner){
     return forOwner(owner).map(({id,cfg,state,updated,lastTrace,records,problem,gateway,dropped,decisions})=>({
-      id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,
+      id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,verified:cfg.verified,
       state:gateway?.state||state,updated,lastTrace,records,problem,dropped,
       // Without a gateway the host does not hold these records any more.
       decisions:gateway&&{dropped:decisions.dropped,since:decisions.rows[0]?.seq??0},
@@ -143,10 +165,11 @@ export function feeds(file=':memory:',origin){
     s.child?.kill()
   }
   function later(s,delay){
-    if(active(s)) s.timer=setTimeout(()=>start(s),delay).unref()
+    if(active(s)) s.timer=setTimeout(function refreshFeed(){return start(s)},delay).unref()
   }
   function fail(s){
     if(!active(s)) return
+    s.revision=crypto.randomUUID()
     s.state=s.updated?'Stale':'Failed'
     s.problem=s.cfg.machine?
       'Could not list tools. Check the local command or endpoint and required sign-in. Review it under On this machine to reconnect.':
@@ -160,6 +183,7 @@ export function feeds(file=':memory:',origin){
   }
   function watch(s){
     const {context,kind,namespace}=s.cfg
+    s.binding=binding(context) // Before the watch reads them, so that a change in between counts.
     const child=spawn('python3',['-B','-u',observer,context,kind,namespace],{stdio:['ignore','pipe','ignore']})
     s.child=child
     const lines=createInterface({input:child.stdout})
@@ -234,13 +258,19 @@ export function feeds(file=':memory:',origin){
         }
         for(const target of prev.keys()) rows.push({kind:'Inventory',actor:data.name,operation:'Removed',target,at})
       }
+      // Do not revive an old grant when a definition changes back. An unrelated
+      // change in the same directory must leave the other tools running.
+      if(s.cfg.type==='mcp' && s.records){
+        const lost=new Set(rows.filter(r=>r.operation==='Changed'||r.operation==='Removed').map(r=>r.target))
+        if(lost.size) for(const child of forOwner(s.owner)) child.gateway?.lose(s.id,lost)
+      }
       Object.assign(s,{state:'Synced',records:data.rows,updated:at,problem:undefined})
       publish(s.owner,s.id,rows)
       later(s,60000)
     }catch{fail(s)}
   }
   function attach(owner,id,cfg,entry){
-    const s={owner,id,cfg,controller:new AbortController(),state:managed.has(cfg.type)||cfg.type==='k8s'?'Connecting':'Awaiting traces',
+    const s={owner,id,cfg,revision:crypto.randomUUID(),controller:new AbortController(),state:managed.has(cfg.type)||cfg.type==='k8s'?'Connecting':'Awaiting traces',
       dropped:db.prepare('SELECT dropped FROM gaps WHERE source=?').get(id)?.dropped||0,decisions:{rows:[],dropped:0}}
     const last=db.prepare("SELECT row FROM events WHERE source=? AND dedup IS NOT NULL ORDER BY seq DESC LIMIT 1").get(id)
     if(last){
@@ -260,23 +290,27 @@ export function feeds(file=':memory:',origin){
     const current=[]
     for(const s of forOwner(owner)){
       if(!active(s)||s.problem||!s.records) continue
-      const {type,name,kind,namespace,context,url}=s.cfg
+      const {type,name,kind,namespace,context,url,verified}=s.cfg
       if(type==='k8s'&&['Listed','Watching'].includes(s.state)&&Date.now()-s.seen<15000){
-        current.push({id:s.id,type,name,cluster:s.cluster,context,items:s.records.map(
+        // The watch still has its old connection. Its end takes the approvals along and lists again later.
+        if(s.binding!==binding(context)){s.child.kill();continue}
+        current.push({id:s.id,type,name,verified,revision:s.revision,cluster:s.cluster,context,items:s.records.map(
           ({name,uid})=>({name,uid,kind,namespace}))})
       }
       if(type==='mcp'&&s.state==='Synced'&&Date.now()-s.updated<90000){
-        current.push({id:s.id,type,name,url:s.provider||url,address:s.cfg.address,client:s.client,items:s.records})
+        current.push({id:s.id,type,name,verified,revision:s.revision,url:s.provider||url,address:s.cfg.address,client:s.client,items:s.records})
       }
     }
     const catalog=local?.()
     if(catalog&&Date.now()-catalog.observedAt<45000){
-      current.push({id:'lab',name:catalog.context,type:'k8s',context:'lab',cluster:catalog.context,items:catalog.items})
+      current.push({id:'lab',name:catalog.context,type:'k8s',revision:catalog.revision,context:'lab',cluster:catalog.context,items:catalog.items})
     }
     return current
   }
-  async function command(owner,input,reply,local,syncing){
+  async function command(owner,input,reply,local,syncing,actor={}){
     if(!input || typeof input!=='object') return reply(400)
+    const principal=actor?.principal||undefined
+    const machineScope=principal?owner+':'+principal:owner
     if(input.action==='models'){
       try{return reply(200,await localModels())}catch{return reply(503)}
     }
@@ -285,7 +319,7 @@ export function feeds(file=':memory:',origin){
     }
     if(input.action==='machine'){
       const [m,k]=await Promise.all([
-        machine(owner).catch(()=>({servers:[],issues:['MCP configuration']})),
+        machine(machineScope).catch(()=>({servers:[],issues:['MCP configuration']})),
         contexts().catch(()=>({contexts:{},kinds:[],issue:'Kubernetes client'})),
       ])
       return reply(200,{servers:m.servers,issues:m.issues,...k})
@@ -296,10 +330,10 @@ export function feeds(file=':memory:',origin){
       if(!parsed.success) return reply(400)
       let cfg=parsed.data,entry
       if(connecting){
-        try{entry=(await machine(owner)).select(cfg.id,cfg.version)}catch{return reply(503)}
+        try{entry=(await machine(machineScope)).select(cfg.id,cfg.version)}catch{return reply(503)}
         if(!entry) return reply(422)
         const {app,transport,address}=entry.review
-        cfg={type:'mcp',name:cfg.name,machine:cfg.id,address:[app,transport,address].join(' · ')}
+        cfg={type:'mcp',name:cfg.name,verified:cfg.verified,machine:cfg.id,address:[app,transport,address].join(' · ')}
       }
       let launch=false
       if(cfg.type==='gateway'){
@@ -307,6 +341,7 @@ export function feeds(file=':memory:',origin){
         delete cfg.route
         if('local' in route){
           cfg.dynamic=true
+          cfg.discover=route.discover
           launch=route.local
           if(launch){
             let selected
@@ -317,9 +352,9 @@ export function feeds(file=':memory:',origin){
           }
         }else{
           const src=sources.get(route.server)
-          if(!src || src.owner!==owner || src.cfg.type!=='mcp'||src.state!=='Synced'||
+          if(!src || src.owner!==owner || src.cfg.type!=='mcp'||src.state!=='Synced'||src.cfg.verified||
             !src.records.some(r=>r.name===route.tool && r.detail==='Read-only hint')) return reply(400)
-          Object.assign(cfg,{url:src.provider||src.cfg.url,address:src.cfg.address,server:src.id,connection:src.cfg.name,
+          Object.assign(cfg,{revision:src.revision,url:src.provider||src.cfg.url,address:src.cfg.address,server:src.id,connection:src.cfg.name,
             fields:route.fields,tool:route.tool,input:route.input,
             digest:src.records.find(r=>r.name===route.tool).digest})
         }
@@ -344,12 +379,14 @@ export function feeds(file=':memory:',origin){
       }else db.prepare('INSERT INTO sources VALUES(?,?,?,?)').run(id,owner,JSON.stringify(cfg),token?digest(token):null)
       const source=attach(owner,id,cfg,entry)
       if(cfg.type==='gateway'){
-        const gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),()=>inventory(owner,local),syncing,shared)
+        // All that the worker finds, asks for, calls and gets back goes through this one view.
+        const found=cfg.dynamic?cfg.discover:[cfg.server]
+        const gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),()=>inventory(owner,local).filter(s=>found.includes(s.id)),syncing,shared)
         source.gateway=gateway
-        const credential=gateway.issue()
-        if(launch) gateway.launch(origin,credential,input.config.route.task.trim())
+        const credential=launch?undefined:gateway.issue()
+        if(launch) gateway.launch(input.config.route.task.trim())
         else gateway.emit('Registered')
-        return reply(201,{id,credential:launch?undefined:credential})
+        return reply(201,{id,credential})
       }
       publish(owner,id)
       return reply(201,{id,token})
@@ -359,9 +396,16 @@ export function feeds(file=':memory:',origin){
     if(['decision','reveal'].includes(input.action)&&(!s.gateway||input.execution!==s.gateway.execution)) return reply(409)
     if(input.action==='reveal') return reply(200,s.gateway.reveal())
     if(input.action==='decision'){
+      if(actor?.verified&&['approve','deny'].includes(input.decision)&&typeof input.request!=='string') return reply(400)
       if(input.decision==='end'){
-        const ended=await s.gateway.end(input.assignment)
+        const ended=await s.gateway.end(input.assignment,principal)
         return ended?reply(ended.outcome==='unconfirmed'?503:200,ended):reply(409)
+      }
+      if(input.decision==='delegate'){
+        const {recipients,grants,reads,seconds}=input,asked=terms.safeParse({recipients,grants,reads,seconds})
+        if(!asked.success) return reply(400)
+        const allowed=await s.gateway.delegate(input.assignment,asked.data,principal)
+        return allowed?reply(200,allowed):reply(409)
       }
       let scope
       if(input.decision==='approve' && s.gateway.requested(input.request)?.rule.remote){
@@ -369,7 +413,7 @@ export function feeds(file=':memory:',origin){
         if(!parsed.success) return reply(400)
         scope=parsed.data
       }
-      const done=await s.gateway.decide(input.decision,input.request,scope)
+      const done=await s.gateway.decide(input.decision,input.request,scope,principal)
       if(!done) return reply(409)
       return reply(done.outcome==='unconfirmed'?503:200,done===true?{}:done)
     }
@@ -386,7 +430,7 @@ export function feeds(file=':memory:',origin){
     }else if(input.action==='remove'){
       const ended=[]
       // An execution stays listed until its end is known, so that the disconnect of a source still finds it and waits too.
-      if(s.gateway?.over===false) ended.push(await s.gateway.finish('Revoked'))
+      if(s.gateway?.over===false) ended.push(await s.gateway.finish('Revoked',principal))
       // Before the wait below, so that no other command finds the source or opens it again while the engine answers.
       sources.delete(s.id)
       stop(s)

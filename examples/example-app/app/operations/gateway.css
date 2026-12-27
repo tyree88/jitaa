@@ -2,6 +2,7 @@
 .gwDialog p { color:var(--ink-dim); font-size:14px; line-height:1.5 }
 .gwDialog>code,.gwDialog form>code,.gwDialog summary { color:var(--gold-hi); cursor:pointer }
 .gwDialog .gwTrust { display:flex; gap:10px; align-items:start; font-size:14px }
+.gwFind { display:grid; gap:8px; border:var(--line); border-radius:9px; padding:12px }
 .gwTrust input { flex:none; width:17px; height:17px; accent-color:var(--gold-hi) }
 .gwDialog [role=alert],.gwAgents [role=alert] { color:#ffab91 }
 .gwAccess { border:1px solid #85abed60; padding:16px 20px; border-radius:10px; background:#141920; margin-bottom:14px }
@@ -56,3 +57,16 @@
 .gwOver:focus-visible { outline:2px solid var(--gold-hi); outline-offset:2px }
 .gwGrant small { flex:1 0 100%; color:var(--ink-dim) }
 .gwAside { margin:10px 0 0; font-size:14px; color:var(--ink-dim) }
+.gwAssigned[data-below=true] { margin-left:18px; padding-left:12px; border-left:var(--line) }
+.gwResult section { padding-top:8px }
+.gwPass { flex:1 0 100% }
+.gwPass form { display:flex; flex-wrap:wrap; align-items:end; gap:10px 16px; padding:8px 0 }
+.gwPass form p { flex:1 0 100%; max-width:760px }
+.gwPass fieldset { display:flex; flex-wrap:wrap; gap:6px 14px; border:0; padding:0; min-width:0 }
+.gwPass fieldset label { display:flex; gap:6px; align-items:center }
+.gwPass form>label { display:grid; gap:4px }
+.gwPass [type=number] { width:88px; padding:7px; color:var(--ink); background:#0f1114; border:var(--line); border-radius:6px }
+.netLineage { display:grid; gap:4px; margin:8px 0; font-size:14px }
+.netLineage div { display:grid; grid-template-columns:130px 1fr; gap:10px }
+.netLineage dt { color:var(--ink-dim) }
+.netLineage dd { margin:0; overflow-wrap:anywhere }

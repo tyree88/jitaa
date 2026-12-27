@@ -68,7 +68,7 @@ class RecoveryTests(unittest.TestCase):
                     for sock in (server, worker):
                         cleanup.enter_context(sock)
                         sock.settimeout(2)
-                    host.channels["a"] = server
+                    self.assertTrue(host._bind_worker("a", server))
                     if action == "initial":
                         host.approve("a", "alpha", "initial")
                     else:
@@ -96,12 +96,23 @@ class RelayTests(unittest.TestCase):
         for sock in [server, client]:
             cleanup.enter_context(sock)
             sock.settimeout(2)
-        self.host.channels["a"] = server
+        self.assertTrue(self.host._bind_worker("a", server))
         self.host.approve("a", "alpha", "first")
         self.client = client
         self.pool = cleanup.enter_context(ThreadPoolExecutor(1))
         self.model = cleanup.enter_context(patch("live.Session")).return_value
         self.model.select.return_value = {"resource": "alpha"}
+
+    def test_only_a_bind_that_succeeded_leaves_a_channel(self):
+        server = self.host.channels["a"]
+        other, peer = socket.socketpair()
+        for sock in (other, peer):
+            self.host.cleanup.enter_context(sock)
+        self.assertTrue(self.host._bind_worker("c", other))
+        self.assertIs(self.host.channels["c"], other)
+        self.assertFalse(self.host._bind_worker("a", peer))
+        self.assertFalse(self.host._bind_worker("d", None))
+        self.assertEqual(self.host.channels, {"a": server, "c": other})
 
     def exchange(self, message):
         self.client.sendall(json.dumps(message).encode() + b"\n")
@@ -116,7 +127,7 @@ class RelayTests(unittest.TestCase):
     def test_verified_backup(self):
         with ExitStack() as cleanup:
             host = Host(None, cleanup, example="release")
-            host.channels["b"] = self.host.channels["a"]
+            self.assertTrue(host._bind_worker("b", self.host.channels["a"]))
             self.host = host
             host.port = 1
             host.approve("b", "backup", "first")
@@ -154,7 +165,7 @@ class RelayTests(unittest.TestCase):
         # One order of 3 units and one worker. Only the units in the host's own store change, not the order.
         with ExitStack() as cleanup:
             host = Host(None, cleanup, example="order")
-            host.channels["a"] = self.host.channels["a"]
+            self.assertTrue(host._bind_worker("a", self.host.channels["a"]))
             for units, finding in [(2, False), (3, True), (2, False)]:
                 host.tasks["a"] = ("stock", units)
                 key = f"check-{len(host.reads)}"
@@ -180,7 +191,7 @@ class RelayTests(unittest.TestCase):
                     for sock in (server, client):
                         cleanup.enter_context(sock)
                         sock.settimeout(2)
-                    host.channels["a"] = server
+                    self.assertTrue(host._bind_worker("a", server))
                     host.port = 1
                     host.approve("a", resource, "one")
                     selection = {"resource": resource}
@@ -236,6 +247,129 @@ class RelayTests(unittest.TestCase):
             self.assertTrue(result["released"])
             with self.assertRaises(PermissionError):
                 self.host.publish("a", "first", True, result["request"])
+
+
+class WorkerProofTests(unittest.TestCase):
+    def open_pair(self, cleanup):
+        host = Host(None, cleanup)
+        pairs = {}
+        for alias in ("a", "b"):
+            server, client = socket.socketpair()
+            for sock in (server, client):
+                cleanup.enter_context(sock)
+                sock.settimeout(2)
+            self.assertTrue(host._bind_worker(alias, server))
+            pairs[alias] = (server, client)
+        return host, pairs
+
+    @unittest.skipIf(ENGINE != "rust", "Compiled Workers runs when Rust is selected (#329)")
+    def test_wrong_python_lookup_denies_with_zero_reads_and_correct_call_passes(self):
+        with ExitStack() as cleanup:
+            host, pairs = self.open_pair(cleanup)
+            server_a, client_a = pairs["a"]
+            server_b, client_b = pairs["b"]
+            host.approve("a", "alpha", "k1")
+            # Positive control: the bound worker passes on its own channel.
+            client_a.sendall(b'{"resource":"alpha"}\n')
+            ok = host.read("a", "k1")
+            self.assertEqual(host.receive(client_a), {"region": "east"})
+            self.assertEqual((ok["reads"], ok["released"], ok["reason"]), (1, True, "approved"))
+            self.assertEqual(host.command("engine")["by_rust"], 2)
+
+            # Corrupt Python's channel table so Python maps worker B's socket to alias A.
+            host.channels["a"] = server_b
+            del host.channels["b"]
+            before = len(host.reads)
+            client_b.sendall(b'{"resource":"alpha"}\n')
+            denied = host.read("a", "k1")
+            self.assertEqual((denied["reads"], denied["released"], denied["reason"]), (0, False, "wrong_worker"))
+            self.assertEqual(host.receive(client_b), {"denied": True})
+            self.assertEqual(len(host.reads), before)
+            self.assertEqual(host.verify(server_b), "b")
+            self.assertEqual(host.verify(server_a), "a")
+
+            # An unbound socket placed in Python's channel table also proves nobody.
+            server_c, client_c = socket.socketpair()
+            for sock in (server_c, client_c):
+                cleanup.enter_context(sock)
+                sock.settimeout(2)
+            host.channels["a"] = server_c
+            self.assertIsNone(host.verify(server_c))
+            client_c.sendall(b'{"resource":"alpha"}\n')
+            unbound = host.read("a", "k1")
+            self.assertEqual(host.receive(client_c), {"denied": True})
+            self.assertEqual((unbound["reads"], unbound["released"], unbound["reason"]), (0, False, "wrong_worker"))
+            self.assertEqual(len(host.reads), before)
+
+    @unittest.skipIf(ENGINE != "rust", "Compiled Workers runs when Rust is selected (#329)")
+    def test_replaced_closed_and_missing_channels_prove_nobody_at_call_and_release(self):
+        # 1. Missing channel (None) proves nobody at invoke and at publish.
+        with ExitStack() as cleanup:
+            host, pairs = self.open_pair(cleanup)
+            host.approve("a", "alpha", "k1")
+            self.assertIsNone(host.verify(None))
+            with self.assertRaises(PermissionError):
+                host.tool.invoke(None, {"action": "metadata.read", "resource": "alpha", "handle": host.handles["k1"]})
+            self.assertEqual(len(host.reads), 0)
+            self.assertEqual(host.authority.events[-1]["reason"], "wrong_worker")
+
+        # 2. Replaced worker proves nobody at invoke and again before release.
+        with ExitStack() as cleanup:
+            host, pairs = self.open_pair(cleanup)
+            server_a, client_a = pairs["a"]
+            host.approve("a", "alpha", "k1")
+            host._workers["a"].instance_id = object()
+            self.assertIsNone(host.verify(server_a))
+            client_a.sendall(b'{"resource":"alpha"}\n')
+            res = host.read("a", "k1")
+            self.assertEqual(host.receive(client_a), {"denied": True})
+            self.assertEqual((res["reads"], res["released"], res["reason"]), (0, False, "wrong_worker"))
+
+        with ExitStack() as cleanup:
+            host, pairs = self.open_pair(cleanup)
+            server_a, client_a = pairs["a"]
+            host.approve("a", "alpha", "k1")
+            def replace_before_release(kind, _req):
+                if kind == "lookup":
+                    host._workers["a"].instance_id = object()
+            host.progress = replace_before_release
+            client_a.sendall(b'{"resource":"alpha"}\n')
+            res = host.read("a", "k1")
+            self.assertEqual(host.receive(client_a), {"denied": True})
+            self.assertEqual((res["reads"], res["released"], res["reason"]), (1, False, "wrong_recipient"))
+
+        # 3. Closed channel proves nobody at invoke and again before release.
+        with ExitStack() as cleanup:
+            host, pairs = self.open_pair(cleanup)
+            server_a, _ = pairs["a"]
+            host.approve("a", "alpha", "k1")
+            server_a.close()
+            self.assertIsNone(host.verify(server_a))
+            with self.assertRaises(PermissionError):
+                host.tool.invoke(server_a, {"action": "metadata.read", "resource": "alpha",
+                                            "handle": host.handles["k1"]})
+            self.assertEqual(len(host.reads), 0)
+            self.assertEqual(host.authority.events[-1]["reason"], "wrong_worker")
+
+        with ExitStack() as cleanup:
+            host, pairs = self.open_pair(cleanup)
+            server_a, client_a = pairs["a"]
+            host.approve("a", "alpha", "k1")
+            def close_before_release(kind, _req):
+                if kind == "lookup":
+                    server_a.close()
+            host.progress = close_before_release
+            client_a.sendall(b'{"resource":"alpha"}\n')
+            res = host.read("a", "k1")
+            self.assertEqual((res["reads"], res["released"], res["reason"]), (1, False, "wrong_recipient"))
+
+        # 4. Retiring unbinds in Rust even if a duplicate check is attempted.
+        with ExitStack() as cleanup:
+            host, pairs = self.open_pair(cleanup)
+            server_a, _ = pairs["a"]
+            self.assertEqual(host.verify(server_a), "a")
+            host.command("retire", alias="a")
+            self.assertIsNone(host.verify(server_a))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import logging
 import re
 import secrets
 from contextlib import contextmanager, suppress
-from dataclasses import astuple, dataclass
+from dataclasses import dataclass
 from math import isfinite
 from threading import Condition, RLock, Thread
 from types import MappingProxyType
@@ -163,6 +163,21 @@ def usable(now):
         return type(now) in (int, float) and isfinite(now)
     except OverflowError:
         return False
+
+
+def _reading(clock):
+    """One sample for a decision. None for a fault or a reading from 2**53, where a float skips whole seconds (PFL-132)."""
+    try:
+        now = clock()
+        return now if usable(now) and abs(now) < 1 << 53 else None
+    except Exception:
+        return None
+
+
+def _texts(message, keys):
+    """True for a dict with exactly these keys whose values are all text that JSON can carry."""
+    return (isinstance(message, dict) and set(message) == keys
+            and all(type(value) is str and not re.search(r"[\ud800-\udfff]", value) for value in message.values()))
 # P29 modes. No policy-defined exception exists yet, so a requirement has none.
 NARROWING = ("recommend", "require")
 
@@ -444,8 +459,8 @@ class Authority:
         only its store knows whether it landed.
 
         Limit: when a commit fails on a store that has no `revoke`, the write is kept as `failed` and nothing waits for
-        it, though that store may still apply it. Check the store for each `failed` write before another authority
-        starts. No code does."""
+        it, though that store may still apply it. Before another authority starts, have the store finish or refuse
+        each `failed` write: a check that finds no effect yet does not show that none will come. No code does."""
         if self._lock._is_owned():
             # Its own log or clock called. That call could confirm while the record that called it is unwritten.
             raise ConnectionError("The host cannot decide")
@@ -973,6 +988,18 @@ class Authority:
                                    request_id, worker, resource)
                 raise PermissionError("Access denied")
             reference = secrets.token_hex(12)
+            now = self._sample()
+            # Nothing sweeps a lapsed assignment, so its deadline ends it here. An unusable clock releases nothing.
+            ended = {
+                name for name, case in self._escalations.items()
+                if case["state"] == "accepted"
+                and (getattr(self._assignments.get(case["handle"]), "state", None) not in OPEN
+                     or usable(now) and now >= self._assignments[case["handle"]].deadline)
+            }
+            for name in ended:
+                del self._escalations[name]
+            for given in [given for given, named in self._references.items() if named in ended]:
+                del self._references[given]
             held = sum(self._escalations[case]["worker"] == worker for case in self._references.values())
             if held >= self.ESCALATION_LIMIT:
                 # A reference that names no case. Taking it reads like any unanswered case.
@@ -1059,7 +1086,7 @@ class Authority:
                 # A retry after the assignment ended returns nothing and records no grant.
                 self.record_denial("take", "ended", request_id, worker, case["resource"])
                 raise PermissionError("Access denied")
-            case["state"], case["key"] = "accepted", key
+            case["state"], case["key"], case["handle"] = "accepted", key, handle
             # The assignment is committed. A clock fault now must not lose the handle.
             self._audit(self._event(None, worker, "take", "approved", request_id, case["resource"],
                                            self._sample()))
@@ -1344,6 +1371,8 @@ class Authority:
 
     def authorize(self, worker, handle, action, resource, request_id, phase, adapter=None):
         """Return pinned fields, or None for the approval-time host projection."""
+        if type(phase) is not str or phase not in ("invoke", "release", "launch", "bind"):
+            raise ValueError("Invalid metadata phase")
         with self._lock:
             assignment = self._assignments.get(handle)
             now = self._sample()
@@ -1471,13 +1500,7 @@ class MetadataTool:
         self.store = store  # prepare, commit, abort and optionally revoke for metadata.write; None offers no writes
 
     def _admit(self, message, keys, phase, request_id):
-        if (
-            not isinstance(message, dict)
-            or set(message) != keys
-            or not all(type(value) is str for value in message.values())
-            # JSON may decode an unpaired surrogate that cannot cross the UTF-8 boundary.
-            or any(re.search(r"[\ud800-\udfff]", value) for value in message.values())
-        ):
+        if not _texts(message, keys):
             self.authority.record_denial(phase, "malformed_request", request_id)
             raise PermissionError("Access denied")
 
@@ -1724,11 +1747,7 @@ class Conversations:
 
     def _now(self):
         """One sample per decision. None when the clock cannot be trusted, however it fails."""
-        try:
-            now = self.clock()
-            return now if type(now) in (int, float) and isfinite(now) else None
-        except Exception:
-            return None
+        return _reading(self.clock)
 
     def _record(self, conversation, actor, phase, reason, now, **terms):
         # Record decisions and permit terms, never message text.
@@ -1816,7 +1835,7 @@ class Conversations:
         disclosure decision; the replacement inherits nothing else, not even an unanswered question."""
         try:
             replacement = self.verify(channel)
-        except OSError:
+        except Exception:
             replacement = None
         with self._lock:
             now = self._now()
@@ -1885,14 +1904,12 @@ class Conversations:
     def _admit(self, channel, message, keys, phase):
         try:
             worker = self.verify(channel)
-        except OSError:
+        except Exception:
             worker = None
         if worker is None:
             self._record(None, None, phase, "unverified", self._now())
             raise PermissionError("Access denied")
-        if (not isinstance(message, dict) or set(message) != keys
-                or not all(type(value) is str for value in message.values())
-                or any(re.search(r"[\ud800-\udfff]", value) for value in message.values())
+        if (not _texts(message, keys)
                 or ("conversation" in keys and not self.REFERENCE.fullmatch(message["conversation"]))
                 or not all(IDENTIFIER.fullmatch(message[key]) for key in keys & {"recipient", "purpose"})
                 or ("text" in keys and not 0 < len(json.dumps(message["text"])) - 2 <= self.LIMIT)):
@@ -2134,14 +2151,12 @@ class _RustConversations(Conversations):
     def _proved(self, channel):
         try:
             return self.verify(channel)
-        except OSError:
+        except Exception:
             return None
 
     def _heard(self, act, channel, message, *keys):
         worker = self._proved(channel)
-        shaped = (isinstance(message, dict) and set(message) == set(keys)
-                  and all(type(value) is str and not re.search(r"[\ud800-\udfff]", value) for value in message.values()))
-        return self._decided(act, worker, tuple(message[key] for key in keys) if shaped else None)
+        return self._decided(act, worker, tuple(message[key] for key in keys) if _texts(message, set(keys)) else None)
 
     def permit(self, owner, sender, recipient, purpose, duration, questions=1, replies=1, *, task=None):
         return self._decided("permit", (owner, sender, recipient, purpose, duration, questions, replies), task)
@@ -2397,11 +2412,7 @@ class Declassifier:
         self._adopt("policy", checked, [key + (parameter,) for key, parameter in checked.items()])
 
     def _now(self):
-        try:
-            now = self.clock()
-            return now if type(now) in (int, float) and isfinite(now) else None
-        except Exception:
-            return None  # Any clock fault refuses, however it fails.
+        return _reading(self.clock)  # Any clock fault refuses, however it fails.
 
     def record(self, source, value, reader, *, task=None):
         """The host records a confidential value that this worker read. Agents never supply evidence."""
@@ -2452,14 +2463,12 @@ class Declassifier:
     def _admit(self, channel, message, keys, phase):
         try:
             worker = self.verify(channel)
-        except OSError:
+        except Exception:
             worker = None
         if worker is None:
             self._refuse(None, phase)
         references = keys & {"evidence", "decision"}
-        if (not isinstance(message, dict) or set(message) != keys
-                or not all(type(value) is str for value in message.values())
-                or any(re.search(r"[\ud800-\udfff]", value) for value in message.values())
+        if (not _texts(message, keys)
                 or not all(self.REFERENCE.fullmatch(message[key]) for key in references)
                 or len(message.get("output", "")) > self.OUTPUT_LIMIT):
             self._refuse(worker, phase)
@@ -2544,7 +2553,11 @@ class Declassifier:
             elif decision.source in self._protected and self._pins(
                     self._audience(worker), decision.source, now, decision.transform, decision.parameter, reference):
                 reason = "inference_limit"  # Rechecked with current policy and everything delivered since.
-            elif not self._releasable(decision):
+            elif not self._releasable(decision) or not (
+                    # The callback runs under this lock and could change what it was asked to release.
+                    decision.state == "approved" and self._evidence.get(decision.evidence) is evidence
+                    and self._policy.get((decision.proposer, decision.recipient, decision.purpose, decision.source,
+                                          decision.transform)) == decision.parameter):
                 reason = "release_refused"
             else:
                 reason = "approved"
