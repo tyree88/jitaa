@@ -14,12 +14,12 @@ Two adapters are held to one contract of 13 lines. This page says what a real ru
 
 ## The matrix
 
-This is the printed result for `7540c0d413d401b50d4b39d389c99aac5c1ab743`. The commit that put it here changes only documents, so the code of both runs is the code of that commit.
+This is the printed result for `c55a23d8d42c546203143d62bf41861bb9a27eed`. The commit that put it here changes only documents, so the code of both runs is the code of that commit.
 
 | The contract | Kubernetes read | PostgreSQL write |
 | --- | --- | --- |
 | 1. Only the verified worker that a grant names can use it | enforced | enforced |
-| 2. The grant fixes the action, resource and route | enforced | enforced |
+| 2. The grant fixes the action, resource and route | enforced | partially enforced |
 | 3. The decision comes before the provider call | enforced | enforced |
 | 4. Only the approved output leaves | enforced | enforced |
 | 5. A second check comes before the release | enforced | enforced |
@@ -34,7 +34,7 @@ This is the printed result for `7540c0d413d401b50d4b39d389c99aac5c1ab743`. The c
 
 Kubernetes read:
 
-- Engine `7540c0d413d401b50d4b39d389c99aac5c1ab743`. Kubernetes v1.37.4+k3s1, `rancher/k3s@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a`. Python 3.12.3. 2026-12-27T14:16:21+00:00.
+- Engine `c55a23d8d42c546203143d62bf41861bb9a27eed`. Kubernetes v1.37.4+k3s1, `rancher/k3s@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a`. Python 3.12.3. 2026-12-27T14:35:42+00:00.
 - `PYTHONPATH=.:examples/example-app/runtime python3 -B examples/example-app/test/task_status_live.py --record FILE`: 38 rows, 0 failed.
 - SHA-256: `task_status.py` `b548356f1d7324d77ec80d7dfcdfff979fe5cb49d3a24dd45b2f6ec8630ed346`, `cluster.py` `1070bb0873c6674467b2a0b9635b6769ca4eea35262f49958c90eeced3b8129e`, `task_status_live.py` `4700a57660fc38443664925bfa0225794a3575fb4b24f56a2436699a055bb677`
 - Line 9, partially enforced: The run ends the host. It does not kill the process, which holds the engine and the adapter together.
@@ -44,16 +44,18 @@ Kubernetes read:
 
 PostgreSQL write:
 
-- Engine `7540c0d413d401b50d4b39d389c99aac5c1ab743`. PostgreSQL 17.10, `postgres:17-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193`. Python 3.12.3. 2026-12-27T14:16:48+00:00.
-- `PYTHONPATH=.:tests python3 -B -m examples.postgres.prove --record FILE`: 26 rows, 0 failed.
-- SHA-256: `store.py` `3184844fbcaa9e26141da461deec8fed7c2bb9111375fc62f661004ca2cdfd46`, `fixture.py` `585068bb724e0869585acf5ad7367a8c1209eb78082c893ffb7e0b9b44bab253`, `prove.py` `dd56b70f53d90b7767d0fbbf0d77dbe0e36aa52867d70ef9449f74a436a12836`
+- Engine `c55a23d8d42c546203143d62bf41861bb9a27eed`. PostgreSQL 17.10, `postgres:17-alpine@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193`. Python 3.12.3. 2026-12-27T14:36:10+00:00.
+- `PYTHONPATH=.:tests python3 -B -m examples.postgres.prove --record FILE`: 27 rows, 0 failed.
+- SHA-256: `store.py` `3184844fbcaa9e26141da461deec8fed7c2bb9111375fc62f661004ca2cdfd46`, `fixture.py` `585068bb724e0869585acf5ad7367a8c1209eb78082c893ffb7e0b9b44bab253`, `prove.py` `e8a493e3bb573679951162ae43a0a156eee4240bf5cf0aad633eb8e5aa463dc2`
+- Line 2, partially enforced: The engine refuses a changed route label. The store does not read that label, so a store that points at another server is not noticed.
 - Line 9, partially enforced: The run ends the host. It does not kill the process, which holds the engine and the adapter together.
 - Line 10, partially enforced: The run pauses the database, and once makes the client's call fail before it is sent. The adapter alone cannot be lost, because it runs in the process of the engine.
-- Line 13, partially enforced: Only while the host runs, because it keeps the failure in memory.
+- Line 13, partially enforced: Only for the same grant, only with the review policy that the run sets, and only while the host runs, because it keeps the failure in memory. A new grant can write again.
 
 ## What the words do not say
 
 - **Mediated access, not revoked credentials.** After a task ended, each adapter's own credential still works, and each run measures that: Kubernetes with the adapter's token, PostgreSQL with the writer's password in the row "the same write of A without the engine". The engine, the adapter and the worker's missing network stand between a task and that credential.
+- The PostgreSQL route is a label that the host writes. The engine compares it with the grant, but `store.py` does not read it. The Kubernetes adapter does read the targets that its route names.
 - The Kubernetes server is a throwaway k3s API server with made-up objects and no pods. The PostgreSQL server is a throwaway container with two made-up rows. Both ran on one arm64 Mac with Docker 29.10.1.
 - The counts of Kubernetes requests come from the API server's own audit log. For PostgreSQL, the requests come from the server's own log, which records a `commit_write` call when it starts. So a call that is held or rolled back still counts, and `pg_stat_statements`, which skips a call that fails, would not show it. The commits come from the ledger table `writes` and the rows of `records`, which the administrator reads over a connection of their own. The counts of admitted calls come from the engine's records.
 - The ledger is a table of this adapter's schema. PostgreSQL commits it in the same transaction as the effect, but a bug in that schema would show in the ledger and in the row alike.
