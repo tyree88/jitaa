@@ -3,7 +3,8 @@ import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import {mkdtemp,rm,writeFile} from 'node:fs/promises'
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises'
+import {fileURLToPath} from 'node:url'
 import {tmpdir} from 'node:os'
 import {delimiter,join} from 'node:path'
 import {binding,feeds,revision} from '../runtime/feeds.mjs'
@@ -418,4 +419,32 @@ test('two executions never share the session of a stateful HTTP server, and a re
   const c=await open('C')
   assert.equal(c.first.count,1)
   assert.ok(![a.first.session,b.first.session].includes(c.first.session))
+})
+
+test('a local server that is connected again revives no approval',{timeout:20000},async t=>{
+  const home=await mkdtemp(join(tmpdir(),'ea-local-')),log=join(home,'log'),previous=process.env.HOME
+  process.env.HOME=home
+  await writeFile(join(home,'.claude.json'),JSON.stringify({mcpServers:{Local:{command:process.execPath,
+    args:[fileURLToPath(new URL('machine-fixture.mjs',import.meta.url))],env:{TEST_LOG:log}}}}))
+  const server=createServer((req,res)=>hub.mcp(req,res,status=>{res.writeHead(status);res.end()})).listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const origin='http://127.0.0.1:'+server.address().port,hub=feeds(':memory:',origin),c=new Client({name:'Reader',version:'1'})
+  t.after(async()=>{await c.close();hub.close();server.closeAllConnections();server.close();process.env.HOME=previous;await rm(home,{recursive:true})})
+  const send=input=>hub.command('owner',input,(status,data)=>({status,...data}))
+  const source=name=>hub.snapshot('owner').sources.find(s=>s.name===name)
+  const until=async(name,state)=>{for(let i=0;source(name)?.state!==state;i++){assert.ok(i<500,state);await delay(10)}}
+  const [{id,version}]=(await send({action:'machine'})).servers
+  const connect=()=>send({action:'connect',config:{name:'Local',id,version,confirmed:true}}).then(()=>until('Local','Synced'))
+  await connect()
+  const reg=await send({action:'add',config:{name:'Reader',type:'gateway',route:{server:source('Local').id,tool:'read_status',fields:['ready'],input:{},trusted:true}}})
+  await c.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{headers:{authorization:'Bearer '+reg.credential}}}))
+  const read=()=>c.callTool({name:'read_status',arguments:{}}),first=read()
+  await until('Reader','Needs approval')
+  await send({action:'decision',decision:'approve',id:reg.id,execution:source('Reader').gateway.execution})
+  assert.deepEqual((await first).structuredContent,{ready:3})
+  process.kill(Number(await readFile(log+'.pid','utf8')))
+  await until('Local','Stale')
+  await connect()
+  assert.equal((await read()).isError,true)
+  assert.deepEqual([source('Reader').gateway.released,await readFile(log,'utf8')],[1,'started\ncalled\nstarted\n'])
 })
