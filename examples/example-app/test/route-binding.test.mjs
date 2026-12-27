@@ -201,3 +201,62 @@ test('refresh retires the changed tool only, even when its old definition return
   }
   assert.deepEqual(calls,['stable','changing','stable','stable'])
 })
+
+test('a fixed HTTP tool still asks for its first approval after a failed listing, and only once',{timeout:20000},async t=>{
+  let refresh,down=false
+  const timer=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
+    if(ms===60000 && fn.name==='refreshFeed') refresh=fn
+    return timer(fn,ms,...args)
+  })
+  const calls=[]
+  const server=createServer(async(req,res)=>{
+    if(req.url!=='/provider') return hub.mcp(req,res,status=>{res.writeHead(status);res.end()})
+    if(down){res.writeHead(500);return res.end()}
+    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
+    const service=new McpServer({name:'Directory',version:'1'})
+    service.registerTool('stable',{description:'stable',annotations:{readOnlyHint:true}},async()=>{
+      calls.push('stable')
+      return {content:[],structuredContent:{ready:true,private:'withheld'}}
+    })
+    res.on('close',()=>service.close())
+    await service.connect(transport)
+    await transport.handleRequest(req,res)
+  }).listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const origin='http://127.0.0.1:'+server.address().port
+  const hub=feeds(':memory:',origin)
+  t.after(()=>{hub.close();server.closeAllConnections();server.close()})
+  const send=input=>hub.command('owner',input,(status,data)=>({status,...data}))
+  const source=id=>hub.snapshot('owner').sources.find(s=>s.id===id)
+  async function until(fn){
+    for(let i=0;i<500;i++){if(fn()) return;await delay(10)}
+    assert.fail('timed out waiting for feed')
+  }
+  async function failAndRecover(id){
+    down=true
+    refresh()
+    await until(()=>source(id).state==='Stale')
+    down=false
+    await send({action:'retry',id})
+    await until(()=>source(id).state==='Synced')
+  }
+  const {id}=await send({action:'add',config:{name:'Directory',type:'mcp',url:origin+'/provider'}})
+  await until(()=>source(id)?.state==='Synced')
+  const route={server:id,tool:'stable',fields:['ready'],input:{},trusted:true}
+  const reg=await send({action:'add',config:{name:'Reader',type:'gateway',route}})
+  const c=new Client({name:'Reader',version:'1'})
+  await c.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{
+    headers:{authorization:'Bearer '+reg.credential}}}))
+  t.after(()=>c.close())
+  await failAndRecover(id)
+  const read=()=>c.callTool({name:'stable',arguments:{}})
+  const first=read()
+  await until(()=>source(reg.id).state==='Needs approval')
+  const execution=source(reg.id).gateway.execution
+  assert.equal((await send({action:'decision',decision:'approve',execution,id:reg.id})).status,200)
+  assert.deepEqual((await first).structuredContent,{ready:true})
+  await failAndRecover(id)
+  assert.equal((await read()).isError,true)
+  assert.deepEqual(calls,['stable'])
+})

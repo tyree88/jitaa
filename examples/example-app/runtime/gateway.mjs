@@ -558,20 +558,20 @@ export class Gateway {
         worker:{type:'string',enum:[...new Set(open.flatMap(p=>p.recipients))]},
         reads:{type:'integer',minimum:1},seconds:{type:'integer',minimum:1}}}}]
   }
+  // A listed HTTP tool never requested can ask for its first approval after a retry.
+  // Never migrate a pending or existing assignment.
+  first(rule){
+    if(!rule.address && !this.grants.has(route(rule))){
+      const feed=this.inventory().find(s=>s.id===rule.source)
+      if(feed) rule.revision=feed.revision
+    }
+    return rule
+  }
   route(name,args){
     if(!this.cfg.dynamic) return name===this.cfg.tool&&!Object.keys(args).length?
-      {tool:name,provider:this.cfg.url,revision:this.cfg.revision,address:this.cfg.address,projection:this.cfg.fields,input:this.cfg.input,
-        fixed:true,source:this.cfg.server,connection:this.cfg.connection,digest:this.cfg.digest}:null
-    if(this.remote.has(name)&&!Object.keys(args).length){
-      const rule={...this.remote.get(name)}
-      // A previously listed but never requested HTTP tool can ask for its first
-      // approval after a retry. Never migrate a pending or existing assignment.
-      if(!rule.address && !this.grants.has(route(rule))){
-        const feed=this.inventory().find(s=>s.id===rule.source)
-        if(feed) rule.revision=feed.revision
-      }
-      return rule
-    }
+      this.first({tool:name,provider:this.cfg.url,revision:this.cfg.revision,address:this.cfg.address,projection:this.cfg.fields,input:this.cfg.input,
+        fixed:true,source:this.cfg.server,connection:this.cfg.connection,digest:this.cfg.digest}):null
+    if(this.remote.has(name)&&!Object.keys(args).length) return this.first({...this.remote.get(name)})
     if(!Object.hasOwn(checks,name)||Object.keys(args).some(k=>k!=='uid'&&k!=='source')) return
     const spec=checks[name]
     const matches=this.catalog.get(spec.kind)?.filter(t=>t.uid===args.uid &&
