@@ -15,7 +15,7 @@ def downloads():
 class DownloadRetryTests(unittest.TestCase):
     def test_downloads_have_bounded_transient_retries(self):
         commands = downloads()
-        self.assertEqual(len(commands), 7)
+        self.assertEqual(len(commands), 5)
         for cmd in commands:
             with self.subTest(cmd=cmd):
                 self.assertEqual(cmd[1], "-q")
@@ -72,6 +72,15 @@ class DownloadRetryTests(unittest.TestCase):
         code, calls, _ = self.run_download([404])
         self.assertNotEqual(code, 0)
         self.assertEqual(calls, 1)
+
+    def test_checksums_are_pinned_not_fetched_from_same_host(self):
+        text = SCRIPT.read_text()
+        self.assertNotIn("rustup-init.sha256", text)
+        self.assertNotIn("SHASUMS256.txt", text)
+        self.assertIn("https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-unknown-linux-gnu/rustup-init", text)
+        self.assertNotIn("rustup/dist/", text)
+        self.assertIn('"62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125  rustup-init" | sha256sum -c', text)
+        self.assertIn('"9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af  node-v26.15.0-linux-arm64.tar.xz" | sha256sum -c', text)
 
 if __name__ == "__main__":
     unittest.main()

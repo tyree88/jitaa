@@ -89,12 +89,12 @@ for (const example of ['storage', 'release', 'order']) test(example + ' authorit
   await run.expire()
 })
 
-test('missing weights never fall back to scripted discovery', async () => {
+for (const example of [undefined, 'order', 'release']) test(`missing weights never fall back to scripted discovery (${example ?? 'default'})`, async () => {
   const prior = process.env.EA_MODEL
   process.env.EA_MODEL = '/missing-model-for-test'
   try {
     const run = new Investigation()
-    await run.begin({ live: true })
+    await run.begin({ live: true, example })
     assert.equal(run.phase, 'inconclusive')
     assert.equal(run.events[0].reason, 'missing_weights')
     assert.equal(run.events.some(event => event.kind === 'proposed'), false)

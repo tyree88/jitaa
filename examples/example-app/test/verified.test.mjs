@@ -667,6 +667,167 @@ print(json.dumps(out))
   })
 })
 
+// #351. The hosts here are stand-ins that the test plays, not the gateway, so this says something about the client only.
+test('the client refuses a value, a frame or a handshake that is not clear, and keeps no channel after it',()=>{
+  const cases=`
+import json, os, socket
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+from ephemeral_agents import Agent
+
+
+def host(*answers):
+    "One client on a channel whose host opens the session and then gives these answers"
+    ours, theirs = socket.socketpair()
+    seen = []
+
+    def play():
+        lines = ours.makefile("rb")
+        for answer in (lambda req: {"result": {"protocolVersion": "2025-11-25"}}, None, *answers):
+            line = lines.readline()
+            if not line:
+                return
+            req = json.loads(line)
+            seen.append(req["method"])
+            if answer is None:
+                continue
+            reply = answer(req)
+            if reply is not None:
+                ours.sendall(reply if isinstance(reply, bytes) else json.dumps({"jsonrpc": "2.0", "id": req["id"], **reply}).encode() + b"\\n")
+        ours.shutdown(socket.SHUT_WR)
+
+    Thread(target=play, daemon=True).start()
+    return Agent(channel=theirs, timeout=1).__enter__(), seen, theirs
+
+
+def fails(call, *args):
+    try:
+        call(*args)
+    except Exception as error:
+        return type(error).__name__
+    return "answered"
+
+
+def got(call, *args):
+    try:
+        return call(*args)
+    except Exception as error:
+        return type(error).__name__
+
+
+good = lambda req: {"result": {"structuredContent": {"n": req["params"]["name"]}}}
+bare = lambda req: json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"structuredContent": {"n": "x"}}}).encode()
+out = {}
+for name, number in {"nan": float("nan"), "infinity": float("inf")}.items():
+    agent, seen, channel = host(good, good)
+    out[name] = [fails(agent.call_tool, "a", {"n": number}), got(agent.call_tool, "b"), seen.count("tools/call")]
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen()
+listener.settimeout(0.5)
+web = Agent(f"http://127.0.0.1:{listener.getsockname()[1]}/ops/mcp", "k", timeout=1)
+refused = fails(web._send, "initialize", {"n": float("nan")})
+try:
+    listener.accept()
+    touched = True
+except socket.timeout:
+    touched = False
+out["nan over http"] = [refused, touched]
+agent, seen, channel = host(bare)
+out["a cut frame"] = [fails(agent.call_tool, "a"), fails(agent.call_tool, "b"), channel.fileno(), seen.count("tools/call")]
+for name, raw in {"list": b"[1]\\n", "null": b"null\\n", "number": b"7\\n"}.items():
+    agent, seen, channel = host(lambda req, raw=raw: raw)
+    out[name] = [fails(agent.call_tool, "a"), channel.fileno()]
+out["a body"] = [fails(Agent._answer, {"id": "1"}, b"[1]", 100), Agent._answer({"id": "1"}, b'{"id": "1", "result": 1}', 100)]
+
+ours, theirs = socket.socketpair()
+def refuse():
+    for line in ours.makefile("rb"):
+        req = json.loads(line)
+        if "id" in req:
+            reply = {"error": {"code": -32602, "message": "no"}} if req["method"] == "initialize" else {"result": {}}
+            ours.sendall(json.dumps({"jsonrpc": "2.0", "id": req["id"], **reply}).encode() + b"\\n")
+Thread(target=refuse, daemon=True).start()
+out["initialize refused"] = [fails(Agent(channel=theirs, timeout=1).__enter__), theirs.fileno()]
+
+log = []
+class Stand(BaseHTTPRequestHandler):
+    def finish_with(self, status, body=b"", session=None):
+        self.send_response(status)
+        if session:
+            self.send_header("Mcp-Session-Id", session)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        log.append(req["method"])
+        if req["method"] == "initialize":
+            body = json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"protocolVersion": "2025-11-25"}}).encode()
+            self.finish_with(200, body, "s1")
+        else:
+            self.finish_with(500)
+
+    def do_DELETE(self):
+        log.append("DELETE")
+        self.finish_with(204)
+
+    def log_message(self, *_):
+        pass
+server = HTTPServer(("127.0.0.1", 0), Stand)
+Thread(target=server.serve_forever, daemon=True).start()
+web = Agent(f"http://127.0.0.1:{server.server_port}/ops/mcp", "k", timeout=2)
+out["initialized refused"] = [fails(web.__enter__), log, web._session]
+print(json.dumps(out))
+`
+  assert.deepEqual(JSON.parse(execFileSync(python,['-B','-c',cases],{env:{...process.env,PYTHONPATH:sdk},encoding:'utf8',timeout:30000})),{
+    nan:['ValueError',{n:'b'},1],
+    infinity:['ValueError',{n:'b'},1],
+    'nan over http':['ValueError',false],
+    'a cut frame':['RuntimeError','RuntimeError',-1,1],
+    list:['RuntimeError',-1],
+    null:['RuntimeError',-1],
+    number:['RuntimeError',-1],
+    'a body':['RuntimeError',{id:'1',result:1}],
+    'initialize refused':['RuntimeError',-1],
+    'initialized refused':['RuntimeError',['initialize','notifications/initialized','DELETE'],null],
+  })
+})
+
+// #351. A handshake that is interrupted, and a close that fails after it: the caller still gets the first error, and no session is left.
+test('an interrupt in the handshake reaches the caller, even when the close that follows fails',()=>{
+  const cases=`
+import json
+from ephemeral_agents import Agent
+
+
+class Stand(Agent):
+    "Its HTTP layer is a stand-in: it opens a session, is interrupted on the notification and fails to close."
+    calls = []
+
+    def _post(self, req, limit):
+        self.calls.append(req["method"])
+        if req["method"] == "initialize":
+            self._session = "s1"
+        elif req["method"] == "notifications/initialized":
+            raise KeyboardInterrupt
+        else:
+            raise RuntimeError("close failed")
+
+
+agent = Stand("http://127.0.0.1:1/ops/mcp", "k")
+try:
+    agent.__enter__()
+    caught = "entered"
+except BaseException as error:
+    caught = type(error).__name__
+print(json.dumps([caught, Stand.calls, agent._session]))
+`
+  assert.deepEqual(JSON.parse(execFileSync(python,['-B','-c',cases],{env:{...process.env,PYTHONPATH:sdk},encoding:'utf8',timeout:30000})),
+    ['KeyboardInterrupt',['initialize','notifications/initialized','close'],null])
+})
+
 // #214 stays true: the channel is only in the memory of the host that started the worker.
 test('a host that is killed takes the channel along, and the next host knows no such worker',{timeout:60000},async t=>{
   const {calls,url,control}=await setup(t)

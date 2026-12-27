@@ -4,10 +4,10 @@ PostgreSQL, not the host, decides whether a write or its cancellation came first
 both insert its request ID into `writes`, in the same transaction as their effect. The primary key lets one of them
 win, and makes the other wait until the first has finished. Needs PostgreSQL 17 for transaction_timeout."""
 
-import re
 import secrets
 import subprocess
 
+from authorization import IDENTIFIER
 from examples.postgres.fixture import docker
 from examples.postgres.provider import Unavailable
 
@@ -83,7 +83,7 @@ class Writes:
 
     def _call(self, function, *values):
         # psql parses backslash commands before binding. Only accept canonical identifiers.
-        if not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value) for value in values):
+        if not all(IDENTIFIER.fullmatch(value) for value in values):
             raise ValueError("Invalid write")
         places = ", ".join(f"${place}" for place in range(1, len(values) + 1))
         bound = " ".join(f"'{value}'" for value in values)

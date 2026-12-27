@@ -68,7 +68,7 @@ class RecoveryTests(unittest.TestCase):
                     for sock in (server, worker):
                         cleanup.enter_context(sock)
                         sock.settimeout(2)
-                    host.channels["a"] = server
+                    self.assertTrue(host._bind_worker("a", server))
                     if action == "initial":
                         host.approve("a", "alpha", "initial")
                     else:
@@ -96,12 +96,23 @@ class RelayTests(unittest.TestCase):
         for sock in [server, client]:
             cleanup.enter_context(sock)
             sock.settimeout(2)
-        self.host.channels["a"] = server
+        self.assertTrue(self.host._bind_worker("a", server))
         self.host.approve("a", "alpha", "first")
         self.client = client
         self.pool = cleanup.enter_context(ThreadPoolExecutor(1))
         self.model = cleanup.enter_context(patch("live.Session")).return_value
         self.model.select.return_value = {"resource": "alpha"}
+
+    def test_only_a_bind_that_succeeded_leaves_a_channel(self):
+        server = self.host.channels["a"]
+        other, peer = socket.socketpair()
+        for sock in (other, peer):
+            self.host.cleanup.enter_context(sock)
+        self.assertTrue(self.host._bind_worker("c", other))
+        self.assertIs(self.host.channels["c"], other)
+        self.assertFalse(self.host._bind_worker("a", peer))
+        self.assertFalse(self.host._bind_worker("d", None))
+        self.assertEqual(self.host.channels, {"a": server, "c": other})
 
     def exchange(self, message):
         self.client.sendall(json.dumps(message).encode() + b"\n")
@@ -116,7 +127,7 @@ class RelayTests(unittest.TestCase):
     def test_verified_backup(self):
         with ExitStack() as cleanup:
             host = Host(None, cleanup, example="release")
-            host.channels["b"] = self.host.channels["a"]
+            self.assertTrue(host._bind_worker("b", self.host.channels["a"]))
             self.host = host
             host.port = 1
             host.approve("b", "backup", "first")
@@ -154,7 +165,7 @@ class RelayTests(unittest.TestCase):
         # One order of 3 units and one worker. Only the units in the host's own store change, not the order.
         with ExitStack() as cleanup:
             host = Host(None, cleanup, example="order")
-            host.channels["a"] = self.host.channels["a"]
+            self.assertTrue(host._bind_worker("a", self.host.channels["a"]))
             for units, finding in [(2, False), (3, True), (2, False)]:
                 host.tasks["a"] = ("stock", units)
                 key = f"check-{len(host.reads)}"
@@ -180,7 +191,7 @@ class RelayTests(unittest.TestCase):
                     for sock in (server, client):
                         cleanup.enter_context(sock)
                         sock.settimeout(2)
-                    host.channels["a"] = server
+                    self.assertTrue(host._bind_worker("a", server))
                     host.port = 1
                     host.approve("a", resource, "one")
                     selection = {"resource": resource}
@@ -247,7 +258,7 @@ class WorkerProofTests(unittest.TestCase):
             for sock in (server, client):
                 cleanup.enter_context(sock)
                 sock.settimeout(2)
-            host.channels[alias] = server
+            self.assertTrue(host._bind_worker(alias, server))
             pairs[alias] = (server, client)
         return host, pairs
 
