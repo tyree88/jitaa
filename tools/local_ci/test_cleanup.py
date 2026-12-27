@@ -127,6 +127,47 @@ class LifecycleRecheckTests(unittest.TestCase):
             self.assertIn("unexpected runner before listening", str(cm.exception))
             self.assertFalse(any("ea-ci-job" in " ".join(a) and "run" in a for a in guest_calls))
 
+    def _lifecycle_to_listen(self, recheck, prelisten):
+        """Run lifecycle with the two GitHub job re-reads; stop at the runner-start call."""
+        run = {"id": 10, "run_attempt": 1, "head_sha": "head"}
+        queued = {"id": 20, "name": "acceptance"}
+        expected = {"GITHUB_REPOSITORY_ID": str(controller.REPO_ID)}
+        label = controller.label_for(run, queued["name"])
+        started = RuntimeError("reached runner start")
+
+        def fake_guest(vm, *args, **kwargs):
+            if args == ("sudo", "-u", "ea-ci", "env", "-i", "/usr/local/bin/ea-ci-prejob.sh"):
+                raise subprocess.CalledProcessError(1, args, stderr=b"mismatched GITHUB_REPOSITORY_ID")
+            if "--unit=ea-ci-job" in args:
+                raise started
+            return b""
+
+        runner = {"name": "ea-test", "id": 9, "busy": False, "labels": [{"name": label}]}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(controller, "command", return_value=b"tok\n"), \
+             patch.object(controller, "guest", side_effect=fake_guest), \
+             patch.object(controller, "api", side_effect=[run, queued | recheck, run, queued | prelisten]), \
+             patch.object(controller, "pages", return_value=[runner]), \
+             patch.object(controller, "authorize", return_value=expected):
+            with self.assertRaises(RuntimeError) as cm:
+                controller.lifecycle("ea-test", run, queued, Path(directory) / "log")
+        return cm.exception, started
+
+    def test_unclaimed_job_with_zero_runner_fields_reaches_listen(self):
+        # GitHub returns runner_id 0 and runner_name "" for a queued, unclaimed job.
+        unclaimed = {"runner_id": 0, "runner_name": "", "runner_group_id": 0}
+        error, started = self._lifecycle_to_listen(unclaimed, unclaimed)
+        self.assertIs(error, started)
+
+    def test_job_with_only_one_runner_field_set_halts_at_both_checks(self):
+        none = {"runner_id": 0, "runner_name": ""}
+        for partial in ({"runner_id": 5, "runner_name": ""}, {"runner_id": 0, "runner_name": "rogue"}):
+            with self.subTest(partial=partial):
+                error, _ = self._lifecycle_to_listen(partial, none)
+                self.assertIn("already claimed", str(error))
+                error, _ = self._lifecycle_to_listen(none, partial)
+                self.assertIn("before listening", str(error))
+
     def test_workflow_mismatch_at_recheck_halts_not_stale(self):
         import base64
         import test_controller

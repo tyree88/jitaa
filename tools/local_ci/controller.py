@@ -147,7 +147,7 @@ def lifecycle(vm, run, job, log):
     # Re-read eligibility after provisioning, immediately before issuing credentials.
     latest = api(repo_path(f"actions/runs/{run['id']}"))
     current = api(repo_path(f"actions/jobs/{job['id']}"))
-    if current.get("runner_id") is not None or current.get("runner_name") is not None:
+    if current.get("runner_id") or current.get("runner_name"):
         raise RuntimeError("Queued job was already claimed by an unexpected runner")
     expected = authorize(latest, current, fail_on_workflow_mismatch=True)
     if not expected or latest["run_attempt"] != run["run_attempt"]:
@@ -177,7 +177,7 @@ def lifecycle(vm, run, job, log):
     # inside the runner before checkout or candidate steps.
     prelisten_run = api(repo_path(f"actions/runs/{run['id']}"))
     prelisten_job = api(repo_path(f"actions/jobs/{job['id']}"))
-    if prelisten_job.get("runner_id") is not None or prelisten_job.get("runner_name") is not None:
+    if prelisten_job.get("runner_id") or prelisten_job.get("runner_name"):
         raise RuntimeError("Queued job was claimed by an unexpected runner before listening")
     if authorize(prelisten_run, prelisten_job, fail_on_workflow_mismatch=True) != expected:
         raise JobStaleError("Job changed after registration")
