@@ -806,3 +806,54 @@ fn a_run_and_a_read_pool_exclude_each_other() {
     approved(&mut host, "one", "alpha");
     assert_eq!(host.pool(Some(10), HashMap::new()), Err(Refusal::Malformed));
 }
+
+#[test]
+fn a_request_key_is_shared_between_commission_and_approve() {
+    let (mut host, _) = host();
+    // 1) A declined commission key cannot later be approved via approve().
+    assert!(matches!(
+        host.commission("owner", "declined-key", proposal("alpha"), false, 60, NOW),
+        Ok(None)
+    ));
+    let direct = Request {
+        worker: "region-check".into(),
+        action: "metadata.read".into(),
+        resource: "alpha".into(),
+        recipient: "region-check".into(),
+        duration: 60,
+        request_key: "declined-key".into(),
+        reads: None,
+        capability: None,
+        adapter: None,
+        effect: None,
+    };
+    assert_eq!(
+        host.approve("owner", None, false, direct, || NOW).err(),
+        Some(Refusal::KeyReused)
+    );
+
+    // 2) An approved request key cannot later be declined or approved via commission().
+    let direct2 = Request {
+        worker: "region-check".into(),
+        action: "metadata.read".into(),
+        resource: "alpha".into(),
+        recipient: "region-check".into(),
+        duration: 60,
+        request_key: "approved-key".into(),
+        reads: None,
+        capability: None,
+        adapter: None,
+        effect: None,
+    };
+    assert!(host.approve("owner", None, false, direct2, || NOW).is_ok());
+    assert_eq!(
+        host.commission("owner", "approved-key", proposal("alpha"), false, 60, NOW)
+            .err(),
+        Some(Refusal::KeyReused)
+    );
+    assert_eq!(
+        host.commission("owner", "approved-key", proposal("alpha"), true, 60, NOW)
+            .err(),
+        Some(Refusal::KeyReused)
+    );
+}

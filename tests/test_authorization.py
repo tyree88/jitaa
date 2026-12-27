@@ -2613,6 +2613,34 @@ class AuthorizationCases:
         self.escalate(caller=self.b)
         self.assertEqual(len(self.auth.escalations(self.owner)), 1)
 
+    # principle P15 P39
+    def test_terminal_accepted_escalations_release_their_slots(self):
+        limit = self.auth.ESCALATION_LIMIT
+        handles = []
+        for i in range(limit):
+            ref = self.escalate()["reference"]
+            self.auth.offer(self.owner, ref, duration=10, reads=1)
+            handles.append(self.take(ref, request_key=f"k{i}")["handle"])
+        # While all accepted assignments remain active, the next escalation still hits the limit.
+        self.escalate()
+        self.assertEqual(self.auth.events[-1]["reason"], "limit")
+        self.assertEqual(self.auth.escalations(self.owner), [])
+        # Once one accepted assignment ends, its slot is released for a new escalation.
+        self.auth.close(self.owner, handles[0], "cancelled")
+        self.escalate()
+        self.assertEqual(self.auth.events[-1]["reason"], "pending")
+        self.assertEqual(len(self.auth.escalations(self.owner)), 1)
+        # The slots of open assignments stay full until their deadline, also when the clock cannot be read.
+        self.escalate()
+        self.assertEqual(self.auth.events[-1]["reason"], "limit")
+        self.lab.now = float("nan")
+        self.escalate()
+        self.assertEqual(self.auth.events[-1]["reason"], "limit")
+        # An assignment that ended only by its deadline releases its slot, though no call touched its handle.
+        self.lab.now = 1000
+        self.escalate()
+        self.assertEqual(self.auth.events[-1]["reason"], "pending")
+
     # principle P29
     def test_a_required_narrower_operation_blocks_broader_access_without_a_provider_call(self):
         # P29: beta stands for the pickup check that a verified shortage makes unnecessary.
