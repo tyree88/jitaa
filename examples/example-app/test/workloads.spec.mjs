@@ -140,8 +140,8 @@ function fixture(){
     uid=kube(['create','-f','-','-o','jsonpath={.metadata.uid}'],JSON.stringify(deployment))
   }
   function remove(){
-    if (uid && kube(['get','deployment',name,'--ignore-not-found','-o','jsonpath={.metadata.uid}']) === uid)
-      kube(['delete','deployment',name,'--wait=true'])
+    if (uid) execFileSync('python3',['-B',fileURLToPath(new URL('./remove_fixture.py',import.meta.url)),name,uid],
+      {timeout:40000})
     uid=null
   }
   return {name,create,remove,getUID:()=>uid,container:deployment.spec.template.spec.containers[0]}
@@ -331,6 +331,10 @@ test('a repair needs its own approval, applies one exact patch and verifies roll
     const log=await history(page)
     const pending=log.findLast(e=>e.kind==='requested')
     expect(pending.trace.change.target.uid).toBe(getUID())
+    expect(pending.trace.context).toBe('kind-ea-824c')
+    expect(pending.trace.ownerRef).toMatch(/^(verified|local)-[0-9a-f]{32}$/)
+    expect(pending.trace.ownerRef).toBe(log.find(e=>e.kind==='commissioned').trace.ownerRef)
+    expect(pending.trace.executionRef).toBe(log.find(e=>e.kind==='bound'&&e.alias===pending.alias).trace.uid)
     const choice=(action,seq)=>page.evaluate(async body=>(await fetch('/ops/action',{
       method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
     })).status,{action,run:pending.run,seq})

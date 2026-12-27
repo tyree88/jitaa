@@ -1,3 +1,4 @@
+import {createHmac, randomBytes} from 'node:crypto'
 import {selectModel} from './gateway.mjs'
 import {feeds} from './feeds.mjs'
 import {loadPrincipals} from './principals.mjs'
@@ -50,6 +51,10 @@ export function playground(origin, createRun = () => new Investigation(), base='
     process.env.EA_OWNER_KEYS?loadPrincipals(process.env.EA_OWNER_KEYS):null)
   const sessionTtlMs=options.sessionTtlMs??3600_000
   const clock=options.clock??Date.now
+  // Opaque within this host lifetime. Neither a cookie nor a principal goes to the pod.
+  const referenceKey = randomBytes(32)
+  const ownerReference = (sid, auth) => (verified ? 'verified-' : 'local-') +
+    createHmac('sha256', referenceKey).update(JSON.stringify([sid, auth.principal, auth.workspace])).digest('hex').slice(0,32)
   const owners=new Map()
   const principals=new Map()
   const streams=new Map()
@@ -302,14 +307,14 @@ export function playground(origin, createRun = () => new Investigation(), base='
       const target = pinned && catalogs.get(sid)?.items.find(item => item.uid===input.uid)
       if (pinned && (!target || target.kind==='Job')) return reply(409)
       let selection
-      try{selection=await selectModel(input.modelId)}catch{return reply(503)}
+      try{selection=await (options.selectModel ?? selectModel)(input.modelId)}catch{return reply(503)}
       if(!selection) return reply(422)
       if(sessions.get(sid)!==run) return reply(409)
       const fresh = new PodRun()
       sessions.set(sid, fresh)
       catalogs.delete(sid)
       const question = input.question.trim()
-      fresh.begin({question,selection,...(diagnosis && {mode:'diagnose',focus:'both',...(target && {target})})})
+      fresh.begin({question,selection,...(diagnosis && {mode:'diagnose',ownerRef:ownerReference(sid,auth),focus:'both',...(target && {target})})})
       return reply(200, { run:fresh.id })
     }
     if (path === '/workloads') {
@@ -365,6 +370,13 @@ export function playground(origin, createRun = () => new Investigation(), base='
     if (path !== '/action' || !run) return reply(403)
     if (!input || typeof input !== 'object' || 'preset' in input || 'example' in input || 'provider' in input) return reply(400)
     if (run.example === 'workloads' && Object.keys(input).some(key => !['run','action','seq'].includes(key))) return reply(400)
+    if (run.mode === 'diagnose' && ['applyA','applyB'].includes(input.action)) {
+      // The request body may have stalled after the initial session check.
+      const current = await verifySession(sid)
+      if (!current.ok) return reply(current.status, current.body)
+      if (sessions.get(sid) !== run || (verified && clock() >= current.expiresAt)) return reply(409)
+      return reply(run.act(input.action, input.seq, ownerReference(sid,current)) ? 200 : 409)
+    }
     const accepted = await run.act(input.action, input.seq)
     return reply(accepted ? 200 : 409)
   }

@@ -25,6 +25,7 @@ export class PodRun extends Investigation {
   phase = 'automatic'
   requested = new Set()
   begin(plan) {
+    this.ownerRef = plan.ownerRef
     const task = Boolean(plan.target) || plan.mode === 'diagnose'
     this.ids = task && plan.focus !== 'both' ? [plan.focus] : ['a','b']
     this.workers = Object.fromEntries(this.ids.map(id => [id, {
@@ -73,13 +74,16 @@ export class PodRun extends Investigation {
     const trace = {}
     for (const key of ['pod','uid','image','capabilities','files','tool','path','args','size','digest',
       'data','model','prompt','instruction','terms','line','answer','sources','target','items','fields','check','seconds','limit','version','expires','ticket',
-      'change','turn','resources','options','evidence','goal','measured']) {
+      'ownerRef','executionRef','context','change','turn','resources','options','evidence','goal','measured']) {
       if (Object.hasOwn(fields, key)) trace[key] = fields[key]
     }
     if (kind === 'launching') w.pod = trace.pod
     if (kind === 'started') w.execution = 'Running'
-    if (kind === 'bound') w.identity = 'Pod UID checked'
-    if (kind === 'requested') Object.assign(w, {permission:'Pending', ticket:trace.ticket, repair:trace.tool==='metadata.write'})
+    if (kind === 'bound') Object.assign(w, {identity:'Pod UID checked', executionRef:trace.uid})
+    if (kind === 'requested') Object.assign(w, {
+      permission:'Pending', ticket:trace.ticket, repair:trace.tool==='metadata.write',
+      decisionOwner:trace.ownerRef, decisionExecution:trace.executionRef,
+    })
     if (kind === 'scopeClosed') w.permission = 'None'
     if (kind === 'unneeded') w.permission = 'Not needed'
     if (kind === 'declined') w.permission = 'Denied'
@@ -100,7 +104,7 @@ export class PodRun extends Investigation {
     if (this.ids.every(id => ['Exited','Unknown'].includes(this.workers[id].execution))) this.close()
   }
 
-  decide(action, seq) {
+  decide(action, seq, ownerRef) {
     const match = typeof action === 'string' && /^(apply|approve|deny|revoke)(A|B)$/.exec(action)
     const seen = Number.isSafeInteger(seq) && this.events[seq-1]
     if (!match || this.closing || this.phase !== 'automatic' || seen?.phase !== 'automatic') return false
@@ -116,6 +120,9 @@ export class PodRun extends Investigation {
       if (worker.permission !== 'Pending' || seen.workers[id].permission !== 'Pending' ||
           seen.workers[id].ticket !== worker.ticket) return false
       if (command!=='deny' && (command==='apply')!==Boolean(worker.repair)) return false
+      if (command === 'apply' && (!worker.ticket || !ownerRef || ownerRef !== this.ownerRef || ownerRef !== worker.decisionOwner ||
+          !worker.executionRef || worker.executionRef !== worker.decisionExecution ||
+          seen.workers[id].executionRef !== worker.executionRef)) return false
       worker.permission = command === 'deny' ? 'Denying' : 'Approving'
       this.emit(command === 'deny' ? 'declining' : 'approving', id)
     }
@@ -123,8 +130,8 @@ export class PodRun extends Investigation {
     return true
   }
 
-  act(action, seq) {
-    if (this.example === 'workloads') return this.decide(action, seq)
+  act(action, seq, ownerRef) {
+    if (this.example === 'workloads') return this.decide(action, seq, ownerRef)
     const id = action === 'revokeA' ? 'a' : action === 'revokeB' ? 'b' : null
     if (!id || this.closing || this.phase !== 'automatic' || !Number.isSafeInteger(seq) ||
         this.events[seq-1]?.phase !== 'automatic' || this.requested.has(id) ||
