@@ -7,10 +7,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from cluster import TargetChanged
+from cluster import TargetChanged, status_object as live_status
 from engine import EngineProof
 from diagnosis import Investigator, Stopped
 from health import mismatch
+from authorization import MetadataTool
 from repair import ProbeStore, apply_and_verify, proposal, rollout
 
 
@@ -162,7 +163,77 @@ class RepairTests(EngineProof, unittest.TestCase):
         self.assertNotIn("verified",self.events)
 
         self.assertIn("outcome uncertain",self.stop_reason)
+        self.assertNotIn("rollback"," ".join(self.events+[self.stop_reason]).lower())
         self.assertNotIn("applied",self.events)
+
+    def pending_task(self):
+        task=self.pool.submit(apply_and_verify,self.agent,CHANGE)
+        self.assertTrue(self.pending.wait(3))
+        return task
+
+    def test_request_names_exact_change_and_read_approval_sends_nothing(self):
+        task=self.pending_task()
+        request=self.request
+        self.assertEqual(request["context"],"kind-ea-824c")
+        self.assertEqual(request["items"],[TARGET])
+        self.assertEqual(request["change"],CHANGE)
+        self.assertEqual((CHANGE["generation"],CHANGE["before"],CHANGE["after"]),(4,8081,8080))
+        self.assertEqual(request["fields"],["readiness probe port","rollout status"])
+        self.assertEqual(request["limit"],1)
+        self.agent.decide("approve",self.agent.ticket)
+        self.assertFalse(self.agent.gate.is_set())
+        self.agent.cancel()
+        with self.assertRaises(Stopped):
+            task.result(3)
+        self.agent.api.call_api.assert_not_called()
+
+    def test_stale_ticket_sends_nothing(self):
+        task=self.pending_task()
+        self.agent.decide("apply","old-ticket")
+        self.assertFalse(self.agent.gate.is_set())
+        self.agent.cancel()
+        with self.assertRaises(Stopped):
+            task.result(3)
+        self.agent.api.call_api.assert_not_called()
+
+    def test_one_approval_cannot_send_a_second_patch(self):
+        writers=[]
+        class Recorder(MetadataTool):
+            def __init__(tool,*args,**kwargs):
+                super().__init__(*args,**kwargs)
+                writers.append(tool)
+        self.enterContext(patch("repair.MetadataTool",Recorder))
+        task=self.start()
+        self.assertTrue(task.result(3))
+        write=self.agent.handles["write"]
+        self.status.side_effect=lambda _,target:POD_DATA if target==POD else DEPLOYMENT
+        with self.assertRaises(Exception):
+            writers[0].write(self.agent.channel,dict(handle=write,resource=TARGET["uid"],value="8080"))
+        self.agent.close_handles("completed")
+        self.agent.api.call_api.assert_called_once()
+
+    def test_failed_verification_sends_no_further_patch(self):
+        unhealthy=fixed()
+        unhealthy["status"].update(readyReplicas=0,availableReplicas=0,unavailableReplicas=1)
+        self.status.side_effect=[POD_DATA,DEPLOYMENT,unhealthy,unhealthy]
+        with patch("repair.SAMPLES",2):
+            self.assertFalse(self.start().result(5))
+        self.agent.api.call_api.assert_called_once()
+        self.assertIn("applied",self.events)
+        self.assertNotIn("verified",self.events)
+        self.assertIn("did not converge",self.stop_reason)
+
+    def test_verification_of_a_replaced_uid_never_reports_success(self):
+        replaced=fixed()
+        replaced["metadata"]["uid"]="replacement"
+        api=Mock()
+        api.call_api.return_value.data=json.dumps(replaced)
+        earlier=iter([POD_DATA,DEPLOYMENT])
+        self.status.side_effect=lambda _,target:next(earlier,None) or live_status(api,target)
+        self.assertFalse(self.start().result(3))
+        self.agent.api.call_api.assert_called_once()
+        self.assertNotIn("verified",self.events)
+        self.assertIn("Verification stopped",self.stop_reason)
 
     def test_replacement_before_dispatch_has_no_effect(self):
         self.status.side_effect=[POD_DATA,TargetChanged()]
