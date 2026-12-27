@@ -48,6 +48,9 @@ class Eligibility(unittest.TestCase):
         for live in (None, "", "other"):
             with self.subTest(live=live):
                 self.assertFalse(eligible(self.run, self.job, self.pr, dev_sha=live))
+        run = copy.deepcopy(self.run)
+        run["pull_requests"][0]["base"]["sha"] = "stale"
+        self.assertFalse(eligible(run, self.job, self.pr, dev_sha="def"))
 
     def test_push_only_current_dev(self):
         run = {**self.run, "event": "push", "head_branch": "dev"}
