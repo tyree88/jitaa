@@ -25,11 +25,10 @@ sudo -u ea-ci -H bash -c '
   rm runner.tar.gz
   ./bin/Runner.Listener --version
   curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://static.rust-lang.org/rustup/dist/aarch64-unknown-linux-gnu/rustup-init -o rustup-init
-  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://static.rust-lang.org/rustup/dist/aarch64-unknown-linux-gnu/rustup-init.sha256 -o rustup-init.sha256
-  sha256sum -c rustup-init.sha256
+  echo "62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125  rustup-init" | sha256sum -c
   chmod 700 rustup-init
   ./rustup-init -y --no-modify-path --default-toolchain 1.97.0 --profile minimal --component clippy,rustfmt
-  rm rustup-init rustup-init.sha256
+  rm rustup-init
   ~/.cargo/bin/rustc --version
   ~/.cargo/bin/cargo --version
   test -z "${SSH_AUTH_SOCK-}"
@@ -67,8 +66,7 @@ if [[ "$job" == playground ]]; then
   p=$(mktemp -d)
   cd "$p"
   curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.xz -o node-v26.15.0-linux-arm64.tar.xz
-  curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://nodejs.org/dist/v26.15.0/SHASUMS256.txt -o SHASUMS256.txt
-  grep '  node-v26.15.0-linux-arm64.tar.xz$' SHASUMS256.txt | sha256sum -c
+  echo "9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af  node-v26.15.0-linux-arm64.tar.xz" | sha256sum -c
   tar -xJf node-v26.15.0-linux-arm64.tar.xz
   curl -q -fsSL --retry 3 --retry-delay 2 --retry-max-time 600 --connect-timeout 15 --max-time 180 --retry-connrefused https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz -o pw.tgz
   python3 - <<'PY'

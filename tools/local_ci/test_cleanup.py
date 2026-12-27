@@ -235,12 +235,25 @@ class CleanupVerification(unittest.TestCase):
     def test_online_or_busy_runner_is_not_deleted(self):
         for status, busy in (("online", False), ("offline", True)):
             with self.subTest(status=status, busy=busy), tempfile.TemporaryDirectory() as directory, \
+                 patch.object(controller.time, "sleep"), \
                  patch.object(controller, "guest", return_value=b""), \
                  patch.object(controller, "command", return_value=b"") as cmd, \
                  patch.object(controller, "pages", return_value=[{"name": "ea-test", "id": 7, "status": status, "busy": busy}]):
                 with self.assertRaises(RuntimeError):
                     controller.cleanup("ea-test", Path(directory) / "log")
                 self.assertFalse(any("--method" in call.args for call in cmd.call_args_list))
+
+    def test_cleanup_waits_briefly_for_runner_to_go_offline(self):
+        online = {"name": "ea-test", "id": 7, "status": "online", "busy": False}
+        offline = {"name": "ea-test", "id": 7, "status": "offline", "busy": False}
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(controller.time, "sleep") as sleep, \
+             patch.object(controller, "guest", return_value=b""), \
+             patch.object(controller, "command", return_value=b"") as cmd, \
+             patch.object(controller, "pages", side_effect=[[online], [offline], []]):
+            controller.cleanup("ea-test", Path(directory) / "log")
+            sleep.assert_called_once()
+            cmd.assert_any_call("gh", "api", "--method", "DELETE", controller.repo_path("actions/runners/7"))
 
 
 class InterruptedGate(unittest.TestCase):
