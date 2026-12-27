@@ -395,7 +395,7 @@ python3.12 -m venv .venv && .venv/bin/python -m pip install --no-deps ./rust/pyt
 PYTHONPATH=.:examples/example-app/runtime .venv/bin/python -B examples/example-app/test/task_status_live.py
 ```
 
-The table keeps the reads that the engine admitted, the requests in the API server's own audit log and the replies that workers received apart. The run fails if a row is not as expected. CI does not make this run. The [adapter cases](../../tests/rust_kube_cases.py) in the binding suite only count connections to a port that never answers, so they are no evidence for Kubernetes.
+The table keeps the reads that the engine admitted, the requests in the API server's own audit log and the replies that workers received apart. The run fails if a row is not as expected. CI does not make this run. The [adapter cases](../../tests/rust_kube_cases.py) in the binding suite only count connections to a port that never answers, so they are no evidence for Kubernetes. The [adapter matrix](../../docs/adapter-matrix.md) puts the result beside the Notion adapter's.
 
 | Guarantee | Supplied by |
 | --- | --- |

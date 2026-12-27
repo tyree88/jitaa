@@ -28,6 +28,7 @@ from _rust_authority import RustAuthority
 from _sqlite_approval import _SQLiteApprovals
 from authorization import Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from rust_conversations_suite import *  # Its cases run with this suite. The names below come after, so they win.
+from rust_adapter_cases import AdapterMatrixTests  # noqa: F401 (collected here)
 from rust_chain_cases import RustChainTests  # noqa: F401 (collected here)
 from rust_commission_suite import RustApprovalTests, RustCommissionTests, RustLaunchTests  # noqa: F401 (collected here)
 from rust_delegation_cases import RustDelegationTests  # noqa: F401 (collected here)
@@ -36,6 +37,7 @@ from rust_disclosure_cases import (  # noqa: F401 (collected here)
 from rust_nested_cases import RustNestedTaskTests  # noqa: F401 (collected here)
 from rust_publication_suite import RustPublicationTests  # noqa: F401 (collected here)
 from rust_kube_cases import RustKubeTests  # noqa: F401 (collected here)
+from rust_page_cases import RustPageTests  # noqa: F401 (collected here)
 from rust_requests_suite import RustRequestTests  # noqa: F401 (collected here)
 from scenario import LocalWorker, Scenario
 from test_authorization import AuthorizationCases, EXAMPLE, LocalWorkerCases, MemoryClockCases, RefusingLog
