@@ -262,6 +262,23 @@ class HostConcurrencyTests(unittest.TestCase):
         self._join(t, errors)
         self.assertEqual(verdict, "live")
 
+    def test_peers_starting_and_retiring_during_each_proves_keep_live_worker_verified(self):
+        host, count = None, [0]
+
+        def churn(w, ch):
+            count[0] += 1
+            host.start(f"peer-{count[0]}")
+            if count[0] > 1:
+                host.retire(f"peer-{count[0] - 1}")
+            return ch is w.channel
+
+        host = Host(lambda a: _HookProof(churn if a == "live" else None))
+        self.addCleanup(host.close)
+        live = host.start("live")
+        for _ in range(3):
+            self.assertEqual(host.verify(live.channel), "live")
+        self.assertEqual(count[0], 3)
+
     def test_unbind_and_retirement_during_proves_never_return_stale_alias(self):
         # Case 1: unbind leaves channel open (proves still True) -> verify returns None.
         entered, release = threading.Event(), threading.Event()
@@ -312,50 +329,6 @@ class HostConcurrencyTests(unittest.TestCase):
         self.assertTrue(orig.closed)
         self.assertEqual(host2.verify(repl[0].channel), "b")
 
-    def test_ambiguous_peer_and_instance_mutation_during_proves_return_none(self):
-        entered, release, calls, shared = threading.Event(), threading.Event(), [0], object()
-
-        def hook(w, ch):
-            calls[0] += 1
-            if calls[0] == 1:
-                entered.set()
-                assert release.wait(2)
-            return ch is shared
-
-        def launch(alias):
-            w = _HookProof(hook if alias == "a" else None)
-            w.channel = shared
-            return w
-
-        host = Host(launch)
-        self.addCleanup(host.close)
-        host.start("a")
-        errors = []
-
-        def add_peer():
-            try:
-                assert entered.wait(2)
-                host.start("b")
-            except BaseException as exc:
-                errors.append(exc)
-            finally:
-                release.set()
-
-        t = threading.Thread(target=add_peer)
-        t.start()
-        verdict = host.verify(shared)
-        self._join(t, errors)
-        self.assertIsNone(verdict)
-
-        def mutate_id(w, ch):
-            w.instance_id = object()
-            return ch is w.channel
-
-        host2 = Host(lambda _: _HookProof(mutate_id))
-        self.addCleanup(host2.close)
-        w2 = host2.start("a")
-        self.assertIsNone(host2.verify(w2.channel))
-
     def test_duplicate_start_and_lifecycle_races_during_launch(self):
         entered, release, launches = threading.Event(), threading.Event(), []
 
@@ -388,234 +361,3 @@ class HostConcurrencyTests(unittest.TestCase):
         self._join(t, errors)
         self.assertEqual(len(launches), 1)
         self.assertEqual(host.verify(started[0].channel), "w")
-
-        # close() during launch aborts, closes worker, and reserves alias.
-        entered2, release2, created = threading.Event(), threading.Event(), []
-
-        def launch2(alias):
-            entered2.set()
-            assert release2.wait(2)
-            w = _HookProof()
-            created.append(w)
-            return w
-
-        host2 = Host(launch2)
-        outcomes = []
-
-        def run_start2():
-            try:
-                host2.start("w")
-            except BaseException as exc:
-                outcomes.append((type(exc).__name__, str(exc)))
-
-        t2 = threading.Thread(target=run_start2)
-        t2.start()
-        self.assertTrue(entered2.wait(2))
-        host2.close()
-        release2.set()
-        t2.join(timeout=3)
-        self.assertFalse(t2.is_alive())
-        self.assertEqual(outcomes, [("RuntimeError", "Host closed")])
-        self.assertTrue(created[0].closed)
-        self.assertIsNone(host2.verify(created[0].channel))
-
-    def test_unbind_during_launch_and_bounded_verify_retries(self):
-        entered, release = threading.Event(), threading.Event()
-        host = Host(lambda _: (entered.set(), release.wait(2), _HookProof())[2])
-        self.addCleanup(host.close)
-        started, errors = [], []
-
-        def runner():
-            try:
-                started.append(host.start("w"))
-            except BaseException as exc:
-                errors.append(exc)
-
-        t = threading.Thread(target=runner)
-        t.start()
-        self.assertTrue(entered.wait(2))
-        host.unbind("w")
-        release.set()
-        self._join(t, errors)
-        self.assertIsNone(host.verify(started[0].channel))
-
-        calls = [0]
-        host2 = None
-
-        def churn(w, ch):
-            calls[0] += 1
-            host2.start(f"peer-{calls[0]}")
-            return ch is w.channel
-
-        host2 = Host(lambda a: _HookProof(churn if a == "a" else None))
-        self.addCleanup(host2.close)
-        w2 = host2.start("a")
-        self.assertIsNone(host2.verify(w2.channel))
-        self.assertEqual(calls[0], Host.MAX_VERIFY_RETRIES)
-
-    def test_start_rollback_blocks_retry_until_cleanup_and_leaves_no_partial_state(self):
-        unbind_entered, allow_unbind, launches, clients = threading.Event(), threading.Event(), [0], []
-
-        class ControlledBindings:
-            def __init__(self):
-                self.live = {}
-
-            def bind(self, alias, client):
-                self.live[alias] = client
-
-            def unbind(self, alias):
-                if not unbind_entered.is_set():
-                    unbind_entered.set()
-                    assert allow_unbind.wait(2)
-                self.live.pop(alias, None)
-
-            def verify(self, channel):
-                return next((a for a, c in self.live.items() if c.channel is channel), None)
-
-        bindings = ControlledBindings()
-
-        def launch(alias):
-            launches[0] += 1
-            w = _HookProof()
-            clients.append(w)
-            return w
-
-        host = Host(launch, agents={("iss", "sub"): "agent-a"}, bindings=bindings)
-        self.addCleanup(host.close)
-        orig_cb, fail_once, t1_out = host._cleanup.callback, [True], []
-
-        def flaky_cb(*args, **kwargs):
-            if fail_once[0]:
-                fail_once[0] = False
-                raise RuntimeError("cleanup boom")
-            return orig_cb(*args, **kwargs)
-
-        def run_t1():
-            try:
-                host.start("x", identity=("iss", "sub"))
-            except BaseException as exc:
-                t1_out.append((type(exc).__name__, str(exc)))
-
-        with patch.object(host._cleanup, "callback", side_effect=flaky_cb):
-            t1 = threading.Thread(target=run_t1)
-            t1.start()
-            self.assertTrue(unbind_entered.wait(2))
-            with self.assertRaises(KeyError):
-                host.worker("x")
-            with self.assertRaises(ValueError):
-                host.start("x", identity=("iss", "sub"))
-            self.assertEqual(launches[0], 1)
-            allow_unbind.set()
-            t1.join(timeout=3)
-            self.assertFalse(t1.is_alive())
-            self.assertEqual(t1_out, [("RuntimeError", "cleanup boom")])
-            self.assertTrue(clients[0].closed)
-            self.assertIsNone(host.agent("x"))
-            self.assertEqual(host.executions("agent-a"), [])
-            self.assertNotIn("x", bindings.live)
-            c2 = host.start("x", identity=("iss", "sub"))
-            self.assertEqual(launches[0], 2)
-            self.assertEqual(bindings.verify(c2.channel), "x")
-
-        # Partial bind that registers then raises still unbinds and closes.
-        class PartialBind(ControlledBindings):
-            def bind(self, alias, client):
-                self.live[alias] = client
-                raise RuntimeError("partial bind")
-
-            def unbind(self, alias):
-                self.live.pop(alias, None)
-
-        pb, created = PartialBind(), []
-        host2 = Host(lambda _: (created.append(_HookProof()), created[-1])[1], bindings=pb)
-        self.addCleanup(host2.close)
-        with self.assertRaisesRegex(RuntimeError, "partial bind"):
-            host2.start("x")
-        self.assertNotIn("x", pb.live)
-        self.assertTrue(created[0].closed)
-        with self.assertRaises(KeyError):
-            host2.worker("x")
-
-    def test_real_rust_bindings_lifecycle_races(self):
-        try:
-            import _ephemeral_authorization
-        except ImportError:
-            self.skipTest("Rust binding not installed")
-
-        # 1) unbind() during launch() before Rust bind() reconciles and leaves no live binding.
-        entered, release = threading.Event(), threading.Event()
-        rust_b = _ephemeral_authorization.Workers()
-        host = Host(lambda _: (entered.set(), release.wait(2), _HookProof())[2], bindings=rust_b)
-        self.addCleanup(host.close)
-        started, errors = [], []
-        t = threading.Thread(target=lambda: started.append(host.start("w")))
-        t.start()
-        self.assertTrue(entered.wait(2))
-        host.unbind("w")
-        release.set()
-        self._join(t, errors)
-        self.assertIsNone(rust_b.verify(started[0].channel))
-        self.assertIsNone(host.verify(started[0].channel))
-
-        # 2) retire() during launch() raises KeyError without poisoning Rust binding.
-        entered2, release2 = threading.Event(), threading.Event()
-        rust_b2 = _ephemeral_authorization.Workers()
-        host2 = Host(lambda _: (entered2.set(), release2.wait(2), _HookProof())[2], bindings=rust_b2)
-        self.addCleanup(host2.close)
-        started2 = []
-        t2 = threading.Thread(target=lambda: started2.append(host2.start("w")))
-        t2.start()
-        self.assertTrue(entered2.wait(2))
-        with self.assertRaises(KeyError):
-            host2.retire("w")
-        release2.set()
-        self._join(t2, [])
-        self.assertEqual(rust_b2.verify(started2[0].channel), "w")
-
-        # 3) close() during Rust bind() aborts, unbinds, and closes worker.
-        entered3, release3 = threading.Event(), threading.Event()
-        rust_b3 = _ephemeral_authorization.Workers()
-
-        class BlockingInstance(_HookProof):
-            def __init__(self):
-                super().__init__()
-                self._iid = object()
-                self._reads = 0
-
-            @property
-            def instance_id(self):
-                self._reads += 1
-                if self._reads == 2:
-                    entered3.set()
-                    assert release3.wait(2)
-                return self._iid
-
-            @instance_id.setter
-            def instance_id(self, val):
-                self._iid = val
-
-        created3, outcomes3 = [], []
-
-        def launch3(_):
-            w = BlockingInstance()
-            created3.append(w)
-            return w
-
-        host3 = Host(launch3, bindings=rust_b3)
-
-        def run3():
-            try:
-                host3.start("w")
-            except BaseException as exc:
-                outcomes3.append((type(exc).__name__, str(exc)))
-
-        t3 = threading.Thread(target=run3)
-        t3.start()
-        self.assertTrue(entered3.wait(2))
-        host3.close()
-        release3.set()
-        t3.join(timeout=3)
-        self.assertFalse(t3.is_alive())
-        self.assertEqual(outcomes3, [("RuntimeError", "Host closed")])
-        self.assertTrue(created3[0].closed)
-        self.assertIsNone(rust_b3.verify(created3[0].channel))

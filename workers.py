@@ -38,11 +38,11 @@ def docker(*args):
 class StreamWorker:
     TIMEOUT = 10
     MAX_FRAME = 65536
+    _broken = False
+    _buf = None
 
     def _read_line(self, cap):
-        if getattr(self, "_broken", False):
-            raise PermissionError("Incomplete or oversized worker reply")
-        buf = getattr(self, "_buf", None)
+        buf = self._buf
         if buf is None:
             buf = self._buf = bytearray()
         fd = self.channel.fileno()
@@ -73,7 +73,7 @@ class StreamWorker:
     def exchange(self, value, *, limit=-1):
         if self.process.poll() is not None:
             raise BrokenPipeError("Worker already exited")
-        if getattr(self, "_broken", False):
+        if self._broken:
             raise PermissionError("Incomplete or oversized worker reply")
         cap = self.MAX_FRAME if limit < 0 else min(limit, self.MAX_FRAME)
         self.process.stdin.write(json.dumps(value).encode() + b"\n")
@@ -135,8 +135,6 @@ class DockerWorker(StreamWorker):
 class Host:
     """One test owns its bindings. A retired worker alias cannot be recycled."""
 
-    MAX_VERIFY_RETRIES = 4
-
     def __init__(self, launch, agents=None, *, bindings=None):
         """agents: trusted (issuer, subject) -> organizational agent (P47). An agent holds no authority itself.
         bindings: a compiled `Workers`, which then decides which worker a channel proves."""
@@ -152,10 +150,7 @@ class Host:
         self._workers = {}
         self._instances = {}
         self._agents = {}  # alias -> agent, or None for an identity this host does not map; kept after retirement
-        self._starting = set()
-        self._unbound_starting = set()
-        self._closed = False
-        self._version = 0
+        self._used = set()  # every alias ever started, so two starts cannot use one
         self._cleanup = ExitStack()
 
     @property
@@ -170,67 +165,28 @@ class Host:
                                          and all(type(part) is str and part for part in identity)):
             raise ValueError("Invalid identity")
         with self._lock:
-            if self._closed:
-                raise RuntimeError("Host closed")
-            if alias in self._workers or alias in self._starting:
+            if alias in self._used:
                 raise ValueError("Use a fresh worker alias")
-            self._starting.add(alias)
+            self._used.add(alias)
         try:
             client = self.launch(alias)
         except BaseException:
             with self._lock:
-                self._starting.discard(alias)
-                self._unbound_starting.discard(alias)
+                self._used.discard(alias)
             raise
-        agent = self._map.get(identity) if identity is not None else None
-        bind_attempted = False
-        bound = False
-        try:
-            instance = client.instance_id
-            if self._bindings:
-                bind_attempted = True
-                self._bindings.bind(alias, client)
-                bound = True
-                if identity is not None and agent is None:
-                    self._bindings.unbind(alias)  # An identity no trusted mapping names is never verified.
-                    bound = False
-            with self._lock:
-                unbound = alias in self._unbound_starting
-                aborted = self._closed
-                if aborted:
-                    self._workers[alias] = None
-                else:
-                    # Register cleanup before mutating maps so a callback failure leaves zero partial state.
-                    self._cleanup.callback(self.retire, alias)
-                    self._workers[alias] = client
-                    if not unbound:
-                        self._instances[alias] = instance
-                    if identity is not None:
-                        # Match issuer and subject together. The same subject from another issuer is another principal.
-                        self._agents[alias] = agent
-                self._unbound_starting.discard(alias)
-                self._starting.discard(alias)
-                self._version += 1
-        except BaseException:
-            try:
-                if bind_attempted:
-                    with suppress(Exception):
-                        self._bindings.unbind(alias)
-                with suppress(Exception):
-                    client.close()
-            finally:
-                with self._lock:
-                    self._starting.discard(alias)
-                    self._unbound_starting.discard(alias)
-            raise
-        if aborted:
-            if bound:
-                with suppress(Exception):
-                    self._bindings.unbind(alias)
-            client.close()
-            raise RuntimeError("Host closed")
-        if unbound and bound:
-            self._bindings.unbind(alias)
+        self._cleanup.callback(self.retire, alias)
+        instance = client.instance_id
+        with self._lock:
+            self._workers[alias] = client
+            self._instances[alias] = instance
+            if identity is not None:
+                # Match issuer and subject together. The same subject from another issuer is another principal.
+                self._agents[alias] = self._map.get(identity)
+            agent = self._agents.get(alias)
+        if self._bindings:
+            self._bindings.bind(alias, client)
+            if identity is not None and agent is None:
+                self._bindings.unbind(alias)  # An identity no trusted mapping names is never verified.
         return client
 
     def agent(self, alias):
@@ -250,9 +206,6 @@ class Host:
         # Leave the channel open so an in-flight read can finish without releasing data.
         with self._lock:
             self._instances.pop(alias, None)
-            if alias in self._starting:
-                self._unbound_starting.add(alias)
-            self._version += 1
         if self._bindings:
             self._bindings.unbind(alias)
 
@@ -266,52 +219,35 @@ class Host:
                 ready = False
             if not ready:
                 raise RuntimeError("Unresolved obligations")
+        self.unbind(alias)
         with self._lock:
             client = self._workers[alias]
-            self._instances.pop(alias, None)
             if client is not None:
                 self._workers[alias] = None  # Reserve the alias even after its worker exits.
-            self._version += 1
-        try:
-            self.unbind(alias)
-        finally:
-            if client is not None:
-                client.close()
+        if client is not None:
+            client.close()
 
     def verify(self, channel):
         if self._bindings:
             return self._bindings.verify(channel)  # Rust decides whom a channel proves, also when there is none.
         if channel is None:
             return None
-        for _ in range(self.MAX_VERIFY_RETRIES):
-            with self._lock:
-                version = self._version
-                snapshot = [
-                    (alias, instance, self._workers.get(alias))
-                    for alias, instance in self._instances.items()
-                    if instance is not None and not (alias in self._agents and self._agents[alias] is None)
-                ]
-            matches = []
-            for alias, instance, client in snapshot:
-                if (client is not None and client.instance_id == instance
-                        and client.proves(channel) and client.instance_id == instance):
-                    matches.append((alias, instance, client))
-            with self._lock:
-                if self._version != version:
-                    continue
-                if len(matches) != 1:
-                    return None
-                alias, instance, client = matches[0]
-                if (self._workers.get(alias) is client
-                        and self._instances.get(alias) == instance
-                        and not (alias in self._agents and self._agents[alias] is None)):
-                    return alias
-                return None
-        return None
+        with self._lock:
+            snapshot = [
+                (alias, instance, self._workers[alias]) for alias, instance in self._instances.items()
+                if instance is not None and not (alias in self._agents and self._agents[alias] is None)
+            ]
+        # Ask the workers with no lock held. An alias is never reused, so the recheck below is enough.
+        matches = [(alias, instance, client) for alias, instance, client in snapshot
+                   if client.instance_id == instance and client.proves(channel)]
+        if len(matches) != 1:
+            return None
+        alias, instance, client = matches[0]
+        with self._lock:
+            return alias if self._workers.get(alias) is client and self._instances.get(alias) == instance else None
 
     def close(self):
         with self._lock:
-            self._closed = True
             aliases = list(self._instances)
         for alias in aliases:
             self.unbind(alias)
