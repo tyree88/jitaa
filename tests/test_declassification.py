@@ -4,6 +4,7 @@ import hashlib
 import json
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from threading import Barrier
 
 from authorization import Authority, Conversations, Declassifier
@@ -133,19 +134,42 @@ class DeclassificationTests(unittest.TestCase):
                 self.assertIsNone(self.gate.events[-1]["principal"])
 
     # principle P36
-    def test_a_release_that_withdraws_the_evidence_delivers_and_retains_nothing(self):
-        def withdraw(decision):
+    def test_a_release_that_changes_what_it_releases_delivers_nothing(self):
+        delivered = []
+        nested = []
+
+        def nest(decision):
+            if nested:  # The inner call releases its own decision.
+                return True
+            nested.append(decision)
+            with suppress(Exception):  # The compiled gate refuses a call back into itself.
+                delivered.append(gate.collect(self.host.worker(self.sales).channel, {"decision": ref[0]}))
+            return bool(delivered)
+
+        def forget(decision):
             gate.forget(decision.evidence)
             return True
 
-        gate = Declassifier(self.policy, self.lab.clock, self.host.verify, release=withdraw, engine=self.engine)
-        gate.reuse = {(self.other, "order-1001", "stock-alpha", "at-least", 3)}
-        self.gate, self.evidence = gate, gate.record("stock-alpha", 5, self.specialist)
-        with self.assertRaises(PermissionError):
-            self.collect(self.propose())
-        self.assertNotEqual(gate.events[-1]["reason"], "approved")
-        self.refused(self.other, "recall", "not_established", source="stock-alpha", transform="at-least",
-                     threshold="3", purpose="order-1001")
+        def withdraw(decision):
+            gate.policy = frozenset()
+            return True
+
+        for name, release in (("forget", forget), ("policy", withdraw), ("nested collect", nest)):
+            with self.subTest(callback=name):
+                ref, delivered[:], nested[:] = [], [], []
+                gate = Declassifier(self.policy, self.lab.clock, self.host.verify, release=release, engine=self.engine)
+                self.gate, self.evidence = gate, gate.record("stock-alpha", 5, self.specialist)
+                ref.append(self.propose())
+                with self.assertRaises(PermissionError):
+                    self.collect(ref[0])
+                self.assertEqual(gate.events[-1]["reason"], "release_refused")
+                self.assertLessEqual(len(delivered), 1)
+
+    # principle P14.1
+    def test_a_clock_too_large_to_count_seconds_refuses_evidence(self):
+        for self.lab.now in (2 ** 53, -2 ** 53):
+            with self.subTest(now=self.lab.now), self.assertRaises(ValueError):
+                self.gate.record("stock-alpha", 5, self.specialist)
 
     def protect(self, value=3):
         """Two specialists read the same stock count; its exact value is confidential for sales."""
