@@ -96,7 +96,7 @@ export default function Operations() {
   const session = !workspace && live.latest && mode !== current ? {...live, latest:undefined, events:[]} : live
   const brand = <div className="opBrand"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="3.4" aria-hidden="true">
         <path d="M2 19 11 4h7L3 29m8 0L26 4m-7 25 10-17m-2 17 4-7"/>
-      </svg><span>JITAA<small>Tempered Labs</small></span></div>
+      </svg><span>JITAA<small>Operations</small></span></div>
   const canBrowse = canSwitch || current==='workloads'
   const pending = live.latest?.example==='workloads' && live.latest.phase==='automatic' ?
     Object.values(live.latest.workers).filter(w=>w.permission==='Pending').length : 0
