@@ -11,6 +11,13 @@ from threading import Barrier, Event
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import patch
 
+import sys
+from pathlib import Path
+
+_src = str(Path(__file__).resolve().parents[1] / "src")
+if _src not in sys.path:
+    sys.path.append(_src)
+
 import _ephemeral_authorization
 
 
