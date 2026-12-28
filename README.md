@@ -157,16 +157,16 @@ Open <http://127.0.0.1:3100/playground> (or `/operations` for the local MCP gate
 
 ## Examples
 
-Run each from the repository root. The first two need only Python 3.12 and no install.
+Run the commands from the repository root; the Kubernetes guide builds in its own directory. The first two need only Python 3.12+ and no install.
 
 | Example | Shows | Needs | Run |
 | --- | --- | --- | --- |
-| Quickstart | Cancel A during a read; A's retry is denied; B continues | Python 3.12 | `python3 quickstart.py` |
+| Quickstart | Cancel A during a read; A's retry is denied; B continues | Python 3.12+ | `python3 quickstart.py` |
 | [Delegated review](examples/delegation/README.md) | Owner approves one of two proposed targets; one specialist is cancelled, the other finishes | Python 3.12, macOS or Linux | `python3 -m examples.delegation.demo` |
 | [Your first protected tool](docs/first-protected-tool.md) | One `Task`-scoped read of a real Kubernetes API server | Python 3.12, rustup, `cc`, Docker | Follow the guide |
-| [PostgreSQL read and write ledger](examples/postgres/README.md) | Revoke a database read while the agent stays online | Python 3.12, Docker | `examples/postgres/run.sh` |
+| [PostgreSQL read and write ledger](examples/postgres/README.md) | Revoke a database read while the agent stays online | Python 3.12, POSIX shell, Docker (first run pulls images) | `examples/postgres/run.sh` (the example's README runs a fixture check first) |
 
-The [guide](docs/guide.md#examples--labs) lists every example and lab, including the Docker-worker and SPIFFE/SPIRE suites.
+The [guide](docs/guide.md#examples--labs) lists more examples and labs, including the Docker-worker and SPIFFE/SPIRE suites.
 
 ## Repository layout
 
@@ -205,7 +205,8 @@ sequenceDiagram
 How to read the statuses:
 
 - **Tested in CI** means a check for that layer is defined in [.github/workflows/offline.yml](.github/workflows/offline.yml), which runs on pushes and pull requests to `dev` and `main`. It holds for a given commit only if that commit's run passed; check the repository's Actions tab for the commit you use.
-- **Verified by release workflow** and **manual** runs do not happen on every push.
+- **Verified by release workflow** runs only on a pull request from `dev` to `main` ([release.yml](.github/workflows/release.yml)). The `--record` matrix runs under **Matrix verified on real containers** are run by hand.
+- **Experimental / opt-in** and **Future / not proven** rows are not release claims.
 - Every check uses synthetic data on one host. None of them is a production-security or hosted-deployment claim.
 - You can reproduce the Python core checks yourself with `python3 -m unittest discover -s tests -v` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
