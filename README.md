@@ -195,7 +195,7 @@ sequenceDiagram
 | Agent / SDK integrator | [sdk/python/README.md](sdk/python/README.md) · [examples/example-app/README.md](examples/example-app/README.md) |
 | Security evaluator | [SECURITY.md](SECURITY.md) · [ARD.md](ARD.md) · [docs/adapter-matrix.md](docs/adapter-matrix.md) · [PITFALLS.md](PITFALLS.md) |
 | Stakeholder | [PRD.md](PRD.md) · [docs/architecture-principles.md](docs/architecture-principles.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
-| Contributor | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [SPEC.md](SPEC.md) · [BUILD_PLAN.md](BUILD_PLAN.md) |
+| Contributor | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [Issue flow](docs/agents/issue-tracker.md) · [SPEC.md](SPEC.md) · [BUILD_PLAN.md](BUILD_PLAN.md) |
 
 ## License
 
