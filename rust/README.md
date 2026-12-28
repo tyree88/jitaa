@@ -138,7 +138,7 @@ Both engines apply the same rules before the Playground publishes a finding ([PF
 rust/package.sh /tmp/ephemeral-packages
 ```
 
-The folder `package` in your directory then holds five files:
+The folder `package` in your directory then holds seven files:
 
 | File | Who needs it |
 | --- | --- |
@@ -147,6 +147,8 @@ The folder `package` in your directory then holds five files:
 | `ephemeral-service` | A supervisor that runs the [Rust host as a process](#the-rust-host-as-a-process) |
 | `ephemeral_agents_local-*.whl` | A Python worker: [its client](../sdk/python/README.md#read-through-the-rust-host) for the service |
 | `client.mjs` | A JavaScript worker: the same client as one plain file, with no npm package |
+| `LICENSE` | Apache License 2.0 text for the packaged files |
+| `NOTICE` | Attribution notices for the packaged files |
 
 It needs Python 3.12, rustup, Git and Node. CI tests the JavaScript client on Node 26, and the client suite also passed on 24.24.0. [rust-toolchain.toml](../rust-toolchain.toml) names the Rust version, and rustup installs it if it is missing. The package stays on your machine. No registry has it, and no source distribution is built.
 
@@ -167,7 +169,7 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS=/tmp/earlier-packages/tools CARGO_NET_OFFLINE=true
 
 The script stops unless all of this holds:
 
-- Two builds give the same five files, and none of them holds a path of your machine.
+- Two builds give the same seven files, and none of them holds a path of your machine.
 - In a new environment, without a package index, [the installed pair](rehearse.py) reads, withholds a read that is cancelled while it runs, and denies the next one with no provider call.
 - After a restart in a new process, an old handle is denied with no provider call, even once the same request is approved again.
 - The installed pair runs every class that `engine="rust"` returns. The [mediator](#messages-between-agents-in-the-rust-host) delivers a question, and nothing after the owner revokes. The [disclosure gate](#disclosure-in-the-rust-host) releases one answer once. The authority [commissions a specialist](#specialists-in-the-rust-host), which publishes one finding, to its recipient only.
@@ -239,6 +241,8 @@ files/_ephemeral_authorization/_ephemeral_authorization.cpython-312-darwin.so: O
 files/_rust_authority.py: OK
 files/authorization.py: OK
 ...
+package/LICENSE: OK
+package/NOTICE: OK
 package/client.mjs: OK
 package/ephemeral-service: OK
 package/ephemeral_agents-0.1.0-py3-none-any.whl: OK

@@ -6,16 +6,20 @@ Project-created code and documentation are licensed under the Apache
 License, Version 2.0 (the "License").
 
 ------------------------------------------------------------------------
-Separate Third-Party Notices and Rights (Embedded Diagram Assets)
+Separate Third-Party Notices and Rights
 ------------------------------------------------------------------------
 
-Third-party material included in the source repository is not owned by
-Tyree Pearson, is not bundled in the built Python wheel or native binary
-packages, and is not relicensed as project-owned work. In the source
-repository, the architecture diagrams in docs/delegation.svg,
-docs/model.svg, docs/offline.svg, docs/playground.svg, and
-docs/postgres.svg retain their embedded third-party font and generator
-notices under their respective upstream licenses:
+Third-party material is not owned by Tyree Pearson and is not relicensed
+as project-owned work.
+
+A. Embedded Diagram Assets in the Source Repository (docs/*.svg)
+
+The architecture diagrams in docs/delegation.svg, docs/model.svg,
+docs/offline.svg, docs/playground.svg, and docs/postgres.svg are part of
+the source repository only (they are not bundled in the built Python
+wheels, ephemeral-service, or client.mjs) and retain their embedded
+third-party font and generator notices under their respective upstream
+licenses:
 
 1. JetBrains Mono variable WOFF2 font subsets
    Copyright 2020 The JetBrains Mono Project Authors
@@ -32,3 +36,18 @@ notices under their respective upstream licenses:
    contributions under the MIT License. Full notices and license texts
    are preserved in the <metadata id="archify-software-notices"> element
    of each SVG file.
+
+B. External Rust Crate Dependencies in Compiled Native Builds
+
+The source repository vendors no Rust crates, and the pure-Python
+packages (ephemeral-agents, ephemeral-agents-local) and JavaScript
+client (client.mjs) have zero third-party runtime dependencies. Compiled
+builds of ephemeral-service and ephemeral-authorization-python link
+locked external crates from crates.io (recorded in rust/**/Cargo.lock)
+under their Apache License, Version 2.0 option (MIT OR Apache-2.0):
+
+- Linked into ephemeral-service and ephemeral-authorization-python:
+  getrandom, cfg-if, and libc.
+- Linked into ephemeral-authorization-python:
+  pyo3 and pyo3-ffi — Copyright (c) 2017-present PyO3 Project and
+  Contributors (https://github.com/PyO3) — and once_cell.

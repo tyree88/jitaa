@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Native PyO3 authorization engine extension for JITAA"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 
 [tool.maturin]
 locked = true

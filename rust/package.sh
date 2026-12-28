@@ -41,6 +41,7 @@ for package in package again; do
   (cd "$out/source" && cargo build -q --release --locked --manifest-path rust/service/Cargo.toml)
   cp "$CARGO_TARGET_DIR/release/ephemeral-service" "$out/$package"
   cp "$out/source/examples/example-app/runtime/client.mjs" "$out/$package"
+  cp "$out/source/LICENSE" "$out/source/NOTICE" "$out/$package"
 done
 diff -r "$out/package" "$out/again"
 for wheel in "$out"/package/*.whl; do python3 -m zipfile -e "$wheel" "$out/files"; done
