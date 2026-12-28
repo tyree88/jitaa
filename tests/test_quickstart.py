@@ -2,6 +2,11 @@
 import unittest
 from unittest.mock import Mock, patch
 
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import Authority
 from quickstart import protect
 

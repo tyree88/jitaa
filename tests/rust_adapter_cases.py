@@ -33,7 +33,7 @@ class AdapterMatrixTests(unittest.TestCase):
 
     def printed(self, *results, first=()):
         """The real command, on the engine that is installed here."""
-        path = os.pathsep.join([*map(str, first), str(matrix.ROOT), *sys.path])
+        path = os.pathsep.join([*map(str, first), str(matrix.ROOT / "src"), str(matrix.ROOT), *sys.path])
         done = subprocess.run([sys.executable, "-B", str(matrix.ROOT / "tests/adapter_matrix.py"), *map(str, results)],
                               capture_output=True, text=True, env={**os.environ, "PYTHONPATH": path})
         self.assertFalse(matrix.ENFORCED in done.stdout + done.stderr, "The printer certified something")
@@ -54,7 +54,7 @@ class AdapterMatrixTests(unittest.TestCase):
 
     def test_an_engine_of_another_build_is_refused(self):
         with tempfile.TemporaryDirectory() as other:
-            source = (matrix.ROOT / "authorization.py").read_text()
+            source = (matrix.ROOT / "src/authorization.py").read_text()
             line = next(line for line in source.splitlines() if line.startswith("BUILD = "))
             Path(other, "authorization.py").write_text(source.replace(line, f'BUILD = "{COMMIT}"'))
             done = self.printed(first=[other])

@@ -1,7 +1,7 @@
 // A worker that breaks the rules of a turn, for rust.test.mjs. It asks `quantity` times: first for what it was
 // told, then for 'beta'. It claims a match whatever it got.
 import { Socket } from 'node:net'
-import { Worker } from '../runtime/client.mjs'
+import { Worker } from '../../../sdk/js/client.mjs'
 
 const host = await Worker.open(new Socket({ fd: 4 }))
 process.once('disconnect', () => process.exit(0))

@@ -29,17 +29,17 @@ Use Node 26, npm and the same Python installation. Start the [local Playground](
 | Test conflicting history | 0 | 0 | Only a copy has a conflicting active row. That copy stays blocked. |
 | Approve a new read and publish | 1 | 1 | On the original store a different assignment completes. Only the verified new finding reaches the owner. |
 
-Each row ends with the host stopped and no active permission. A new browser session begins with no receipt. To reproduce the [browser assertions](../examples/example-app/test/playground.spec.mjs) after stopping the dev server, run the following from the repository root. Use the installed Chrome channel as shown or install Playwright Chromium with `npx playwright install chromium` and omit the channel variable.
+Each row ends with the host stopped and no active permission. A new browser session begins with no receipt. To reproduce the [browser assertions](../apps/playground/test/playground.spec.mjs) after stopping the dev server, run the following from the repository root. Use the installed Chrome channel as shown or install Playwright Chromium with `npx playwright install chromium` and omit the channel variable.
 
 ```sh
-cd examples/example-app
+cd apps/playground
 npm ci
 npm test
 npm run build
 CHROME_CHANNEL=chrome npm run browser -- --grep 'SQLite receipt'
 ```
 
-The synthetic provider is separate from the authorization database. The [supervisor](../examples/example-app/runtime/recovery.mjs) creates a private `ea-recovery-*` directory under Node’s `os.tmpdir()` on the first step. It holds `original.db`, the conflict fixture `copy.db` and their host lock files. The server keeps the owner view in memory. Session expiry after one hour or clean shutdown removes the temporary directory. A sudden server exit can leave restricted files behind. No browser command selects a file path or reconnects to an abandoned database.
+The synthetic provider is separate from the authorization database. The [supervisor](../apps/playground/runtime/recovery.mjs) creates a private `ea-recovery-*` directory under Node’s `os.tmpdir()` on the first step. It holds `original.db`, the conflict fixture `copy.db` and their host lock files. The server keeps the owner view in memory. Session expiry after one hour or clean shutdown removes the temporary directory. A sudden server exit can leave restricted files behind. No browser command selects a file path or reconnects to an abandoned database.
 
 ## Reconcile a dispute
 

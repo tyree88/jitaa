@@ -14,6 +14,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[2] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import Authority, MetadataTool, Unconfirmed
 from examples.postgres import store
 from examples.postgres.fixture import docker, fixture, sql

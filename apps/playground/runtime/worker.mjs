@@ -2,7 +2,7 @@ import { createConnection, isIP, Socket } from 'node:net'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { checkStatus, registerRegionTool, turn } from './agent.mjs'
-import { AccessDenied, Worker } from './client.mjs'
+import { AccessDenied, Worker } from '../../../sdk/js/client.mjs'
 
 // Confirm the internal fixture has no direct PostgreSQL route from this worker.
 if (process.argv[3]) {

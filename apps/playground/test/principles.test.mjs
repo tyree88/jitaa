@@ -121,7 +121,7 @@ test('a principle tag in a file the scanner does not read is found', t => {
   t.after(() => rmSync(dir, { recursive: true }))
   execFileSync('git', ['init', '-q'], { cwd: dir })
   for (const [file, text] of [['tests/test_a.py', '    # principle P04\n'], ['lab/probe.py', '    # principle P04.1\n'],
-    ['rust/tests/parity.rs', '// principle P10\n'], ['examples/example-app/test/relay.py', '    # principle P02\n'], ['docs/notes.md', '```\n# principle P04\n```\n']]) {
+    ['rust/tests/parity.rs', '// principle P10\n'], ['apps/playground/test/relay.py', '    # principle P02\n'], ['docs/notes.md', '```\n# principle P04\n```\n']]) {
     mkdirSync(join(dir, file, '..'), { recursive: true })
     writeFileSync(join(dir, file), text)
   }

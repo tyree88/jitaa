@@ -9,6 +9,11 @@ from copy import copy
 from weakref import WeakKeyDictionary
 
 from _ephemeral_authorization import Workers
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[2] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import Authority
 from examples.delegation.review import Commissioner, Execution, PublicationDenied, Review, UnsupportedFinding
 from workers import Host

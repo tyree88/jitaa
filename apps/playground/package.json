@@ -7,12 +7,12 @@
     "dev": "node server.mjs --dev",
     "build": "next build",
     "start": "node server.mjs",
-    "test": "node --test test/*.test.mjs && PYTHONPATH=../..:runtime python3 test/relay.py && PYTHONPATH=../..:runtime python3 test/minimize.py && PYTHONPATH=../..:runtime:../../tests python3 test/research_test.py && PYTHONPATH=../..:runtime:../../sdk/python:../../tests python3 test/workloads_test.py && PYTHONPATH=../..:runtime:../../tests python3 test/diagnosis_test.py && PYTHONPATH=../..:runtime:../../tests python3 test/repair_test.py",
+    "test": "node --test test/*.test.mjs && PYTHONPATH=../../src:../..:runtime python3 test/relay.py && PYTHONPATH=../../src:../..:runtime python3 test/minimize.py && PYTHONPATH=../../src:../..:runtime:../../tests python3 test/research_test.py && PYTHONPATH=../../src:../..:runtime:../../sdk/python:../../tests python3 test/workloads_test.py && PYTHONPATH=../../src:../..:runtime:../../tests python3 test/diagnosis_test.py && PYTHONPATH=../../src:../..:runtime:../../tests python3 test/repair_test.py",
     "guided": "node guided.mjs",
     "browser": "playwright test",
     "browser:chrome": "CHROME_CHANNEL=chrome playwright test",
-    "postgres": "node --test test/postgres.mjs && PYTHONPATH=../..:runtime python3 test/attribution.py",
-    "eval:release": "PYTHONPATH=../.. python3 runtime/evaluate.py",
+    "postgres": "node --test test/postgres.mjs && PYTHONPATH=../../src:../..:runtime python3 test/attribution.py",
+    "eval:release": "PYTHONPATH=../../src:../.. python3 runtime/evaluate.py",
     "live": "node --test test/live.mjs"
   },
   "dependencies": {

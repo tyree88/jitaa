@@ -92,7 +92,7 @@ with fixture() as lab:
 PY
 ```
 
-Expect `{'region': 'east'}`. In your integration, take arguments from the tool call on that worker’s authenticated channel. Replace the [worker program](agent.py) to run your own loop and preserve the [host checks](../../workers.py). Keep operator commands separate. A denied call raises `PermissionError`. Missing data and database failures raise a generic `Unavailable`.
+Expect `{'region': 'east'}`. In your integration, take arguments from the tool call on that worker’s authenticated channel. Replace the [worker program](agent.py) to run your own loop and preserve the [host checks](../../src/workers.py). Keep operator commands separate. A denied call raises `PermissionError`. Missing data and database failures raise a generic `Unavailable`.
 
 ## Trust and cleanup
 

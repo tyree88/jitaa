@@ -10,6 +10,11 @@ from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
 
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from _sqlite_approval import _SQLiteApprovals
 from test_authorization import EXAMPLE
 

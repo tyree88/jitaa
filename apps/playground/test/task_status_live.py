@@ -2,7 +2,7 @@
 
 It needs Docker, and the compiled engine built from one commit. From the root of that build:
 
-    PYTHONPATH=.:examples/example-app/runtime python3 -B examples/example-app/test/task_status_live.py
+    PYTHONPATH=src:.:apps/playground/runtime python3 -B apps/playground/test/task_status_live.py
 
 It starts one k3s server in one container, reads, prints one table, removes the container and fails if a row failed.
 The server runs no kubelet, so the Deployments have no pods that could get ready. Its address is on this machine only.

@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url))
 const controller = fileURLToPath(new URL('./research.py', import.meta.url))
 const workloads = fileURLToPath(new URL('./workloads.py', import.meta.url))
 const diagnosis = fileURLToPath(new URL('./diagnosis.py', import.meta.url))
-const pythonOptions = () => ({ cwd:root, env:{ ...process.env, PYTHONPATH:root } })
+const pythonOptions = () => ({ cwd:root, env:{ ...process.env, PYTHONPATH:root + 'src:' + root } })
 
 export async function listWorkloads(kind,namespace) {
   const {stdout} = await promisify(execFile)('python3', ['-B',workloads,'list',...[kind,namespace].filter(Boolean)], {

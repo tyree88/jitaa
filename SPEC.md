@@ -134,7 +134,7 @@ Memory loses history at restart. SQLite recovery covers one trusted host. A rece
 
 ### PA3 · Atomic approval on one host
 
-[Issue #108](https://github.com/tyree88/ephemeral-agents/issues/108) adds a [private SQLite approval fixture](_sqlite_approval.py). Run `python3 -B -m unittest discover -s tests -p test_sqlite_approval.py -v`. The host commits the assignment, owner-scoped retry mapping and versioned approval event before issuing a handle. A retry within the same host returns the original handle without extending the deadline. A new host has no live binding for that receipt.
+[Issue #108](https://github.com/tyree88/ephemeral-agents/issues/108) adds a [private SQLite approval fixture](src/_sqlite_approval.py). Run `python3 -B -m unittest discover -s tests -p test_sqlite_approval.py -v`. The host commits the assignment, owner-scoped retry mapping and versioned approval event before issuing a handle. A retry within the same host returns the original handle without extending the deadline. A new host has no live binding for that receipt.
 
 Use a trusted local file and synthetic aliases. The database contains restricted scope and a SHA-256 digest of the retry key. A digest permits correlation and guessing of predictable keys. It is neither a secret nor a credential. Only the host may read these records. Keep keys, references, generations and journal details out of the [Rust M2 decision inputs](https://github.com/tyree88/ephemeral-agents/issues/119). PA6 verifies history at exclusive startup. The default authority remains in memory.
 

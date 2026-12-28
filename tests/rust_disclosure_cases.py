@@ -15,6 +15,11 @@ from unittest.mock import patch
 
 import _ephemeral_authorization
 import test_declassification
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import Declassifier
 from rust_conversations_suite import Watched, both_end
 

@@ -12,6 +12,11 @@ from threading import Barrier, Event, Timer
 import unittest.mock
 from unittest.mock import Mock
 
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from _sqlite_history import ALGORITHM, replay, signature
 from _sqlite_approval import _SQLiteApprovals
 from scenario import LocalWorker

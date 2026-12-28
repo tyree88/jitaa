@@ -2290,7 +2290,7 @@ test('an investigation has 256 executions, and a new one starts once all have en
 })
 
 test('the authority itself refuses another worker, another scope, an unknown reference and a spent grant',async t=>{
-  const child=spawn(python,['-B','-u',script],{stdio:['pipe','pipe','inherit'],env:{...process.env,PYTHONPATH:root}})
+  const child=spawn(python,['-B','-u',script],{stdio:['pipe','pipe','inherit'],env:{...process.env,PYTHONPATH:root+'/src:'+root}})
   t.after(()=>child.kill())
   const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
   const say=data=>child.stdin.write(JSON.stringify(data)+'\n')

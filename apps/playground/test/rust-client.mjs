@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { fstatSync, writeSync } from 'node:fs'
 import { Socket } from 'node:net'
 import { createInterface } from 'node:readline'
-import { AccessDenied, HostUnavailable, Worker } from '../runtime/client.mjs'
+import { AccessDenied, HostUnavailable, Worker } from '../../../sdk/js/client.mjs'
 
 const say = message => process.stdout.write(JSON.stringify(message) + '\n')
 const channel = new Socket({ fd: Number(process.argv[2]) })

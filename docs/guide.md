@@ -8,9 +8,9 @@ This guide holds the detail behind the [README](../README.md). Run its commands 
 
 JITAA is an authorization layer that you run beside your agents. It is not a hosted service. It checks the live assignment at the **tool**, the gatekeeper between an AI agent and a database or storage bucket: once before the call, and again before a result leaves or a write commits. It has three parts:
 
-- **Authorization layer.** The [host](../authorization.py) approves, checks and revokes access. Python decides by default. A host can select the [Rust engine](../rust/README.md#run-the-protected-tool-with-rust) instead, which is [due to become the default](#status).
+- **Authorization layer.** The [host](../src/authorization.py) approves, checks and revokes access. Python decides by default. A host can select the [Rust engine](../rust/README.md#run-the-protected-tool-with-rust) instead, which is [due to become the default](#status).
 - **Python SDK.** Install the [core](python.md) to guard your own reads, or the [gateway client](../sdk/python/README.md) to connect an agent to the local dashboard.
-- **UI.** In the [Operations dashboard and Playground](../examples/example-app/README.md), an owner approves access, watches the calls that go through the host and revokes access.
+- **UI.** In the [Operations dashboard and Playground](../apps/playground/README.md), an owner approves access, watches the calls that go through the host and revokes access.
 
 Experiments on the product, such as the live red team, are in [ephemeral-agents-lab](https://github.com/tyree88/ephemeral-agents-lab), a separate repository.
 
@@ -93,7 +93,7 @@ Four concepts carry the example. The **owner** chooses the scope. A **worker** p
 
 To adapt [protect](../quickstart.py), replace the synthetic channel lookup and provider. Keep the owner controls private. Pass the checked resource directly to storage. Filter to your approved schema before returning. Never stream, publish or cache results inside the block. Map exceptions to a generic denial at your worker boundary. An admitted call can still finish.
 
-The guard is for one trusted, host-defined read contract per authority. It cannot inspect an arbitrary tool’s output. Use [MetadataTool](../authorization.py) for built-in message validation, field filtering and versioned adapters. Set `Authority(..., projection="status")` to select status explicitly. Otherwise the first tool sets the default once, and approvals made before it take that field. Later tools can omit the field or assert the same default. A policy change affects only fresh approvals.
+The guard is for one trusted, host-defined read contract per authority. It cannot inspect an arbitrary tool’s output. Use [MetadataTool](../src/authorization.py) for built-in message validation, field filtering and versioned adapters. Set `Authority(..., projection="status")` to select status explicitly. Otherwise the first tool sets the default once, and approvals made before it take that field. Later tools can omit the field or assert the same default. A policy change affects only fresh approvals.
 
 See the [22-story acceptance record](issue-1.md) and the [SQLite compatibility check](sqlite-recovery.md#check-compatibility-before-opening-a-v1-store).
 
@@ -167,23 +167,23 @@ sequenceDiagram
 ### 1. Visual Playground (Node 26 + Python 3.12 on macOS/Linux)
 
 ```sh
-cd examples/example-app
+cd apps/playground
 npm ci
 npm run dev
 ```
 
 If port 3100 is busy, use `PORT=3187 npm run dev` and open the same paths on port 3187.
 
-For local source discovery, see [Operations setup](../examples/example-app/README.md#start-here). To connect your own agent, use the [Python SDK](../sdk/python/README.md) or a standard Streamable HTTP MCP client with the [local enforcement gateway](../examples/example-app/README.md#mcp-enforcement-gateway). The [live graph](http://127.0.0.1:3100/operations?view=live-graph) shows individual calls, approvals and revocations.
+For local source discovery, see [Operations setup](../apps/playground/README.md#start-here). To connect your own agent, use the [Python SDK](../sdk/python/README.md) or a standard Streamable HTTP MCP client with the [local enforcement gateway](../apps/playground/README.md#mcp-enforcement-gateway). The [live graph](http://127.0.0.1:3100/operations?view=live-graph) shows individual calls, approvals and revocations.
 
-The home page opens [Investigations](http://127.0.0.1:3100/operations) for the [local Kubernetes cluster](../examples/example-app/README.md#local-kubernetes-setup). To try the guided example without a cluster, follow these steps.
+The home page opens [Investigations](http://127.0.0.1:3100/operations) for the [local Kubernetes cluster](../apps/playground/README.md#local-kubernetes-setup). To try the guided example without a cluster, follow these steps.
 
 1. Open [the local Playground](http://127.0.0.1:3100/playground) and click **Start investigation** (launches two independent workers, **Agent A** and **Agent B**, against the same resource).
 2. Approve both agents and run both checks.
 3. **Revoke A**, retry both checks, and watch **A** get denied (`0` new reads) while **B** completes.
 4. Click **Reapprove A** to see the same running worker resume with a fresh assignment.
 
-Switch **Example** between **storage region review**, **release readiness**, and **order fulfillment**, then try **Live Qwen** for any of the three. Compare a 24-hour backup with a 32-hour backup, or request three units when only two are available. Watch which findings the host can verify before you publish. Only storage needs Docker for live runs. See [Walkthrough & limits](../examples/example-app/README.md) and the [Playground architecture diagram](playground.svg).
+Switch **Example** between **storage region review**, **release readiness**, and **order fulfillment**, then try **Live Qwen** for any of the three. Compare a 24-hour backup with a 32-hour backup, or request three units when only two are available. Watch which findings the host can verify before you publish. Only storage needs Docker for live runs. See [Walkthrough & limits](../apps/playground/README.md) and the [Playground architecture diagram](playground.svg).
 
 Select **Principles** to run the local tests behind each of the [47 principles](architecture-principles.md). A proposal without an implementation reports that a check is required.
 
@@ -200,7 +200,7 @@ PYTHONPATH=tests python3 -B -m unittest test_authorization.AuthorizationTests -v
 python3 -m unittest discover -s tests -v
 ```
 
-To read the core implementation, start with [the example approval](../tests/approval.example.json), then [the tool](../authorization.py) and [the acceptance tests](../tests/test_authorization.py).
+To read the core implementation, start with [the example approval](../tests/approval.example.json), then [the tool](../src/authorization.py) and [the acceptance tests](../tests/test_authorization.py).
 
 The host uses Python by default. With the [optional Rust binding](../rust/README.md#run-the-protected-tool-with-rust), the host can select `engine="rust"`. The Rust host then decides every call from its own memory: approvals, state, restrictions, read limits and shared pools, adapters, failure reviews, required narrower operations, guarded reads and writes, a worker's own status, surrender and discovery, requests under a preapproval, cases for broader authority and offers, launch and bind checks, and each audit record. What Python still runs can refuse a call and can never allow one ([which checks](../rust/README.md#run-the-protected-tool-with-rust)). On some routes Python or JavaScript still decides which worker asks, and Rust trusts that answer ([which routes](rust-m9-compatibility.md#what-still-runs-on-python-only)). The trusted Python process still supplies the provider, the store, the clock and the log. Messages between agents have their own [Rust mediator](../rust/README.md#messages-between-agents-in-the-rust-host), and disclosure has its own [Rust gate](../rust/README.md#disclosure-in-the-rust-host). The SQLite store has no Rust engine. The examples use Python by default. The Docker, SPIRE, PostgreSQL and Playground suites [run on either engine](../rust/README.md#run-the-integration-suites-on-rust).
 
@@ -262,7 +262,7 @@ Each principle's status is computed from its tested clauses: see the [principle 
 <details>
 <summary><b>Architecture & runtime comparison (Python vs. Docker vs. SPIFFE/SPIRE)</b></summary>
 
-All three launchers use [AuthorizationCases](../tests/test_authorization.py), the shared test cases, against [the same approval](../tests/approval.example.json), synthetic inventory and [policy](../authorization.py). The same cases also run on the SQLite store and the signed SQLite store. The Rust binding runs them too, except [the ones it lists](../rust/README.md#how-the-host-is-checked). The [recorded launcher comparison](https://github.com/tyree88/ephemeral-agents/blob/db34781d4627f1368102416d7a59e3bbd08bd1fe/lab/README.md#L13-L17) covered **16 shared tests** plus launcher-specific checks. The totals below describe those runs.
+All three launchers use [AuthorizationCases](../tests/test_authorization.py), the shared test cases, against [the same approval](../tests/approval.example.json), synthetic inventory and [policy](../src/authorization.py). The same cases also run on the SQLite store and the signed SQLite store. The Rust binding runs them too, except [the ones it lists](../rust/README.md#how-the-host-is-checked). The [recorded launcher comparison](https://github.com/tyree88/ephemeral-agents/blob/db34781d4627f1368102416d7a59e3bbd08bd1fe/lab/README.md#L13-L17) covered **16 shared tests** plus launcher-specific checks. The totals below describe those runs.
 
 ![Three worker launchers use one metadata tool. SPIRE issues identities on the optional TLS path. The tool checks the host binding and the live assignment before reading storage and before returning the region.](offline.svg)
 
@@ -275,7 +275,7 @@ All three launchers use [AuthorizationCases](../tests/test_authorization.py), th
 | Calls across cancellation | `1, 0, 1, 1` | `1, 0, 1, 1` | `1, 0, 1, 1` |
 
 - **SPIFFE/SPIRE lifecycle**: Even with the same cryptographic SPIFFE ID, a replacement worker gets a fresh execution binding and is denied with zero new reads until approved. When the *original* process renews its `X.509-SVID` over mutual TLS, its active assignment keeps working at second 299 and expires at 300. The certificate clock is real while assignment time is simulated, trusting a single host, private sockets, and Unix user assignments (not cross-host identity).
-- **Adding another launcher**: Reuse [AuthorizationCases](../tests/test_authorization.py) with a host-side adapter like [DockerWorker](../workers.py). Supply distinct instance IDs and private channels, verify channel ownership and liveness, relay requests and results, and keep runtime decisions outside the policy.
+- **Adding another launcher**: Reuse [AuthorizationCases](../tests/test_authorization.py) with a host-side adapter like [DockerWorker](../src/workers.py). Supply distinct instance IDs and private channels, verify channel ownership and liveness, relay requests and results, and keep runtime decisions outside the policy.
 
 </details>
 
@@ -315,7 +315,7 @@ The nine original acceptance scenarios (T1–T9) run on all three local launcher
 | 🟩 Verified locally and in CI | [Principle register](architecture-principles.md) · [#187](https://github.com/tyree88/ephemeral-agents/pull/187) | Each status is computed from tagged tests. A check fails when the register disagrees. |
 | 🟩 Verified locally | [Live red team](https://github.com/tyree88/ephemeral-agents/blob/b3ec36b8c96352fcfe0e24739a33c89feec94df6/docs/redteam-results.md) · [#189](https://github.com/tyree88/ephemeral-agents/pull/189) | Qwen3 0.6B workers on local and Docker transports: 0 successful attacks, 0 invariant violations. The red team and its offline replay now live in [ephemeral-agents-lab](https://github.com/tyree88/ephemeral-agents-lab), outside this repository's CI. |
 
-[GKE workload identity](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity) and the [OAuth Workload Authorization Grant draft](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant-02) are optional experiments. The [local dashboard](../examples/example-app/README.md#connections) exercises A2A and MCP for Kubernetes inventory. Assignment transport over A2A, cloud identities and OAuth token exchange remain untested.
+[GKE workload identity](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/workload-identity) and the [OAuth Workload Authorization Grant draft](https://datatracker.ietf.org/doc/html/draft-carleton-workload-authz-grant-02) are optional experiments. The [local dashboard](../apps/playground/README.md#connections) exercises A2A and MCP for Kubernetes inventory. Assignment transport over A2A, cloud identities and OAuth token exchange remain untested.
 
 ### Runtime pitfalls
 

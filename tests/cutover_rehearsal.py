@@ -17,6 +17,11 @@ from threading import Event
 from unittest.mock import patch
 
 import _ephemeral_authorization
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import TERMINAL, Authority, Conversations, Declassifier, MetadataTool, Unconfirmed
 from examples.delegation import review, rust_review
 from scenario import LocalWorker, Scenario

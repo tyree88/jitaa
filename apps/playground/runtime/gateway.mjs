@@ -34,7 +34,7 @@ const response=result=>({structuredContent:result,content:[{type:'text',text:JSO
 
 function agentEnv(){
   const {PATH,HOME,EA_PLANNER_MODEL,EA_MODEL,EA_GATEWAY_MODELS}=process.env
-  return {PATH,HOME,EA_PLANNER_MODEL,EA_MODEL,EA_GATEWAY_MODELS,PYTHONPATH:root+':'+root+'sdk/python'}
+  return {PATH,HOME,EA_PLANNER_MODEL,EA_MODEL,EA_GATEWAY_MODELS,PYTHONPATH:root+'src:'+root+':'+root+'sdk/python'}
 }
 
 export async function localModels(){
@@ -71,7 +71,7 @@ function authority(){
   }
   function start(){
     child=spawn('python3',['-B','-u',script('gateway_authority.py')],{
-      env:{PATH:process.env.PATH,PYTHONPATH:root,EPHEMERAL_ENGINE:process.env.EPHEMERAL_ENGINE,EA_HOST:process.env.EA_HOST},stdio:['pipe','pipe','ignore']})
+      env:{PATH:process.env.PATH,PYTHONPATH:root+'src:'+root,EPHEMERAL_ENGINE:process.env.EPHEMERAL_ENGINE,EA_HOST:process.env.EA_HOST},stdio:['pipe','pipe','ignore']})
     child.on('error',stop)
     child.on('exit',stop)
     child.stdin.on('error',stop)

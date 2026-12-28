@@ -40,7 +40,7 @@ for package in package again; do
   # Inside the source, because rustup reads the Rust version from the directory that Cargo runs in.
   (cd "$out/source" && cargo build -q --release --locked --manifest-path rust/service/Cargo.toml)
   cp "$CARGO_TARGET_DIR/release/ephemeral-service" "$out/$package"
-  cp "$out/source/examples/example-app/runtime/client.mjs" "$out/$package"
+  cp "$out/source/sdk/js/client.mjs" "$out/$package"
   cp "$out/source/LICENSE" "$out/source/NOTICE" "$out/$package"
 done
 diff -r "$out/package" "$out/again"
@@ -73,7 +73,7 @@ rust/bin/python -I source/rust/rehearse.py -v
 python/bin/python -m pip install -q --no-index package/ephemeral_agents-*.whl
 python/bin/python -I -c "$refused" "No module named '_ephemeral_authorization'"
 # One stamped file at a time as another commit builds it, installed with the rest of this build (PFL-198).
-for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do
+for file in src/authorization.py src/_rust_authority.py rust/python/src/lib.rs; do
   rm -rf mixed
   cp -R package mixed
   sed -i.this "s/$commit/0000000000000000000000000000000000000000/" "source/$file"
@@ -89,11 +89,11 @@ for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do
   other/bin/python -I -c "$refused" "another build"
 done
 # A second pair that works: the same source with another commit in all three files. It is no build of another commit.
-for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do
+for file in src/authorization.py src/_rust_authority.py rust/python/src/lib.rs; do
   sed -i.this "s/$commit/0000000000000000000000000000000000000000/" "source/$file"
 done
 build/bin/python -m pip wheel -q --no-deps --wheel-dir restamped "$out/source" "$out/source/rust/python"
-for file in authorization.py _rust_authority.py rust/python/src/lib.rs; do mv "source/$file.this" "source/$file" && touch "source/$file"; done
+for file in src/authorization.py src/_rust_authority.py rust/python/src/lib.rs; do mv "source/$file.this" "source/$file" && touch "source/$file"; done
 # Go back to an earlier pair, then to Python alone.
 other/bin/python -m pip install -q --no-index --force-reinstall package/*.whl
 other/bin/python -I source/rust/rehearse.py
@@ -103,9 +103,11 @@ other/bin/python -I -c "$refused" "No module named '_ephemeral_authorization'"
 # The tests of this commit and the host code that they start, with no product file of the source beside them: no engine,
 # no SDK and no service. The JavaScript client there is the packaged one.
 unset PYTHONPATH EA_RUST_SERVICE
-mkdir suite
-cp -R source/tests source/examples source/workers.py source/_sqlite_*.py suite
-cp package/client.mjs suite/examples/example-app/runtime/client.mjs
+mkdir -p suite/src suite/sdk/js suite/apps/playground
+cp -R source/tests source/examples suite
+cp source/src/workers.py source/src/_sqlite_*.py suite/src
+cp -R source/apps/playground/test suite/apps/playground/test
+cp package/client.mjs suite/sdk/js/client.mjs
 # M3 and M7 on the installed extension: `1,0,1,1`, also beside the frozen control `1,1,1,1`, the broken client, and what
 # was read, released and published in each commissioned run.
 (cd suite
@@ -145,7 +147,7 @@ stops() {
   esac
 }
 lost="{'lost': 'Host unavailable'} != {'ready': True}"
-js=suite/examples/example-app/runtime/client.mjs
+js=suite/sdk/js/client.mjs
 echo "Without the service, the SDK and the JavaScript client:"
 (unset EA_RUST_SERVICE; stops "No such file or directory: '$out/suite/rust/service/" clients ClientTests)
 stops "No module named 'ephemeral_agents'" python PythonClientTests

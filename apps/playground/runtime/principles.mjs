@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url'
 const app = fileURLToPath(new URL('..', import.meta.url))
 const root = fileURLToPath(new URL('../../..', import.meta.url))
 
-const py = (...ids) => ({ label: ids.join(' '), cwd: root, env: { PYTHONPATH: 'tests' }, argv: ['python3', '-B', '-m', 'unittest', '-v', ...ids] })
-const relay = (...ids) => ({ label: ids.join(' '), cwd: app, env: { PYTHONPATH: '../..:runtime' }, argv: ['python3', '-B', 'test/relay.py', '-v', ...ids] })
+const py = (...ids) => ({ label: ids.join(' '), cwd: root, env: { PYTHONPATH: 'src:tests' }, argv: ['python3', '-B', '-m', 'unittest', '-v', ...ids] })
+const relay = (...ids) => ({ label: ids.join(' '), cwd: app, env: { PYTHONPATH: '../../src:../..:runtime' }, argv: ['python3', '-B', 'test/relay.py', '-v', ...ids] })
 // Run the file directly. Under `node --test` a filter that matches nothing still reports the file as one passing test.
 export const js = (file, pattern) => ({ label: file + ' · ' + pattern, cwd: app, argv: [process.execPath, '--test-name-pattern=' + pattern, 'test/' + file] })
 
@@ -30,7 +30,7 @@ export function evidence() {
 }
 
 // Tags are read only from these files. A tag anywhere else would drop out of the register without an error.
-const SCANNED = /^(tests\/[^/]+\.py|examples\/example-app\/test\/(relay\.py|[^/]+\.test\.mjs))$/
+const SCANNED = /^(tests\/[^/]+\.py|apps\/playground\/test\/(relay\.py|[^/]+\.test\.mjs))$/
 export function strays(dir = root) {
   try {
     // Markdown is prose: a fenced example of a tag is not a tag.

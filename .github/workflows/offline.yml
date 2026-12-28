@@ -118,7 +118,7 @@ jobs:
       # Endings raced against a held read or commit, ordered by events.
       - run: python3 -B -m unittest discover -s tests -p rust_race_suite.py -v
       # Each shared case alone: fails when one fails or contradicts the list that names it.
-      - run: PYTHONPATH=. python3 -B tests/rust_coverage.py
+      - run: PYTHONPATH=src:. python3 -B tests/rust_coverage.py
       # The engine switch in both directions, through real client processes (#142).
       - run: python3 -B -m unittest discover -s tests -p cutover_rehearsal.py -v
 
@@ -160,7 +160,7 @@ jobs:
     timeout-minutes: 25  # Both engines took 14 minutes on a slow runner.
     defaults:
       run:
-        working-directory: examples/example-app
+        working-directory: apps/playground
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -184,7 +184,7 @@ jobs:
         with:
           node-version: '26'
           cache: npm
-          cache-dependency-path: examples/example-app/package-lock.json
+          cache-dependency-path: apps/playground/package-lock.json
       # Parse temporary kubeconfigs in the discovery tests. No live cluster is needed.
       - run: python3 -m pip install kubernetes==29.0.0
       - run: npm ci

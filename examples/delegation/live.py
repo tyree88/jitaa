@@ -13,6 +13,11 @@ from examples.postgres.fixture import fixture
 from examples.postgres.gateway import IMAGE
 from examples.postgres.inference import model
 from examples.postgres.provider import Postgres
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[2] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from workers import DockerWorker, ENGINE
 from .planner import propose
 from .reasoning import ModelError, ModelWorker, Session

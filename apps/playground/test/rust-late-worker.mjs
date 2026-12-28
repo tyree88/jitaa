@@ -2,7 +2,7 @@
 // `quantity` is 0, and answers honestly. Then it asks six more times, 60 ms apart, with the handle that it kept.
 import { Socket } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Worker } from '../runtime/client.mjs'
+import { Worker } from '../../../sdk/js/client.mjs'
 
 const host = await Worker.open(new Socket({ fd: 4 }))
 process.once('disconnect', () => process.exit(0))

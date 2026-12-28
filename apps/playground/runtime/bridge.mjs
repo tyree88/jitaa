@@ -41,7 +41,7 @@ async function openPythonHost({ recoveryFile, conflict = false, example = 'stora
   if (north) args.push('--north')
   const host = spawn('python3', args, {
     // Let the host unwind Docker resources on pipe EOF even on group shutdown.
-    detached: true, env: { ...process.env, PYTHONPATH: root }, stdio: ['pipe', 'pipe', 'inherit'],
+    detached: true, env: { ...process.env, PYTHONPATH: root + 'src:' + root }, stdio: ['pipe', 'pipe', 'inherit'],
   })
   const exited = once(host, 'exit')
   const lines = createInterface({ input: host.stdout })[Symbol.asyncIterator]()

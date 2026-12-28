@@ -13,6 +13,11 @@ from threading import Event
 from unittest.mock import patch
 
 import _ephemeral_authorization
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 import authorization
 from _rust_authority import RustAuthority
 from authorization import Assignment, Authority, MetadataTool, Request

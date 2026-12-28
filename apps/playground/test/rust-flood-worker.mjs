@@ -4,7 +4,7 @@
 // workers of both kinds.
 import { Socket } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
-import { HostUnavailable, Worker } from '../runtime/client.mjs'
+import { HostUnavailable, Worker } from '../../../sdk/js/client.mjs'
 
 const host = await Worker.open(new Socket({ fd: 4 }))
 process.once('disconnect', () => process.exit(0))

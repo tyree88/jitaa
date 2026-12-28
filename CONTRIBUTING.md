@@ -6,7 +6,7 @@ Thank you for your interest in contributing to **JITAA (Just-in-Time Agent Acces
 
 - **Python 3.12+** — required for the core library and offline acceptance suite (zero third-party runtime dependencies).
 - **Rust 1.97.0 via `rustup` + C linker (`cc`)** — required only when modifying or testing `rust/` (pinned in [rust-toolchain.toml](rust-toolchain.toml)).
-- **Node 26** — required only for the Operations UI, Playground, and local MCP gateway in [examples/example-app](examples/example-app/README.md).
+- **Node 26** — required only for the Operations UI, Playground, and local MCP gateway in [apps/playground](apps/playground/README.md).
 - **Docker** — optional; used for PostgreSQL, Kubernetes (`first_tool.py`), Docker-worker, and SPIRE integration suites.
 
 ## Local Checks Before Opening a Pull Request
@@ -32,7 +32,7 @@ When changing documentation or UI files:
 
 - Verify relative Markdown links resolve and keep `docs/python.md` and `docs/guide.md` first code blocks synchronized (`tests/test_read_bindings.py`).
 - Keep `docs/first-protected-tool.md` code blocks and expected stdout synchronized with `examples/task/first_tool.py` (`tests/test_first_tool.py`).
-- Keep `docs/architecture-principles.md` status headings and counts matching test tags (`npm test` in `examples/example-app`).
+- Keep `docs/architecture-principles.md` status headings and counts matching test tags (`npm test` in `apps/playground`).
 
 ## Pull Requests and Review
 

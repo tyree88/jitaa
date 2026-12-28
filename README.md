@@ -128,7 +128,7 @@ python3.12 -m venv .venv
 
 > **Why `git archive HEAD` is required (`PFL-198`):** `.gitattributes` substitutes the commit SHA into `authorization.py`, `_rust_authority.py`, and `rust/python/src/lib.rs` during `git archive`. `_rust_authority.py` refuses to start if the three stamps disagree. Installing straight from an unarchived `git clone` leaves the literal placeholder `$Format:%H$`, which cannot detect a mismatched pair.
 
-Note: `ephemeral-agents` packages `authorization` and `_rust_authority` only. Multi-process worker helpers ([workers.py](workers.py)) and the Kubernetes status adapter stay in the exported source tree. For a complete `Task`-scoped Kubernetes API server walkthrough (requires Docker), see [docs/first-protected-tool.md](docs/first-protected-tool.md). For reproducible wheels and the standalone `ephemeral-service` binary, see [rust/README.md](rust/README.md#build-and-rehearse-both-packages).
+Note: `ephemeral-agents` packages `authorization` and `_rust_authority` only. Multi-process worker helpers ([workers.py](src/workers.py)) and the Kubernetes status adapter stay in the exported source tree. For a complete `Task`-scoped Kubernetes API server walkthrough (requires Docker), see [docs/first-protected-tool.md](docs/first-protected-tool.md). For reproducible wheels and the standalone `ephemeral-service` binary, see [rust/README.md](rust/README.md#build-and-rehearse-both-packages).
 
 ## Visual Playground
 
@@ -137,24 +137,24 @@ Note: `ephemeral-agents` packages `authorization` and `_rust_authority` only. Mu
 Requires **Node 26**, **Python 3.12**, macOS or Linux:
 
 ```sh
-cd examples/example-app
+cd apps/playground
 npm ci
 npm run dev
 ```
 
-Open <http://127.0.0.1:3100/playground> (or `/operations` for the local MCP gateway and Operations view; `/principles` to run the checks tagged to the 47 principles). See [examples/example-app/README.md](examples/example-app/README.md).
+Open <http://127.0.0.1:3100/playground> (or `/operations` for the local MCP gateway and Operations view; `/principles` to run the checks tagged to the 47 principles). See [apps/playground/README.md](apps/playground/README.md).
 
 ## Repository layout
 
-- **Core library (root):** `authorization.py` and `_rust_authority.py` (`pip install .`, package `ephemeral-agents`), plus zero-install `quickstart.py` and local repo helpers (`workers.py`, `_sqlite_approval.py`, `_sqlite_history.py`).
+- **Root (`/`):** `README.md`, `LICENSE`, `NOTICE`, `pyproject.toml`, and zero-install `quickstart.py`.
+- **`src/` (Python host/core):** `authorization.py` and `_rust_authority.py` (`pip install .`, package `ephemeral-agents`), plus local repo helpers (`workers.py`, `_sqlite_approval.py`, `_sqlite_history.py`).
 - **`rust/` (opt-in native engine):** Compiled policy core, PyO3 extension (`rust/python`, `engine="rust"` for `Task` lifecycle), and standalone host process (`rust/service`, `ephemeral-service`).
-- **`sdk/python/` (optional worker SDK):** Stdlib client (`ephemeral-agents-local`) connecting a worker process to the local loopback MCP gateway or `ephemeral-service`; holds no policy or credentials.
-- **`examples/` (reference demos, not core dependencies):** `example-app/` (Next.js Playground, local `127.0.0.1` MCP gateway, JS worker client `runtime/client.mjs`), `task/` (`k3s` read), `postgres/` (write ledger), and `delegation/` (in-host specialist routing).
-- **`lab/` (identity fixture):** Single-host Docker and SPIFFE/SPIRE mTLS verification lab used by release checks.
-- **`docs/` & `tests/`:** User/API guides, architecture principles, and the offline, Rust-parity, and container test suites.
-- **`tools/local_ci/` (internal tooling):** Maintainer local-VM CI controller; not part of the library or SDK.
+- **`sdk/` (optional worker clients):** `sdk/python/` (`ephemeral-agents-local`) and single-file `sdk/js/client.mjs` connecting workers to the local loopback MCP gateway or `ephemeral-service`; hold no policy or credentials.
+- **`examples/` (minimal integrations):** `task/` (`k3s` read), `postgres/` (write ledger), and `delegation/` (in-host specialist routing).
+- **`apps/playground/` (reference app):** Next.js Playground, Operations UI, and local `127.0.0.1` MCP gateway.
+- **`lab/`, `docs/`, `tests/`, `tools/local_ci/`:** Identity fixture, user/API guides and principles, offline/parity/container test suites, and internal maintainer VM CI controller.
 
-*Protocol limits:* MCP support today is the local `127.0.0.1` loopback gateway in `examples/example-app/` (not remote/hosted MCP), and `examples/delegation/` routes specialists inside one host (not cross-service A2A).
+*Protocol limits:* MCP support today is the local `127.0.0.1` loopback gateway in `apps/playground/` (not remote/hosted MCP), and `examples/delegation/` routes specialists inside one host (not cross-service A2A).
 
 ## Architecture and trust model
 
@@ -183,7 +183,7 @@ sequenceDiagram
 | Python core (`engine="python"`), SQLite / signed-SQLite recovery | **Tested in CI** | [docs/python.md](docs/python.md) · [docs/sqlite-recovery.md](docs/sqlite-recovery.md) |
 | Rust extension (`engine="rust"`), Tasks, nested tasks, chains, delegation | **Tested in CI** (in-memory only) | [rust/README.md](rust/README.md) · [docs/rust-m9-compatibility.md](docs/rust-m9-compatibility.md) |
 | Standalone Rust service (`ephemeral-service`), Python (`ephemeral-agents-local`) & JS clients | **Tested in CI** (reads & findings only) | [sdk/python/README.md](sdk/python/README.md) · [rust/README.md](rust/README.md#the-rust-host-as-a-process) |
-| Playground, Operations UI & local loopback MCP gateway | **Tested in CI** (synthetic/loopback) | [examples/example-app/README.md](examples/example-app/README.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
+| Playground, Operations UI & local loopback MCP gateway | **Tested in CI** (synthetic/loopback) | [apps/playground/README.md](apps/playground/README.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
 | Kubernetes Deployment status read (`k3s`) & PostgreSQL 17.10 write ledger | **Matrix verified on real containers** (`first_tool.py` k3s read and `examples/postgres/run.sh` direct checks run in CI; both `--record` matrix runs are manual) | [docs/adapter-matrix.md](docs/adapter-matrix.md) · [docs/first-protected-tool.md](docs/first-protected-tool.md) · [examples/postgres/README.md](examples/postgres/README.md) |
 | Docker container workers & single-host SPIFFE/SPIRE mTLS lab | **Verified by release workflow** (`release.yml`) | [lab/README.md](lab/README.md) · [tests/docker_suite.py](tests/docker_suite.py) |
 | Local Qwen model-driven delegation & research-layer primitives (P09, P29, P33–P36, P38–P43) | **Experimental / opt-in** | [examples/delegation/EVALUATION.md](examples/delegation/EVALUATION.md) · [docs/architecture-principles.md](docs/architecture-principles.md) |
@@ -204,7 +204,7 @@ sequenceDiagram
 | --- | --- |
 | New developer | [Quickstart above](#quickstart-zero-install) · [Full guide](docs/guide.md) |
 | Python integrator | [docs/python.md](docs/python.md) · [docs/first-protected-tool.md](docs/first-protected-tool.md) |
-| Agent / SDK integrator | [sdk/python/README.md](sdk/python/README.md) · [examples/example-app/README.md](examples/example-app/README.md) |
+| Agent / SDK integrator | [sdk/python/README.md](sdk/python/README.md) · [apps/playground/README.md](apps/playground/README.md) |
 | Security evaluator | [SECURITY.md](SECURITY.md) · [ARD.md](ARD.md) · [docs/adapter-matrix.md](docs/adapter-matrix.md) · [PITFALLS.md](PITFALLS.md) |
 | Stakeholder | [PRD.md](PRD.md) · [docs/architecture-principles.md](docs/architecture-principles.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
 | Contributor | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [Issue flow](docs/agents/issue-tracker.md) · [SPEC.md](SPEC.md) · [BUILD_PLAN.md](BUILD_PLAN.md) |

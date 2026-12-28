@@ -4,6 +4,11 @@ import unittest
 from collections import Counter
 
 import _ephemeral_authorization
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import Authority, Capability, MetadataTool, binding
 from scenario import LocalWorker, Scenario
 from workers import Host

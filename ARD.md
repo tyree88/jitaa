@@ -91,7 +91,7 @@ The [principles register](docs/architecture-principles.md) distinguishes verifie
 | P22 revocation precedence and P32 finality | [Failure and restart tests](tests/test_sqlite_authorization.py) show that uncertain withdrawal blocks the running host. An optional SQLite revocation registry confirms a restriction or suspension when the journal fails, for one host. Automatic resumption is not implemented. |
 | P37 surrender | [Shared tests](tests/test_authorization.py) and the [SQLite replay](tests/test_sqlite_authorization.py) show that only the assigned worker can end its own assignment and that a pending release is withheld. Access requests under preapproved policy remain proposed. |
 | P27 history verification | [Local replay](docs/sqlite-recovery.md#reconcile-a-dispute) detects conflicting records. Coordinated rollback and independent checkpoints remain outside the experiment. |
-| P25 reference lifecycle and P28 separation of history, authority and disclosure | [Playground recovery](examples/example-app/runtime/recovery.mjs) exposes a receipt to the local owner. A replacement worker sees only a generic refusal on retry. General policy-controlled history disclosure remains proposed. |
+| P25 reference lifecycle and P28 separation of history, authority and disclosure | [Playground recovery](apps/playground/runtime/recovery.mjs) exposes a receipt to the local owner. A replacement worker sees only a generic refusal on retry. General policy-controlled history disclosure remains proposed. |
 
 ## Local implementation choices
 

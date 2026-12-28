@@ -1,8 +1,8 @@
 """One contract for both provider adapters, and what a real run of each proves of it (#267).
 
-    PYTHONPATH=.:tests python3 -B tests/adapter_matrix.py [RESULT ...]
+    PYTHONPATH=src:.:tests python3 -B tests/adapter_matrix.py [RESULT ...]
 
-RESULT is what a run wrote with `--record`: `examples/example-app/test/task_status_live.py` against Kubernetes and
+RESULT is what a run wrote with `--record`: `apps/playground/test/task_status_live.py` against Kubernetes and
 `examples/postgres/prove.py` against PostgreSQL. A line counts only by the rows of such a run, made with the engine
 and the adapter files of this tree. Everything else is unverified. Exits 1 when a line is unverified, when any row of a run
 failed, or when the installed engine is not the commit of this tree. docs/adapter-matrix.md explains the words."""
@@ -13,6 +13,11 @@ import re
 import sys
 from pathlib import Path
 
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 import authorization
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,9 +57,9 @@ ONE_PROCESS = "The run ends the host. It does not kill the process, which holds 
 ADAPTERS = {
     "kubernetes": dict(
         title="Kubernetes read",
-        files=["examples/example-app/runtime/task_status.py", "examples/example-app/runtime/cluster.py",
-               "examples/example-app/test/task_status_live.py"],
-        command="PYTHONPATH=.:examples/example-app/runtime python3 -B examples/example-app/test/task_status_live.py "
+        files=["apps/playground/runtime/task_status.py", "apps/playground/runtime/cluster.py",
+               "apps/playground/test/task_status_live.py"],
+        command="PYTHONPATH=src:.:apps/playground/runtime python3 -B apps/playground/test/task_status_live.py "
                 "--record FILE",
         claims=[
             (ENFORCED, "", dict(denied=["denied: worker B with task A's grant", "denied: worker A with task B's grant",
@@ -86,7 +91,7 @@ ADAPTERS = {
     "postgres": dict(
         title="PostgreSQL write",
         files=["examples/postgres/store.py", "examples/postgres/fixture.py", "examples/postgres/prove.py"],
-        command="PYTHONPATH=.:tests python3 -B -m examples.postgres.prove --record FILE",
+        command="PYTHONPATH=src:.:tests python3 -B -m examples.postgres.prove --record FILE",
         claims=[
             (ENFORCED, "", dict(denied=["denied: worker B with task A's grant", "denied: worker A with task B's grant",
                                         "denied: verifier unavailable"])),
