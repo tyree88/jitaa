@@ -100,13 +100,13 @@ assert len(calls) == 1
 
 assert read("chan-b", handle_b, "alpha") == {"region": "east"}  # B continues
 assert len(calls) == 2
-print("ok", "calls=", calls, "last_reason=", ea.read_trace()[-2]["reason"])
+print("ok", "calls=", calls, "last_denied_reason=", [e["reason"] for e in ea.read_trace() if e["decision"] == "deny"][-1])
 ```
 
 Expected output:
 
 ```text
-ok calls= ['alpha', 'alpha'] last_reason= cancelled
+ok calls= ['alpha', 'alpha'] last_denied_reason= cancelled
 ```
 
 See [docs/python.md](docs/python.md) for async reads, `ContextVar` framework bindings, `MetadataTool`, public API signatures, and failure diagnostics.
@@ -172,7 +172,7 @@ sequenceDiagram
 | Rust extension (`engine="rust"`), Tasks, nested tasks, chains, delegation | **Tested in CI** (in-memory only) | [rust/README.md](rust/README.md) · [docs/rust-m9-compatibility.md](docs/rust-m9-compatibility.md) |
 | Standalone Rust service (`ephemeral-service`), Python (`ephemeral-agents-local`) & JS clients | **Tested in CI** (reads & findings only) | [sdk/python/README.md](sdk/python/README.md) · [rust/README.md](rust/README.md#the-rust-host-as-a-process) |
 | Playground, Operations UI & local loopback MCP gateway | **Tested in CI** (synthetic/loopback) | [examples/example-app/README.md](examples/example-app/README.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
-| Kubernetes Deployment status read (`k3s`) & PostgreSQL 17.10 write ledger | **Matrix verified on real containers** (`k3s` read also runs in CI; `postgres` CI runs direct checks) | [docs/adapter-matrix.md](docs/adapter-matrix.md) · [docs/first-protected-tool.md](docs/first-protected-tool.md) · [examples/postgres/README.md](examples/postgres/README.md) |
+| Kubernetes Deployment status read (`k3s`) & PostgreSQL 17.10 write ledger | **Matrix verified on real containers** (`first_tool.py` k3s read and `examples/postgres/run.sh` direct checks run in CI; both `--record` matrix runs are manual) | [docs/adapter-matrix.md](docs/adapter-matrix.md) · [docs/first-protected-tool.md](docs/first-protected-tool.md) · [examples/postgres/README.md](examples/postgres/README.md) |
 | Docker container workers & single-host SPIFFE/SPIRE mTLS lab | **Verified by release workflow** (`release.yml`) | [lab/README.md](lab/README.md) · [tests/docker_suite.py](tests/docker_suite.py) |
 | Local Qwen model-driven delegation & research-layer primitives (P09, P29, P33–P36, P38–P43) | **Experimental / opt-in** | [examples/delegation/EVALUATION.md](examples/delegation/EVALUATION.md) · [docs/architecture-principles.md](docs/architecture-principles.md) |
 | Remote/hosted MCP, enterprise OAuth/WAG federation, GKE/cloud deployment, multi-host revocation, Rust default switch (`#143`), Rust SQLite (`#139`), supervisor agent (`#269`) | **Future / not proven** | [PRD.md](PRD.md) · [docs/guide.md#status](docs/guide.md#status) |
