@@ -144,6 +144,18 @@ npm run dev
 
 Open <http://127.0.0.1:3100/playground> (or `/operations` for the local MCP gateway and Operations view; `/principles` to run the checks tagged to the 47 principles). See [examples/example-app/README.md](examples/example-app/README.md).
 
+## Repository layout
+
+- **Core library (root):** `authorization.py` and `_rust_authority.py` (`pip install .`, package `ephemeral-agents`), plus zero-install `quickstart.py` and local repo helpers (`workers.py`, `_sqlite_approval.py`, `_sqlite_history.py`).
+- **`rust/` (opt-in native engine):** Compiled policy core, PyO3 extension (`rust/python`, `engine="rust"` for `Task` lifecycle), and standalone host process (`rust/service`, `ephemeral-service`).
+- **`sdk/python/` (optional worker SDK):** Stdlib client (`ephemeral-agents-local`) connecting a worker process to the local loopback MCP gateway or `ephemeral-service`; holds no policy or credentials.
+- **`examples/` (reference demos, not core dependencies):** `example-app/` (Next.js Playground, local `127.0.0.1` MCP gateway, JS worker client `runtime/client.mjs`), `task/` (`k3s` read), `postgres/` (write ledger), and `delegation/` (in-host specialist routing).
+- **`lab/` (identity fixture):** Single-host Docker and SPIFFE/SPIRE mTLS verification lab used by release checks.
+- **`docs/` & `tests/`:** User/API guides, architecture principles, and the offline, Rust-parity, and container test suites.
+- **`tools/local_ci/` (internal tooling):** Maintainer local-VM CI controller; not part of the library or SDK.
+
+*Protocol limits:* MCP support today is the local `127.0.0.1` loopback gateway in `examples/example-app/` (not remote/hosted MCP), and `examples/delegation/` routes specialists inside one host (not cross-service A2A).
+
 ## Architecture and trust model
 
 ```mermaid
