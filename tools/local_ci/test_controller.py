@@ -82,7 +82,12 @@ class Eligibility(unittest.TestCase):
                 return {"encoding": "base64", "content": base64.b64encode(workflow).decode()}
             raise AssertionError(path)
         with patch.object(controller, "trusted_repo"), patch.object(controller, "api", side_effect=api) as mock_api:
-            self.assertEqual(controller.authorize(self.run, self.job)["GITHUB_SHA"], "merge")
+            expected = controller.authorize(self.run, self.job)
+            self.assertEqual(expected["GITHUB_SHA"], "merge")
+            self.assertEqual(expected["GITHUB_WORKFLOW_REF"],
+                             "tyree88/jitaa/.github/workflows/offline.yml@refs/pull/1/merge")
+            self.assertTrue(all(c.args[0].startswith("repos/tyree88/jitaa/")
+                                for c in mock_api.call_args_list))
             mock_api.reset_mock()
             live[0] = "new"
             self.assertIsNone(controller.authorize(self.run, self.job))

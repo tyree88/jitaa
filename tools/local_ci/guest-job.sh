@@ -5,7 +5,7 @@ case "$phase" in
   register)
     trap 'rm -f /root/ea-ci-token' EXIT
     # Configuration cannot accept jobs until run.sh starts. Only a custom label.
-    sudo -u ea-ci -H bash -c 'set -euo pipefail; read -r token; test -n "$token"; cd ~/runner; ./config.sh --unattended --ephemeral --disableupdate --no-default-labels --url https://github.com/tyree88/ephemeral-agents --token "$token" --name "$1" --labels "$2" --work _work; unset token' bash "$vm" "$label" < /root/ea-ci-token
+    sudo -u ea-ci -H bash -c 'set -euo pipefail; read -r token; test -n "$token"; cd ~/runner; ./config.sh --unattended --ephemeral --disableupdate --no-default-labels --url https://github.com/tyree88/jitaa --token "$token" --name "$1" --labels "$2" --work _work; unset token' bash "$vm" "$label" < /root/ea-ci-token
     ;;
   run)
     test ! -e /root/ea-ci-token

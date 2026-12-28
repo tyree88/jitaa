@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tarfile
 
-REPO = "tyree88/ephemeral-agents"
+REPO = "tyree88/jitaa"
 REPO_ID = 1499025359
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
