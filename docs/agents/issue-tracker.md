@@ -1,15 +1,15 @@
 # GitHub Issues
 
-Track specs and tasks in [tyree88/ephemeral-agents](https://github.com/tyree88/ephemeral-agents/issues). Confirm the remote with `git remote -v`. The [Roadmap](https://github.com/users/tyree88/projects/2/views/1) and [Next work](https://github.com/users/tyree88/projects/2/views/2) views display the same native issues; they do not override issue or PRD scope. If the project view is unavailable, use GitHub Issues directly.
+Track specs and tasks in [tyree88/jitaa](https://github.com/tyree88/jitaa/issues). Confirm the remote with `git remote -v`. The [Roadmap](https://github.com/users/tyree88/projects/2/views/1) and [Next work](https://github.com/users/tyree88/projects/2/views/2) views display the same native issues; they do not override issue or PRD scope. If the project view is unavailable, use GitHub Issues directly.
 
 ## Select one eligible issue
 
 - Find candidates with `gh issue list --state open --label 'readiness: next' --limit 100`. This label identifies the next scoped candidate, not authorization to implement. Read the issue and comments with `gh issue view NUMBER --comments`; check parent and incoming/outgoing native dependencies with the commands below. Also check written dependencies and the actual evidence that prerequisites are satisfied.
 
   ```sh
-  gh api repos/tyree88/ephemeral-agents/issues/NUMBER/parent
-  gh api repos/tyree88/ephemeral-agents/issues/NUMBER/dependencies/blocked_by
-  gh api repos/tyree88/ephemeral-agents/issues/NUMBER/dependencies/blocking
+  gh api repos/tyree88/jitaa/issues/NUMBER/parent
+  gh api repos/tyree88/jitaa/issues/NUMBER/dependencies/blocked_by
+  gh api repos/tyree88/jitaa/issues/NUMBER/dependencies/blocking
   ```
 
   No parent is acceptable for a top-level issue; unavailable dependency data is not proof that no blockers exist.
