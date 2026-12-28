@@ -204,7 +204,7 @@ sequenceDiagram
 
 How to read the statuses:
 
-- **Checked in CI** means a check for that layer is defined in [.github/workflows/offline.yml](.github/workflows/offline.yml) (`offline`, `rust-decisions`, `rust-python-binding`, `postgres`, `playground`), which runs on pushes and pull requests to `dev` and `main`. It holds for a given commit only when that commit's workflow run passes; check the repository's Actions tab for the commit you use.
+- **Checked in CI** means a check for that layer is defined in [.github/workflows/offline.yml](.github/workflows/offline.yml) (`acceptance`, `rust-decisions`, `rust-python-binding`, `postgres`, `playground`), which runs on pushes and pull requests to `dev` and `main`. It holds for a given commit only when that commit's workflow run passes; check the repository's Actions tab for the commit you use.
 - **Checked in release workflow** runs only on a pull request from `dev` to `main` ([release.yml](.github/workflows/release.yml)). The `--record` matrix runs under **Matrix recorded on real containers** (recorded at `c55a23d8`, see [docs/adapter-matrix.md](docs/adapter-matrix.md)) are run by hand.
 - **Experimental / opt-in** and **Future / not proven** rows are not release claims.
 - Every check uses synthetic data on one host. None of them is a production-security or hosted-deployment claim.
@@ -212,7 +212,7 @@ How to read the statuses:
 
 | Layer | Status in `v0.1.0` | Where to look |
 | --- | --- | --- |
-| Python core (`engine="python"`), SQLite / signed-SQLite recovery | **Checked in CI** (`offline` job) | [docs/python.md](docs/python.md) · [docs/sqlite-recovery.md](docs/sqlite-recovery.md) |
+| Python core (`engine="python"`), SQLite / signed-SQLite recovery | **Checked in CI** (`acceptance` job) | [docs/python.md](docs/python.md) · [docs/sqlite-recovery.md](docs/sqlite-recovery.md) |
 | Rust extension (`engine="rust"`), Tasks, nested tasks, chains, delegation | **Checked in CI** (`rust-decisions`, `rust-python-binding`; in-memory only) | [rust/README.md](rust/README.md) · [docs/rust-m9-compatibility.md](docs/rust-m9-compatibility.md) |
 | Standalone Rust service (`ephemeral-service`), Python (`ephemeral-agents-local`) & JS clients | **Checked in CI** (`rust-decisions`; reads & findings only) | [sdk/python/README.md](sdk/python/README.md) · [rust/README.md](rust/README.md#the-rust-host-as-a-process) |
 | Playground, Operations UI & local loopback MCP gateway | **Checked in CI** (`playground` job; synthetic/loopback) | [apps/playground/README.md](apps/playground/README.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
