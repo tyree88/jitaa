@@ -204,20 +204,20 @@ sequenceDiagram
 
 How to read the statuses:
 
-- **Tested in CI** means a check for that layer is defined in [.github/workflows/offline.yml](.github/workflows/offline.yml), which runs on pushes and pull requests to `dev` and `main`. It holds for a given commit only if that commit's run passed; check the repository's Actions tab for the commit you use.
-- **Verified by release workflow** runs only on a pull request from `dev` to `main` ([release.yml](.github/workflows/release.yml)). The `--record` matrix runs under **Matrix verified on real containers** are run by hand.
+- **Checked in CI** means a check for that layer is defined in [.github/workflows/offline.yml](.github/workflows/offline.yml) (`offline`, `rust-decisions`, `rust-python-binding`, `postgres`, `playground`), which runs on pushes and pull requests to `dev` and `main`. It holds for a given commit only when that commit's workflow run passes; check the repository's Actions tab for the commit you use.
+- **Checked in release workflow** runs only on a pull request from `dev` to `main` ([release.yml](.github/workflows/release.yml)). The `--record` matrix runs under **Matrix recorded on real containers** (recorded at `c55a23d8`, see [docs/adapter-matrix.md](docs/adapter-matrix.md)) are run by hand.
 - **Experimental / opt-in** and **Future / not proven** rows are not release claims.
 - Every check uses synthetic data on one host. None of them is a production-security or hosted-deployment claim.
 - You can reproduce the Python core checks yourself with `python3 -m unittest discover -s tests -v` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 | Layer | Status in `v0.1.0` | Where to look |
 | --- | --- | --- |
-| Python core (`engine="python"`), SQLite / signed-SQLite recovery | **Tested in CI** | [docs/python.md](docs/python.md) · [docs/sqlite-recovery.md](docs/sqlite-recovery.md) |
-| Rust extension (`engine="rust"`), Tasks, nested tasks, chains, delegation | **Tested in CI** (in-memory only) | [rust/README.md](rust/README.md) · [docs/rust-m9-compatibility.md](docs/rust-m9-compatibility.md) |
-| Standalone Rust service (`ephemeral-service`), Python (`ephemeral-agents-local`) & JS clients | **Tested in CI** (reads & findings only) | [sdk/python/README.md](sdk/python/README.md) · [rust/README.md](rust/README.md#the-rust-host-as-a-process) |
-| Playground, Operations UI & local loopback MCP gateway | **Tested in CI** (synthetic/loopback) | [apps/playground/README.md](apps/playground/README.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
-| Kubernetes Deployment status read (`k3s`) & PostgreSQL 17.10 write ledger | **Matrix verified on real containers** (`first_tool.py` k3s read and `examples/postgres/run.sh` direct checks run in CI; both `--record` matrix runs are manual) | [docs/adapter-matrix.md](docs/adapter-matrix.md) · [docs/first-protected-tool.md](docs/first-protected-tool.md) · [examples/postgres/README.md](examples/postgres/README.md) |
-| Docker container workers & single-host SPIFFE/SPIRE mTLS lab | **Verified by release workflow** (`release.yml`) | [lab/README.md](lab/README.md) · [tests/docker_suite.py](tests/docker_suite.py) |
+| Python core (`engine="python"`), SQLite / signed-SQLite recovery | **Checked in CI** (`offline` job) | [docs/python.md](docs/python.md) · [docs/sqlite-recovery.md](docs/sqlite-recovery.md) |
+| Rust extension (`engine="rust"`), Tasks, nested tasks, chains, delegation | **Checked in CI** (`rust-decisions`, `rust-python-binding`; in-memory only) | [rust/README.md](rust/README.md) · [docs/rust-m9-compatibility.md](docs/rust-m9-compatibility.md) |
+| Standalone Rust service (`ephemeral-service`), Python (`ephemeral-agents-local`) & JS clients | **Checked in CI** (`rust-decisions`; reads & findings only) | [sdk/python/README.md](sdk/python/README.md) · [rust/README.md](rust/README.md#the-rust-host-as-a-process) |
+| Playground, Operations UI & local loopback MCP gateway | **Checked in CI** (`playground` job; synthetic/loopback) | [apps/playground/README.md](apps/playground/README.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
+| Kubernetes Deployment status read (`k3s`) & PostgreSQL 17.10 write ledger | **Matrix recorded on real containers** (recorded at `c55a23d8`; `first_tool.py` k3s read and `examples/postgres/run.sh` direct checks are in `offline.yml`; both `--record` matrix runs are manual) | [docs/adapter-matrix.md](docs/adapter-matrix.md) · [docs/first-protected-tool.md](docs/first-protected-tool.md) · [examples/postgres/README.md](examples/postgres/README.md) |
+| Docker container workers & single-host SPIFFE/SPIRE mTLS lab | **Checked in release workflow** (`release.yml`, `dev` → `main` PRs) | [lab/README.md](lab/README.md) · [tests/docker_suite.py](tests/docker_suite.py) |
 | Local Qwen model-driven delegation & research-layer primitives (P09, P29, P33–P36, P38–P43) | **Experimental / opt-in** | [examples/delegation/EVALUATION.md](examples/delegation/EVALUATION.md) · [docs/architecture-principles.md](docs/architecture-principles.md) |
 | Remote/hosted MCP, enterprise OAuth/WAG federation, GKE/cloud deployment, multi-host revocation, Rust default switch (`#143`), Rust SQLite (`#139`), supervisor agent (`#269`), simplified Python/Rust integration API (`#378`, proposed) | **Future / not proven** | [PRD.md](PRD.md) · [docs/guide.md#status](docs/guide.md#status) |
 
