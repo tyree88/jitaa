@@ -4,8 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ephemeral-agents"
-version = "0.1.0.dev0"
-description = "Local task-scoped authorization for trusted Python hosts"
+version = "0.1.0"
+description = "JITAA: local task-scoped authorization for trusted Python hosts"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 dependencies = []
 

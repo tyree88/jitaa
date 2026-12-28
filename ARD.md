@@ -1,4 +1,4 @@
-# Architecture requirements · Ephemeral Agents
+# Architecture requirements · JITAA
 
 **Design decision.** Keep one portable authorization core behind a protected tool. Start in a single trusted host with two real client processes and an in-memory authority. A service boundary does not require multiple deployed services.
 

@@ -1,4 +1,4 @@
-# Ephemeral Agents · Implementation plan
+# JITAA · Implementation plan
 
 **First release:** an existing agent can lose access to one assignment while its session, other assignments and independently approved peers continue working.
 

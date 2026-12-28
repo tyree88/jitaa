@@ -214,10 +214,10 @@ NEW_ENV/bin/python -m pip install --no-index ephemeral_agents-*.whl ephemeral_au
 ```
 
 ```text
-Processing ./ephemeral_agents-0.1.0.dev0-py3-none-any.whl
+Processing ./ephemeral_agents-0.1.0-py3-none-any.whl
 Processing ./ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl
 Installing collected packages: ephemeral-authorization-python, ephemeral-agents
-Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0
+Successfully installed ephemeral-agents-0.1.0 ephemeral-authorization-python-0.1.0
 ```
 
 Give a Python worker of the service an environment of its own, with the SDK and no engine. A JavaScript worker imports `client.mjs` from where you put it. The service is one program that the supervisor starts, and it needs no install.
@@ -241,7 +241,7 @@ files/authorization.py: OK
 ...
 package/client.mjs: OK
 package/ephemeral-service: OK
-package/ephemeral_agents-0.1.0.dev0-py3-none-any.whl: OK
+package/ephemeral_agents-0.1.0-py3-none-any.whl: OK
 package/ephemeral_agents_local-0.1.0-py3-none-any.whl: OK
 package/ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl: OK
 ```
@@ -311,7 +311,7 @@ Both packages keep one version number until a release. A plain `pip install` of 
 python -m pip install --no-index --force-reinstall OLD/package/ephemeral_agents-*.whl OLD/package/ephemeral_authorization_python-*.whl
 ```
 
-It uninstalls both packages and ends with `Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0`. Ask [which build is installed](#install-and-verify-a-build) again: it prints the commit of the old pair.
+It uninstalls both packages and ends with `Successfully installed ephemeral-agents-0.1.0 ephemeral-authorization-python-0.1.0`. Ask [which build is installed](#install-and-verify-a-build) again: it prints the commit of the old pair.
 
 To go back to the Python engine, leave out `engine` or pass `engine="python"`. To remove the Rust engine, uninstall it. `engine="rust"` then raises `ModuleNotFoundError`:
 

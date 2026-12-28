@@ -1,4 +1,6 @@
-# Ephemeral Agents
+# JITAA (Just-in-Time Agent Access)
+
+*Formerly Ephemeral Agents.*
 
 The [architecture vocabulary](ARD.md#vocabulary) defines the principal, worker, owner, assignment, handle, protected tool and provider.
 

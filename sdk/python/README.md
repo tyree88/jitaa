@@ -1,4 +1,6 @@
-# Ephemeral Agents Python SDK
+# JITAA Python SDK
+
+*Distribution name: `ephemeral-agents-local` (`0.1.0`), import name: `ephemeral_agents` (formerly Ephemeral Agents).*
 
 This package connects one Python execution to the local [MCP gateway](../../examples/example-app/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
 

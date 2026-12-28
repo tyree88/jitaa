@@ -4,7 +4,7 @@ import '@xyflow/react/dist/style.css'
 import './style.css'
 
 export const metadata = {
-  title: 'Ephemeral Agents · Playground',
+  title: 'JITAA · Playground',
   description: 'Run a guided investigation with real workers and revocable permissions.',
 }
 

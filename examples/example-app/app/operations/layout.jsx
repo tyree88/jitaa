@@ -1,4 +1,4 @@
-export const metadata = { title: 'Ephemeral Agents · Operations' }
+export const metadata = { title: 'JITAA · Operations' }
 
 export default function Layout({ children }) {
   return children

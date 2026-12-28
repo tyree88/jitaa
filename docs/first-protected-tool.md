@@ -46,7 +46,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install . ./rust/python
 ```
 
-It takes less than a minute and prints `Successfully installed ephemeral-agents-0.1.0.dev0 ephemeral-authorization-python-0.1.0`. The first package is the Python side, with the import name `authorization`. The second is the Rust engine. You need both, from one commit. This command proves it, because it prints that commit and fails for a mixed pair:
+It takes less than a minute and prints `Successfully installed ephemeral-agents-0.1.0 ephemeral-authorization-python-0.1.0`. The first package is the Python side, with the import name `authorization`. The second is the Rust engine. You need both, from one commit. This command proves it, because it prints that commit and fails for a mixed pair:
 
 ```sh
 .venv/bin/python -I -c "import _rust_authority; print(_rust_authority.BUILD)"
@@ -54,7 +54,7 @@ It takes less than a minute and prints `Successfully installed ephemeral-agents-
 
 If it prints `$Format:%H$`, you installed from the clone and not from the export. Such a build cannot tell an old engine from a new one.
 
-The two packages do not hold everything. `workers.py`, which starts and checks the workers, the Kubernetes adapter and the throwaway API server are files of the export. The example finds them by its own place, so leave it there.
+The two packages do not hold everything. `workers.py`, which starts and checks the workers, the Kubernetes adapter and the throwaway API server are files of the export (not bundled inside the `ephemeral-agents` wheel). The example finds them by its own place, so leave it there.
 
 ## 3. Run it
 

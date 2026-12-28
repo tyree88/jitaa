@@ -1,10 +1,12 @@
-# Ephemeral Agents guide
+# JITAA guide
+
+*JITAA (Just-in-Time Agent Access), formerly Ephemeral Agents. Python packages retain the `ephemeral-agents` and `ephemeral-agents-local` names in `v0.1.0`.*
 
 This guide holds the detail behind the [README](../README.md). Run its commands from the repository root.
 
 **Task-scoped authorization for AI agents.** Give an agent access to one resource for one task, and revoke it while the agent keeps running.
 
-Ephemeral Agents is an authorization layer that you run beside your agents. It is not a hosted service. It checks the live assignment at the **tool**, the gatekeeper between an AI agent and a database or storage bucket: once before the call, and again before a result leaves or a write commits. It has three parts:
+JITAA is an authorization layer that you run beside your agents. It is not a hosted service. It checks the live assignment at the **tool**, the gatekeeper between an AI agent and a database or storage bucket: once before the call, and again before a result leaves or a write commits. It has three parts:
 
 - **Authorization layer.** The [host](../authorization.py) approves, checks and revokes access. Python decides by default. A host can select the [Rust engine](../rust/README.md#run-the-protected-tool-with-rust) instead, which is [due to become the default](#status).
 - **Python SDK.** Install the [core](python.md) to guard your own reads, or the [gateway client](../sdk/python/README.md) to connect an agent to the local dashboard.
@@ -107,7 +109,7 @@ A standard access token is like a timed badge: once issued, it stays valid until
 
 - **9:00** — An operator gives an agent 5 minutes to inspect bucket `alpha` (token valid until 9:05).
 - **9:02** — The operator cancels the task, while the agent stays online.
-- **9:03** — If the tool only checks the badge signature and expiry, the read still succeeds. With Ephemeral Agents, the tool checks the **live assignment** and denies `alpha` immediately—while another agent with its own approval keeps working.
+- **9:03** — If the tool only checks the badge signature and expiry, the read still succeeds. With JITAA, the tool checks the **live assignment** and denies `alpha` immediately—while another agent with its own approval keeps working.
 
 ```mermaid
 sequenceDiagram
@@ -299,7 +301,7 @@ The nine original acceptance scenarios (T1–T9) run on all three local launcher
 | --- | --- | --- |
 | 🟦 Merged | [Local authorization #42](https://github.com/tyree88/ephemeral-agents/pull/42) | Two workers, scoped reads, cancellation and result filtering |
 | 🟩 Verified | [CI #15](https://github.com/tyree88/ephemeral-agents/issues/15) · [Trace #16](https://github.com/tyree88/ephemeral-agents/issues/16) | Clean checkout and the cancellation comparison above |
-| 🟨 Maintainer review | [Distribution #17](https://github.com/tyree88/ephemeral-agents/issues/17) | Choose licensing terms and approve publication |
+| 🟨 Maintainer review | [Distribution #17](https://github.com/tyree88/ephemeral-agents/issues/17) | Apache-2.0 `LICENSE` and `NOTICE` prepared; awaiting maintainer publication approval |
 | 🟩 Verified locally | [Portability #18](https://github.com/tyree88/ephemeral-agents/issues/18) · [#19](https://github.com/tyree88/ephemeral-agents/issues/19) | Shared tests pass on process and Docker workers |
 | 🟩 Verified locally | [SPIFFE/SPIRE #45–52](https://github.com/tyree88/ephemeral-agents/milestone/1) | Renewal preserves scope. Replacement needs approval. |
 | 🟩 Verified locally and in CI | [PostgreSQL #54–62](https://github.com/tyree88/ephemeral-agents/milestone/2) | Direct checks in CI. Model walkthrough verified locally. |

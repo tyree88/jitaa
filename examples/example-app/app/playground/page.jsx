@@ -76,7 +76,7 @@ export default function Home() {
   ]
   return <>
     <header><div className="bar">
-      <span className="wordmark">Ephemeral Agents</span> <span className="slash">/</span><span className="sub">Playground</span>
+      <span className="wordmark">JITAA</span> <span className="slash">/</span><span className="sub">Playground</span>
       <a className="opsLink" href="/playground/monitor">Operations</a>
       <a href="/principles">Principles →</a>
       <button className="help" onClick={() => choose('guide')}>How it works</button>

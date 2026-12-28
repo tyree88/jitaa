@@ -1,4 +1,4 @@
-# Ephemeral Agents Operations and Playground
+# JITAA Operations and Playground
 
 A local application owns the agent lifecycle. The [Python authorization core](../../authorization.py) decides which reads are allowed. The business examples use synthetic inventory. Workloads and project research use the local cluster.
 
