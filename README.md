@@ -23,6 +23,15 @@ A standard OAuth or API token acts like a timed badge: once issued, it stays val
 
 JITAA is a local authorization layer that runs **beside your agents** in your trusted host (it is not a hosted SaaS service). Your agent keeps its framework, session, and reasoning loop; the **protected tool** checks the live assignment on every call and independently of agent-supplied claims.
 
+### Who it is for
+
+- **Developers who run AI agents against real data** and own the Python program (the *host*) that starts those agents and holds the database, storage, or API credentials.
+- **Security and platform reviewers** who need to see, per call, why an agent was allowed or denied.
+
+It is a poor fit today if you need a hosted service, enforcement across several hosts, or protection from an agent that can reach the provider with its own credentials. See [Limitations](#limitations).
+
+**New here?** Run the [quickstart](#quickstart-zero-install) (about one minute, Python only), then pick your path in [Start by role](#start-by-role). To see what has been checked and how, read [Integrations and verification status](#integrations-and-verification-status).
+
 ## Quickstart (zero install)
 
 Requires **Python 3.12+**. Clone the repository and run the offline demonstration ([quickstart.py](quickstart.py))—no package installation, Docker, model, or cloud account is needed:
@@ -146,6 +155,19 @@ npm run dev
 
 Open <http://127.0.0.1:3100/playground> (or `/operations` for the local MCP gateway and Operations view; `/principles` to run the checks tagged to the 47 principles). See [apps/playground/README.md](apps/playground/README.md).
 
+## Examples
+
+Run each from the repository root. The first two need only Python 3.12 and no install.
+
+| Example | Shows | Needs | Run |
+| --- | --- | --- | --- |
+| Quickstart | Cancel A during a read; A's retry is denied; B continues | Python 3.12 | `python3 quickstart.py` |
+| [Delegated review](examples/delegation/README.md) | Owner approves one of two proposed targets; one specialist is cancelled, the other finishes | Python 3.12, macOS or Linux | `python3 -m examples.delegation.demo` |
+| [Your first protected tool](docs/first-protected-tool.md) | One `Task`-scoped read of a real Kubernetes API server | Python 3.12, rustup, `cc`, Docker | Follow the guide |
+| [PostgreSQL read and write ledger](examples/postgres/README.md) | Revoke a database read while the agent stays online | Python 3.12, Docker | `examples/postgres/run.sh` |
+
+The [guide](docs/guide.md#examples--labs) lists every example and lab, including the Docker-worker and SPIFFE/SPIRE suites.
+
 ## Repository layout
 
 - **Root (`/`):** `README.md`, `LICENSE`, `NOTICE`, `pyproject.toml`, and zero-install `quickstart.py`.
@@ -180,6 +202,13 @@ sequenceDiagram
 
 ## Integrations and verification status
 
+How to read the statuses:
+
+- **Tested in CI** means a check for that layer is defined in [.github/workflows/offline.yml](.github/workflows/offline.yml), which runs on pushes and pull requests to `dev` and `main`. It holds for a given commit only if that commit's run passed; check the repository's Actions tab for the commit you use.
+- **Verified by release workflow** and **manual** runs do not happen on every push.
+- Every check uses synthetic data on one host. None of them is a production-security or hosted-deployment claim.
+- You can reproduce the Python core checks yourself with `python3 -m unittest discover -s tests -v` (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
 | Layer | Status in `v0.1.0` | Where to look |
 | --- | --- | --- |
 | Python core (`engine="python"`), SQLite / signed-SQLite recovery | **Tested in CI** | [docs/python.md](docs/python.md) · [docs/sqlite-recovery.md](docs/sqlite-recovery.md) |
@@ -189,7 +218,7 @@ sequenceDiagram
 | Kubernetes Deployment status read (`k3s`) & PostgreSQL 17.10 write ledger | **Matrix verified on real containers** (`first_tool.py` k3s read and `examples/postgres/run.sh` direct checks run in CI; both `--record` matrix runs are manual) | [docs/adapter-matrix.md](docs/adapter-matrix.md) · [docs/first-protected-tool.md](docs/first-protected-tool.md) · [examples/postgres/README.md](examples/postgres/README.md) |
 | Docker container workers & single-host SPIFFE/SPIRE mTLS lab | **Verified by release workflow** (`release.yml`) | [lab/README.md](lab/README.md) · [tests/docker_suite.py](tests/docker_suite.py) |
 | Local Qwen model-driven delegation & research-layer primitives (P09, P29, P33–P36, P38–P43) | **Experimental / opt-in** | [examples/delegation/EVALUATION.md](examples/delegation/EVALUATION.md) · [docs/architecture-principles.md](docs/architecture-principles.md) |
-| Remote/hosted MCP, enterprise OAuth/WAG federation, GKE/cloud deployment, multi-host revocation, Rust default switch (`#143`), Rust SQLite (`#139`), supervisor agent (`#269`) | **Future / not proven** | [PRD.md](PRD.md) · [docs/guide.md#status](docs/guide.md#status) |
+| Remote/hosted MCP, enterprise OAuth/WAG federation, GKE/cloud deployment, multi-host revocation, Rust default switch (`#143`), Rust SQLite (`#139`), supervisor agent (`#269`), simplified Python/Rust integration API (`#378`, proposed) | **Future / not proven** | [PRD.md](PRD.md) · [docs/guide.md#status](docs/guide.md#status) |
 
 ## Limitations
 
