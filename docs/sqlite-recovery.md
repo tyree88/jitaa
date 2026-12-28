@@ -5,7 +5,7 @@
 Start in a clean checkout on macOS or Linux with Python 3.12 and its standard SQLite module. From the repository root, run each command separately. No Cargo, network, provider credentials or model weights are needed.
 
 ```sh
-PYTHONPATH=tests python3 -B -m unittest test_authorization.AuthorizationTests -v
+PYTHONPATH=src:tests python3 -B -m unittest test_authorization.AuthorizationTests -v
 python3 -B -m unittest discover -s tests -p 'test_sqlite*' -v
 python3 -m unittest discover -s tests -v
 ```

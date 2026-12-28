@@ -9,3 +9,7 @@ description = "Agent clients for the local JITAA MCP gateway and for the Rust ho
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
+
+[project.urls]
+Repository = "https://github.com/tyree88/jitaa"
+Issues = "https://github.com/tyree88/jitaa/issues"

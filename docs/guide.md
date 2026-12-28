@@ -196,7 +196,7 @@ The default Playground uses memory. For a separate experiment, choose **Explore 
 From the repository root, run the default memory contract first, then the full [offline suite](../.github/workflows/offline.yml). The suite uses temporary SQLite files through Python’s standard library. Neither command needs Cargo, a database server, Docker or model weights.
 
 ```sh
-PYTHONPATH=tests python3 -B -m unittest test_authorization.AuthorizationTests -v
+PYTHONPATH=src:tests python3 -B -m unittest test_authorization.AuthorizationTests -v
 python3 -m unittest discover -s tests -v
 ```
 
@@ -301,7 +301,7 @@ The nine original acceptance scenarios (T1–T9) run on all three local launcher
 | --- | --- | --- |
 | 🟦 Merged | [Local authorization #42](https://github.com/tyree88/ephemeral-agents/pull/42) | Two workers, scoped reads, cancellation and result filtering |
 | 🟩 Verified | [CI #15](https://github.com/tyree88/ephemeral-agents/issues/15) · [Trace #16](https://github.com/tyree88/ephemeral-agents/issues/16) | Clean checkout and the cancellation comparison above |
-| 🟨 Maintainer review | [Distribution #17](https://github.com/tyree88/ephemeral-agents/issues/17) | Apache-2.0 `LICENSE` and `NOTICE` prepared; awaiting maintainer publication approval |
+| 🟩 Public (`v0.1.0` prep) | [Distribution #17](https://github.com/tyree88/ephemeral-agents/issues/17) | Apache-2.0 `LICENSE` and `NOTICE` included; repository is public; `v0.1.0` tag/release and package publishing pending |
 | 🟩 Verified locally | [Portability #18](https://github.com/tyree88/ephemeral-agents/issues/18) · [#19](https://github.com/tyree88/ephemeral-agents/issues/19) | Shared tests pass on process and Docker workers |
 | 🟩 Verified locally | [SPIFFE/SPIRE #45–52](https://github.com/tyree88/ephemeral-agents/milestone/1) | Renewal preserves scope. Replacement needs approval. |
 | 🟩 Verified locally and in CI | [PostgreSQL #54–62](https://github.com/tyree88/ephemeral-agents/milestone/2) | Direct checks in CI. Model walkthrough verified locally. |

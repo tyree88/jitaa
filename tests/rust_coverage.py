@@ -1,6 +1,6 @@
 """Count what the compiled host decides in each shared case (#130, PFL-177).
 
-    PYTHONPATH=<directory of the extension>:.:tests python -B tests/rust_coverage.py > table.md
+    PYTHONPATH=<directory of the extension>:src:.:tests python -B tests/rust_coverage.py > table.md
 
 One row per case of the Python reference classes. Each case runs alone on the Rust engine with every Python decision
 disabled. A case without a compiled decision is uncovered, never passing. Exits 1 when a case fails."""

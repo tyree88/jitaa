@@ -36,6 +36,9 @@ from threading import Event, Thread
 from time import monotonic, sleep
 from unittest.mock import patch
 
+_src = str(Path(__file__).resolve().parents[3] / "src")
+if _src not in sys.path:
+    sys.path.append(_src)
 import authorization
 import task_status
 import workers

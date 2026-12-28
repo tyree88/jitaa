@@ -68,17 +68,17 @@ PostgreSQL write:
 A result counts only for its own commit, so build one commit in a new directory. This needs Git, Python 3.12, Docker and [rustup](https://rustup.rs), which gets the pinned Rust version, and a network connection for the build. Put the full commit in place of `COMMIT`:
 
 ```sh
-git clone https://github.com/tyree88/ephemeral-agents.git
-mkdir adapter-run && git -C ephemeral-agents archive COMMIT | tar -x -C adapter-run && cd adapter-run
+git clone https://github.com/tyree88/jitaa.git
+mkdir adapter-run && git -C jitaa archive COMMIT | tar -x -C adapter-run && cd adapter-run
 python3.12 -m venv .venv && .venv/bin/python -m pip install --no-deps ./rust/python
 ```
 
 Stay in that directory. Each run takes about a minute:
 
 ```sh
-PYTHONPATH=.:apps/playground/runtime .venv/bin/python -B apps/playground/test/task_status_live.py --record kubernetes.json
-PYTHONPATH=.:tests .venv/bin/python -B -m examples.postgres.prove --record postgres.json
-PYTHONPATH=.:tests .venv/bin/python -B tests/adapter_matrix.py kubernetes.json postgres.json
+PYTHONPATH=src:.:apps/playground/runtime .venv/bin/python -B apps/playground/test/task_status_live.py --record kubernetes.json
+PYTHONPATH=src:.:tests .venv/bin/python -B -m examples.postgres.prove --record postgres.json
+PYTHONPATH=src:.:tests .venv/bin/python -B tests/adapter_matrix.py kubernetes.json postgres.json
 ```
 
 `--record` empties the file that it names, and only a finished run fills it. The file holds the names of the rows, their counts and whether they passed, with the versions and the date. It holds no token, password, address or value. A run without `--record`, or on another commit, does not fill a column. The printer exits 1 when a line is unverified, when a row failed or when the installed engine is not the commit of the tree.

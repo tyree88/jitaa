@@ -25,9 +25,11 @@ JITAA is a local authorization layer that runs **beside your agents** in your tr
 
 ## Quickstart (zero install)
 
-Requires **Python 3.12+**. From the repository root, run the offline demonstration ([quickstart.py](quickstart.py))—no package installation, Docker, model, or cloud account is needed:
+Requires **Python 3.12+**. Clone the repository and run the offline demonstration ([quickstart.py](quickstart.py))—no package installation, Docker, model, or cloud account is needed:
 
 ```sh
+git clone https://github.com/tyree88/jitaa.git
+cd jitaa
 python3 quickstart.py
 ```
 
@@ -126,7 +128,7 @@ python3.12 -m venv .venv
 .venv/bin/python -I -c "import _rust_authority; print(_rust_authority.BUILD)"
 ```
 
-> **Why `git archive HEAD` is required (`PFL-198`):** `.gitattributes` substitutes the commit SHA into `authorization.py`, `_rust_authority.py`, and `rust/python/src/lib.rs` during `git archive`. `_rust_authority.py` refuses to start if the three stamps disagree. Installing straight from an unarchived `git clone` leaves the literal placeholder `$Format:%H$`, which cannot detect a mismatched pair.
+> **Why `git archive HEAD` is required (`PFL-198`):** `.gitattributes` substitutes the commit SHA into `src/authorization.py`, `src/_rust_authority.py`, and `rust/python/src/lib.rs` during `git archive`. `src/_rust_authority.py` refuses to start if the three stamps disagree. Installing straight from an unarchived `git clone` leaves the literal placeholder `$Format:%H$`, which cannot detect a mismatched pair.
 
 Note: `ephemeral-agents` packages `authorization` and `_rust_authority` only. Multi-process worker helpers ([workers.py](src/workers.py)) and the Kubernetes status adapter stay in the exported source tree. For a complete `Task`-scoped Kubernetes API server walkthrough (requires Docker), see [docs/first-protected-tool.md](docs/first-protected-tool.md). For reproducible wheels and the standalone `ephemeral-service` binary, see [rust/README.md](rust/README.md#build-and-rehearse-both-packages).
 
@@ -149,10 +151,10 @@ Open <http://127.0.0.1:3100/playground> (or `/operations` for the local MCP gate
 - **Root (`/`):** `README.md`, `LICENSE`, `NOTICE`, `pyproject.toml`, and zero-install `quickstart.py`.
 - **`src/` (Python host/core):** `authorization.py` and `_rust_authority.py` (`pip install .`, package `ephemeral-agents`), plus local repo helpers (`workers.py`, `_sqlite_approval.py`, `_sqlite_history.py`).
 - **`rust/` (opt-in native engine):** Compiled policy core, PyO3 extension (`rust/python`, `engine="rust"` for `Task` lifecycle), and standalone host process (`rust/service`, `ephemeral-service`).
-- **`sdk/` (optional worker clients):** `sdk/python/` (`ephemeral-agents-local`) and single-file `sdk/js/client.mjs` connecting workers to the local loopback MCP gateway or `ephemeral-service`; hold no policy or credentials.
+- **`sdk/` (optional worker clients):** [`sdk/python/`](sdk/python/README.md) (`ephemeral-agents-local`) and single-file [`sdk/js/client.mjs`](sdk/js/README.md) connecting workers to the local loopback MCP gateway or `ephemeral-service`; hold no policy or credentials.
 - **`examples/` (minimal integrations):** `task/` (`k3s` read), `postgres/` (write ledger), and `delegation/` (in-host specialist routing).
 - **`apps/playground/` (reference app):** Next.js Playground, Operations UI, and local `127.0.0.1` MCP gateway.
-- **`lab/`, `docs/`, `tests/`, `tools/local_ci/`:** Identity fixture, user/API guides and principles, offline/parity/container test suites, and internal maintainer VM CI controller.
+- **`lab/`, `docs/`, `tests/`, `tools/local_ci/`:** Identity fixture, user/API guides and principles, offline/parity/container test suites, and legacy private-VM CI controller helpers (hosted CI uses `.github/workflows/`).
 
 *Protocol limits:* MCP support today is the local `127.0.0.1` loopback gateway in `apps/playground/` (not remote/hosted MCP), and `examples/delegation/` routes specialists inside one host (not cross-service A2A).
 
@@ -204,11 +206,11 @@ sequenceDiagram
 | --- | --- |
 | New developer | [Quickstart above](#quickstart-zero-install) · [Full guide](docs/guide.md) |
 | Python integrator | [docs/python.md](docs/python.md) · [docs/first-protected-tool.md](docs/first-protected-tool.md) |
-| Agent / SDK integrator | [sdk/python/README.md](sdk/python/README.md) · [apps/playground/README.md](apps/playground/README.md) |
+| Agent / SDK integrator | [sdk/python/README.md](sdk/python/README.md) · [sdk/js/README.md](sdk/js/README.md) · [apps/playground/README.md](apps/playground/README.md) |
 | Security evaluator | [SECURITY.md](SECURITY.md) · [ARD.md](ARD.md) · [docs/adapter-matrix.md](docs/adapter-matrix.md) · [PITFALLS.md](PITFALLS.md) |
 | Stakeholder | [PRD.md](PRD.md) · [docs/architecture-principles.md](docs/architecture-principles.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
 | Contributor | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [Issue flow](docs/agents/issue-tracker.md) · [SPEC.md](SPEC.md) · [BUILD_PLAN.md](BUILD_PLAN.md) |
 
 ## License
 
-Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) (including preserved third-party notices for embedded fonts and diagram generator metadata in `docs/*.svg`).
+Licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) (including preserved third-party notices for embedded fonts and diagram generator metadata in `docs/*.svg`, and external Rust crates linked into compiled native builds).

@@ -43,7 +43,7 @@ The steps are the same in both directions. Only the engine names change.
    [`rust/package.sh`](../rust/package.sh) builds the [package](../rust/README.md#build-and-rehearse-both-packages) from the current commit and rehearses it in new environments ([#141](https://github.com/tyree88/ephemeral-agents/issues/141)). `D` is a new directory, and `<sha>` is the revision that you install:
 
    ```sh
-   git clone https://github.com/tyree88/ephemeral-agents.git D/fresh && cd D/fresh && git checkout <sha>
+   git clone https://github.com/tyree88/jitaa.git D/fresh && cd D/fresh && git checkout <sha>
    rust/package.sh D/pk     # Needs pypi.org, files.pythonhosted.org and crates.io once.
    python3 -m venv D/env
    D/env/bin/python -m pip install --no-index D/pk/package/ephemeral_agents-*.whl D/pk/package/ephemeral_authorization_python-*.whl

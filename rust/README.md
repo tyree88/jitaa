@@ -65,7 +65,7 @@ tool = MetadataTool(authority, host.verify, provider)
 A green suite is not the coverage. [`tests/rust_coverage.py`](../tests/rust_coverage.py) runs each shared case alone and counts the compiled decisions in it. A case without one is uncovered, never passing. The [M6 coverage record](../docs/rust-m6-coverage.md) holds the table, the cases that are not shared and the rules it still lacks.
 
 ```sh
-PYTHONPATH=.:tests .venv/bin/python -B tests/rust_coverage.py
+PYTHONPATH=src:.:tests .venv/bin/python -B tests/rust_coverage.py
 ```
 
 The engine is fixed at construction and never falls back ([PFL-205](../PITFALLS.md#rust-authorization-core)):
@@ -184,11 +184,11 @@ The script stops unless all of this holds:
 - No client starts when the service, the SDK or `client.mjs` is missing, and none when it speaks another version of the protocol than the service.
 - At the end the package still equals the second build, so no step of the rehearsal changed it.
 
-The tests run from the folder `suite`, outside the checkout. It holds the tests, `workers.py`, the SQLite modules that one test file imports and the examples. They come from the same commit and are not in the package. It holds no engine, SDK or service, and its `client.mjs` is the packaged one.
+The tests run from the folder `suite`, outside the checkout. It holds the tests, `src/workers.py`, the SQLite modules that one test file imports and the examples. They come from the same commit and are not in the package. It holds no engine, SDK or service, and its `client.mjs` is the packaged one.
 
 It ends with the versions it used and a SHA-256 hash of each file of the package and each file in the wheels. `SHA256SUMS` in your directory keeps the hashes. Compare them only for the same commit, directory, Rust version and platform: Rust still derives part of the extension's bytes from the build path. The hash is also the only way to tell which commit a service or a client is from.
 
-The script builds from `git archive`, which writes the commit into `authorization.py`, `_rust_authority.py` and the extension. Those three files hold every rule, limit and compiled class of the Rust engine. Every Rust class loads through `_rust_authority.py`, which compares the three and raises `ImportError` when one differs. An install from a checkout has no commit to compare, so reinstall the extension after each change there. [PFL-198](../PITFALLS.md#reproducibility-and-release) lists what the comparison does not cover.
+The script builds from `git archive`, which writes the commit into `src/authorization.py`, `src/_rust_authority.py` and the extension. Those three files hold every rule, limit and compiled class of the Rust engine. Every Rust class loads through `_rust_authority.py`, which compares the three and raises `ImportError` when one differs. An install from a checkout has no commit to compare, so reinstall the extension after each change there. [PFL-198](../PITFALLS.md#reproducibility-and-release) lists what the comparison does not cover.
 
 Run on 2026-12-25 from a clean clone, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1, maturin 1.16.0 and Node 26.7.0: every check passed, with a network and again without one. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records an earlier run, when the package held the first two wheels only. The `rust-decisions` job in CI runs the script on Linux for each pull request.
 
@@ -309,7 +309,7 @@ M4 measured no service. A read through the packaged service took 71 µs at the m
 
 ### Go back to an earlier build
 
-Both packages keep one version number until a release. A plain `pip install` of another pair therefore exits 0 and changes nothing. For each wheel it prints that the package `is already installed with the same version as the provided wheel`. Use a new environment, or name both old wheels with `--force-reinstall`:
+Both packages keep version `0.1.0` until the next release. A plain `pip install` of another pair therefore exits 0 and changes nothing. For each wheel it prints that the package `is already installed with the same version as the provided wheel`. Use a new environment, or name both old wheels with `--force-reinstall`:
 
 ```sh
 python -m pip install --no-index --force-reinstall OLD/package/ephemeral_agents-*.whl OLD/package/ephemeral_authorization_python-*.whl
@@ -656,7 +656,7 @@ cargo test --manifest-path rust/host/Cargo.toml --locked
 .venv/bin/python -B -m unittest discover -s tests -p rust_binding_suite.py -v
 .venv/bin/python -B -m unittest discover -s tests -p rust_replay_suite.py -v
 .venv/bin/python -B -m unittest discover -s tests -p rust_race_suite.py -v
-PYTHONPATH=.:tests .venv/bin/python -B tests/rust_coverage.py
+PYTHONPATH=src:.:tests .venv/bin/python -B tests/rust_coverage.py
 ```
 
 The `rust-python-binding` job of [CI](../.github/workflows/offline.yml) runs the four Python lines.
