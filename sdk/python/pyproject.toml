@@ -7,4 +7,5 @@ name = "ephemeral-agents-local"
 version = "0.1.0"
 description = "Agent clients for the local JITAA MCP gateway and for the Rust host"
 license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"

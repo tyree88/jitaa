@@ -9,12 +9,13 @@ License, Version 2.0 (the "License").
 Separate Third-Party Notices and Rights (Embedded Diagram Assets)
 ------------------------------------------------------------------------
 
-Third-party material included in this repository is not owned by Tyree
-Pearson and is not relicensed as project-owned work. The architecture
-diagrams in docs/delegation.svg, docs/model.svg, docs/offline.svg,
-docs/playground.svg, and docs/postgres.svg retain their embedded
-third-party font and generator notices under their respective upstream
-licenses:
+Third-party material included in the source repository is not owned by
+Tyree Pearson, is not bundled in the built Python wheel or native binary
+packages, and is not relicensed as project-owned work. In the source
+repository, the architecture diagrams in docs/delegation.svg,
+docs/model.svg, docs/offline.svg, docs/playground.svg, and
+docs/postgres.svg retain their embedded third-party font and generator
+notices under their respective upstream licenses:
 
 1. JetBrains Mono variable WOFF2 font subsets
    Copyright 2020 The JetBrains Mono Project Authors
