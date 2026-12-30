@@ -67,7 +67,10 @@ export default function Operations() {
   const [choice, setChoice] = useState(null)
   const [draft,setDraft] = useState({})
   const [researchDraft,setResearchDraft] = useState()
-  const [panel,setPanel] = useState({name:'Overview'})
+  const [asked,setPanel] = useState({name:'Overview'})
+  // The other panels need the cluster and the models of a developer's machine. A deployed dashboard has neither.
+  const deployed = live.auth?.deployed
+  const panel = deployed && asked.name!=='Connections' ? {name:'Live graph'} : asked
   const [menu,toggle] = useState(false)
   // One selection for every panel: {source} is an agent, which has one execution, or a connection. A call can narrow it.
   const [selection,setSelection] = useState({})
@@ -134,21 +137,21 @@ export default function Operations() {
     </div>
     <div className="dbNav">
       <button className="dbFind" onClick={find}><Icon name="Search"/>Find<kbd>⌘ K</kbd></button>
-      <h3>Cluster</h3>
+      {!deployed && <><h3>Cluster</h3>
       <nav aria-label="Investigation tools">
         {tools.map(item=><Button key={item} aria-label={item}
           disabled={!canBrowse} aria-current={mode==='workloads' && panel.name===item?'location':undefined}
           onClick={()=>choose('workloads',item)}><Icon name={item}/>{item}
           {item==='Requests' && pending>0 && <code aria-label="Pending requests">{pending}</code>}
         </Button>)}
-      </nav>
+      </nav></>}
       <h3>Workspace</h3>
       <nav aria-label="Workspace">
         {['Live graph','Connections'].map(name=><Button key={name} aria-current={panel.name===name?'location':undefined}
           onClick={()=>choose('workloads',name)} aria-label={name}><Icon name={name}/>{name}
             {name==='Live graph' && waiting>0 && <code aria-label="Gateway requests">{waiting}</code>}</Button>)}
-        <Button disabled={!canSwitch && current!=='research'} aria-current={mode==='research'?'location':undefined}
-          onClick={()=>choose('research')}><Icon name="Research"/>Project research</Button>
+        {!deployed && <Button disabled={!canSwitch && current!=='research'} aria-current={mode==='research'?'location':undefined}
+          onClick={()=>choose('research')}><Icon name="Research"/>Project research</Button>}
       </nav>
       {!workspace && waiting>0 && <button className="gwAlert" onClick={()=>choose('workloads','Live graph')}>Review agent access ↗</button>}
       {!canSwitch && <small className="dbLock">Finish this task to start another.</small>}

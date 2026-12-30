@@ -597,7 +597,7 @@ export class Gateway {
       const transport=rule.kubernetes?
         new StdioClientTransport({command:process.execPath,args:[script('gateway-mcp.mjs')],stderr:'ignore',
           env:process.env.KUBECONFIG?{KUBECONFIG:process.env.KUBECONFIG}:{}}):
-        upstream(rule.provider,signal)
+        upstream(rule.provider,signal,this.inventory().find(s=>s.id===rule.source)?.token)
       const client=new Client({name:'Ephemeral Agents gateway',version:'0.1.0'})
       const ready=client.connect(transport,{signal,timeout:10000})
       this.clients.set(key,{client,ready})

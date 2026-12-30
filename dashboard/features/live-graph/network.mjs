@@ -39,6 +39,7 @@ const reports=' An exporter with the trace key can add reports of activity.'
 export const reach={
   gateway:{label:'Mediated',observe:'Each call that this agent sends through the gateway, with its decision and outcome. Its other calls are not seen.',
     control:'Each read can be approved, denied and ended, and so can the execution. '+direct},
+  app:{label:'Mediated · App key',observe:'Each run that this app opens, as an agent of its own.',control:'Disconnect ends the key and every open run. Each run asks for its own reads. '+direct},
   k8s:{label:'Mediated reads',observe:'Object metadata from a list and watch. It does not show who changed an object.',control:routed},
   mcp:{label:'Mediated reads',observe:'The tool listing, and calls through the gateway.'+reports,control:routed},
   a2a:{label:'Directory only',observe:'The skills on the agent card. A listed skill is offered, not used.'+reports,control:nothing},
@@ -57,7 +58,7 @@ export function evidence({type,state,updated,lastTrace}){
   const listed=['Synced','Listed','Watching'].includes(state)?'Last data '+stamp(updated):updated?'Stale listing, last read '+stamp(updated):
     state==='Failed'?'Listing failed':'No current listing'
   const reported=lastTrace?'Last report '+stamp(lastTrace):'No reports received, activity unknown'
-  return [...(['k8s','mcp','a2a','aws'].includes(type)?[listed]:[]),...(['k8s','gateway'].includes(type)?[]:[reported])]
+  return [...(['k8s','mcp','a2a','aws'].includes(type)?[listed]:[]),...(['k8s','gateway','app'].includes(type)?[]:[reported])]
 }
 
 // The calls and assignments that the gateway routed to one connection. The engine names no connection in its records.

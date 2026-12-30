@@ -9,6 +9,13 @@ import {lookup} from 'node:dns'
 import {isIP} from 'node:net'
 import ipaddr from 'ipaddr.js'
 
+// The hosts on a private network that the operator of the dashboard allows as tools: EA_PRIVATE_HOSTS=orders:8000,crm.internal
+const allowed=url=>(process.env.EA_PRIVATE_HOSTS??'').split(',').some(host=>host.trim()&&host.trim().toLowerCase()===url.host)
+// Loopback and those hosts are reached directly.
+const direct=url=>url.hostname==='127.0.0.1'||allowed(url)
+// On a deployed dashboard the loopback address is the server, and an owner has no more right to its other services.
+export const exposed=value=>new URL(value).hostname!=='127.0.0.1'||allowed(new URL(value))
+
 // Only dashboard-configured public HTTPS endpoints need the restricted
 // dispatcher. Pin the resolved address at connect time and never follow links.
 function publicAddress(address) {
@@ -27,7 +34,7 @@ const internet=new Agent({connect:{
 export function dashboardURL(value) {
   const url=endpoint(value)
   const host=url.hostname.replace(/^\[|\]$/g,'')
-  if(host!=='127.0.0.1' && isIP(host) && !publicAddress(host)) throw Error()
+  if(!direct(url) && isIP(host) && !publicAddress(host)) throw Error()
   return url
 }
 
@@ -37,8 +44,8 @@ export async function directory(config,signal) {
     EA_AGENTCORE_PROFILE:config.profile,EA_AGENTCORE_REGION:config.region,
   },deadline)
   const url=dashboardURL(config.url)
-  const dispatcher=url.hostname==='127.0.0.1'?undefined:internet
-  return config.type==='a2a'?agentCard(url,deadline,dispatcher):mcpTools(url,deadline,dispatcher)
+  const dispatcher=direct(url)?undefined:internet
+  return config.type==='a2a'?agentCard(url,deadline,dispatcher):mcpTools(url,deadline,dispatcher,config.token)
 }
 
 export function configured(env=process.env) {
@@ -52,7 +59,7 @@ export function configured(env=process.env) {
 function endpoint(value) {
   const url=new URL(value)
   if (url.username || url.password || url.search || url.hash ||
-      (url.protocol!=='https:' && !(url.protocol==='http:' && url.hostname==='127.0.0.1')))
+      (url.protocol!=='https:' && !(url.protocol==='http:' && direct(url))))
     throw new Error('Invalid endpoint')
   return url
 }
@@ -77,20 +84,21 @@ async function agentCard(url, signal,dispatcher) {
     rows:card.skills.map(skill=>({name:label(skill.name),detail:label(skill.id)}))}
 }
 
-export function upstream(value,signal){
+export function upstream(value,signal,token){
   const url=dashboardURL(value)
-  return transport(url,signal,url.hostname==='127.0.0.1'?undefined:internet)
+  return transport(url,signal,direct(url)?undefined:internet,token)
 }
 
-function transport(url,signal,dispatcher){
+function transport(url,signal,dispatcher,token){
   return new StreamableHTTPClientTransport(url,{
+    ...(token&&{requestInit:{headers:{Authorization:'Bearer '+token}}}),
     fetch:(input,init)=>fetch(input,{...init,dispatcher,redirect:'error',signal:AbortSignal.any([signal,...(init.signal?[init.signal]:[])])}),
   })
 }
 
-async function mcpTools(url,signal,dispatcher) {
+async function mcpTools(url,signal,dispatcher,token) {
   const client=new Client({name:'Operations directory',version:'1.0.0'})
-  const http=transport(url,signal,dispatcher)
+  const http=transport(url,signal,dispatcher,token)
   try {
     await client.connect(http,{signal})
     return await listMcpTools(client,url.host,signal)

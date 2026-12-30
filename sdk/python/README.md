@@ -2,12 +2,12 @@
 
 *Distribution name: `jitaa-client` (`0.1.0`), import name: `jitaa_client` (formerly Ephemeral Agents).*
 
-This package connects one Python execution to the local [MCP gateway](../../dashboard/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
+This package connects one Python execution to the [MCP gateway](../../dashboard/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
 
 1. From the repository root install into your agent's environment with `python3 -m pip install ./sdk/python`.
 2. Open the [live graph](http://127.0.0.1:3100/operations?view=live-graph). Choose **Connect agent → Bring my own agent**, give this execution a name and choose under **What this agent can find** the connections that it may discover. It finds nothing in the others. No workload selection is required.
-3. Choose **Create connection key**. Pass `EA_MCP_GATEWAY` and `EA_MCP_KEY` to the agent through its private environment or use the constructor below. The endpoint defaults to the value shown in the dashboard. The connection must originate on the dashboard host.
-4. Start the agent within five minutes. Each new tool and UID pair waits up to 45 seconds for **Approve access**. Keep the graph open during approval.
+3. Choose **Create connection key**. Pass `EA_MCP_GATEWAY` and `EA_MCP_KEY` to the agent through its private environment or use the constructor below. The endpoint defaults to the value shown in the dashboard. The endpoint of a [deployed dashboard](../../docs/deploy.md) is `https://`, from any machine. Over `http://` the client connects to its own machine only.
+4. Start the agent, with a one-time key within five minutes. Each new tool and UID pair waits up to 45 seconds for **Approve access**. Keep the graph open during approval.
 
 This standalone check discovers the connected Deployment inventory and requests readiness for each match. Overlapping watches can return several routes to the same workload. Filter by source before calling the read tool if you intend to use only one connection.
 
@@ -25,7 +25,7 @@ For a framework integration, open `with Agent() as agent:` outside the model loo
 
 For MCP servers, match the returned tool title and connection label in `annotations.title`. Invoke the descriptor’s exact `name` with an empty argument object. A connection-specific name prevents collisions. The owner supplies the upstream inputs and allowed structured result fields during approval. The method returns the allowed structured fields. Run blocking calls off your async event loop.
 
-Keep the key out of prompts, logs, source files and command-line arguments. A key initializes one MCP session. Closing the context ends the execution. A new run requires a new registration. Do not retry denials, timeouts or transport failures automatically. The provider may already have read the resource. The SDK does not intercept independent calls your process makes outside the gateway.
+Keep the key out of prompts, logs, source files and command-line arguments. A one-time key initializes one MCP session, and a new run requires a new registration. A lasting key opens a new run each time. Closing the context ends the execution. Do not retry denials, timeouts or transport failures automatically. The provider may already have read the resource. The SDK does not intercept independent calls your process makes outside the gateway.
 
 ## Use an inherited channel
 

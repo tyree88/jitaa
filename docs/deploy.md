@@ -1,0 +1,110 @@
+# Run the dashboard for your team
+
+One container on one server. Your team opens the dashboard over HTTPS and signs in with a key. Your apps run on any machine, connect with a key of their own, and read your tools through the dashboard. You see each call and can end the access of an app at any time.
+
+You need Docker with Compose and a checkout of this repository. There is no published image yet, so Compose builds it. The first build downloads its packages from npm and Docker Hub.
+
+## 1. Try it on your own machine
+
+```sh
+git clone https://github.com/tyree88/jitaa.git
+cd jitaa
+docker compose build
+docker compose run --rm dashboard node owner-key.mjs ada   # Your name. Prints your key once.
+docker compose up -d
+```
+
+Open <http://localhost:3100/operations>, sign in with the key and choose **Add sample agent** to see an approval, live calls and an end without a tool of your own.
+
+## 2. Put it on a server
+
+Point a domain name at the server and open ports 80 and 443. Then put the name into a file `.env` next to `compose.yaml` and start it with HTTPS:
+
+```sh
+echo 'DOMAIN=jitaa.example.com' > .env
+docker compose run --rm dashboard node owner-key.mjs ada
+docker compose --profile https up -d --build
+```
+
+[Caddy](https://caddyserver.com) gets and renews the certificate. The dashboard answers only to that address, and its own port is open to the server itself only.
+
+If you have a reverse proxy already, leave out `--profile https` and send the traffic to `127.0.0.1:3100`. The proxy must keep the `Host` header (nginx: `proxy_set_header Host $host;`), must not buffer (`proxy_buffering off;`) and must wait at least 60 seconds for an answer, because a call waits for your approval.
+
+## 3. Connect a tool
+
+Under **Connections**, choose **Connect source** and enter the address of your MCP server. It must offer Streamable HTTP and mark its tools as read-only (`readOnlyHint`). If it needs a bearer token, enter it as **Access token**: the dashboard sends it to that server only, and no agent gets it.
+
+The address must be public HTTPS. For a tool on a private network, name its host and port in `.env` and start the dashboard again:
+
+```sh
+EA_PRIVATE_HOSTS=orders:8000,crm.internal
+```
+
+Every owner can then connect these hosts, and no others. `127.0.0.1` is the container itself, not your server. A tool in another container needs a shared Docker network.
+
+Take the direct route to the tool away from your app. The dashboard controls only the calls that go through it.
+
+## 4. Connect your app
+
+Choose **Connect agent**, name your app, tick the tool and choose **Create connection key**. Give the two values to your app as secrets:
+
+```sh
+EA_MCP_GATEWAY=https://jitaa.example.com/ops/mcp
+EA_MCP_KEY=ea_app_…
+```
+
+```sh
+python3 -m pip install "git+https://github.com/tyree88/jitaa#subdirectory=sdk/python"
+```
+
+```python
+from jitaa_client import Agent
+
+with Agent() as agent:
+    tool = next(t for t in agent.list_tools() if t.get("title") == "order_status")
+    print(agent.call_tool(tool["name"]))  # Waits for an owner. PermissionError after a denial or an end.
+```
+
+Any MCP client with Streamable HTTP works too: use the address above and the header `Authorization: Bearer <EA_MCP_KEY>`.
+
+- **The key lasts.** Your app uses it each time it starts. Each connection is a run of its own, shown as *name · run 1*, *run 2* and so on, and up to 8 can be open at once. A run whose app stopped without closing it ends after 5 minutes at most.
+- **The key gives no access.** Each run asks for each read. An owner has 45 seconds to approve it. The approval then lasts 5 minutes or 20 calls. After a refusal, a missed request or an end, open a new `Agent` to ask again.
+- **End one read or one run** in the live graph. The other runs go on.
+- **End the app** with **Disconnect** under Connections. Its key and all its runs stop. **New key** replaces the key and ends the runs that used the old one.
+
+An owner must be there to approve, so an app that has to work unattended does not fit yet.
+
+To show calls that do not go through the dashboard, connect a source of the type **Agent telemetry** and send OpenTelemetry traces with the settings that it shows. These are reports only. They stop nothing.
+
+## Look after it
+
+| Task | How |
+| --- | --- |
+| Add an owner | `docker compose run --rm dashboard node owner-key.mjs grace`, then `docker compose restart dashboard`. Owners of one workspace share its connections and approvals. A last word, such as `node owner-key.mjs grace billing`, puts the owner in a workspace of its own. |
+| Remove an owner, or replace a key | Remove the entry from `owners.json` in the volume `data`, restart, and add the owner again for a new key. |
+| Update | `git pull`, then the same `up -d --build` command as before. |
+| Back up | Copy the volume `data`. It holds the key hashes, the connections **with the access tokens of your tools in plain text**, and the latest 300 events of each workspace. Protect it like a password. |
+| Check that it runs | `docker compose ps`, or `GET /healthz`. |
+
+**A restart ends all access and signs the owners out.** Connections, app keys and the latest events stay. An app connects again with its key, and you approve its reads again.
+
+## Settings
+
+Compose sets these. You need them only to run the server without Docker (`npm ci && npm run build && npm start` in `dashboard/`, with Node 26 and Python 3.12 or later).
+
+| Variable | Meaning |
+| --- | --- |
+| `EA_PUBLIC_URL` | The one address of the dashboard. It must be `https://`, or `http://localhost` with a port. It turns on everything on this page: sign-in is required, the demo pages and the features that use the files, models and cluster of a developer's machine are off, and the cookie is sent over HTTPS only. |
+| `EA_OWNER_KEYS` | The file with the owners. The server does not start without an owner. |
+| `EA_DATA_DIR` | The folder for connections and events. |
+| `EA_LISTEN`, `PORT` | Where the server listens. `127.0.0.1` and `3100` without a setting. |
+| `EA_PRIVATE_HOSTS` | Private tools that owners may connect, as `host` or `host:port`. |
+
+## What this does not do
+
+- **One server.** Approvals live in the memory of one process. Do not run two copies on one volume.
+- **It trusts its server.** Whoever controls the server or the volume controls the dashboard.
+- **A key is a secret, not a proof of who uses it.** Whoever has the key of an app can connect as that app and ask. The dashboard says *Session only* for this reason.
+- **No single sign-on, and no limit on sign-in attempts.** Owner keys are 256-bit random values, so guessing them does not work. Put the dashboard behind your VPN if only your team should reach the page.
+- **No Kubernetes, AWS or local model sources.** These use the credentials of a developer's machine, so only a [local dashboard](../dashboard/README.md) offers them.
+- This is version `0.1.0`. Nobody has reviewed it from outside. See [SECURITY.md](../SECURITY.md).

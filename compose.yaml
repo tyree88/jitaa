@@ -1,0 +1,31 @@
+# Try it on this machine, or run it on a server with a domain name. The steps are in docs/deploy.md.
+services:
+  dashboard:
+    build: .
+    image: jitaa-dashboard
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # The only address that the dashboard answers to: https://DOMAIN, or this machine.
+      EA_PUBLIC_URL: ${DOMAIN:+https://}${DOMAIN:-http://localhost:3100}
+      # Tools on a private network that owners may connect, such as orders:8000,crm.internal
+      EA_PRIVATE_HOSTS: ${EA_PRIVATE_HOSTS:-}
+    volumes: ["data:/data"]
+    # Other machines get in through HTTPS only.
+    ports: ["127.0.0.1:3100:3100"]
+
+  https:
+    profiles: [https]
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to dashboard:3100
+    ports: ["80:80", "443:443"]
+    volumes: ["certificates:/data"]
+
+volumes:
+  data:
+  certificates:

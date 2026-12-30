@@ -68,7 +68,7 @@ function facts(feeds){
       return [holds(subject,known.filter(a=>a.agent===s),[held(subject.execution)]),ends(subject,ending(feeds,s))]
     }),
     // Without the gateway in between, nobody here knows who has access.
-    ...sources.filter(s=>s.type!=='gateway').map(s=>reach[s.type].label==='Mediated reads'?
+    ...sources.filter(s=>!['gateway','app'].includes(s.type)).map(s=>reach[s.type].label==='Mediated reads'?
       holds({resource:s.id},known.filter(a=>a.grant?.source===s.id),agents.map(a=>held(a.gateway.execution))):
       fact({resource:s.id},'holds','unknown')),
   ]

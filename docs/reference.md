@@ -101,13 +101,13 @@ With the dashboard running, open <http://127.0.0.1:3100/playground> for a script
 - **Root (`/`):** `README.md`, `LICENSE`, `NOTICE`, `pyproject.toml`, and zero-install `quickstart.py`.
 - **`src/` (Python host/core):** the package `jitaa` in `src/jitaa/` (`pip install .`), plus local repo helpers (`workers.py`, `_sqlite_approval.py`, `_sqlite_history.py`).
 - **`rust/` (opt-in native engine):** Compiled policy core, PyO3 extension (`rust/python`, `engine="rust"` for `Task` lifecycle), and standalone host process (`rust/service`, `ephemeral-service`).
-- **`sdk/` (optional worker clients):** [`sdk/python/`](../sdk/python/README.md) (`jitaa-client`) and single-file [`sdk/js/client.mjs`](../sdk/js/README.md) connecting workers to the local loopback MCP gateway or `ephemeral-service`; hold no policy or credentials.
+- **`sdk/` (optional worker clients):** [`sdk/python/`](../sdk/python/README.md) (`jitaa-client`) and single-file [`sdk/js/client.mjs`](../sdk/js/README.md) connecting workers to the MCP gateway or `ephemeral-service`; hold no policy or credentials.
 - **`examples/` (minimal integrations):** `task/` (`k3s` read), `postgres/` (write ledger), and `delegation/` (in-host specialist review; not delegated grants).
 - **`dashboard/`:** the Next.js app. `app/` holds the pages: `operations/` is the dashboard and `(demos)/` the guided demos (`/playground`, `/principles`, `/recovery`). `features/` holds what the dashboard does, one folder each for `agents`, `approvals`, `connections`, `live-graph` and `investigations`. `ui/` holds the parts that they share, such as the button and the field. `server/` holds the local `127.0.0.1` MCP gateway, the API and the agents.
 - **`dev-docs/`:** product requirements, architecture requirements, specification, build plan, pitfalls and the records of the Rust work.
 - **`lab/`, `docs/`, `tests/`, `tools/local_ci/`:** Identity fixture, user/API guides and principles, offline/parity/container test suites, and the local CI controller that runs the maintainer's `dev` checks.
 
-*Protocol limits:* MCP support today is the local `127.0.0.1` loopback gateway in `dashboard/` (not remote/hosted MCP), and `examples/delegation/` routes specialists inside one host (not cross-service A2A).
+*Protocol limits:* MCP support today is the gateway in `dashboard/`, on loopback or as [one container behind HTTPS](deploy.md) (not a hosted service), and `examples/delegation/` routes specialists inside one host (not cross-service A2A).
 
 ## Integrations and verification status
 
@@ -128,7 +128,8 @@ How to read the statuses:
 | Kubernetes Deployment status read (`k3s`) & PostgreSQL 17.10 write ledger | **Matrix recorded on real containers** (recorded at `c55a23d8`; `first_tool.py` k3s read and `examples/postgres/run.sh` direct checks are in `offline.yml`; both `--record` matrix runs are manual) | [docs/adapter-matrix.md](adapter-matrix.md) · [docs/first-protected-tool.md](first-protected-tool.md) · [examples/postgres/README.md](../examples/postgres/README.md) |
 | Docker container workers & single-host SPIFFE/SPIRE mTLS lab | **Checked in release workflow** (`release.yml`, `dev` → `main` PRs) | [lab/README.md](../lab/README.md) · [tests/docker_suite.py](../tests/docker_suite.py) |
 | Local Qwen model-driven specialist review (`examples/delegation`) & research-layer primitives (P09, P29, P33–P36, P38–P43) | **Experimental / opt-in** | [examples/delegation/EVALUATION.md](../examples/delegation/EVALUATION.md) · [docs/architecture-principles.md](architecture-principles.md) |
-| Remote/hosted MCP, enterprise OAuth/WAG federation, GKE/cloud deployment, multi-host revocation, Rust default switch (`#143`), Rust SQLite (`#139`), supervisor agent (`#269`), simplified Python/Rust integration API (`#378`, proposed) | **Future / not proven** | [PRD.md](../dev-docs/PRD.md) · [docs/guide.md#status](guide.md#status) |
+| Dashboard in a container for one team, apps on other machines | **Partly checked in CI** (`playground` job: settings, sign-in, app keys). The image, HTTPS and an app in its own container were run by hand. | [deploy.md](deploy.md) |
+| Hosted multi-tenant MCP, enterprise OAuth/WAG federation, GKE/cloud deployment, multi-host revocation, Rust default switch (`#143`), Rust SQLite (`#139`), supervisor agent (`#269`), simplified Python/Rust integration API (`#378`, proposed) | **Future / not proven** | [PRD.md](../dev-docs/PRD.md) · [docs/guide.md#status](guide.md#status) |
 
 ## How JITAA decides
 

@@ -18,16 +18,16 @@ export function Registry({session,feeds,focus,inventory}){
       </div>
     </div>
     {feeds.state!=='Connected'?<p role="status">{feeds.state} · Waiting for the event stream</p>:
-      !feeds.sources.length && <p>Connect Kubernetes, an agent, an MCP server or a managed platform. The inventory section shows the latest local sync status.</p>}
+      !feeds.sources.length && <p>{session.auth?.deployed?'Connect the MCP server that your app reads from, then connect the app.':'Connect Kubernetes, an agent, an MCP server or a managed platform. The inventory section shows the latest local sync status.'}</p>}
     <GatewayAccess {...{session,feeds}}/>
     {feeds.sources.map(s=><article className="netSource" key={s.id} data-type={s.type}>
       <div className="opRow">
-        <div><strong>{s.name}</strong> <code>{label(s)}</code><small>{s.gateway?'MCP gateway · '+s.gateway.target+(s.gateway.model?' · '+s.gateway.model:''):types[s.type][0]+' · '+(s.context?s.context+' / ':'')+s.address}</small></div>
+        <div><strong>{s.name}</strong> <code>{label(s)}</code><small>{s.gateway?'MCP gateway · '+s.gateway.target+(s.gateway.model?' · '+s.gateway.model:''):(types[s.type]?.[0]??'App')+' · '+(s.context?s.context+' / ':'')+s.address}</small></div>
         <div><b data-failed={!!s.problem}>{s.state}</b>
           <small>{s.gateway?s.gateway.execution?.slice(0,8):evidence(s).join(' · ')}</small></div>
         <div className="opButtons">
           {s.problem && !s.machine && <Button onClick={()=>open({source:s,action:'retry'})}>Retry</Button>}
-          {!s.gateway && s.type!=='k8s' && <Button onClick={()=>open({source:s,action:'rotate'})}>Trace key</Button>}
+          {!s.gateway && s.type!=='k8s' && <Button onClick={()=>open({source:s,action:'rotate'})}>{s.type==='app'?'New key':'Trace key'}</Button>}
           <Button onClick={()=>open({source:s,action:'remove'})}>Disconnect</Button>
         </div>
       </div>
@@ -40,7 +40,7 @@ export function Registry({session,feeds,focus,inventory}){
       </details>}
     </article>)}
   </section>
-    <Machine {...{session,feeds,open}}/>
+    {!session.auth?.deployed&&<Machine {...{session,feeds,open}}/>}
     {intent?.action==='connect'?<ReviewServer {...{intent,session}} close={()=>open(null)}/>:
       intent && <SourceDialog intent={intent} session={session} feeds={feeds} close={()=>open(null)}/>}
   </>

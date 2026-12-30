@@ -1,34 +1,10 @@
 import {useEffect,useState} from 'react'
 import {useLocalModel} from './local-model'
+import {AgentKey} from './agent-key'
 import {ReadScope} from '../approvals/read-scope'
 import {Button} from '../../ui/button'
 import {Dialog} from '../../ui/dialog'
 import {Check,Field} from '../../ui/field'
-
-function AgentKey({credential,dynamic,done}){
-  const [status,setStatus]=useState('')
-  const endpoint=location.origin+'/ops/mcp'
-  const env='export EA_MCP_GATEWAY='+endpoint+'\nexport EA_MCP_KEY='+credential
-  return <>
-    <h2>Connect your agent</h2>
-    <p>Use the Python SDK or any MCP client with Streamable HTTP and a Bearer header. This key opens one session. Connect within 5 minutes. Each new access request waits up to 45 seconds for your approval. A denial or a timeout refuses that read for the rest of the session. The other reads go on.</p>
-    <code>{endpoint}</code>
-    <details><summary>Show one-time connection key</summary><pre>{credential}</pre></details>
-    <p>Install from the repository root and provide the environment to your agent process only. Keep the key out of code, prompts and shell history.</p>
-    <pre>python3 -m pip install ./sdk/python</pre>
-    {dynamic&&<p>Give your agent the task in your app. Use tools/list for connected MCP reads. For Kubernetes, call discover_workloads and pass the returned source and UID to the read tool.</p>}
-    <pre>{'from jitaa_client import Agent\n\nwith Agent() as agent:\n    tools = agent.list_tools()'+
-      (dynamic?'\n    # Register these tools in your agent loop.\n    for tool in tools:\n        print(tool["name"], tool["inputSchema"])':'\n    result = agent.call_tool(tools[0]["name"])')}</pre>
-    <div className="opButtons">
-      <Button onClick={async()=>{
-        try{await navigator.clipboard.writeText(env);setStatus('Copied EA_MCP_GATEWAY and EA_MCP_KEY')}
-        catch{setStatus('Set EA_MCP_GATEWAY and EA_MCP_KEY with the endpoint and key above.')}
-      }}>Copy environment</Button>
-      <Button kind="primary" onClick={done}>Open live graph</Button>
-    </div>
-    <p role="status">{status}</p>
-  </>
-}
 
 function Register({session,inventory,feeds,close,created,discover}){
   const [mode,setMode]=useState('external')
@@ -39,7 +15,11 @@ function Register({session,inventory,feeds,close,created,discover}){
   const [error,fail]=useState('')
   const [busy,wait]=useState(false)
   const [configured,setConfigured]=useState()
+  const deployed=session.auth?.deployed
+  const [key,setKey]=useState(deployed?'app':'run')
+  const app=!local&&provider==='connected'&&key==='app'
   useEffect(()=>{
+    if(deployed) return
     let current=true
     session.send('feeds',{action:'machine'}).then(data=>{
       if(current) setConfigured({count:data.servers.length,partial:data.issues.length>0})
@@ -63,8 +43,8 @@ function Register({session,inventory,feeds,close,created,discover}){
         server:provider,tool:form.tool,input:JSON.parse(form.args),
         fields:form.fields.split(',').map(v=>v.trim()),trusted:form.trusted==='on',
       }
-      const result=await session.send('feeds',{action:'add',config:{type:'gateway',name:form.name,route}})
-      if(result.credential) show(result.credential)
+      const result=await session.send('feeds',{action:'add',config:app?{type:'app',name:form.name,discover:route.discover}:{type:'gateway',name:form.name,route}})
+      if(result.credential||result.token) show(result.credential||result.token)
       else created()
     }catch(err){
       fail(err.status===422?'This model is unavailable. Reopen the dialog to refresh the model list.':
@@ -74,13 +54,13 @@ function Register({session,inventory,feeds,close,created,discover}){
     }finally{wait(false)}
   }
   return <Dialog className="gwDialog" label="Connect agent" busy={busy} close={close}>
-    {credential?<AgentKey dynamic={provider==='connected'} credential={credential} done={created}/>:<form onSubmit={submit}>
+    {credential?<AgentKey app={app} dynamic={provider==='connected'} credential={credential} done={created}/>:<form onSubmit={submit}>
       <code>MCP enforcement gateway</code>
       <h2>Connect an agent</h2>
-      <div role="group" aria-label="Agent runtime" className="gwModes">
+      {!deployed&&<div role="group" aria-label="Agent runtime" className="gwModes">
         <Button type="button" aria-pressed={!local} disabled={busy} onClick={()=>{setMode('external');fail('')}}>Bring my own agent</Button>
         <Button type="button" aria-pressed={local} disabled={busy} onClick={()=>{setMode('local');setProvider('connected');fail('')}}>Run locally</Button>
-      </div>
+      </div>}
       <p>{local?'Describe the task. The agent can request workload checks and read-only MCP tools from the connections that you choose below.':
         'Keep your agent and model in your application. Route calls through this gateway with the Python SDK or an MCP client. A key does not prove which process uses it, so this execution is session only.'}</p>
       <Field label="Agent name" name="name" autoComplete="off" required maxLength={64}/>
@@ -90,15 +70,22 @@ function Register({session,inventory,feeds,close,created,discover}){
         <option value="connected">The connections I choose</option>
         {servers.filter(s=>!s.verified).map(s=><option key={s.id} value={s.id}>Fixed tool · {s.name} · {s.address}</option>)}
       </Field>}
+      {!local&&provider==='connected'&&<>
+        <Field label="Connection key" as="select" value={key} onChange={e=>setKey(e.target.value)}>
+          <option value="app">Lasting key · an app that connects again and again</option>
+          <option value="run">One-time key · one run, within 5 minutes</option>
+        </Field>
+        {app&&<p>The key works until you disconnect the app or issue a new one. It gives no access: each run asks for its own reads, and you approve them.</p>}
+      </>}
       {provider==='connected'?<>
-        <code>{clusters.size} Kubernetes {clusters.size===1?'context':'contexts'} · {servers.length} synced MCP {servers.length===1?'server':'servers'}</code>
+        <code>{!deployed&&clusters.size+' Kubernetes '+(clusters.size===1?'context':'contexts')+' · '}{servers.length} synced MCP {servers.length===1?'server':'servers'}</code>
         {configured&&<p>{configured.count!==undefined&&<>{configured.count} MCP {configured.count===1?'entry':'entries'} configured on this machine. </>}
           {configured.partial&&'Some settings could not be read. '}Only synced servers can be chosen.</p>}
         <fieldset className="gwFind"><legend>What this agent can find</legend>
-          {choices.map(s=><Check key={s.id} className="gwTrust" name="discover" value={s.id}>{s.name} · {s.address||s.context}</Check>)}
+          {choices.filter(s=>!app||s.id!=='lab').map(s=><Check key={s.id} className="gwTrust" name="discover" value={s.id}>{s.name} · {s.address||s.context}</Check>)}
           <p>It sees the names in the connections that you choose here, and nothing of the others. The choice cannot change later.</p>
         </fieldset>
-        <div className="opButtons"><Button type="button" disabled={busy} onClick={discover}>Find configured servers and contexts ↗</Button></div>
+        <div className="opButtons"><Button type="button" disabled={busy} onClick={discover}>{deployed?'Connect a source first':'Find configured servers and contexts'} ↗</Button></div>
         <p>{!local&&'Give the agent its task in your application. '}Discovery uses synced workload identities and tool listings. You approve each new read scope before a live call.</p>
       </>:<>
         <Field label="Read tool" as="select" name="tool" required>{tools.map(t=><option key={t.name}>{t.name}</option>)}</Field>

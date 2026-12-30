@@ -23,11 +23,11 @@ your agent  →  JITAA: may this agent still read this?  →  your tool or datab
 | Your tools are | Use | What you can protect today |
 | --- | --- | --- |
 | Python functions, in any agent framework | [The Python library](#protect-a-python-function) | Reads, such as "look up this order". Your code approves each record, for up to 5 minutes, and ends access. The library has no dashboard |
-| On an MCP server | [The dashboard](#connect-your-own-agent-and-mcp-tool) | One fixed, repeated read, such as polling a status. You approve by hand and set the arguments; the agent cannot choose others. Only read-only tools on a server that needs no sign-in or token. Up to 5 minutes or 20 calls for each approval |
+| On an MCP server | [The dashboard](#connect-your-own-agent-and-mcp-tool) | One fixed, repeated read, such as polling a status. You approve by hand and set the arguments; the agent cannot choose others. Only read-only tools. Up to 5 minutes or 20 calls for each approval |
 
 If your agent must choose the record, use the library.
 
-Not supported: refunds and other calls that change something through an outside API, unattended jobs through the dashboard, and several machines. Writes inside one PostgreSQL transaction have [an example](examples/postgres/README.md). JITAA cannot stop an agent that has its own credentials for the same data. This is an early version (`0.1.0`), built from source, that runs on one machine. See [Limitations](#limitations).
+Not supported: refunds and other calls that change something through an outside API, and unattended jobs through the dashboard. Writes inside one PostgreSQL transaction have [an example](examples/postgres/README.md). JITAA cannot stop an agent that has its own credentials for the same data. This is an early version (`0.1.0`), built from source. One dashboard runs on one machine; your agents can run on others. See [Limitations](#limitations).
 
 ## What is in this repository
 
@@ -60,6 +60,18 @@ Open <http://127.0.0.1:3100/operations?view=live-graph>.
 4. **End the first one.** Choose *End assignment · order_status*, the link at the right of the tool's row, not *End execution*, which ends the agent's whole session. Its next call is blocked before it reaches the tool. Its program keeps running, and the second agent keeps reading.
 
 Calls, approvals and refusals are listed further down the same page. You can ignore *Local inventory unavailable*, which is about an optional Kubernetes lab. If a request times out, add another sample agent. An approval ends by itself after 5 minutes or 20 calls, which is about 2 minutes at the pace of the sample.
+
+## Run it for your team
+
+One container on your server, behind HTTPS. Owners sign in with a key, and your apps connect from other machines with a key that lasts until you end it. With Docker, from the repository root:
+
+```sh
+docker compose build
+docker compose run --rm dashboard node owner-key.mjs ada   # Your name. Prints your key once.
+docker compose up -d                                       # http://localhost:3100/operations
+```
+
+[Run the dashboard for your team](docs/deploy.md) has the rest: a domain name, your own tools and your own app.
 
 ## Protect a Python function
 
@@ -107,10 +119,10 @@ The [Python guide](docs/python.md) covers async tools. To see access end in the 
 
 ## Connect your own agent and MCP tool
 
-Your MCP server must offer HTTP, on `127.0.0.1` or public HTTPS, without a sign-in or a token, and must mark the tool as read-only (`readOnlyHint`). A stdio server works if an app such as Claude Code or Cursor already has it in its user settings: under *Connections*, review it in *On this machine*.
+Your MCP server must offer HTTP, on `127.0.0.1` or public HTTPS, and must mark the tool as read-only (`readOnlyHint`). A stdio server works if an app such as Claude Code or Cursor already has it in its user settings: under *Connections*, review it in *On this machine*.
 
-1. **Add the tool.** Under *Connections*, choose *Connect source*, pick *MCP server* and enter its address. Leave the box under it empty: it refuses agents that connect with a key, as yours does.
-2. **Register the agent.** Choose *Connect agent*, name it, tick your tool and choose *Create connection key*. *Copy environment* gives you `EA_MCP_GATEWAY` and `EA_MCP_KEY`. Set them for the agent process only. The key opens one session and must be used within 5 minutes.
+1. **Add the tool.** Under *Connections*, choose *Connect source*, pick *MCP server* and enter its address, and its access token if it needs one. Leave the box under it empty: it refuses agents that connect with a key, as yours does.
+2. **Register the agent.** Choose *Connect agent*, name it, tick your tool and choose *Create connection key*. *Copy environment* gives you `EA_MCP_GATEWAY` and `EA_MCP_KEY`. Set them for the agent process only. A one-time key opens one session and must be used within 5 minutes. Choose *Lasting key* for an app that connects again and again.
 3. **Install the client** from the repository root with `python3 -m pip install ./sdk/python`, and call the tool through it:
 
    ```python
@@ -121,7 +133,7 @@ Your MCP server must offer HTTP, on `127.0.0.1` or public HTTPS, without a sign-
        print(agent.call_tool(tool["name"]))  # Waits for your approval. PermissionError after you end access.
    ```
 
-   To use an MCP client instead, add a Streamable HTTP server with the URL from `EA_MCP_GATEWAY` and the header `Authorization: Bearer <EA_MCP_KEY>`. The client must wait at least 45 seconds for an answer. After it reconnects it needs a new key.
+   To use an MCP client instead, add a Streamable HTTP server with the URL from `EA_MCP_GATEWAY` and the header `Authorization: Bearer <EA_MCP_KEY>`. The client must wait at least 45 seconds for an answer. After it reconnects, a one-time key must be replaced.
 4. **Approve, watch and end access** in the dashboard, as above.
 
 Remove the direct connection to your tool from the agent: JITAA controls only the calls that go through it. The [dashboard guide](dashboard/README.md#mcp-enforcement-gateway) has the details, including Kubernetes sources and owner sign-in.
@@ -137,19 +149,20 @@ Your program and the protected tool are trusted, and only they hold the credenti
 
 ## Limitations
 
-- **Records of decisions are kept in memory**, in the library and in the dashboard. A restart loses them.
+- **Records of decisions are kept in memory**, in the library and in the dashboard. A restart loses them. The dashboard keeps its latest 300 events on disk.
 - **No recall of delivered data or committed effects.** Cancellation stops subsequent calls and withholds unreleased results only.
 - **Python is the default engine.** `Authority()` defaults to `engine="python"` (per-assignment grants). Explicit `Task` lifecycle and delegated grants require `engine="rust"`. The `examples/delegation` review runs on the Python engine by default and, on either engine, does not use delegated grants.
 - **Rust is in-memory only.** `engine="rust"` and `ephemeral-service` keep state in memory; restarting ends all live handles. SQLite persistence (`#139`) is Python-only today.
 - **Mediated access, not revoked provider tokens.** Kubernetes and PostgreSQL adapters keep host credentials valid after a task ends; enforcement lives at the host/tool boundary.
 - **A write past its commit check can land after access ends.** Expiry does not wait for such a write, and no test bounds how late it lands. On both engines, cancellation, completion, surrender, restriction and suspension (and ending a `Task` on the Rust engine) wait up to `COMMIT_WAIT` (2 s) for it. That bounds the host's wait, not the effect: on a store without `revoke` the ending is then acknowledged, the write is kept as a failure, and it may still land later. A store that offers `revoke` is asked to refuse the write; access still ends, but the ending call, except a worker's surrender, raises `Unconfirmed` until the store reports the outcome ([P07](docs/architecture-principles.md#p07)).
-- **Single-host local reference.** Not a multi-tenant hosted platform, sandbox for hostile host code, or cross-host revocation service.
+- **One host decides.** Not a multi-tenant hosted platform, sandbox for hostile host code, or cross-host revocation service.
 
 ## Where to go next
 
 | You want to | Go to |
 | --- | --- |
 | Learn the dashboard | [dashboard/README.md](dashboard/README.md) |
+| Run it for a team | [docs/deploy.md](docs/deploy.md) |
 | Protect Python code | [docs/python.md](docs/python.md) · [docs/guide.md](docs/guide.md) |
 | Connect an agent | [sdk/python/README.md](sdk/python/README.md) · [sdk/js/README.md](sdk/js/README.md) |
 | Run more examples | [Specialist review](examples/delegation/README.md) · [PostgreSQL](examples/postgres/README.md) · [all examples and labs](docs/guide.md#examples--labs) |

@@ -30,12 +30,13 @@ export function useRun(base='/play') {
         workspace: result.workspace ?? null,
         workspaces: result.workspaces || [],
         trustLimit: result.trustLimit || '',
+        deployed: Boolean(result.deployed),
       })
     }).catch(err => {
       if (!active) return
       if (err.data?.mode === 'verified') {
         setRun(null)
-        setAuth({ mode: 'verified', authenticated: false, unavailable: err.status === 503,
+        setAuth({ mode: 'verified', authenticated: false, deployed: Boolean(err.data.deployed), unavailable: err.status === 503,
           error: err.status === 503 ? err.message : '' })
       } else {
         setError('Could not reach the local host. Reload to reconnect.')
@@ -54,6 +55,7 @@ export function useRun(base='/play') {
       workspace: result.workspace ?? null,
       workspaces: result.workspaces || [],
       trustLimit: '',
+      deployed: Boolean(result.deployed),
     })
     setError('')
     return result
@@ -62,7 +64,7 @@ export function useRun(base='/play') {
     await send('session', { action: 'logout' }).catch(() => {})
     setEvents([])
     setRun(null)
-    setAuth({ mode: 'verified', authenticated: false, principal: null, workspace: null, workspaces: [], trustLimit: '' })
+    setAuth(prev => ({ mode: 'verified', authenticated: false, principal: null, workspace: null, workspaces: [], trustLimit: '', deployed: prev?.deployed }))
   }, [send])
   useEffect(() => {
     if (!run) return

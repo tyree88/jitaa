@@ -1,5 +1,5 @@
-"""Small blocking MCP client for the EA gateway: its JSON response mode on loopback, or the channel this process inherited."""
-from http.client import HTTPConnection
+"""Small blocking MCP client for the EA gateway: its JSON response mode over HTTPS or loopback, or the channel this process inherited."""
+from http.client import HTTPConnection, HTTPSConnection
 from contextlib import suppress
 import json
 import os
@@ -29,10 +29,13 @@ class Agent:
             self._lock = Lock()
             return
         url = urlsplit(endpoint or os.environ["EA_MCP_GATEWAY"])
-        if (url.scheme != "http" or url.hostname != "127.0.0.1" or not url.port
+        # The key and every result travel in the clear over HTTP, so only this machine can use it.
+        local = url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost") and url.port
+        if (not local and not (url.scheme == "https" and url.hostname)
                 or url.path != "/ops/mcp" or url.username is not None or url.query or url.fragment):
-            raise ValueError("Expected the loopback EA gateway")
-        self._port = url.port
+            raise ValueError("Expected the https:// address of the gateway, or http://127.0.0.1 on the same machine")
+        self._connect = HTTPConnection if local else HTTPSConnection
+        self._address = url.hostname, url.port
         self._key = token or os.environ["EA_MCP_KEY"]
 
     def _send(self, method, params=None):
@@ -92,7 +95,7 @@ class Agent:
                    "Accept": "application/json, text/event-stream"}
         if self._session:
             headers.update({"Mcp-Session-Id": self._session, "MCP-Protocol-Version": self._version})
-        conn = HTTPConnection("127.0.0.1", self._port, timeout=self._timeout)
+        conn = self._connect(*self._address, timeout=self._timeout)
         try:
             conn.request("DELETE" if method == "close" else "POST", "/ops/mcp",
                          None if method == "close" else json.dumps(req, allow_nan=False).encode(), headers)

@@ -88,7 +88,9 @@ export function Connections({inventory,session,focus,feeds}) {
   const {items=[],context,observedAt,a2a,mcp}=catalog || {}
   const [config,setConfig]=useState()
   const [failed,setFailed]=useState(false)
+  const deployed=session.auth?.deployed
   useEffect(()=>{
+    if(deployed) return
     let current=true
     session.send('sources',{source:'config'}).then(result=>{if(current)setConfig(result)})
       .catch(()=>{if(current)setFailed(true)})
@@ -96,10 +98,10 @@ export function Connections({inventory,session,focus,feeds}) {
   },[])
   return <div className="cx">
     <div className="opRow opTitle"><h1>Connections</h1>
-      <div className="opButtons"><Button kind="primary" disabled={loading} onClick={refresh}>{loading?'Syncing…':'Sync inventory'}</Button></div>
+      {!deployed&&<div className="opButtons"><Button kind="primary" disabled={loading} onClick={refresh}>{loading?'Syncing…':'Sync inventory'}</Button></div>}
     </div>
     <Registry inventory={inventory} session={session} feeds={feeds} focus={focus}/>
-    <section className="ivBox cxPipeline" aria-label="Inventory trace">
+    {!deployed&&<section className="ivBox cxPipeline" aria-label="Inventory trace">
       <div className="opRow"><h2>Inventory sync</h2>
         <Badge live={!!catalog && !error}>{error?catalog?'Stale · Sync failed':'Sync failed':catalog?time(observedAt):'Connecting…'}</Badge>
       </div>
@@ -120,7 +122,7 @@ export function Connections({inventory,session,focus,feeds}) {
           <a href="/.well-known/agent-card.json" target="_blank" rel="noreferrer">Open agent card ↗</a>
         </details>
       </>}
-    </section>
+    </section>}
     <Syncs history={inventory.history}/>
     {(failed || Object.values(config||{}).some(Boolean)) && <section className="ivBox"><h2>Host directories</h2>
       <p>Sync reads advertised skills, tool definitions or runtime metadata. Each source requires host configuration. No remote task is launched. Directory only: nothing to approve or end here.</p>

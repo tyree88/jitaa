@@ -181,7 +181,7 @@ test('a selection of a connection brings the records of the engine, and no repor
 })
 
 test('each type of connection says what it can show and stop, and missing evidence stays unknown',()=>{
-  assert.deepEqual(Object.fromEntries(Object.entries(reach).map(([type,r])=>[type,r.label])),{gateway:'Mediated',k8s:'Mediated reads',
+  assert.deepEqual(Object.fromEntries(Object.entries(reach).map(([type,r])=>[type,r.label])),{gateway:'Mediated',app:'Mediated · App key',k8s:'Mediated reads',
     mcp:'Mediated reads',a2a:'Directory only',aws:'Directory only · Proved with a fixture only',agent:'Reported only',platform:'Reported only'})
   // Only a mediated route has something to stop, and it says that a direct call goes on.
   for(const [type,{label,control}] of Object.entries(reach)){
@@ -198,5 +198,6 @@ test('each type of connection says what it can show and stop, and missing eviden
     [{type:'agent',state:'Awaiting traces'},[none]],
     [{type:'platform',state:'Traces received',lastTrace:at},['Last report '+time]],
     [{type:'gateway',state:'Active'},[]],
+    [{type:'app',state:'Ready'},[]],
   ]) assert.deepEqual(evidence(source),said)
 })

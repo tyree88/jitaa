@@ -12,7 +12,7 @@ import {delimiter,dirname} from 'node:path'
 import {z} from 'zod'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {machine} from './machine.mjs'
-import {dashboardURL,directory,listMcpTools} from './sources.mjs'
+import {dashboardURL,directory,exposed,listMcpTools} from './sources.mjs'
 import {receive} from './telemetry.mjs'
 import {sampleAgent,samplePath} from './sample.mjs'
 
@@ -57,7 +57,9 @@ const config=z.discriminatedUnion('type',[
     namespace:z.string().max(63).regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)}),
   z.strictObject({type:z.literal('aws'),name,profile:z.string().regex(/^[\w@.+-]{1,128}$/),
     region:z.string().regex(/^[a-z]{2}(-[a-z]+){1,3}-\d+$/)}),
-  z.strictObject({type:z.literal('mcp'),name,verified,url}),
+  // Sent to this server only. It is stored on the host and no view, event or agent gets it.
+  z.strictObject({type:z.literal('mcp'),name,verified,url,token:z.string().regex(/^[\x21-\x7e]{1,4096}$/).optional()}),
+  z.strictObject({type:z.literal('app'),name,discover}),
   z.strictObject({type:z.literal('a2a'),name,url}),
   z.strictObject({type:z.enum(['agent','platform']),name}),
 ])
@@ -69,7 +71,7 @@ const capacity=300
 // The engine's records of all executions of one owner. One execution can use 24 grants of 20 calls and stay below.
 const history=1200
 const managed=new Set(['mcp','a2a','aws'])
-const access=cfg=>cfg.address?cfg.address:cfg.type==='k8s'?cfg.namespace+'/'+cfg.kind:
+const access=cfg=>cfg.address?cfg.address:cfg.type==='app'?'Connects with its own key':cfg.type==='k8s'?cfg.namespace+'/'+cfg.kind:
   cfg.type==='aws'?cfg.region:managed.has(cfg.type)?new URL(cfg.url).host:'OTLP / HTTP'
 
 export function openStream(res){
@@ -84,7 +86,8 @@ export function send(res,data){
 
 // Store connector configuration and observations. Execution keys and grants stay in memory.
 // Browser ownership and exporter keys are independent, revocable capabilities.
-export function feeds(file=':memory:',origin){
+export function feeds(file=':memory:',origin,deployed){
+  const internal=deployed?.internal??origin
   if(file!==':memory:') mkdirSync(dirname(file),{recursive:true,mode:0o700})
   const db=new DatabaseSync(file)
   if(file!==':memory:') chmodSync(file,0o600)
@@ -105,7 +108,7 @@ export function feeds(file=':memory:',origin){
   const forOwner=owner=>[...sources.values()].filter(s=>s.owner===owner)
   function view(owner){
     return forOwner(owner).map(({id,cfg,state,updated,lastTrace,records,problem,gateway,dropped,decisions})=>({
-      id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,verified:cfg.verified,
+      id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,verified:cfg.verified,app:cfg.app,
       state:gateway?.state||state,updated,lastTrace,records,problem,dropped,
       // Without a gateway the host does not hold these records any more.
       decisions:gateway&&{dropped:decisions.dropped,since:decisions.rows[0]?.seq??0},
@@ -180,7 +183,7 @@ export function feeds(file=':memory:',origin){
     s.problem=s.cfg.machine?
       'Could not list tools. Check the local command or endpoint and required sign-in. Review it under On this machine to reconnect.':
       s.cfg.type==='k8s'?'Watch interrupted. Check context, list/watch RBAC and the 500 object limit. Retrying with a fresh list.':
-      'Discovery failed. Check the endpoint, profile and permissions. Retrying in 60s.'
+      'Discovery failed. Check the endpoint, profile, access token and permissions. Retrying in 60s.'
     // A later listing can offer the same tools again, so what was approved before must not come back with it.
     for(const child of forOwner(s.owner)) child.gateway?.lose(s.id)
     publish(s.owner,s.id)
@@ -284,6 +287,7 @@ export function feeds(file=':memory:',origin){
       if(s.state==='Awaiting traces') s.state='Traces received'
     }
     if(cfg.type==='gateway') s.state='Ended'
+    if(cfg.type==='app') s.state='Ready'
     sources.set(id,s)
     if(cfg.machine&&!entry) s.state='Paused'
     else start(s,entry)
@@ -304,7 +308,7 @@ export function feeds(file=':memory:',origin){
           ({name,uid})=>({name,uid,kind,namespace}))})
       }
       if(type==='mcp'&&s.state==='Synced'&&Date.now()-s.updated<90000){
-        current.push({id:s.id,type,name,verified,revision:s.revision,url:s.provider||url,address:s.cfg.address,client:s.client,items:s.records})
+        current.push({id:s.id,type,name,verified,revision:s.revision,url:s.provider||url,address:s.cfg.address,client:s.client,token:s.cfg.token,items:s.records})
       }
     }
     const catalog=local?.()
@@ -313,9 +317,52 @@ export function feeds(file=':memory:',origin){
     }
     return current
   }
+  // The open executions of an owner are one investigation and share one authority.
+  const investigation=owner=>forOwner(owner).map(s=>s.gateway?.authority).find(a=>a&&!a.ended)
+  function execute(source,shared,local,syncing){
+    const {owner,id,cfg}=source
+    // All that the worker finds, asks for, calls and gets back goes through this one view.
+    const found=cfg.dynamic?cfg.discover:[cfg.server]
+    return source.gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),
+      ()=>inventory(owner,local).filter(s=>found.includes(s.id)),syncing,shared)
+  }
+  const appKey=()=>'ea_app_'+key()
+  const runs=app=>[...sources.values()].filter(s=>s.cfg.app===app.id)
+  function forget(s){
+    sources.delete(s.id)
+    stop(s)
+    for(const [table,column] of [['sources','id'],['events','source'],['gaps','source']]) db.prepare(`DELETE FROM ${table} WHERE ${column}=?`).run(s.id)
+  }
+  // An app keeps one key and opens a new execution each time it connects. The key gives no read: the owner approves each
+  // one in each run, as for any other agent. The end of a run leaves the key and the other runs.
+  function run(app){
+    const {owner,cfg:{name,discover}}=app
+    const all=runs(app),over=all.filter(s=>s.gateway?.over!==false)
+    if(all.length-over.length>=8) return
+    const cfg={type:'gateway',app:app.id,run:Math.max(0,...all.map(s=>s.cfg.run))+1,dynamic:true,discover}
+    cfg.name=name+' · run '+cfg.run
+    // The last one that ended stays, so that the owner still sees how it ended. The app keeps the events of the others.
+    const old=over.slice(0,-1)
+    for(const s of old){
+      db.prepare("UPDATE events SET source=?,row=json_set(row,'$.source',?) WHERE source=?").run(app.id,app.id,s.id)
+      db.prepare('INSERT INTO gaps VALUES(?,?) ON CONFLICT(source) DO UPDATE SET dropped=dropped+excluded.dropped').run(app.id,s.dropped)
+      app.dropped+=s.dropped
+      forget(s)
+    }
+    if(old.length) for(const res of listeners.get(owner)||[]) send(res,snapshot(owner))
+    const id=crypto.randomUUID(),shared=investigation(owner)
+    db.prepare('INSERT INTO sources VALUES(?,?,?,?)').run(id,owner,JSON.stringify(cfg),null)
+    const source=attach(owner,id,cfg)
+    // A new authority takes over when the shared one has no execution left to give.
+    execute(source,shared?.full?undefined:shared).emit('Registered')
+    return source
+  }
   async function command(owner,input,reply,local,syncing,actor={}){
     if(!input || typeof input!=='object') return reply(400)
     const principal=actor?.principal||undefined
+    // Local models and commands, and what the account of the host can read, belong to the machine of a developer.
+    if(deployed&&(['models','machine','connect','contexts'].includes(input.action)||input.config?.route?.local===true||
+      ['k8s','aws'].includes(input.config?.type))) return reply(400)
     const machineScope=principal?owner+':'+principal:owner
     if(input.action==='models'){
       try{return reply(200,await localModels())}catch{return reply(503)}
@@ -336,7 +383,7 @@ export function feeds(file=':memory:',origin){
     if(input.action==='sample'){
       // The owner's own two commands, sent for them. The agent still has to ask, and only the owner approves.
       const add=config=>command(owner,{action:'add',config},(status,data)=>({status,...data}),local,syncing,actor)
-      const url=origin+samplePath,find=()=>forOwner(owner).find(s=>s.cfg.url===url)
+      const url=internal+samplePath,find=()=>forOwner(owner).find(s=>s.cfg.url===url)
       if(!find()){
         const {status}=await add({type:'mcp',name:'Sample orders',url})
         if(status!==201) return reply(status)
@@ -354,7 +401,7 @@ export function feeds(file=':memory:',origin){
       if(status!==201) return reply(status)
       const {gateway}=sources.get(id)
       // The key goes to this process only. Removing the agent or closing the host stops the process.
-      const child=sources.get(id).child=sampleAgent(origin,credential)
+      const child=sources.get(id).child=sampleAgent(internal,credential)
       for(const event of ['error','exit']) child.on(event,()=>gateway.finish('Unavailable'))
       return reply(201,{id})
     }
@@ -369,6 +416,7 @@ export function feeds(file=':memory:',origin){
         const {app,transport,address}=entry.review
         cfg={type:'mcp',name:cfg.name,verified:cfg.verified,machine:cfg.id,address:[app,transport,address].join(' · ')}
       }
+      if(deployed&&['mcp','a2a'].includes(cfg.type)&&!exposed(cfg.url)&&cfg.url!==internal+samplePath) return reply(400)
       let launch=false
       if(cfg.type==='gateway'){
         const {route}=cfg
@@ -398,25 +446,22 @@ export function feeds(file=':memory:',origin){
         try{choices=await contexts()}catch{return reply(503)}
         if(!Object.hasOwn(choices.contexts,cfg.context)||!choices.kinds.includes(cfg.kind)) return reply(400)
       }
-      const owned=forOwner(owner)
+      // A run belongs to its app, which has a limit of its own.
+      const owned=forOwner(owner).filter(s=>!s.cfg.app)
       const prior=entry&&owned.find(s=>s.cfg.machine===cfg.machine)
-      if(prior?!['Paused','Failed','Stale'].includes(prior.state):owned.length>=16||sources.size>=64) return reply(409)
+      if(prior?!['Paused','Failed','Stale'].includes(prior.state):owned.length>=16||[...sources.values()].filter(s=>!s.cfg.app).length>=64) return reply(409)
       if(owned.some(s=>s!==prior&&s.cfg.name===cfg.name)) return reply(409)
-      // The open executions of an owner are one investigation and share one authority.
-      const shared=owned.map(s=>s.gateway?.authority).find(a=>a&&!a.ended)
+      const shared=investigation(owner)
       if(cfg.type==='gateway'&&shared?.full) return reply(409)
       const id=prior?.id||crypto.randomUUID()
-      const token=['platform','agent'].includes(cfg.type)?key():null
+      const token=['platform','agent'].includes(cfg.type)?key():cfg.type==='app'?appKey():null
       if(prior){
         stop(prior)
         db.prepare('UPDATE sources SET cfg=? WHERE id=?').run(JSON.stringify(cfg),id)
       }else db.prepare('INSERT INTO sources VALUES(?,?,?,?)').run(id,owner,JSON.stringify(cfg),token?digest(token):null)
       const source=attach(owner,id,cfg,entry)
       if(cfg.type==='gateway'){
-        // All that the worker finds, asks for, calls and gets back goes through this one view.
-        const found=cfg.dynamic?cfg.discover:[cfg.server]
-        const gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),()=>inventory(owner,local).filter(s=>found.includes(s.id)),syncing,shared)
-        source.gateway=gateway
+        const gateway=execute(source,shared,local,syncing)
         const credential=launch?undefined:gateway.issue()
         if(launch) gateway.launch(input.config.route.task.trim())
         else gateway.emit('Registered')
@@ -452,9 +497,11 @@ export function feeds(file=':memory:',origin){
       return reply(done.outcome==='unconfirmed'?503:200,done===true?{}:done)
     }
     if(input.action==='rotate' && !['k8s','gateway'].includes(s.cfg.type)){
-      const token=key()
+      const token=s.cfg.type==='app'?appKey():key()
       db.prepare('UPDATE sources SET token=? WHERE id=?').run(digest(token),s.id)
-      return reply(200,{id:s.id,token})
+      // The old key opened these runs.
+      const ended=await Promise.all(runs(s).filter(r=>r.gateway?.over===false).map(r=>r.gateway.finish('Revoked',principal)))
+      return reply(200,{id:s.id,token,...(ended.includes(false)&&{outcome:'unconfirmed'})})
     }
     if(input.action==='retry' && s.problem && !s.cfg.machine){
       stop(s)
@@ -468,6 +515,10 @@ export function feeds(file=':memory:',origin){
       // Before the wait below, so that no other command finds the source or opens it again while the engine answers.
       sources.delete(s.id)
       stop(s)
+      // The key of an app is gone now, so no run is added to these.
+      const own=runs(s)
+      ended.push(...await Promise.all(own.filter(r=>r.gateway?.over===false).map(r=>r.gateway.finish('Revoked',principal))))
+      own.forEach(forget)
       ended.push(...await Promise.all(forOwner(owner).map(child=>child.gateway?.lose(s.id))))
       db.exec('BEGIN')
       try{
@@ -502,9 +553,11 @@ export function feeds(file=':memory:',origin){
   }
   async function mcp(req,res,reply){
     if(req.headers.origin && req.headers.origin!==origin) return reply(403)
-    const key=req.headers.authorization?.match(/^Bearer (ea_mcp_[0-9a-f]{64})$/)?.[1]
+    const [,key,kind]=req.headers.authorization?.match(/^Bearer (ea_(mcp|app)_[0-9a-f]{64})$/)??[]
     if(!key) return reply(401)
-    const source=[...sources.values()].find(s=>s.gateway?.matches(key))
+    const holder=()=>kind==='mcp'?[...sources.values()].find(s=>s.gateway?.matches(key)):
+      sources.get(db.prepare('SELECT id FROM sources WHERE token=?').get(digest(key))?.id)
+    let source=holder()
     if(!source) return reply(403)
     let body
     if(req.method==='POST'){
@@ -517,7 +570,20 @@ export function feeds(file=':memory:',origin){
       try{body=JSON.parse(text)}catch{return reply(400)}
       if(!body||Array.isArray(body)) return reply(400)
     }
-    if(!active(source)) return reply(403)
+    // The owner can end the key while the body arrives.
+    if(source!==holder()||!active(source)) return reply(403)
+    if(kind==='app'){
+      const app=source,session=req.headers['mcp-session-id']
+      if(body?.method==='initialize'&&!session){
+        source=run(app)
+        if(!source) return reply(429)
+        await source.gateway.http(req,res,body,reply)
+        if(!source.gateway.transport?.sessionId) source.gateway.finish('Ended')
+        return
+      }
+      source=session&&runs(app).find(s=>s.gateway?.transport?.sessionId===session)
+      if(!source) return reply(403)
+    }
     return source.gateway.http(req,res,body,reply)
   }
   return {stream,command,ingest,mcp,snapshot,

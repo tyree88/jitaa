@@ -21,7 +21,7 @@ npm start
 | Diagnose a workload and verify a change | [Investigations](http://127.0.0.1:3100/operations) | Set up the [dedicated lab](#local-kubernetes-setup) and [repair exercise](#review-a-repair). Review the exact probe change and the rollout evidence. |
 | Try the authorization flow without external services | [Guided Playground](http://127.0.0.1:3100/playground) | Revoke one worker and confirm the other can still read synthetic inventory. |
 
-This is a single-host evaluation. Keep it on loopback and use trusted local settings. The gateway mediates calls routed through it. Other clients need instrumentation to report activity. Only the dedicated lab supports repairs. For a cluster-free check of the connection and approval flow, run `node --test test/machine.test.mjs test/gateway.test.mjs` with temporary MCP providers.
+These steps run a local dashboard for one developer. Keep it on loopback and use trusted local settings. To run it on a server for a team, follow [Run the dashboard for your team](../docs/deploy.md). The gateway mediates calls routed through it. Other clients need instrumentation to report activity. Only the dedicated lab supports repairs. For a cluster-free check of the connection and approval flow, run `node --test test/machine.test.mjs test/gateway.test.mjs` with temporary MCP providers.
 
 ## Investigations
 
@@ -65,13 +65,14 @@ Choose **Connect source**, select a type, give it a unique name and connect. **L
 
 The Kubernetes menu reads the lab and trusted contexts from the host's KUBECONFIG or ~/.kube/config. Use a verified HTTPS API with list and watch RBAC for the chosen resource in that namespace. A configured authentication plugin may execute on this host. No kubeconfig upload or arbitrary path is accepted. Add a connection per namespace and kind. A collection over 500 objects fails closed. Watch failures mark earlier data stale and retry with a fresh list after 60 seconds. The relist cannot recover every change during an interruption. Object events alone cannot identify the caller. A connection grants no status access. Live graph agents can request a separate guarded status read on a watched identity. Kubernetes must allow that read. The repair supervisor remains lab-only.
 
-The other pull connectors refresh every minute. Use a public HTTPS endpoint or 127.0.0.1, without embedded credentials, queries, fragments or redirects. For a private endpoint, use a trusted local bridge. Configure only URLs safe to store locally. A2A cards, tools and runtime listings describe availability. The gateway records calls it mediates. For other calls, select **Trace key** on that connection and instrument the caller or server.
+The other pull connectors refresh every minute. Use a public HTTPS endpoint or 127.0.0.1, without embedded credentials, queries, fragments or redirects. For a private endpoint, set `EA_PRIVATE_HOSTS` on the host to its `host:port`, with commas between several. An MCP server can have an access token: the host stores it in the database file, sends it to that endpoint only and returns it in no view, event or export. Configure only URLs safe to store locally. A2A cards, tools and runtime listings describe availability. The gateway records calls it mediates. For other calls, select **Trace key** on that connection and instrument the caller or server.
 
 Each connection has one label for what you can see there and what you can stop there. Only its type decides the label. A connected agent has a second word that only the host sets, see [Who is behind an execution](#who-is-behind-an-execution).
 
 | Label | Connections | What you can stop |
 | --- | --- | --- |
 | Mediated · Supervised, or Mediated · Session only | A connected agent | Its reads through the gateway, one at a time or all together |
+| Mediated · App key | An app with a lasting key | The key, with every open run of the app |
 | Mediated reads | Kubernetes, MCP server | A supported read that an agent sends through the gateway |
 | Directory only | A2A card, AWS AgentCore | Nothing. A listed skill or runtime is available, not used. |
 | Reported only | Agent telemetry, managed platform | Nothing. An exporter reported the activity. |
@@ -80,7 +81,7 @@ Each connection has one label for what you can see there and what you can stop t
 
 ### Send real activity
 
-The dashboard provides a per-source write-only key and exporter settings. The [receiver](server/telemetry.mjs) accepts OTLP/HTTP POSTs on http://127.0.0.1:3100/ops/v1/traces with a Bearer authorization header, Protobuf or JSON and optional gzip. Batches are limited to 1,024 spans and 2 MiB before and after decompression. Configure a local OpenTelemetry SDK or collector. For remote agents, route data through a trusted collector that can reach this loopback listener. The dashboard does not expose a public ingestion service. Issuing a replacement key invalidates the old one.
+The dashboard provides a per-source write-only key and exporter settings. The [receiver](server/telemetry.mjs) accepts OTLP/HTTP POSTs on http://127.0.0.1:3100/ops/v1/traces with a Bearer authorization header, Protobuf or JSON and optional gzip. Batches are limited to 1,024 spans and 2 MiB before and after decompression. Configure a local OpenTelemetry SDK or collector. For remote agents, route data through a trusted collector that can reach this loopback listener. A [deployed dashboard](../docs/deploy.md) receives them on its public HTTPS address. Issuing a replacement key invalidates the old one.
 
 Filter secrets before export. The receiver projects identifiers, timing, span status and selected service, agent, tool, RPC, model, pod and target attributes. It drops raw span names, prompts, arguments, replies, headers and status messages. Use service.name, gen_ai.agent.name, gen_ai.operation.name and gen_ai.tool.name for the clearest paths. Propagate trace context across services. Exporter reports can be incomplete, delayed or inaccurate. They cannot grant authority, prove a delivery or change what the gateway recorded, also when they use the names of a gateway call. The dashboard does not infer uninstrumented calls or stream an unfinished span.
 
@@ -118,7 +119,7 @@ Reopen the agent dialog or reload the question form after editing the manifest. 
 
 ### Bring your own agent
 
-Select **Bring my own agent**. Connect an existing Streamable HTTP MCP client to the displayed loopback URL with the displayed key as a Bearer credential, or follow the [Python installation and usage guide](../sdk/python/README.md). Use one client session per execution. The key must be used within five minutes, and each new protected scope waits up to 45 seconds for an owner decision. A denial refuses that one read for the rest of the session, without another prompt, and the other approved reads continue. A request that nobody decides in time ends in the same way. Set the client timeout above that interval. Use **End assignment** beside an approved read to end that read alone. The agent keeps its session and its other reads. The dashboard's local agent stops its task when a read is refused. Use **End execution** to end the whole execution. A fresh execution needs its own name and registration. Remove previous connections only when their local event history is no longer needed.
+Select **Bring my own agent**. Connect an existing Streamable HTTP MCP client to the displayed loopback URL with the displayed key as a Bearer credential, or follow the [Python installation and usage guide](../sdk/python/README.md). Use one client session per execution. A **one-time key** must be used within five minutes. A **lasting key** belongs to an app and opens a new execution, called a run, for each connection, up to 8 at once. It gives no read: the owner approves each run like any other execution. **Disconnect** on the app ends its key and all its runs, and **New key** replaces the key and ends them. The last run that ended stays in the list, and the app keeps the events of the earlier ones. Each new protected scope waits up to 45 seconds for an owner decision. A denial refuses that one read for the rest of the session, without another prompt, and the other approved reads continue. A request that nobody decides in time ends in the same way. Set the client timeout above that interval. Use **End assignment** beside an approved read to end that read alone. The agent keeps its session and its other reads. The dashboard's local agent stops its task when a read is refused. Use **End execution** to end the whole execution. A fresh execution with a one-time key needs its own name and registration. Remove previous connections only when their local event history is no longer needed.
 
 For Kubernetes, the gateway uses the current workspace’s namespace and kind watches and the existing dashboard inventory sync. Discovery waits for an in-progress initial sync. It does not query another cluster or enumerate host contexts. A watch must have reported within 15 seconds, and local inventory must have synced within 45 seconds. Keep the live graph visible for that local sync. Agent discovery returns identities with a source ID and cluster name. Overlapping watches each return a route. The local agent applies the named connection filter first, then reads each context and UID once. An ambiguous UID requires an explicit source ID. The host pins source, context, namespace, kind, name, UID and tool. For Jobs with no fixed completion target the gateway reports the successful count and a null desired count. After approval, the existing adapter checks metadata against the chosen context before a live read and verifies the returned identity. A trusted host is assumed. A change to the kubeconfig files, also one that leaves the context alone, stops the reads that were approved before it. Those reads need a new execution, also when the files change back. The gateway compares the files when an agent asks for something, so an edit that is undone before that has no effect. Each host watch lists again about a minute after the gateway saw the change. A change in the moment between the last check and the provider's start can still send the metadata check to the new server. Its answer is never released. A missing context, stale feed or missing RBAC can prevent release. The gateway never grants Kubernetes permissions.
 
@@ -172,7 +173,7 @@ By default Operations runs in **local evaluation mode** using an HTTP-only loopb
 
 List each principal once, with all of its workspaces. An old entry can stay with `"active": false`. A file with two active entries for one principal is refused as a whole, and nobody can sign in until it is corrected.
 
-Generate hashes with `hashOwnerKey` in [`server/principals.mjs`](server/principals.mjs). When `EA_OWNER_KEYS` (or a configured principal verifier) is set:
+`EA_OWNER_KEYS=<file> node owner-key.mjs alice ws-a` adds an owner with a new random key and prints the key once. Generate a hash of a key of your own with `hashOwnerKey` in [`server/principals.mjs`](server/principals.mjs). When `EA_OWNER_KEYS` (or a configured principal verifier) is set:
 
 - Owners sign in with their key; the host binds the operator session to that principal and permitted workspace and rechecks live authorization on every command and stream.
 - Wrong principals, worker gateway keys (`EA_MCP_KEY`), and OTLP exporter bearer tokens cannot inspect private run details, connect local commands, or approve, deny, or revoke grants.
@@ -215,13 +216,13 @@ This is a single-host prototype. For a session-only agent, possession of the key
 
 ### After a restart of the host
 
-A restart ends all access, also after a crash. No approval, key or session comes back, and the new host does not repeat a call or a decision.
+A restart ends all access, also after a crash. No approval or session comes back, and the new host does not repeat a call or a decision.
 
-| Kept in the stored file on port 3100 | Gone with the host |
+| Kept in the stored file, on port 3100 or in `EA_DATA_DIR` | Gone with the host |
 | --- | --- |
 | Connections. An endpoint is listed again, which calls no tool. An imported command stays **Paused** until you review it again. | Every execution, approval, allowance and waiting request, with the private process that decided them |
 | The latest 300 rows of your browser workspace and a count of the rows that were lost, shown as a **Gap** | The engine's records. The graph says that they are gone, and **Assignments** is empty. |
-| Exporter keys, which can only send reports | Agent keys, MCP sessions and the channels of supervised agents. A worker is refused. It needs a new key, or you start it again. |
+| Exporter keys, which can only send reports, and the lasting keys of apps, which can only connect and ask | One-time agent keys, MCP sessions and the channels of supervised agents. A worker is refused. It needs a new key, or you start it again. |
 
 On another port nothing is stored. The kept rows are for reading only: no command acts on an execution that has ended, and only **Disconnect** removes its rows. Another browser workspace does not see them. An open page shows no access while the host is away. The new host does not know that page, so reload it.
 

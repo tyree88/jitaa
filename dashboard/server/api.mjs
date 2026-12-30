@@ -37,8 +37,11 @@ function stream(run, response) {
 let checking = false
 
 export function playground(origin, createRun = () => new Investigation(), base='/play',feedFile,options={}) {
-  const hub=base==='/ops'?feeds(feedFile,origin):null
-  const verified=base==='/ops'&&('verifier' in options||Boolean(options.requireVerifier)||Boolean(process.env.EA_OWNER_KEYS))
+  // Set for a dashboard that a team reaches over the network: {internal: its own loopback address, secure: HTTPS}.
+  const {deployed}=options
+  const hub=base==='/ops'?feeds(feedFile,origin,deployed):null
+  const attributes='; HttpOnly; SameSite=Strict'+(deployed?.secure?'; Secure':'')
+  const verified=base==='/ops'&&(Boolean(deployed)||'verifier' in options||Boolean(options.requireVerifier)||Boolean(process.env.EA_OWNER_KEYS))
   const verifier=!verified?null:('verifier' in options?options.verifier:
     process.env.EA_OWNER_KEYS?loadPrincipals(process.env.EA_OWNER_KEYS):null)
   const sessionTtlMs=options.sessionTtlMs??3600_000
@@ -51,7 +54,8 @@ export function playground(origin, createRun = () => new Investigation(), base='
   const principals=new Map()
   const streams=new Map()
   const timers=new Map()
-  const agent = base==='/ops' ? inventoryAgent(origin) : null
+  // The local cluster and the local models belong to the machine of a developer.
+  const agent = base==='/ops' && !deployed ? inventoryAgent(origin) : null
   const sessions = new Map()
   const catalogs = new Map()
   const syncing = new Map()
@@ -129,13 +133,16 @@ export function playground(origin, createRun = () => new Investigation(), base='
         ...(status === 413 && { Connection: 'close' }) })
       res.end(JSON.stringify(body))
     }
-    if (req.headers.host !== new URL(origin).host) return reply(403)
+    // The sample tool and its agents run on this host and do not go through the public address.
+    const inside = deployed && [samplePath,'/ops/mcp'].includes(req.url) && req.headers.host === new URL(deployed.internal).host
+    if (req.headers.host !== new URL(origin).host && !inside) return reply(403)
     if(hub && req.url==='/ops/mcp') return hub.mcp(req,res,reply)
     if(hub && req.url===samplePath) return sampleTool(req,res,reply)
     if(hub && req.url==='/ops/v1/traces') return hub.ingest(req,res,reply)
     if (agent && [cardPath,'/ops/a2a'].includes(req.url)) return agent.handle(req,reply)
     if (!req.url.startsWith(base+'/')) return reply(404)
     const path = req.url.slice(base.length)
+    if (deployed && !['/session','/feeds'].includes(path)) return reply(404)
     if (base==='/ops' && !['/session','/feeds','/workloads','/research','/action','/sources'].includes(path) &&
         !path.startsWith('/events/')) return reply(404)
     // Worker keys and exporter bearer credentials cannot operate the private owner control boundary.
@@ -169,7 +176,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
         if (!input || typeof input !== 'object' || Array.isArray(input)) return reply(400)
         if (input.action === 'logout') {
           if (sid && sessions.has(sid)) evict(sid)
-          res.setHeader('Set-Cookie', ['ea=; Path=' + base + '; HttpOnly; SameSite=Strict; Max-Age=0'])
+          res.setHeader('Set-Cookie', ['ea=; Path=' + base + attributes+'; Max-Age=0'])
           return reply(200, { mode: 'verified', authenticated: false })
         }
         if ('key' in input) {
@@ -193,16 +200,16 @@ export function playground(origin, createRun = () => new Investigation(), base='
           sessions.set(token, null)
           owners.set(token, 'ws:' + auth.workspace)
           principals.set(token, { principal: auth.principal, workspace: auth.workspace, workspaces: auth.workspaces, expiresAt })
-          res.setHeader('Set-Cookie', ['ea=' + token + '; Path=' + base + '; HttpOnly; SameSite=Strict'])
+          res.setHeader('Set-Cookie', ['ea=' + token + '; Path=' + base + attributes])
           const timer = setTimeout(() => evict(token), sessionTtlMs)
           timer.unref()
           timers.set(token, timer)
           return reply(200, { run: null, mode: 'verified', authenticated: true,
-            principal: auth.principal, workspace: auth.workspace, workspaces: auth.workspaces })
+            principal: auth.principal, workspace: auth.workspace, workspaces: auth.workspaces, ...(deployed && { deployed: true }) })
         }
         if (Object.keys(input).some(k => k !== 'workspace')) return reply(400)
         const auth = await verifySession(sid)
-        if (!auth.ok) return reply(auth.status, auth.body)
+        if (!auth.ok) return reply(auth.status, { ...auth.body, ...(deployed && { deployed: true }) })
         if (input.workspace !== undefined && input.workspace !== auth.workspace) {
           let permitted
           try { permitted = await verifier.authorize(auth.principal, input.workspace) } catch {
@@ -215,23 +222,23 @@ export function playground(origin, createRun = () => new Investigation(), base='
           sessions.set(token, null)
           owners.set(token, 'ws:' + input.workspace)
           principals.set(token, { principal, workspace: input.workspace, workspaces, expiresAt })
-          res.setHeader('Set-Cookie', ['ea=' + token + '; Path=' + base + '; HttpOnly; SameSite=Strict'])
+          res.setHeader('Set-Cookie', ['ea=' + token + '; Path=' + base + attributes])
           const remaining = Math.max(1, expiresAt - clock())
           const timer = setTimeout(() => evict(token), remaining)
           timer.unref()
           timers.set(token, timer)
           return reply(200, { run: null, mode: 'verified', authenticated: true,
-            principal, workspace: input.workspace, workspaces })
+            principal, workspace: input.workspace, workspaces, ...(deployed && { deployed: true }) })
         }
         return reply(200, { run: run?.id ?? null, mode: 'verified', authenticated: true,
-          principal: auth.principal, workspace: auth.workspace, workspaces: auth.workspaces })
+          principal: auth.principal, workspace: auth.workspace, workspaces: auth.workspaces, ...(deployed && { deployed: true }) })
       }
       if (sessions.has(sid)) return reply(200, { run: run?.id ?? null, ...(base === '/ops' && {
         mode: 'local', authenticated: true, principal: null, workspace: null, trustLimit: LOCAL_TRUST_LIMIT }) })
       if (sessions.size >= 32) return reply(503)
       const token = crypto.randomUUID()
       sessions.set(token, null)
-      const cookies=['ea=' + token + '; Path=' + base + '; HttpOnly; SameSite=Strict']
+      const cookies=['ea=' + token + '; Path=' + base + attributes]
       if(hub){
         const {owner,cookie}=hub.login(req)
         owners.set(token,owner)

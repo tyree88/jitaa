@@ -21,7 +21,7 @@ export function Workloads({session,feeds,mast,panel,focus,download,draft,setDraf
   const labels=research?['Code','Docs']:events[0]?.trace?.mode==='diagnose'?['Triage','Pod diagnosis']:
     latest?names(events[0].trace.target.kind):[]
   const roles={a:labels[0],b:labels[1]}
-  const sync = useCatalog(session,session.run!==undefined && !session.pending && !error &&
+  const sync = useCatalog(session,!session.auth?.deployed && session.run!==undefined && !session.pending && !error &&
     (sources || (compose && !history && !session.busy)))
   const connections = sources && (panel.name==='Connections'?
     <Connections session={session} inventory={sync} focus={focus} feeds={feeds}/>:
