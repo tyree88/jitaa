@@ -1,5 +1,9 @@
 """Run with python3 -B quickstart.py. All identities and provider data are synthetic."""
+from pathlib import Path
+import sys
 from time import monotonic
+
+sys.path.append(str(Path(__file__).resolve().parent / "src"))
 
 from authorization import Authority
 

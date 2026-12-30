@@ -1,6 +1,8 @@
-# Ephemeral Agents Python SDK
+# JITAA Python SDK
 
-This package connects one Python execution to the local [MCP gateway](../../examples/example-app/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
+*Distribution name: `ephemeral-agents-local` (`0.1.0`), import name: `ephemeral_agents` (formerly Ephemeral Agents).*
+
+This package connects one Python execution to the local [MCP gateway](../../apps/playground/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
 
 1. From the repository root install into your agent's environment with `python3 -m pip install ./sdk/python`.
 2. Open the [live graph](http://127.0.0.1:3100/operations?view=live-graph). Choose **Connect agent → Bring my own agent**, give this execution a name and choose under **What this agent can find** the connections that it may discover. It finds nothing in the others. No workload selection is required.
@@ -27,7 +29,7 @@ Keep the key out of prompts, logs, source files and command-line arguments. A ke
 
 ## Use an inherited channel
 
-A host that starts the agent itself can give it one end of a socket pair instead of an endpoint and a key. Use `Agent(channel=3)` with the inherited descriptor, or pass the socket object. The [gateway](../../examples/example-app/README.md#who-is-behind-an-execution) does this for the agents that it starts and shows them as **Supervised**. The methods and their limits are the same.
+A host that starts the agent itself can give it one end of a socket pair instead of an endpoint and a key. Use `Agent(channel=3)` with the inherited descriptor, or pass the socket object. The [gateway](../../apps/playground/README.md#who-is-behind-an-execution) does this for the agents that it starts and shows them as **Supervised**. The methods and their limits are the same.
 
 - Make the `Agent` before you start any other process. That keeps the channel from programs started with `exec`. A forked child shares it.
 - Threads that share an `Agent` wait for each other, because the channel carries one request at a time.
@@ -73,7 +75,7 @@ Limits of this client:
 - **The raw reply** of an unexpected answer stays reachable from the error's `__context__`. It holds only bytes that the host sent to this worker's own channel.
 - **A reply is UTF-8.** A reply in another encoding, behind a byte order mark or with a byte that is not UTF-8 is an unexpected answer.
 - **A reply is one line.** What follows its newline is read as the next reply. So an answer that a host sends before its request is taken for the answer to that request, when it names its serial. A serial is an integer as written: `1.0` and `true` name none.
-- **The JavaScript client differs on two replies.** An integer that a 64-bit float cannot hold exactly, such as 9007199254740993, comes back from this client as it was sent, and from the [JavaScript client](../../examples/example-app/runtime/client.mjs) as the nearest float, 9007199254740992. An integer of 400 digits comes back from this client and is an unexpected answer there. On every other reply of the client suite the two clients do the same. The suite sends these two in `test_the_replies_on_which_the_clients_differ` and two answers in one write in `test_a_reply_ends_at_its_newline`. In both of these cases the test plays the host as well.
+- **The JavaScript client differs on two replies.** An integer that a 64-bit float cannot hold exactly, such as 9007199254740993, comes back from this client as it was sent, and from the [JavaScript client](../js/client.mjs) as the nearest float, 9007199254740992. An integer of 400 digits comes back from this client and is an unexpected answer there. On every other reply of the client suite the two clients do the same. The suite sends these two in `test_the_replies_on_which_the_clients_differ` and two answers in one write in `test_a_reply_ends_at_its_newline`. In both of these cases the test plays the host as well.
 - **A reply has at most 64 KiB**, with its newline. This client counts the bytes of that one line. The JavaScript client counts every byte that it has read and not yet handed on, also the bytes behind the newline. So a reply of 60 KiB whose last part arrives in one read with 10 KiB of the next reply comes back from this client, and ends the channel of the JavaScript client. That needs a host that sends a reply ahead of its request, which the service never does. No case of the client suite sends it, because the outcome depends on how the bytes arrive.
 
 The [client suite](../../tests/rust_client_suite.py) runs the broken client and publication cases with this client in its own process against the compiled service. In seven of its cases the test itself plays the host. Five of them send replies that the service cannot send. The other two are the two in the bullet above. All seven test the client's parser and nothing of the host.

@@ -7,6 +7,11 @@ from pathlib import Path
 from examples.postgres.agent import TOOL, selected_resource
 from examples.postgres.gateway import IMAGE
 from examples.postgres.inference import completion
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[2] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from workers import DockerWorker
 
 PROGRAM = Path(__file__).with_name("model_worker.py")

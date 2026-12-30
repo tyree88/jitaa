@@ -6,7 +6,7 @@
 2. Before merging into `dev`, get a review from a second agent that wrote none of the change. The reviewer reads the current head commit, posts its findings as a pull request comment and names itself there. When nothing blocks the merge, the reviewer, never the author, marks that commit:
 
    ```sh
-   gh api repos/tyree88/ephemeral-agents/statuses/<full-head-sha> -f state=success -f context=agent-review -f description="Reviewed by <agent>, not the author"
+   gh api repos/tyree88/jitaa/statuses/<full-head-sha> -f state=success -f context=agent-review -f description="Reviewed by <agent>, not the author"
    ```
 
 3. Merge into `dev` only when `agent-review` and every other check pass on the head commit. A new commit needs a new review and mark. Do not change another session's branch or pull request without its agreement.

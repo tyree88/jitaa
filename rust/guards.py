@@ -610,7 +610,7 @@ def binding(cases=()):
     extension.mkdir(exist_ok=True)
     (extension / "_ephemeral_authorization.so").unlink(missing_ok=True)  # A new file, so the loader takes the new code.
     shutil.copy(built[0], extension / "_ephemeral_authorization.so")
-    path = {"PYTHONPATH": f"{extension}:{COPY}:{COPY / 'tests'}"}
+    path = {"PYTHONPATH": f"{extension}:{COPY / 'src'}:{COPY}:{COPY / 'tests'}"}
     where = run([PYTHON, "-B", "-c", "import _ephemeral_authorization as m; print(m.__file__)"], 60, **path)[1]
     assert where.strip() == str(extension / "_ephemeral_authorization.so"), where
     only = [argument for case in cases for argument in ("-k", case)] or ["-f"]

@@ -13,6 +13,11 @@ from pathlib import Path
 from threading import Barrier, Event, Thread, Timer, get_ident
 from unittest.mock import Mock, patch
 
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import UNDATED, Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from workers import Host
 from scenario import IssuanceSnapshot, LocalWorker, Scenario

@@ -33,7 +33,7 @@ This needs PostgreSQL 17 and an effect that shares a transaction with the ledger
 [`prove.py`](prove.py) is the PostgreSQL counterpart of the Kubernetes run in [#267](https://github.com/tyree88/ephemeral-agents/issues/267). It runs the write path of [`store.py`](store.py) on the compiled Rust engine, with Tasks, real Docker workers and a real PostgreSQL 17 container. It prints one row for each case and records them for [the matrix](../../docs/adapter-matrix.md). A result counts only for the commit that built the engine, so build one commit as that page says, then run from its root:
 
 ```sh
-PYTHONPATH=.:tests .venv/bin/python -B -m examples.postgres.prove --record postgres.json
+PYTHONPATH=src:.:tests .venv/bin/python -B -m examples.postgres.prove --record postgres.json
 ```
 
 Each row has four counts. The engine's records give the writes that it admitted. PostgreSQL's own server log gives the requests that reached it: the run sets `log_statement = 'all'` for the writer role, and the log shows a request when it starts, so a held or rolled-back one counts. The ledger `writes` and the rows of `records`, read as the administrator, give the commits. Workers give the replies. The run needs Docker and takes about a minute. It never prints the writer's password, and the record holds no password, address or value.
@@ -75,7 +75,7 @@ The operator changes the row before revocation. A remembered answer cannot prove
 Reuse the [gateway](gateway.py) at the trusted host. The agent can supply one resource name. Keep the channel, handle, approval and action under host control. For a minimal direct probe, run this from the repository root.
 
 ```sh
-PYTHONPATH=.:examples/postgres python3 - <<'PY'
+PYTHONPATH=src:.:examples/postgres python3 - <<'PY'
 from fixture import fixture
 from gateway import Gateway
 
@@ -92,7 +92,7 @@ with fixture() as lab:
 PY
 ```
 
-Expect `{'region': 'east'}`. In your integration, take arguments from the tool call on that worker’s authenticated channel. Replace the [worker program](agent.py) to run your own loop and preserve the [host checks](../../workers.py). Keep operator commands separate. A denied call raises `PermissionError`. Missing data and database failures raise a generic `Unavailable`.
+Expect `{'region': 'east'}`. In your integration, take arguments from the tool call on that worker’s authenticated channel. Replace the [worker program](agent.py) to run your own loop and preserve the [host checks](../../src/workers.py). Keep operator commands separate. A denied call raises `PermissionError`. Missing data and database failures raise a generic `Unavailable`.
 
 ## Trust and cleanup
 

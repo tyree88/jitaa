@@ -3,6 +3,11 @@
 import time
 from pathlib import Path
 
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[2] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import Authority, MetadataTool
 from workers import DockerWorker, ENGINE, Host, bindings
 from examples.postgres.provider import Postgres

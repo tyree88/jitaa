@@ -8,6 +8,11 @@ from threading import Barrier, Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from _rust_authority import RustAuthority
 from authorization import Authority, Capability, MetadataTool, Unconfirmed
 from rust_chain_cases import ORDER, ORDERS, REFUND, ROUTE_A, ROUTE_B, TWO_ROUTES, ChainLab, Counts, Refunds

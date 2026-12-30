@@ -2,6 +2,18 @@
 requires = ["maturin==1.16.0"]
 build-backend = "maturin"
 
+[project]
+name = "ephemeral-authorization-python"
+version = "0.1.0"
+description = "Native PyO3 authorization engine extension for JITAA"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.12"
+
+[project.urls]
+Repository = "https://github.com/tyree88/jitaa"
+Issues = "https://github.com/tyree88/jitaa/issues"
+
 [tool.maturin]
 locked = true
 

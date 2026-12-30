@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-REPO = "tyree88/ephemeral-agents"
+REPO = "tyree88/jitaa"
 REPO_ID = 1499025359
 OWNER_ID = 24638772
 JOBS = ("acceptance", "rust-decisions", "rust-python-binding", "postgres", "playground")

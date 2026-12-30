@@ -2,7 +2,7 @@
 
 It needs Docker, and the compiled engine built from one commit. From the root of that build:
 
-    PYTHONPATH=.:tests python3 -B -m examples.postgres.prove [--record FILE]
+    PYTHONPATH=src:.:tests python3 -B -m examples.postgres.prove [--record FILE]
 
 It starts one PostgreSQL container, two Docker workers per stage and the write path of `store.py` on the Rust engine
 with Tasks. It prints one table, removes everything it started and fails if a row failed.
@@ -31,6 +31,11 @@ from pathlib import Path
 from time import monotonic, sleep
 from unittest.mock import patch
 
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[2] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 import authorization
 import workers
 from _ephemeral_authorization import Workers

@@ -12,6 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.append(str(ROOT / "src"))
 EXAMPLE = ROOT / "examples/task/first_tool.py"
 PAGE = (ROOT / "docs/first-protected-tool.md").read_text()
 ENGINE = find_spec("_ephemeral_authorization")

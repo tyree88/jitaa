@@ -38,9 +38,9 @@ Two cases are new since the record below, and Rust decides both: `test_a_definit
 
 Per the [#329](https://github.com/tyree88/ephemeral-agents/issues/329) route decisions, compiled `Workers` now decides which worker a channel proves on two additional routes when `EPHEMERAL_ENGINE=rust` is selected:
 
-- **Playground (`examples/example-app/runtime/host.py`):** `Host.verify` delegates to compiled `Workers` (`WorkerProofTests` in [`examples/example-app/test/relay.py`](../examples/example-app/test/relay.py)).
-- **Kubernetes watch, diagnosis, repair and research (`examples/example-app/runtime/pod.py`):** `PodAgent.verify` delegates to compiled `Workers` (`PodWorkerProofTests` in [`examples/example-app/test/workloads_test.py`](../examples/example-app/test/workloads_test.py)).
-- **MCP gateway (`examples/example-app/runtime/gateway.mjs`, `feeds.mjs`, `gateway_authority.py`):** stays outside the Rust default with its JavaScript session-key identity limit stated in [the compatibility record](rust-m9-compatibility.md#what-still-runs-on-python-only).
+- **Playground (`apps/playground/runtime/host.py`):** `Host.verify` delegates to compiled `Workers` (`WorkerProofTests` in [`apps/playground/test/relay.py`](../apps/playground/test/relay.py)).
+- **Kubernetes watch, diagnosis, repair and research (`apps/playground/runtime/pod.py`):** `PodAgent.verify` delegates to compiled `Workers` (`PodWorkerProofTests` in [`apps/playground/test/workloads_test.py`](../apps/playground/test/workloads_test.py)).
+- **MCP gateway (`apps/playground/runtime/gateway.mjs`, `feeds.mjs`, `gateway_authority.py`):** stays outside the Rust default with its JavaScript session-key identity limit stated in [the compatibility record](rust-m9-compatibility.md#what-still-runs-on-python-only).
 
 ## With #142: the retirement cases
 
@@ -271,7 +271,7 @@ None is left. `preapproved`, `request`, `escalate`, `escalations`, `offer`, `dec
 | `Declassifier`: `record`, `forget`, `propose`, `collect`, `recall` and its policies | `engine="rust"` selects the [compiled gate](../rust/README.md#disclosure-in-the-rust-host). The table of this record counts no disclosure case. | Rust's replies, which the shared disclosure cases hold equal to Python's. | [`rust_disclosure_cases.py`](../tests/rust_disclosure_cases.py) |
 | `workers.Host` without `bindings=` | Python decides which worker a channel proves. Rust does so only when the developer passes the compiled `Workers`. The agent identity map is always Python's. | No difference. | `test_agent_identities_are_validated` is uncovered. `test_two_clients_work_with_every_python_decision_disabled` shows the compiled table. |
 | `_SQLiteApprovals`, the persistent authority | `ValueError("This authority has no Rust engine")` (#139). | Nothing. | `test_the_engine_is_chosen_once_and_never_falls_back` |
-| Any other subclass of the Python `Authority` | The same `ValueError`. A subclass of `RustAuthority` runs on Rust and cannot replace a call that Rust decides. The example application's `LabAuthority` is one when its host [selects Rust](../examples/example-app/runtime/host.py). | Nothing. | The same test, and `test_a_subclass_cannot_replace_a_decision_that_rust_never_asks_for`. |
+| Any other subclass of the Python `Authority` | The same `ValueError`. A subclass of `RustAuthority` runs on Rust and cannot replace a call that Rust decides. The example application's `LabAuthority` is one when its host [selects Rust](../apps/playground/runtime/host.py). | Nothing. | The same test, and `test_a_subclass_cannot_replace_a_decision_that_rust_never_asks_for`. |
 
 ### Python checks that remain on the Rust path
 

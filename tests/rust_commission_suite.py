@@ -9,6 +9,11 @@ from unittest.mock import patch
 
 import _ephemeral_authorization
 import test_delegation
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import Authority
 from examples.delegation import rust_review
 from examples.delegation.review import Commissioner, Execution, Finding, Proposal, Review, commissioner

@@ -61,6 +61,11 @@ if __name__ == "__main__":
     sys.exit()
 
 import _ephemeral_authorization  # noqa: E402 (the provider above needs none of these)
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 import workers  # noqa: E402
 from _rust_authority import RustAuthority  # noqa: E402
 from authorization import Capability, MetadataTool, Unconfirmed, binding  # noqa: E402

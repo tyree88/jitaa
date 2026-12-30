@@ -23,6 +23,11 @@ from threading import Thread
 from types import SimpleNamespace
 
 import _ephemeral_authorization
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 import _rust_authority
 import authorization
 from cutover_rehearsal import Side, Switch
@@ -71,7 +76,7 @@ class Process:
         root = Path(__file__).resolve().parent.parent  # The host code of `Side`. It holds no engine in rust/package.sh.
         self.engine = engine
         self.process = subprocess.Popen([python, "-B", __file__], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        text=True, env={**os.environ, "PYTHONPATH": str(root)})
+                                        text=True, env={**os.environ, "PYTHONPATH": f"{root / 'src'}:{root}"})
         self.host = SimpleNamespace(close=self.stop)
         json.dump({"key": current_process().authkey.hex(), "lab": lab, "permissions": sorted(permissions)},
                   self.process.stdin)

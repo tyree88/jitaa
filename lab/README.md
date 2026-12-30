@@ -24,7 +24,7 @@ All three paths deny a copied handle before storage. The four reads across cance
 
 ## What the lab proves
 
-The SPIRE CLI fetches X.509-SVIDs and bundles from the Workload API under each Unix UID. Python TLS verifies the chain and the expected SPIFFE URI in each direction. The host also pins the process and gives it a private socket. Only the host can bind a new execution. Assignment decisions remain in [authorization.py](../authorization.py).
+The SPIRE CLI fetches X.509-SVIDs and bundles from the Workload API under each Unix UID. Python TLS verifies the chain and the expected SPIFFE URI in each direction. The host also pins the process and gives it a private socket. Only the host can bind a new execution. Assignment decisions remain in [authorization.py](../src/authorization.py).
 
 - A health check can pass before workload registration propagates. Register under the attested agent ID and wait for a real SVID. An unregistered UID must fail.
 - Each test launches fresh processes. This costs startup time and isolates binding changes. The Docker launcher waits for attach before teardown to avoid deleting a worker still starting.

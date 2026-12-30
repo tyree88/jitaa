@@ -43,7 +43,7 @@ The steps are the same in both directions. Only the engine names change.
    [`rust/package.sh`](../rust/package.sh) builds the [package](../rust/README.md#build-and-rehearse-both-packages) from the current commit and rehearses it in new environments ([#141](https://github.com/tyree88/ephemeral-agents/issues/141)). `D` is a new directory, and `<sha>` is the revision that you install:
 
    ```sh
-   git clone https://github.com/tyree88/ephemeral-agents.git D/fresh && cd D/fresh && git checkout <sha>
+   git clone https://github.com/tyree88/jitaa.git D/fresh && cd D/fresh && git checkout <sha>
    rust/package.sh D/pk     # Needs pypi.org, files.pythonhosted.org and crates.io once.
    python3 -m venv D/env
    D/env/bin/python -m pip install --no-index D/pk/package/ephemeral_agents-*.whl D/pk/package/ephemeral_authorization_python-*.whl
@@ -198,7 +198,7 @@ Do not start the other engine while `retire` raises. Access has already ended on
 
 ## Recorded runs
 
-Revision: this change on base `a150338`, with the stack of [PR 237](https://github.com/tyree88/ephemeral-agents/pull/237) (`f633499`) and the head of [PR 248](https://github.com/tyree88/ephemeral-agents/pull/248) (`9f272f8`) merged in. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. Each extension was built in release mode from the revision it ran on. The machine ran other work throughout: the one-minute load average was between 93 and 95 at the full rehearsal run on this revision. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../workers.py), one synthetic provider and one synthetic store shared by both engines.
+Revision: this change on base `a150338`, with the stack of [PR 237](https://github.com/tyree88/ephemeral-agents/pull/237) (`f633499`) and the head of [PR 248](https://github.com/tyree88/ephemeral-agents/pull/248) (`9f272f8`) merged in. Host: macOS 26.6.2 on arm64 with 10 cores, Python 3.12.3, rustc 1.97.0. Each extension was built in release mode from the revision it ran on. The machine ran other work throughout: the one-minute load average was between 93 and 95 at the full rehearsal run on this revision. Each run used real client processes ([`LocalWorker`](../tests/scenario.py)) behind [`workers.Host`](../src/workers.py), one synthetic provider and one synthetic store shared by both engines.
 
 ### Both directions
 

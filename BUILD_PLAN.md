@@ -1,4 +1,4 @@
-# Ephemeral Agents · Implementation plan
+# JITAA · Implementation plan
 
 **First release:** an existing agent can lose access to one assignment while its session, other assignments and independently approved peers continue working.
 
@@ -124,7 +124,7 @@ Use the [parent issue](https://github.com/tyree88/ephemeral-agents/issues/1) for
 
 ### BYO · Bring Your Own Agent and the Playground
 
-[Milestone 5](https://github.com/tyree88/ephemeral-agents/milestone/5) ships in [PR #95](https://github.com/tyree88/ephemeral-agents/pull/95) and keeps the SDK in [one example application](examples/example-app/README.md). After worker binding, the browser and database paths proceed independently until PLAY4. Keep A2A optional.
+[Milestone 5](https://github.com/tyree88/ephemeral-agents/milestone/5) ships in [PR #95](https://github.com/tyree88/ephemeral-agents/pull/95) and keeps the SDK in [one example application](apps/playground/README.md). After worker binding, the browser and database paths proceed independently until PLAY4. Keep A2A optional.
 
 | ID | Issue | Outcome | Depends on |
 | --- | --- | --- | --- |
@@ -231,7 +231,7 @@ Repeat the [M4 protected workload](docs/rust-m4-comparison.md) across the indepe
 
 **Built on `dev`.** #129 and #130 are still open, and so are the default switch ([#143](https://github.com/tyree88/ephemeral-agents/issues/143)) and a release. When Rust is selected, the [Rust host](rust/README.md#reads-in-the-rust-host) decides every guarded read and write in the same process, and no Python check can allow one (#129). On some routes Python or JavaScript still decides which worker asks, and Rust trusts that answer ([which routes](docs/rust-m9-compatibility.md#what-still-runs-on-python-only)). It also reads and decides a worker's own status, surrender and discovery, and it can decide which worker a channel proves. A [separate Rust process](rust/README.md#the-rust-host-as-a-process) also serves reads and their findings, not writes (#133). T1–T9 with Rust deciding alone have a [replay](docs/rust-m6-replay.md) that CI runs (#130).
 
-**After M5.** Move the enforcement sequence from [Host](workers.py#L101) and [MetadataTool](https://github.com/tyree88/ephemeral-agents/blob/580897427b910ac33ffe647afb93268afeb40f95/authorization.py#L132) to Rust. Bind authenticated channel evidence to one execution. Validate the actual request, mediate the provider, filter its result and recheck live proof, recipient and authority at release. Never hold an authority lock across provider I/O. Keep identity and provider integrations behind trusted adapters.
+**After M5.** Move the enforcement sequence from [Host](src/workers.py#L101) and [MetadataTool](https://github.com/tyree88/ephemeral-agents/blob/580897427b910ac33ffe647afb93268afeb40f95/authorization.py#L132) to Rust. Bind authenticated channel evidence to one execution. Validate the actual request, mediate the provider, filter its result and recheck live proof, recipient and authority at release. Never hold an authority lock across provider I/O. Keep identity and provider integrations behind trusted adapters.
 
 **Pass when** a Rust-hosted tool runs [T1–T9](SPEC.md#testing-decisions) with two real local clients and the M3 controls without Python making a decision. Test replacement, unbinding mid-read, disconnect, stale handle replay and independent peers. Confirm the live read deltas `1,0,1,1` against the frozen control `1,1,1,1`. Recheck revocation latency under load. See PFL-001–002, PFL-016–018 and PFL-022–023.
 
@@ -239,7 +239,7 @@ Repeat the [M4 protected workload](docs/rust-m4-comparison.md) across the indepe
 
 [GitHub milestone 14](https://github.com/tyree88/ephemeral-agents/milestone/14) · [RUST16 · #131](https://github.com/tyree88/ephemeral-agents/issues/131) · [RUST17 · #132](https://github.com/tyree88/ephemeral-agents/issues/132)
 
-**After M6.** Port the permission checks in [specialist commissioning](examples/delegation/review.py#L163) and [Playground publication](examples/example-app/runtime/host.py#L341). Distinguish permission to launch from proof of a bound worker. Preserve owner approval, one launch per approval, the original deadline, one-use evidence, intended recipient, claim verification and completion ordered against cancellation. Domain checks can stay in trusted adapters.
+**After M6.** Port the permission checks in [specialist commissioning](examples/delegation/review.py#L163) and [Playground publication](apps/playground/runtime/host.py#L341). Distinguish permission to launch from proof of a bound worker. Preserve owner approval, one launch per approval, the original deadline, one-use evidence, intended recipient, claim verification and completion ordered against cancellation. Domain checks can stay in trusted adapters.
 
 **Pass when** the four cases below reproduce under Rust, duplicate launch and publication retries fail, a cancelled peer leaves its sibling running, and a wrong worker, changed request ID or contradictory claim yields no finding. Run `python3 -B -m examples.delegation.demo` and the [delegation cases](tests/test_delegation.py) against both hosts. See PFL-024–029, PFL-031 and PFL-047.
 
@@ -256,7 +256,7 @@ Cancellation cannot recall an already authorized release. Use distinct observati
 
 [GitHub milestone 15](https://github.com/tyree88/ephemeral-agents/milestone/15) · [RUST18 · #133](https://github.com/tyree88/ephemeral-agents/issues/133) · [RUST19 · #134](https://github.com/tyree88/ephemeral-agents/issues/134) · [RUST20 · #135](https://github.com/tyree88/ephemeral-agents/issues/135)
 
-**After M7.** Provide a thin Python SDK and connect the existing [Playground bridge](examples/example-app/runtime/bridge.mjs) to the same Rust host. Keep the public worker surface limited to protected execution. A bound storage method delegates to `assignment.invoke()`. Keep owner commands on the private supervisor channel. Define compatible messages, limits, generic failures and behavior on version mismatch or host loss.
+**After M7.** Provide a thin Python SDK and connect the existing [Playground bridge](apps/playground/runtime/bridge.mjs) to the same Rust host. Keep the public worker surface limited to protected execution. A bound storage method delegates to `assignment.invoke()`. Keep owner commands on the private supervisor channel. Define compatible messages, limits, generic failures and behavior on version mismatch or host loss.
 
 **Pass when** both clients produce the same observable outcomes on the M3 and M7 scenarios. Reusing a cancelled wrapper stays denied after fresh approval. Bypassing the wrapper cannot change authority. Reject oversized, ambiguous or duplicate fields, forged identity and unsupported versions before provider access. Demonstrate a non-Python client with no Python authorization service. See PFL-029 and PFL-032–034.
 
@@ -264,7 +264,7 @@ Cancellation cannot recall an already authorized release. Use distinct observati
 
 [GitHub milestone 16](https://github.com/tyree88/ephemeral-agents/milestone/16) · [RUST21 · #136](https://github.com/tyree88/ephemeral-agents/issues/136) · [RUST22 · #137](https://github.com/tyree88/ephemeral-agents/issues/137) · [RUST23 · #138](https://github.com/tyree88/ephemeral-agents/issues/138) · [RUST24 · #139](https://github.com/tyree88/ephemeral-agents/issues/139) (SQLite only, [deferred by #125](https://github.com/tyree88/ephemeral-agents/issues/125#issuecomment-7931789923)) · [RUST25 · #140](https://github.com/tyree88/ephemeral-agents/issues/140)
 
-**After M8.** Run each supported adapter against the Rust host. Start with local processes, then [Docker and SPIRE](PITFALLS.md#checks-and-maintenance), [PostgreSQL](examples/postgres/run.sh) and [Playground](examples/example-app/README.md) storage, release and order scenarios. Keep inference optional. Document the status of each adapter separately and retain a supported reference route for any unverified adapter until it migrates.
+**After M8.** Run each supported adapter against the Rust host. Start with local processes, then [Docker and SPIRE](PITFALLS.md#checks-and-maintenance), [PostgreSQL](examples/postgres/run.sh) and [Playground](apps/playground/README.md) storage, release and order scenarios. Keep inference optional. Document the status of each adapter separately and retain a supported reference route for any unverified adapter until it migrates.
 
 **Pass when** independent provider counters reconcile with requests, worker replacement requires new approval, dropped connections never erase reads and cleanup retires workers. Check 24 versus 25 hours, changed stock quantities and cancellation before publication. Run the relevant commands in [Checks and maintenance](PITFALLS.md#checks-and-maintenance), including browser reproduction. Report skips explicitly. A skipped path cannot be claimed as transferred. See PFL-014, PFL-018, PFL-035–038 and PFL-040–048.
 

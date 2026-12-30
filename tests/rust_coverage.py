@@ -1,6 +1,6 @@
 """Count what the compiled host decides in each shared case (#130, PFL-177).
 
-    PYTHONPATH=<directory of the extension>:.:tests python -B tests/rust_coverage.py > table.md
+    PYTHONPATH=<directory of the extension>:src:.:tests python -B tests/rust_coverage.py > table.md
 
 One row per case of the Python reference classes. Each case runs alone on the Rust engine with every Python decision
 disabled. A case without a compiled decision is uncovered, never passing. Exits 1 when a case fails."""
@@ -12,6 +12,11 @@ from collections import Counter
 
 import _ephemeral_authorization
 import rust_binding_suite as suite
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import Authority
 
 KINDS = sorted(suite.DECISIONS)

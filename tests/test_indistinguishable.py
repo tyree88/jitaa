@@ -25,6 +25,11 @@ from time import perf_counter_ns
 from unittest.mock import patch
 
 import test_sqlite_authorization as sqlite_cases
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from authorization import (METHODS, OPEN, TERMINAL, Assignment, Authority, Capability, Conversations, Declassifier,
                            MetadataTool)
 from scenario import LocalWorker, Scenario

@@ -10,7 +10,7 @@ from report import assess, collect, tables, validate
 from workload import EXPIRE, PENDING, SAMPLES, WARMUP, percentiles, schedule, track_engine
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT), str(ROOT / "tests")]
 from authorization import Authority, MetadataTool
 from protected import verify
 from scenario import Scenario
