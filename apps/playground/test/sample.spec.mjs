@@ -16,7 +16,9 @@ test('a new user adds two sample agents, approves both and ends one',async({page
   }
   await card(1).getByRole('button',{name:'End assignment · order_status'}).click()
   await expect(card(1).locator('.gwGrant')).toHaveCount(0)
+  await expect(card(1)).toContainText('Access ended · agent still Connected')
   await expect(card(1).locator('.gwNow')).toContainText('Blocked',{timeout:15000})
   await expect(card(2).locator('.gwGrant')).toContainText('Allowed')
   await expect(card(2).locator('.gwNow')).toContainText('Released')
+  await expect(card(2)).not.toContainText('Access ended')
 })

@@ -128,3 +128,23 @@ How to read the statuses:
 | Docker container workers & single-host SPIFFE/SPIRE mTLS lab | **Checked in release workflow** (`release.yml`, `dev` → `main` PRs) | [lab/README.md](../lab/README.md) · [tests/docker_suite.py](../tests/docker_suite.py) |
 | Local Qwen model-driven specialist review (`examples/delegation`) & research-layer primitives (P09, P29, P33–P36, P38–P43) | **Experimental / opt-in** | [examples/delegation/EVALUATION.md](../examples/delegation/EVALUATION.md) · [docs/architecture-principles.md](architecture-principles.md) |
 | Remote/hosted MCP, enterprise OAuth/WAG federation, GKE/cloud deployment, multi-host revocation, Rust default switch (`#143`), Rust SQLite (`#139`), supervisor agent (`#269`), simplified Python/Rust integration API (`#378`, proposed) | **Future / not proven** | [PRD.md](../PRD.md) · [docs/guide.md#status](guide.md#status) |
+
+## How JITAA decides
+
+```mermaid
+sequenceDiagram
+    Agent->>Tool: Call with handle
+    Note over Tool: Check 1: channel identity + live grant/task + scope
+    Tool->>Storage: Read or stage write
+    Note over Tool: Check 2: still live for this recipient?
+    Tool-->>Agent: Filtered result (or commit)
+```
+
+| Invariant | Meaning |
+| --- | --- |
+| **Verify caller on the channel** | The host derives identity from a trusted pipe, socket, or platform binding—never from tool arguments or prompt text. |
+| **Handles are not bearer tokens** | Each opaque handle binds one owner, worker, operation, canonical resource, recipient, and deadline (`1–300` s). Copying it to another worker yields `0` provider calls. |
+| **Check twice at the tool** | Check before admission (`0` provider calls on denial) and again before releasing a read or committing a write (withholding in-flight results if ended mid-call). |
+| **Fail closed** | Missing authority, unavailable verifier, broken clock, or host restart denies access. Only the protected tool holds provider credentials on the mediated path. |
+
+**Trust boundary:** The host, verifier, authority, clock, and protected tool are trusted. In a mediated deployment, the tool holds standing provider privilege as an outer bound. Compromise of the host or direct worker access to provider credentials bypasses JITAA. Full contract: [ARD.md](../ARD.md) and [SPEC.md](../SPEC.md).

@@ -14,6 +14,8 @@
 .gwName span { color:#9bc1ff; font-size:14px; font-weight:550 }
 .gwAccess[data-state="Needs approval"] .gwName span { color:var(--gold-hi) }
 .gwAccess[data-state=Active] .gwName span { color:var(--live) }
+.gwAccess[data-state="Access ended"] { border-color:var(--coral) }
+.gwAccess[data-state="Access ended"] .gwName span { color:var(--coral) }
 .gwTarget { margin-top:8px; font-size:14px }
 .gwScope { display:grid; gap:5px; margin-top:12px; padding-top:12px; border-top:var(--line); font-size:14px }
 .netLog .gwEvent { display:grid; font-size:14px }
