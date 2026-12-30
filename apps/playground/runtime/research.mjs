@@ -10,8 +10,8 @@ const workloads = fileURLToPath(new URL('./workloads.py', import.meta.url))
 const diagnosis = fileURLToPath(new URL('./diagnosis.py', import.meta.url))
 const pythonOptions = () => ({ cwd:root, env:{ ...process.env, PYTHONPATH:root + 'src:' + root } })
 
-export async function listWorkloads(kind,namespace) {
-  const {stdout} = await promisify(execFile)('python3', ['-B',workloads,'list',...[kind,namespace].filter(Boolean)], {
+export async function listWorkloads(kind) {
+  const {stdout} = await promisify(execFile)('python3', ['-B',workloads,'list',...(kind?[kind]:[])], {
     ...pythonOptions(), timeout:15000, maxBuffer:512*1024,
   })
   return JSON.parse(stdout)
