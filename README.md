@@ -29,6 +29,20 @@ If your agent must choose the record, use the library.
 
 Not supported: refunds and other calls that change something through an outside API, unattended jobs through the dashboard, and several machines. Writes inside one PostgreSQL transaction have [an example](examples/postgres/README.md). JITAA cannot stop an agent that has its own credentials for the same data. This is an early version (`0.1.0`), built from source, that runs on one machine. See [Limitations](#limitations).
 
+## What is in this repository
+
+| Folder | What it is | Do you need it? |
+| --- | --- | --- |
+| [`apps/playground/`](apps/playground/README.md) | The dashboard, and the gateway that MCP calls go through | Yes, for MCP tools |
+| [`src/`](docs/python.md) | The Python library. `pip install .` installs it | Yes, for Python functions |
+| [`sdk/`](sdk/python/README.md) | The Python client that connects your agent to the dashboard. Also a [JavaScript client](sdk/js/README.md), for the Rust engine only | Yes, with the dashboard, unless you use an MCP client |
+| [`examples/`](docs/guide.md#examples--labs) | Example integrations to copy from | Optional |
+| [`docs/`](docs/guide.md) | Guides and reference | Optional |
+| [`rust/`](rust/README.md) | A second engine, which can end a whole task at once | Optional |
+| `lab/`, `tests/`, `tools/` | Checks for people who work on JITAA | No |
+
+The other documents at the top level, such as `PRD.md`, `ARD.md`, `SPEC.md`, `BUILD_PLAN.md` and `PITFALLS.md`, are plans and rules for people who work on JITAA. You do not need them to use it.
+
 ## Try it in the dashboard
 
 Requires **Node 26**, **Python 3.12** as `python3`, Git, and macOS or Linux. No model, cloud account or Docker is needed.
