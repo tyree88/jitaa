@@ -3,6 +3,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {randomBytes,createHash} from 'node:crypto'
 import {spawn,execFile} from 'node:child_process'
 import {promisify} from 'node:util'
+import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 import {createInterface} from 'node:readline'
 import {mkdirSync,chmodSync,readFileSync} from 'node:fs'
@@ -13,6 +14,7 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {machine} from './machine.mjs'
 import {dashboardURL,directory,listMcpTools} from './sources.mjs'
 import {receive} from './telemetry.mjs'
+import {sampleAgent,samplePath} from './sample.mjs'
 
 const observer=fileURLToPath(new URL('./observe.py',import.meta.url))
 const digest=value=>createHash('sha256').update(value).digest('hex')
@@ -323,6 +325,31 @@ export function feeds(file=':memory:',origin){
         contexts().catch(()=>({contexts:{},kinds:[],issue:'Kubernetes client'})),
       ])
       return reply(200,{servers:m.servers,issues:m.issues,...k})
+    }
+    if(input.action==='sample'){
+      // The owner's own two commands, sent for them. The agent still has to ask, and only the owner approves.
+      const add=config=>command(owner,{action:'add',config},(status,data)=>({status,...data}),local,syncing,actor)
+      const url=origin+samplePath,find=()=>forOwner(owner).find(s=>s.cfg.url===url)
+      if(!find()){
+        const {status}=await add({type:'mcp',name:'Sample orders',url})
+        if(status!==201) return reply(status)
+      }
+      const tool=find()
+      if(tool?.problem){
+        clearTimeout(tool.timer)
+        start(tool)
+      }
+      for(let i=0;i<50&&tool?.state!=='Synced';i++) await delay(100)
+      if(tool?.state!=='Synced'||!active(tool)) return reply(503)
+      let n=1
+      while(forOwner(owner).some(s=>s.cfg.name==='Sample agent '+n)) n++
+      const {status,id,credential}=await add({type:'gateway',name:'Sample agent '+n,route:{local:false,discover:[tool.id]}})
+      if(status!==201) return reply(status)
+      const {gateway}=sources.get(id)
+      // The key goes to this process only. Removing the agent or closing the host stops the process.
+      const child=sources.get(id).child=sampleAgent(origin,credential)
+      for(const event of ['error','exit']) child.on(event,()=>gateway.finish('Unavailable'))
+      return reply(201,{id})
     }
     if(input.action==='add'||input.action==='connect'){
       const connecting=input.action==='connect'

@@ -131,7 +131,18 @@ function Register({session,inventory,feeds,close,created,discover}){
 
 export function ConnectAgent({session,feeds,inventory,focus}){
   const [open,set]=useState(false)
+  const [sample,setSample]=useState('')
+  async function addSample(){
+    setSample('Adding…')
+    try{
+      await session.send('feeds',{action:'sample'})
+      setSample('')
+      focus('Live graph')
+    }catch(err){setSample(err.status===409?'Remove an old connection first.':'Could not start the sample. Check Connections.')}
+  }
   return <>
+    {sample&&<span role="status">{sample}</span>}
+    <button disabled={feeds.state!=='Connected'||sample==='Adding…'} onClick={addSample}>Add sample agent</button>
     <button className="opPrimary" disabled={feeds.state!=='Connected'} onClick={()=>set(true)}>Connect agent</button>
     {open && <Register {...{session,feeds,inventory}} close={()=>set(false)} discover={()=>{
       set(false)
