@@ -69,7 +69,7 @@ Any MCP client with Streamable HTTP works too: use the address above and the hea
 
 - **The key lasts.** Your app uses it each time it starts. Each connection is a run of its own, shown as *name · run 1*, *run 2* and so on, and up to 8 can be open at once. A run whose app stopped without closing it ends after 5 minutes at most.
 - **The key gives no access.** Each run asks for each read. An owner has 45 seconds to approve it. The approval then lasts 5 minutes or 20 calls. After a refusal, a missed request or an end, open a new `Agent` to ask again.
-- **See and end access** under **Access**. It lists who can read what now, with the calls and the time left. **End** stops that one read; open a run to end it whole. The other runs go on.
+- **See and end access** under **Access**. It draws a line from each agent through what it can read now to your data, with the calls and the time left. **Cut** stops that one read, and the board then counts the calls that were blocked. **End run** ends the whole run. The other runs go on. **Show list** gives the same as a table.
 - **End the app** with **Disconnect** under Connections. Its key and all its runs stop. **New key** replaces the key and ends the runs that used the old one.
 
 An owner must be there to approve, so an app that has to work unattended does not fit yet.

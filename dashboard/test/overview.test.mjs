@@ -1,7 +1,7 @@
 // The access overview shows only what the host sent. What it does not know is not a zero.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {accessRows} from '../features/overview/overview.mjs'
+import {accessRows,board} from '../features/overview/overview.mjs'
 
 const now=Date.UTC(2030,0,1,12)
 const run=(id,state,gateway)=>({id,name:id,type:'gateway',app:'shop',state,gateway:{execution:'x-'+id,calls:0,closed:false,grants:[],...gateway}})
@@ -21,4 +21,29 @@ test('what waits for the owner comes first, then what ends soonest, and an ended
   // The time runs out without a message from the host.
   assert.equal(accessRows(feeds,now+2000).find(r=>r.name==='soon').status,'Not allowed')
   assert.ok(accessRows({...feeds,state:'Disconnected'},now).every(r=>r.status==='Not known'))
+})
+
+test('the board keeps the order of the host and counts an agent once for each connection it can read',()=>{
+  const held=(id,to,left)=>({...grant(id,left),source:to})
+  const sources=[{id:'shop',type:'app',name:'Shop',state:'Ready'},{id:'orders',type:'mcp',name:'Orders',state:'Ready'},{id:'crm',type:'mcp',name:'CRM',state:'Ready'},
+    run('first','Active',{grants:[held('g1','orders',200000),held('g2','orders',90000)]}),run('idle','Connected'),
+    run('asks','Needs approval',{request:'r1',requestedTool:'read',requestedSource:'gone',connection:'Old',deadline:now+40000,grants:[held('g3','orders',5000)]})]
+  const decisions=['g1','g2','g3'].map((id,i)=>record(i+1,id,'approve'))
+  const at=time=>board(accessRows({state:'Connected',events:[],sources,decisions},time),sources)
+  const {runs,links}=at(now)
+  assert.deepEqual(runs.map(r=>[r.id,r.reads.length]),[['first',2],['idle',0],['asks',2]])
+  // The request is after the reads, and a connection that is gone still shows.
+  assert.deepEqual(runs[2].reads.map(r=>r.status),['Allowed','Needs approval'])
+  assert.deepEqual(links.map(l=>[l.name,l.readers]),[['Orders',2],['CRM',0],['Old',0]])
+  assert.equal(at(now+6000).links[0].readers,1)
+})
+
+test('an ended read stays on the board with the calls stopped since, until the run asks for that tool again',()=>{
+  const gate=(seq,operation,more)=>({seq,kind:'Gateway',execution:'x-one',operation,tool:'read',connection:'orders',received:now+seq,...more})
+  const sources=[{id:'orders',type:'mcp',name:'Orders',state:'Ready'},run('one','Connected')]
+  const events=[gate(6,'Blocked'),gate(5,'Blocked',{execution:'x-two'}),gate(4,'Blocked'),gate(3,'Assignment ended',{assignment:'g1',result:'cancelled'}),gate(2,'Blocked')]
+  const over=(own,list=events)=>board(accessRows({state:'Connected',events:list,sources:[sources[0],own],decisions:[]},now),sources,list).runs[0].over
+  assert.deepEqual(over(sources[1]).map(r=>[r.how,r.at,r.blocked.length]),[['Cut',now+3,2]])
+  assert.equal(over(sources[1],[gate(3,'Assignment ended',{assignment:'g1',result:'expired'})])[0].how,'Time was up')
+  assert.deepEqual(over(run('one','Needs approval',{request:'r1',requestedTool:'read',requestedSource:'orders',deadline:now+40000})),[])
 })

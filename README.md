@@ -12,7 +12,7 @@ your agent  →  JITAA: may this agent still read this?  →  your tool or datab
 
 **Use it when** several agents read sensitive data and you must be able to stop one of them. For example, two support agents each work on a customer's order, and one starts to read more than it should. You end its access to orders, and it can still finish its reply with what it has. Its next call is refused before it reaches the database, a result that is still on its way is held back, and the other agent keeps working.
 
-![Dashboard, Access page. Sample agent 2 may read order_status, with 5 of 20 calls used and an End button. Sample agent 1 has no access. 7 calls were released and 3 stopped.](docs/dashboard.png)
+![Dashboard, Access page. A line runs from sample agent 2 through order_status to Sample orders, with the time and calls left and a Cut button. Sample agent 1 was cut: its line stops, and 3 calls were blocked since.](docs/dashboard.png)
 
 *Agent 1 lost its access and is still running. Agent 2 keeps reading.*
 
@@ -55,9 +55,9 @@ npm run dev
 Open <http://127.0.0.1:3100/operations?view=access>.
 
 1. **Choose *Add sample agent*.** It connects a made-up order tool and starts a small [agent program](dashboard/server/sample_agent.py). The agent asks to read `order_status` and waits. The tool has not been called.
-2. **Approve it.** Choose *Review* in its row. Type `status` in *Allowed output fields*, tick the box and choose *Approve access* within 45 seconds. The agent now reads every 6 seconds. The tool also returns an `email`, which the agent never receives, because you did not allow that field.
+2. **Approve it.** The request appears between the agent and your data. Choose the field `status`, tick the box and choose *Approve access* within 45 seconds. The agent now reads every 6 seconds. The tool also returns an `email`, which the agent never receives, because you did not allow that field.
 3. **Add and approve a second sample agent.**
-4. **End the first one.** Choose *End* in the row of its `order_status`. Its next call is blocked before it reaches the tool. Its program keeps running, and the second agent keeps reading.
+4. **Cut the first one.** Choose *Cut* on its `order_status`. The line to the data goes away, and the board counts the calls that are blocked before they reach the tool. Its program keeps running, and the second agent keeps reading.
 
 *Activity* lists each approval, call and refusal. You can ignore *Local inventory unavailable*, which is about an optional Kubernetes lab. If a request times out, add another sample agent. An approval ends by itself after 5 minutes or 20 calls, which is about 2 minutes at the pace of the sample.
 

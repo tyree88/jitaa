@@ -16,6 +16,7 @@ import '../../features/investigations/research.css'
 import '../../features/connections/connections.css'
 import '../../features/investigations/workloads.css'
 import '../../features/overview/overview.css'
+import '../../features/overview/switchboard.css'
 import '../../features/history/activity.css'
 import './dashboard.css'
 

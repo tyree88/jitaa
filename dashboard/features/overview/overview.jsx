@@ -7,6 +7,8 @@ import {Button} from '../../ui/button'
 import {useNow} from '../../ui/countdown'
 import {Dialog} from '../../ui/dialog'
 import {useRefresh} from '../history/use-refresh'
+import {refusal,send} from '../agents/decide.mjs'
+import {Switchboard} from './switchboard'
 import {accessRows} from './overview.mjs'
 
 const clock=ms=>{
@@ -74,20 +76,12 @@ function CallChart({buckets,since,minutes,setMinutes}){
 
 const filters={all:['All',()=>true],waiting:['Needs approval',r=>tones[r.status]==='wait'],on:['Has access',r=>r.status==='Allowed'],none:['No access',r=>['No access','Not allowed','No calls left'].includes(r.status)]}
 
-function AccessTable({rows,filter,setFilter,now,known,open,end,busy}){
-  const [query,search]=useState('')
+function AccessTable({rows,now,known,open,end,busy}){
   const [limit,expand]=useState(25)
-  const words=query.trim().toLowerCase()
-  const found=rows.filter(r=>filters[filter][1](r)&&[r.name,r.app,r.tool,r.connection,r.target,r.status].join(' ').toLowerCase().includes(words))
-  return <section className="ovPanel ovAccess" aria-label="Who has access now">
-    <div className="ovHead"><h2>Who has access now</h2>
-      <div className="ovTabs" role="group" aria-label="Filter access">{Object.entries(filters).map(([key,[name,test]])=>
-        <Button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{name} <code>{rows.filter(test).length}</code></Button>)}</div>
-      <input type="search" aria-label="Search access" placeholder="Search agent, tool or connection" value={query} onChange={e=>search(e.target.value)}/>
-    </div>
+  return <div className="ovAccess">
     <div className="ovScroll"><table>
       <thead><tr><th>Agent</th><th>Status</th><th>Tool</th><th>Connection</th><th className="ovNum">Calls used</th><th className="ovNum">Time left</th><th><span className="ovHide">Action</span></th></tr></thead>
-      <tbody>{found.slice(0,limit).map(r=>{
+      <tbody>{rows.slice(0,limit).map(r=>{
         const left=r.deadline-now,wait=tones[r.status]==='wait'
         return <tr key={r.id} data-tone={tones[r.status]}>
           <td><button className="ovName" onClick={()=>open(r.source)}>{r.name}</button></td>
@@ -96,14 +90,13 @@ function AccessTable({rows,filter,setFilter,now,known,open,end,busy}){
           <td className="ovNum">{r.limit?<><span className="ovMeter" aria-hidden="true"><i style={{width:Math.min(100,r.used/r.limit*100)+'%'}}/></span>{r.used} / {r.limit}</>:'–'}</td>
           <td className="ovNum" data-soon={known&&left<60000&&r.status!=='No access'}>{known&&r.deadline?clock(left):'–'}</td>
           <td className="ovNum">{wait?<Button kind="primary" onClick={()=>open(r.source)} aria-label={'Review the request of '+r.name}>Review</Button>:
-            r.assignment?<Button kind="stop" disabled={!known||!!busy} aria-label={'End '+r.tool+' of '+r.name} onClick={()=>end(r)}>{busy===r.id?'Ending…':'End'}</Button>:
+            r.assignment?<Button kind="stop" disabled={!known||!!busy} aria-label={'Cut '+r.tool+' of '+r.name} onClick={()=>end(r)}>{busy===r.id?'Cutting…':'Cut'}</Button>:
               <Button onClick={()=>open(r.source)} aria-label={'Open '+r.name}>Open</Button>}</td>
         </tr>
       })}</tbody>
     </table></div>
-    {!found.length&&<p className="ovEmpty">{rows.length?'Nothing matches.':'No agent is connected. Connect one, or add the sample agent to see how it works.'}</p>}
-    {found.length>limit&&<button className="ivUse" onClick={()=>expand(limit+25)}>Show more · {found.length-limit} remaining</button>}
-  </section>
+    {rows.length>limit&&<button className="ivUse" onClick={()=>expand(limit+25)}>Show more · {rows.length-limit} remaining</button>}
+  </div>
 }
 
 const verbs={approve:'Approved',allow:'Delegated',deny:'Denied',revoke:'Ended',cancelled:'Ended',completed:'Completed',expired:'Expired',surrendered:'Given back',revoked:'Ended'}
@@ -112,6 +105,8 @@ const verbs={approve:'Approved',allow:'Delegated',deny:'Denied',revoke:'Ended',c
 export function AccessOverview({session,feeds,inventory,focus}){
   const now=useNow()
   const [filter,setFilter]=useState('all')
+  const [query,search]=useState('')
+  const [list,setList]=useState(false)
   const [minutes,setMinutes]=useState(15)
   const [chosen,open]=useState()
   const [busy,wait]=useState()
@@ -124,16 +119,18 @@ export function AccessOverview({session,feeds,inventory,focus}){
   const links=feeds.sources.filter(s=>!['gateway','app'].includes(s.type)),failed=links.filter(s=>s.problem)
   const sum=kind=>chart?chart.buckets.reduce((n,b)=>n+b[kind],0):'–'
   const source=feeds.sources.find(s=>s.id===chosen)
+  const words=query.trim().toLowerCase()
+  const found=rows.filter(r=>filters[filter][1](r)&&[r.name,r.app,r.tool,r.connection,r.target,r.status].join(' ').toLowerCase().includes(words))
   const decided=feeds.decisions.filter(d=>!d.call&&verbs[d.operation]).slice(0,8)
-  async function end(r){
+  async function act(id,decision,run,assignment,texts){
     fail('')
-    wait(r.id)
-    try{await session.send('feeds',{action:'decision',decision:'end',id:r.source,execution:r.execution,assignment:r.assignment})}
-    catch(err){fail(err.status===401?'Your session expired. Sign in again. The access was not ended.':
-      err.status===409?r.tool+' of '+r.name+' was over already or changed. Check the list.':
-      'The end of '+r.tool+' of '+r.name+' is not confirmed. Check the list.')}
+    wait(id)
+    try{await send(session,feeds.sources.find(s=>s.id===run),decision,{assignment})}
+    catch(err){fail(err.status===409?texts[0]:[400,401,403,503].includes(err.status)?refusal(err):texts[1])}
     finally{wait()}
   }
+  const end=r=>act(r.id,'end',r.source,r.assignment,[r.tool+' of '+r.name+' was over already or changed. Check the board.','The end of '+r.tool+' of '+r.name+' is not confirmed. Check the board.'])
+  const stop=r=>act(r.id,'revoke',r.id,undefined,[r.name+' was over already or changed. Check the board.','The end of '+r.name+' is not confirmed. Check the board.'])
   const n=value=>known?value:'–'
   return <div className="ov">
     <div className="ovTop">
@@ -141,7 +138,7 @@ export function AccessOverview({session,feeds,inventory,focus}){
         {!known&&feeds.at&&<> Last update {time(feeds.at)} UTC</>}</p></div>
       <div className="opButtons"><ConnectAgent {...{session,feeds,inventory}} focus={view=>view!=='Access'&&focus(view)}/></div>
     </div>
-    {feeds.state==='Disconnected'&&<p role="alert">The dashboard lost the connection to its host. The list shows the last known state.</p>}
+    {feeds.state==='Disconnected'&&<p role="alert">The dashboard lost the connection to its host. The board shows the last known state.</p>}
     {error&&<p role="alert">{error}</p>}
     <div className="ovTiles">
       <Tile name="Needs approval" value={n(waiting.length)} tone={waiting.length?'wait':undefined} onClick={()=>setFilter('waiting')}
@@ -151,7 +148,17 @@ export function AccessOverview({session,feeds,inventory,focus}){
       <Tile name="Calls stopped" value={sum('stopped')} note={'Last '+ranges.find(r=>r[0]===minutes)[1]+' · '+sum('released')+' released'} onClick={()=>focus('Activity')}/>
       <Tile name="Connections" value={n(links.length-failed.length)} tone={failed.length?'bad':undefined} note={failed.length?failed.length+' of '+links.length+' failed':'of '+links.length+' working'} onClick={()=>focus('Connections')}/>
     </div>
-    <AccessTable {...{rows,filter,setFilter,now,known,open,end,busy}}/>
+    <section className="ovPanel" aria-label="Who can read what now">
+      <div className="ovHead"><h2>Who can read what now</h2>
+        <div className="ovTabs" role="group" aria-label="Filter access">{Object.entries(filters).map(([key,[name,test]])=>
+          <Button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{name} <code>{new Set(rows.filter(test).map(r=>r.source)).size}</code></Button>)}</div>
+        <input type="search" aria-label="Search access" placeholder="Search agent, tool or connection" value={query} onChange={e=>search(e.target.value)}/>
+        <Button aria-pressed={list} onClick={()=>setList(!list)}>{list?'Show board':'Show list'}</Button>
+      </div>
+      {list?found.length>0&&<AccessTable {...{rows:found,now,known,open,end,busy}}/>:
+        found.length>0&&<Switchboard {...{session,feeds,rows:found,now,known,busy,end,stop,open,fail,focus}}/>}
+      {!found.length&&<p className="ovEmpty">{rows.length?'Nothing matches.':'No agent is connected. Connect one, or add the sample agent to see how it works.'}</p>}
+    </section>
     <div className="ovGrid">
       {chart?<CallChart {...{...chart,setMinutes}}/>:
         <section className="ovPanel ovCalls"><div className="ovHead"><h2>Calls to tools</h2></div><p className="ovEmpty" role="status">{counts?.failed?'Could not read the history.':'Reading the history…'}</p></section>}

@@ -15,7 +15,7 @@ npm start
 
 | Goal | Start here | What to verify |
 | --- | --- | --- |
-| See access approved and ended without your own agent | [Access](http://127.0.0.1:3100/operations?view=access) | Choose **Add sample agent** twice, review each request, allow the field `status`, then end one read. The first agent is blocked and the second still reads. |
+| See access approved and ended without your own agent | [Access](http://127.0.0.1:3100/operations?view=access) | Choose **Add sample agent** twice, allow the field `status` in each request, then choose **Cut** on one read. The first agent is blocked and the second still reads. |
 | Connect an existing source | [Connections](http://127.0.0.1:3100/operations?view=connections) | Review a trusted MCP entry or choose a Kubernetes namespace and kind. Confirm that the source syncs or starts watching. |
 | Supervise an agent | [Live graph](http://127.0.0.1:3100/operations?view=live-graph) | Choose **Connect agent**. Use the [Python client](../sdk/python/README.md) or a [local model](#local-model-selection). Inspect a pending scope, approve it, then revoke while the execution is active. Follow the call to distinguish invocation from release. |
 | Diagnose a workload and verify a change | [Investigations](http://127.0.0.1:3100/operations) | Set up the [dedicated lab](#local-kubernetes-setup) and [repair exercise](#review-a-repair). Review the exact probe change and the rollout evidence. |

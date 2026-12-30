@@ -7,13 +7,44 @@ export function accessRows(feeds,now=Date.now()){
   const known=feeds.state==='Connected'
   const rows=feeds.sources.filter(s=>s.gateway?.execution&&!s.gateway.closed).flatMap(s=>{
     const g=s.gateway,run={source:s.id,execution:g.execution,name:s.name,app:app.get(s.app),calls:g.calls}
-    const held=(g.grants||[]).map(r=>({...run,id:r.assignment,assignment:r.assignment,tool:r.tool,connection:r.connection,target:r.target,
-      status:known?standing(r,feeds.decisions,now):'Not known',deadline:r.deadline,limit:r.reads,
+    const held=(g.grants||[]).map(r=>({...run,id:r.assignment,assignment:r.assignment,tool:r.tool,connection:r.connection,to:r.source,target:r.target,
+      status:known?standing(r,feeds.decisions,now):'Not known',deadline:r.deadline,limit:r.reads,fields:r.fields,
       used:feeds.decisions.filter(d=>d.assignment===r.assignment&&d.operation==='invoke'&&d.decision==='allow').length}))
-    if(['Needs approval','Approving'].includes(s.state)) held.unshift({...run,id:g.request,tool:g.requestedTool,connection:g.connection,target:g.target,
+    if(['Needs approval','Approving'].includes(s.state)) held.unshift({...run,id:g.request,tool:g.requestedTool,connection:g.connection,to:g.requestedSource,target:g.target,
       status:known?s.state:'Not known',deadline:g.deadline})
     return held.length?held:[{...run,id:g.execution,status:known?'No access':'Not known'}]
   })
   const rank=r=>r.status==='Needs approval'?0:r.status==='Approving'?1:r.status==='No access'?3:2
   return rows.sort((a,b)=>rank(a)-rank(b)||(a.deadline||0)-(b.deadline||0)||a.name.localeCompare(b.name))
 }
+
+// The reads that ended while their run goes on, with the calls that the gateway stopped since then. The last one of each
+// tool is enough, and a new request or read of that tool takes its place.
+function over(own,events){
+  const mine=events.filter(e=>e.kind==='Gateway'&&e.execution===own[0].execution),found=new Map()
+  for(const e of mine){
+    const key=JSON.stringify([e.connection,e.tool])
+    if(e.operation!=='Assignment ended'||found.has(key)||own.some(r=>r.tool===e.tool&&r.to===e.connection)) continue
+    found.set(key,{id:e.assignment,tool:e.tool,name:own[0].name,at:e.received,how:e.result==='expired'?'Time was up':e.result==='completed'?'Ended':'Cut',
+      blocked:mine.filter(b=>b.seq>e.seq&&b.tool===e.tool&&b.connection===e.connection&&['Blocked','Withheld'].includes(b.operation))})
+  }
+  return [...found.values()]
+}
+
+// The board: each run with its reads, and each connection. Both keep the order of the host, so nothing moves under the
+// pointer while an owner cuts a read. A read of a connection that is gone still shows where it goes.
+export function board(rows,sources,events=[]){
+  const at=new Map(sources.map((s,i)=>[s.id,i])),runs=new Map()
+  for(const r of rows) runs.set(r.source,[...runs.get(r.source)||[],r])
+  const links=sources.filter(s=>!['gateway','app'].includes(s.type)).map(s=>({id:s.id,name:s.name,state:s.state,problem:s.problem}))
+  for(const r of rows) if(r.tool&&!links.some(l=>l.id===r.to)) links.push({id:r.to,name:r.connection||r.target,state:'Not listed'})
+  return {runs:[...runs].sort(([a],[b])=>at.get(a)-at.get(b)).map(([id,own])=>({...own[0],id,
+      reads:own.filter(r=>r.tool).sort((a,b)=>(a.assignment?0:1)-(b.assignment?0:1)),over:over(own,events)})),
+    links:links.map(l=>({...l,readers:new Set(rows.filter(r=>r.to===l.id&&r.status==='Allowed').map(r=>r.source)).size}))}
+}
+
+export const clock=ms=>{
+  const s=Math.max(0,Math.ceil(ms/1000))
+  return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')
+}
+export const tones={'Needs approval':'wait',Approving:'wait',Allowed:'on','End not confirmed':'bad'}
