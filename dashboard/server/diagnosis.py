@@ -5,7 +5,7 @@ import secrets
 import threading
 import time
 
-from authorization import Authority, Capability, MetadataTool, binding
+from jitaa import Authority, Capability, MetadataTool, binding
 from cluster import TargetChanged, inventory
 from diagnostic import session
 from planner import LIMIT, LocalModel, PlanningError, Workspace, resolve

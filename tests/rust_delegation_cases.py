@@ -13,8 +13,8 @@ from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-from _rust_authority import RustAuthority
-from authorization import Authority, Capability, MetadataTool, Unconfirmed
+from jitaa._rust_authority import RustAuthority
+from jitaa import Authority, Capability, MetadataTool, Unconfirmed
 from rust_chain_cases import ORDER, ORDERS, REFUND, ROUTE_A, ROUTE_B, TWO_ROUTES, ChainLab, Counts, Refunds
 from test_authorization import RefusingLog
 
@@ -445,7 +445,7 @@ class RustDelegationTests(ChainLab):
             allowance = self.allow(REFUND)
             one, two = (self.delegate(allowance, REFUND, worker=worker) for worker in ("stock", "audit"))
             returned, resume = self.held_commit()
-            with patch("authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
+            with patch("jitaa.authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
                 running = pool.submit(self.refund, one, worker=self.stock)
                 try:
                     self.assertTrue(returned.wait(5))
@@ -471,7 +471,7 @@ class RustDelegationTests(ChainLab):
                 self.setUp()
                 allowance, refund = self.allow(), self.grant(REFUND, worker="clerk")
                 returned, resume = self.held_commit()
-                with patch("authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
+                with patch("jitaa.authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
                     running = pool.submit(self.refund, refund, worker=self.clerk)
                     try:
                         self.assertTrue(returned.wait(5))
@@ -890,7 +890,7 @@ class RustDelegationTests(ChainLab):
                 one, two = self.third(lower, REFUND), self.third(lower, REFUND)
                 beside = self.delegate(upper, REFUND, reads=1)
                 returned, resume = self.held_commit()
-                with patch("authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
+                with patch("jitaa.authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
                     running = pool.submit(self.refund, one, worker=self.audit)
                     try:
                         self.assertTrue(returned.wait(5))
@@ -924,7 +924,7 @@ class RustDelegationTests(ChainLab):
                 grant, beside = self.third(lower, REFUND), self.delegate(upper, REFUND, reads=1)
                 returned, resume = self.held_commit()
                 handle, worker = (grant, self.audit) if busy == "grant" else (beside, self.stock)
-                with patch("authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(4) as pool:
+                with patch("jitaa.authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(4) as pool:
                     running = pool.submit(self.refund, handle, worker=worker)
                     try:
                         self.assertTrue(returned.wait(5))

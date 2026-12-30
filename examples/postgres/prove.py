@@ -36,11 +36,11 @@ from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[2] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-import authorization
+from jitaa import authorization
 import workers
-from _ephemeral_authorization import Workers
-from _rust_authority import RustAuthority
-from authorization import Capability, MetadataTool, binding
+from _jitaa_rust import Workers
+from jitaa._rust_authority import RustAuthority
+from jitaa import Capability, MetadataTool, binding
 from examples.postgres import store
 from examples.postgres.fixture import POSTGRES, docker, fixture
 from examples.postgres.provider import Unavailable
@@ -241,7 +241,7 @@ def end_while_held(lab, stage, handle, task, shipped):
     waiting = "SELECT count(*) FROM pg_stat_activity WHERE usename = 'writer' AND wait_event_type = 'Lock'"
     lab.admin("ALTER ROLE writer SET transaction_timeout = '30s'")  # Outlasts the row, so only the ledger stops it.
     try:
-        with patch("authorization.COMMIT_WAIT", 5), ThreadPoolExecutor(1) as pool, held(lab, ROW_LOCK):
+        with patch("jitaa.authorization.COMMIT_WAIT", 5), ThreadPoolExecutor(1) as pool, held(lab, ROW_LOCK):
             running = pool.submit(stage.write, handle)
             deadline = monotonic() + 15
             while lab.admin(waiting) != "1":

@@ -7,7 +7,7 @@ import math
 import re
 from bisect import bisect_right
 
-from authorization import DIGEST, IDENTIFIER, Request
+from jitaa.authorization import DIGEST, IDENTIFIER, Request
 
 # Policy denials replay cannot derive from the journal: a changed definition or an unapproved adapter.
 IMPLEMENTATION = ("capability_unverified", "adapter_unapproved")

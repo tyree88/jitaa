@@ -192,7 +192,7 @@ class Authority:
 
     def __new__(cls, *args, engine="python", **policy):
         if engine == "rust":
-            from _rust_authority import RustAuthority  # A missing extension stops here, never a fallback to Python.
+            from ._rust_authority import RustAuthority  # A missing extension stops here, never a fallback to Python.
             if cls is Authority:
                 cls = RustAuthority
             elif not issubclass(cls, RustAuthority):
@@ -2111,7 +2111,7 @@ class _RustConversations(Conversations):
             raise ValueError("This mediator has only the Rust engine")
         _only_rust(self, "mediator", Conversations, _RustConversations, _MEDIATED)
         vars(self).update(_RUST[Conversations])  # It reads Rust's own limits back, whatever the class says later.
-        from _rust_authority import Conversations as Compiled  # It refuses an extension from another build.
+        from ._rust_authority import Conversations as Compiled  # It refuses an extension from another build.
         self.clock = clock
         self.verify = verify
         self.events = []
@@ -2234,7 +2234,7 @@ class Declassifier:
             # Rust has its own rules and limits, not those of a subclass or of a class that was changed.
             _only_rust(self, "declassifier", Declassifier, Declassifier)
             vars(self).update(_RUST[Declassifier])  # It reads Rust's own back, whatever the class says later.
-            from _rust_authority import Declassifier as Native  # It refuses an extension from another build.
+            from ._rust_authority import Declassifier as Native  # It refuses an extension from another build.
         elif engine != "python":
             raise ValueError("Unknown authorization engine")
         self._lock = RLock()  # With Rust, it guards only the policy kept here for reading back. Rust has its own.

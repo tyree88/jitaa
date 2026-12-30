@@ -1,6 +1,6 @@
 {
   "a": [
-    "src/authorization.py",
+    "src/jitaa/authorization.py",
     "src/workers.py",
     "src/_sqlite_approval.py",
     "src/_sqlite_history.py",

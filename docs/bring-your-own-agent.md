@@ -21,7 +21,7 @@ The provider includes a private field. Exact response equality checks that it st
 
 ## What the application connects
 
-Use the [existing public operations](../src/authorization.py) on the trusted host. The application registers a region lookup that accepts a resource name. Its model has no owner operations.
+Use the [existing public operations](../src/jitaa/authorization.py) on the trusted host. The application registers a region lookup that accepts a resource name. Its model has no owner operations.
 
 1. **Bind the execution.** The host supplies a verifier to `MetadataTool(authority, verify, provider)`. It resolves a live channel to one worker alias or returns no identity. The check uses the parent’s private pipe and process liveness. The test driver simulates the application and trusted host in one parent.
 2. **Approve one assignment.** The host authenticates the owner separately. The owner calls `Authority.approve` with the [example scope](../tests/approval.example.json). It binds worker A to `metadata.read` on alpha for 300 seconds with A as recipient. The trusted adapter retains the opaque handle per assignment outside model context. The test harness passes handles through its echo worker to exercise the tool directly.

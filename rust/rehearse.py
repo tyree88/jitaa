@@ -6,9 +6,8 @@ import unittest
 from time import monotonic
 from unittest.mock import patch
 
-import _ephemeral_authorization
-import _rust_authority
-import authorization
+import _jitaa_rust
+from jitaa import _rust_authority, authorization
 
 STALE = "--stale"
 
@@ -43,10 +42,10 @@ class Host:
 
 class InstalledTests(unittest.TestCase):
     def test_both_packages_come_from_this_environment(self):
-        for package in (authorization, _rust_authority, _ephemeral_authorization):
+        for package in (authorization, _rust_authority, _jitaa_rust):
             self.assertTrue(package.__file__.startswith(sys.prefix), package.__file__)
         # Every compiled class. A new one needs a rehearsal here first. No installed module uses Workers.
-        self.assertEqual({name for name, value in vars(_ephemeral_authorization).items() if isinstance(value, type)},
+        self.assertEqual({name for name, value in vars(_jitaa_rust).items() if isinstance(value, type)},
                          {"Conversations", "Declassifier", "Host", "Task", "Workers"})
 
     def test_task_ending(self):
@@ -59,7 +58,7 @@ class InstalledTests(unittest.TestCase):
 
     def test_read_cancel_restart_and_approve_again(self):
         host = Host()
-        self.assertIs(type(host.authority._host), _ephemeral_authorization.Host)
+        self.assertIs(type(host.authority._host), _jitaa_rust.Host)
         handle = host.approve("first")
         self.assertEqual((host.read(handle), host.calls), ("east", 1))
 
@@ -80,7 +79,7 @@ class InstalledTests(unittest.TestCase):
 
     def test_the_mediator_delivers_a_question_and_nothing_after_the_owner_revokes(self):
         talk = authorization.Conversations({("owner", "agent", "peer")}, monotonic, named, engine="rust")
-        self.assertIs(type(talk._native), _ephemeral_authorization.Conversations)
+        self.assertIs(type(talk._native), _jitaa_rust.Conversations)
         conversation = talk.permit("owner", "agent", "peer", "region-check", 60)
         talk.ask("agent", {"conversation": conversation, "text": "east?"})
         self.assertEqual([message["text"] for message in talk.receive("peer", {})["messages"]], ["east?"])
@@ -92,7 +91,7 @@ class InstalledTests(unittest.TestCase):
     def test_the_disclosure_gate_releases_one_answer_once(self):
         gate = authorization.Declassifier({("agent", "peer", "order", "stock", "at-least", 3)}, monotonic, named,
                                           engine="rust")
-        self.assertIs(type(gate._native), _ephemeral_authorization.Declassifier)
+        self.assertIs(type(gate._native), _jitaa_rust.Declassifier)
         proposal = {"evidence": gate.record("stock", 5, "agent"), "transform": "at-least", "recipient": "peer",
                     "purpose": "order", "output": "true"}
         decision = {"decision": gate.propose("agent", proposal)["decision"]}
@@ -103,7 +102,7 @@ class InstalledTests(unittest.TestCase):
 
     def test_a_commissioned_specialist_publishes_one_finding_to_its_recipient(self):
         authority = authorization.Authority({("owner", "region-check", "item")}, monotonic, engine="rust")
-        self.assertIs(type(authority._host), _ephemeral_authorization.Host)
+        self.assertIs(type(authority._host), _jitaa_rust.Host)
         authority.route({"region-check": ("discovery", "reviewer")})
         proposal = ("discovery", "region-check", "item", "reviewer", "metadata.read")
         self.assertIsNone(authority.commission("owner", "declined", proposal, allow=False, seconds=60))

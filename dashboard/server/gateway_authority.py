@@ -3,7 +3,7 @@ import json
 import sys
 import time
 
-from authorization import Authority, Capability, MetadataTool, binding
+from jitaa import Authority, Capability, MetadataTool, binding
 from workers import ENGINE
 
 # Both engines fix the workers and resources when an authority is built, and an owner approves routes later. So

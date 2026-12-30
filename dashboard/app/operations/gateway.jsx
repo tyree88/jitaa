@@ -16,7 +16,7 @@ function Key({credential,dynamic,done}){
     <p>Install from the repository root and provide the environment to your agent process only. Keep the key out of code, prompts and shell history.</p>
     <pre>python3 -m pip install ./sdk/python</pre>
     {dynamic&&<p>Give your agent the task in your app. Use tools/list for connected MCP reads. For Kubernetes, call discover_workloads and pass the returned source and UID to the read tool.</p>}
-    <pre>{'from ephemeral_agents import Agent\n\nwith Agent() as agent:\n    tools = agent.list_tools()'+
+    <pre>{'from jitaa_client import Agent\n\nwith Agent() as agent:\n    tools = agent.list_tools()'+
       (dynamic?'\n    # Register these tools in your agent loop.\n    for tool in tools:\n        print(tool["name"], tool["inputSchema"])':'\n    result = agent.call_tool(tools[0]["name"])')}</pre>
     <div className="opButtons">
       <button onClick={async()=>{

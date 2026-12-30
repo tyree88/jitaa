@@ -3,6 +3,7 @@ made up, so they are no evidence for any provider. What the printer says is chec
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,9 +55,10 @@ class AdapterMatrixTests(unittest.TestCase):
 
     def test_an_engine_of_another_build_is_refused(self):
         with tempfile.TemporaryDirectory() as other:
-            source = (matrix.ROOT / "src/authorization.py").read_text()
+            source = (matrix.ROOT / "src/jitaa/authorization.py").read_text()
             line = next(line for line in source.splitlines() if line.startswith("BUILD = "))
-            Path(other, "authorization.py").write_text(source.replace(line, f'BUILD = "{COMMIT}"'))
+            package = shutil.copytree(matrix.ROOT / "src/jitaa", Path(other, "jitaa"))
+            (package / "authorization.py").write_text(source.replace(line, f'BUILD = "{COMMIT}"'))
             done = self.printed(first=[other])
             self.assertEqual((done.returncode, done.stdout), (1, ""))
             self.assertIn("another build", done.stderr)

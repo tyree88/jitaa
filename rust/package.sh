@@ -54,7 +54,7 @@ cd "$out"
 # No class starts on Rust. The Python engine of each one still does.
 refused='
 import sys
-from authorization import Authority, Conversations, Declassifier
+from jitaa import Authority, Conversations, Declassifier
 for start in (lambda **rust: Authority(set(), lambda: 0, **rust),
               lambda **rust: Conversations(set(), lambda: 0, str, **rust),
               lambda **rust: Declassifier(set(), lambda: 0, str, **rust)):
@@ -70,10 +70,10 @@ for start in (lambda **rust: Authority(set(), lambda: 0, **rust),
 '
 rust/bin/python -m pip install -q --no-index package/*.whl
 rust/bin/python -I source/rust/rehearse.py -v
-python/bin/python -m pip install -q --no-index package/ephemeral_agents-*.whl
-python/bin/python -I -c "$refused" "No module named '_ephemeral_authorization'"
+python/bin/python -m pip install -q --no-index package/jitaa-*.whl
+python/bin/python -I -c "$refused" "No module named '_jitaa_rust'"
 # One stamped file at a time as another commit builds it, installed with the rest of this build (PFL-198).
-for file in src/authorization.py src/_rust_authority.py rust/python/src/lib.rs; do
+for file in src/jitaa/authorization.py src/jitaa/_rust_authority.py rust/python/src/lib.rs; do
   rm -rf mixed
   cp -R package mixed
   sed -i.this "s/$commit/0000000000000000000000000000000000000000/" "source/$file"
@@ -89,16 +89,16 @@ for file in src/authorization.py src/_rust_authority.py rust/python/src/lib.rs; 
   other/bin/python -I -c "$refused" "another build"
 done
 # A second pair that works: the same source with another commit in all three files. It is no build of another commit.
-for file in src/authorization.py src/_rust_authority.py rust/python/src/lib.rs; do
+for file in src/jitaa/authorization.py src/jitaa/_rust_authority.py rust/python/src/lib.rs; do
   sed -i.this "s/$commit/0000000000000000000000000000000000000000/" "source/$file"
 done
 build/bin/python -m pip wheel -q --no-deps --wheel-dir restamped "$out/source" "$out/source/rust/python"
-for file in src/authorization.py src/_rust_authority.py rust/python/src/lib.rs; do mv "source/$file.this" "source/$file" && touch "source/$file"; done
+for file in src/jitaa/authorization.py src/jitaa/_rust_authority.py rust/python/src/lib.rs; do mv "source/$file.this" "source/$file" && touch "source/$file"; done
 # Go back to an earlier pair, then to Python alone.
 other/bin/python -m pip install -q --no-index --force-reinstall package/*.whl
 other/bin/python -I source/rust/rehearse.py
-other/bin/python -m pip uninstall -q -y ephemeral-authorization-python
-other/bin/python -I -c "$refused" "No module named '_ephemeral_authorization'"
+other/bin/python -m pip uninstall -q -y jitaa-rust
+other/bin/python -I -c "$refused" "No module named '_jitaa_rust'"
 
 # The tests of this commit and the host code that they start, with no product file of the source beside them: no engine,
 # no SDK and no service. The JavaScript client there is the packaged one.
@@ -117,14 +117,14 @@ cp package/client.mjs suite/sdk/js/client.mjs
  EA_PREVIOUS="$out/restamped" EA_CANDIDATE="$out/package" \
    ../rust/bin/python -B -m unittest discover -s tests -p installed_switch.py -v)
 # Both clients against the packaged service. Their environment has the SDK and no engine that could decide in Python.
-clients/bin/python -m pip install -q --no-index package/ephemeral_agents_local-*.whl
+clients/bin/python -m pip install -q --no-index package/jitaa_client-*.whl
 clients/bin/python -I -c '
 import sys
 from importlib.util import find_spec
-from ephemeral_agents import host
+from jitaa_client import host
 if not host.__file__.startswith(sys.prefix):
     raise SystemExit("The SDK is not the installed one: " + host.__file__)
-for engine in ("authorization", "_rust_authority", "_ephemeral_authorization"):
+for engine in ("jitaa", "_jitaa_rust"):
     if find_spec(engine):
         raise SystemExit("The clients could load an engine: " + engine)
 '
@@ -150,11 +150,11 @@ lost="{'lost': 'Host unavailable'} != {'ready': True}"
 js=suite/sdk/js/client.mjs
 echo "Without the service, the SDK and the JavaScript client:"
 (unset EA_RUST_SERVICE; stops "No such file or directory: '$out/suite/rust/service/" clients ClientTests)
-stops "No module named 'ephemeral_agents'" python PythonClientTests
+stops "No module named 'jitaa_client'" python PythonClientTests
 rm $js
 stops ERR_MODULE_NOT_FOUND clients JavaScriptClientTests
 echo "With clients of another protocol version:"
-sed -i.this 's/^VERSION = 1$/VERSION = 2/' other/lib/python*/site-packages/ephemeral_agents/host.py
+sed -i.this 's/^VERSION = 1$/VERSION = 2/' other/lib/python*/site-packages/jitaa_client/host.py
 sed 's/^const VERSION = 1$/const VERSION = 2/' package/client.mjs > $js
 stops "$lost" other PythonClientTests
 stops "$lost" clients JavaScriptClientTests

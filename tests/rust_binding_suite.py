@@ -19,19 +19,19 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import _ephemeral_authorization
+import _jitaa_rust
 import sys as _sys
 from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-import authorization
+from jitaa import authorization
 import test_authorization
 import test_broken_sdk
 import workers
-from _rust_authority import RustAuthority
+from jitaa._rust_authority import RustAuthority
 from _sqlite_approval import _SQLiteApprovals
-from authorization import Authority, Capability, MetadataTool, Request, Unconfirmed, binding
+from jitaa import Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from rust_conversations_suite import *  # Its cases run with this suite. The names below come after, so they win.
 from rust_adapter_cases import AdapterMatrixTests  # noqa: F401 (collected here)
 from rust_chain_cases import RustChainTests  # noqa: F401 (collected here)
@@ -99,7 +99,7 @@ class Inspected(RustAuthority):
     def __init__(self, *args, **policy):
         self.issued = []
         super().__init__(*args, **policy)
-        assert type(self._host) is _ephemeral_authorization.Host and isbuiltin(self._host.authorize)
+        assert type(self._host) is _jitaa_rust.Host and isbuiltin(self._host.authorize)
         self._host = Counted(self._host)
 
     def approve(self, *args, **fields):
@@ -194,7 +194,7 @@ class RustCases:
             return super().run(result)
 
     def bindings(self):
-        return Counted(_ephemeral_authorization.Workers())
+        return Counted(_jitaa_rust.Workers())
 
     def tearDown(self):
         super().tearDown()
@@ -223,7 +223,7 @@ class RustBrokenSDKTests(RustCases, BrokenSDKCases, unittest.TestCase):
         once = [True]
         self.auth.events = RefusingLog(self.auth.events,
                                        lambda event: event["phase"] == "release" and once and once.pop())
-        with self.assertLogs("authorization", "ERROR"):
+        with self.assertLogs("jitaa.authorization", "ERROR"):
             raw = self.call()
         for value in self.payloads[self.lab.calls[-1][1]].values():
             self.assertNotIn(value.encode(), raw)
@@ -399,7 +399,7 @@ class RustHostTests(unittest.TestCase):
                          capabilities=(self.REGION,), **policy)
 
     def bare(self, log):
-        return _ephemeral_authorization.Host(self.permissions, log, self.lab.clock)
+        return _jitaa_rust.Host(self.permissions, log, self.lab.clock)
 
     def test_task_end_withholds_a_pending_answer_and_leaves_the_other_task_live(self):
         rules = {(self.a, "peer-a", "order", "stock-a", "at-least", 3),
@@ -639,7 +639,7 @@ class RustHostTests(unittest.TestCase):
 
         tool = MetadataTool(self.auth, lambda channel: channel, self.lab.metadata, store=self.lab)
         with patch.object(self.lab, "commit", pause), patch.object(self.lab, "revoke", revoke, create=True), \
-                patch("authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
+                patch("jitaa.authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
             try:
                 call = pool.submit(tool.write, self.a, dict(handle=write, resource="alpha", value="held"))
                 self.assertTrue(entered.wait(5))
@@ -790,7 +790,7 @@ class RustHostTests(unittest.TestCase):
         for first, later, proven in ((Named(1), Named(2), None), (Named(1), Named(1), self.a), ("pod", "pod", self.a),
                                      (object(), object(), None), ("1", 1, None)):
             with self.subTest(first=first, later=later):
-                table, client = _ephemeral_authorization.Workers(), Client(first)
+                table, client = _jitaa_rust.Workers(), Client(first)
                 self.assertTrue(table.bind(self.a, client))
                 self.assertEqual(table.verify(object()), self.a)
                 client.instance_id = later  # The alias now runs as another instance, or as the same one.
@@ -801,7 +801,7 @@ class RustHostTests(unittest.TestCase):
         second = Capability("status", 1, ("status",))
         served = {self.GOOD: {self.REGION.digest, second.digest}, self.OTHER: {second.digest}}
         python = Authority(self.permissions, lambda: self.now, capabilities=(self.REGION, second), adapters=served)
-        rust = _ephemeral_authorization.Host(self.permissions, [].append, lambda: self.now)
+        rust = _jitaa_rust.Host(self.permissions, [].append, lambda: self.now)
         rust.define([(entry.reference, entry.digest, entry.fields) for entry in (self.REGION, second)])
         rust.adapt({(adapter, digest) for adapter, digests in served.items() for digest in digests})
         changes = [{}, *({field: value} for field, values in {
@@ -1150,7 +1150,7 @@ class RustHostTests(unittest.TestCase):
         handle = auth.approve(self.owner, **dict(EXAMPLE, action="metadata.write"))
         with patch.object(self.lab, "commit", side_effect=KeyboardInterrupt), \
                 patch.object(self.lab, "revoke", side_effect=TimeoutError("unreachable"), create=True), \
-                patch("authorization.COMMIT_WAIT", 0.2), self.assertRaises(KeyboardInterrupt):
+                patch("jitaa.authorization.COMMIT_WAIT", 0.2), self.assertRaises(KeyboardInterrupt):
             tool.write(self.a, dict(handle=handle, resource="alpha", value="held"))
         self.assertEqual([event["phase"] for event in auth.events].count("failed"), 1)
         pending = auth._host.pending()
@@ -1324,7 +1324,7 @@ class RustHostTests(unittest.TestCase):
             raise KeyboardInterrupt
 
         # The worker of an ended assignment gets only a denial. The host's caller still gets the interrupt.
-        with patch.object(self.lab, "commit", commit), patch("authorization.COMMIT_WAIT", 0.05), \
+        with patch.object(self.lab, "commit", commit), patch("jitaa.authorization.COMMIT_WAIT", 0.05), \
                 self.assertRaises(KeyboardInterrupt):
             tool.write(None, dict(handle=handle, resource="alpha", value="held"))
         self.assertEqual(self.auth._host.state(handle), "cancelled")
@@ -1374,7 +1374,7 @@ class RustHostTests(unittest.TestCase):
         unreadable = type("Unreadable", (), {"__eq__": fails})()
         for name, client in {"its proof": SimpleNamespace(instance_id="one", proves=fails),
                              "its instance": SimpleNamespace(instance_id=unreadable, proves=lambda _: True)}.items():
-            bound = _ephemeral_authorization.Workers()
+            bound = _jitaa_rust.Workers()
             self.assertTrue(bound.bind(self.a, client))
             with self.subTest(name), self.assertRaisesRegex(OSError, "^Worker verification unavailable$"):
                 bound.verify("channel")
@@ -1384,7 +1384,7 @@ class RustHostTests(unittest.TestCase):
     def test_two_clients_work_with_every_python_decision_disabled(self):
         # Two real client processes. Any call that Python would decide fails this test.
         Counted.calls.clear()
-        host = workers.Host(lambda alias: LocalWorker(), bindings=Counted(_ephemeral_authorization.Workers()))
+        host = workers.Host(lambda alias: LocalWorker(), bindings=Counted(_jitaa_rust.Workers()))
         self.addCleanup(host.close)
         with patch.multiple(Authority, **PYTHON_DECISIONS), \
                 patch.multiple(MetadataTool, _admit=python_decided, _decide=python_decided), \
@@ -1427,7 +1427,7 @@ class RustHostTests(unittest.TestCase):
             resume.wait(10)
             raise OSError("private-store-detail")
 
-        with patch.object(self.lab, "commit", commit), patch("authorization.COMMIT_WAIT", 0.2), \
+        with patch.object(self.lab, "commit", commit), patch("jitaa.authorization.COMMIT_WAIT", 0.2), \
                 ThreadPoolExecutor(1) as executor:
             try:
                 write = executor.submit(tool.write, self.a, dict(handle=handle, resource="alpha", value="held"))
@@ -1870,7 +1870,7 @@ class RustHostTests(unittest.TestCase):
         # Questions to a store wait here until a step answers them, so both hosts hear the same answer.
         thread = lambda target, args, daemon: SimpleNamespace(
             start=lambda: self.questions.update({args[0]: lambda: target(*args)}))
-        for changed in (patch("authorization.Thread", thread), patch("authorization.COMMIT_WAIT", 0)):
+        for changed in (patch("jitaa.authorization.Thread", thread), patch("jitaa.authorization.COMMIT_WAIT", 0)):
             changed.start()
             self.addCleanup(changed.stop)
         for round_ in range(8000):

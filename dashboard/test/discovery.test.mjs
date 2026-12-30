@@ -20,7 +20,7 @@ import {feeds} from '../server/feeds.mjs'
 const sdk=fileURLToPath(new URL('../../sdk/python',import.meta.url))
 const python=`
 import json, sys
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 with Agent() as agent:
     for line in sys.stdin:
         name, args = json.loads(line)

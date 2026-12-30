@@ -525,7 +525,7 @@ An ending by someone who may not end the grant covers nothing. The three entries
 
 ## Not tried
 
-- **The Python checks around a Rust call** in [`_rust_authority.py`](../src/_rust_authority.py): the `Request` and requester checks before `approve`, the policy setters, `resume` and `authorize` (which turn any answer but `active` or `approved` into the denial), `settle` (the owner must be text), `_asks` (an answer that is not text is unknown), and the refusal of a subclass that replaces a call Rust decides. They are not Rust guards.
+- **The Python checks around a Rust call** in [`_rust_authority.py`](../src/jitaa/_rust_authority.py): the `Request` and requester checks before `approve`, the policy setters, `resume` and `authorize` (which turn any answer but `active` or `approved` into the denial), `settle` (the owner must be text), `_asks` (an answer that is not text is unknown), and the refusal of a subclass that replaces a call Rust decides. They are not Rust guards.
 - **Changes that make Rust refuse more.** Only removals and weakenings were tried.
 - **Refusals that the types make**, where no line can be taken out and leave a program: an unknown handle in `Host::decide`, `Host::close` and `Host::review` (`ok_or`), a message that is not a `dict` in `admit`, a provider result that is not a mapping and a field name that is not text in the binding's `read`, the clock closure that can be called once, and the refusal that the binding passes on from `approve`, whose receipt cannot be made up. For every other call that passes a refusal on, the change answers as if the host had agreed.
 - **The names that the binding gives a refusal**: which Python error class and text `refused` chooses for each `Refusal`.

@@ -27,7 +27,7 @@ const sdk=fileURLToPath(new URL('../../sdk/python',import.meta.url))
 
 const workerScript=`
 import json, sys
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 with Agent() as agent:
     tools = {t["title"]: t["name"] for t in agent.list_tools() if t["name"].startswith("mcp_")}

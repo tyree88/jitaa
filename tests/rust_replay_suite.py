@@ -12,15 +12,15 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import patch
 
-import _ephemeral_authorization
+import _jitaa_rust
 import sys as _sys
 from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-import authorization
-from _rust_authority import RustAuthority
-from authorization import Assignment, Authority, MetadataTool, Request
+from jitaa import authorization
+from jitaa._rust_authority import RustAuthority
+from jitaa.authorization import Assignment, Authority, MetadataTool, Request
 from rust_binding_suite import DECISIONS, PYTHON, Counted
 from scenario import IssuanceSnapshot, LocalWorker
 from test_authorization import EXAMPLE, AuthorizationCases, RefusingLog
@@ -64,7 +64,7 @@ class RustOnly:
     def counted(self, auth):
         """Prove the engine, then count what the compiled host is asked, as rust_binding_suite.Inspected does."""
         self.assertIs(type(auth), RustAuthority)
-        self.assertIs(type(auth._host), _ephemeral_authorization.Host)
+        self.assertIs(type(auth._host), _jitaa_rust.Host)
         self.assertTrue(inspect.isbuiltin(auth._host.read))
         auth._host = Counted(auth._host)
         return auth
@@ -73,7 +73,7 @@ class RustOnly:
         return self.counted(Authority(permissions or self.permissions, self.lab.clock, engine="rust"))
 
     def bindings(self):
-        self.proofs = Counted(_ephemeral_authorization.Workers())
+        self.proofs = Counted(_jitaa_rust.Workers())
         return self.proofs
 
     def launch(self, alias):
@@ -90,8 +90,8 @@ class RustOnly:
 
     def tearDown(self):
         self.assertEqual(self.python, [], "a Python decision ran")
-        self.assertIs(type(self.auth._host.native), _ephemeral_authorization.Host)
-        self.assertIs(type(self.proofs.native), _ephemeral_authorization.Workers)
+        self.assertIs(type(self.auth._host.native), _jitaa_rust.Host)
+        self.assertIs(type(self.proofs.native), _jitaa_rust.Workers)
         self.assertIs(self.host._bindings, self.proofs)
         for event in self.auth.events:
             self.assertEqual(event["decision"], "allow" if event["reason"] == "approved" else "deny")
@@ -302,7 +302,7 @@ class ReplayT1ToT9(RustOnly, unittest.TestCase):
                       [("invoke", "clock_unavailable")] * 2),
             "log": (lambda: patch.object(self.auth, "events", RefusingLog(self.auth.events)), []),
         }
-        with self.assertLogs("authorization", "ERROR") as operator:
+        with self.assertLogs("jitaa.authorization", "ERROR") as operator:
             for name, (outage, recorded) in outages.items():
                 with self.subTest(outage=name):
                     start = len(self.auth.events)
@@ -317,8 +317,8 @@ class ReplayT1ToT9(RustOnly, unittest.TestCase):
                         ("invoke", "cancelled"), ("invoke", "approved"), ("release", "approved")])
         # Only the refused records reach the operator, without the log's own error.
         self.assertEqual([line.partition(" request=")[0] for line in operator.output], [
-            "ERROR:authorization:Audit record not written: phase=invoke reason=approved",
-            "ERROR:authorization:Audit record not written: phase=invoke reason=cancelled"])
+            "ERROR:jitaa.authorization:Audit record not written: phase=invoke reason=approved",
+            "ERROR:jitaa.authorization:Audit record not written: phase=invoke reason=cancelled"])
         self.assertNotIn("private", "".join(operator.output))
         undated = {event["time"] for event in self.auth.events if event["reason"] == "clock_unavailable"}
         self.assertEqual(undated, {None})  # A denial without a usable reading has no time.
@@ -438,7 +438,7 @@ class BrokenClientReplay(RustOnly, BrokenSDKCases, unittest.TestCase):
 
         self.auth.events = RefusingLog(self.auth.events, lambda event: "log" in down)
         with patch.multiple(self.tool, provider=answered, verify=verify), patch.object(self.auth, "clock", clock), \
-                self.assertLogs("authorization", "ERROR") as operator:
+                self.assertLogs("jitaa.authorization", "ERROR") as operator:
             for outage, reason in self.OUTAGES.items():
                 with self.subTest(outage=outage):
                     calls, count = len(self.lab.calls), len(self.auth.events)
@@ -454,8 +454,8 @@ class BrokenClientReplay(RustOnly, BrokenSDKCases, unittest.TestCase):
                     self.check_peer()
                     self.check_success(self.a, json.loads(self.call())["result"])
         self.assertEqual([line.partition(" request=")[0] for line in operator.output], [
-            "ERROR:authorization:Audit record not written: phase=release reason=approved",
-            "ERROR:authorization:Audit record not written: phase=invoke reason=approved"])
+            "ERROR:jitaa.authorization:Audit record not written: phase=release reason=approved",
+            "ERROR:jitaa.authorization:Audit record not written: phase=invoke reason=approved"])
         self.assertNotIn("private", "".join(operator.output))
 
 

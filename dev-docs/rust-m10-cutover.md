@@ -46,7 +46,7 @@ The steps are the same in both directions. Only the engine names change.
    git clone https://github.com/tyree88/jitaa.git D/fresh && cd D/fresh && git checkout <sha>
    rust/package.sh D/pk     # Needs pypi.org, files.pythonhosted.org and crates.io once.
    python3 -m venv D/env
-   D/env/bin/python -m pip install --no-index D/pk/package/ephemeral_agents-*.whl D/pk/package/ephemeral_authorization_python-*.whl
+   D/env/bin/python -m pip install --no-index D/pk/package/jitaa-*.whl D/pk/package/jitaa_rust-*.whl
    ```
 
    - **Install both wheels from one build.** No Rust class starts on a pair from two builds that `rust/package.sh` made ([PFL-198](PITFALLS.md)). Two builds from a checkout have no commit to compare.
@@ -80,7 +80,7 @@ The steps are the same in both directions. Only the engine names change.
 4. **Start the other engine** with a new client registry and a new protected tool. Use `engine="rust"` for the cutover and `engine="python"` for the rollback. With Rust, the compiled host also decides which worker a channel proves.
 
    ```python
-   from _ephemeral_authorization import Workers
+   from _jitaa_rust import Workers
 
    authority = Authority(permissions, clock, engine="rust")
    host = Host(launch, bindings=Workers())  # For Python: Host(launch)
@@ -135,8 +135,8 @@ Anything else that the host set on the retired authority while it ran is the hos
 The rollback to the Python engine needs no install: steps 2 to 6 with `engine="python"` run on the pair that is installed, and that is what the rehearsal does. Going back to the previous build is a [switch between two installed builds](#switch-between-two-installed-builds), and the first command below is its install. `rust/package.sh` runs both commands: the first also from a mixed pair back to the pair of its own commit, and then the second, to Python alone. `OLD` is the `package` directory of the previous build:
 
 ```sh
-D/env/bin/python -m pip install --no-index --force-reinstall OLD/ephemeral_agents-*.whl OLD/ephemeral_authorization_python-*.whl    # Without --force-reinstall, pip exits 0 and changes nothing.
-D/env/bin/python -m pip uninstall -y ephemeral-authorization-python       # Or remove the extension only.
+D/env/bin/python -m pip install --no-index --force-reinstall OLD/jitaa-*.whl OLD/jitaa_rust-*.whl    # Without --force-reinstall, pip exits 0 and changes nothing.
+D/env/bin/python -m pip uninstall -y jitaa-rust       # Or remove the extension only.
 ```
 
 Without the extension, `Authority(..., engine="rust")` raises `ModuleNotFoundError` and the default engine is Python. That part was checked on this branch, in an environment that never had the extension. The in-memory logs are lost when the process stops (step 6).

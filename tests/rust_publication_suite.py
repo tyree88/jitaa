@@ -3,13 +3,13 @@
 import unittest
 from collections import Counter
 
-import _ephemeral_authorization
+import _jitaa_rust
 import sys as _sys
 from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-from authorization import Authority, Capability, MetadataTool, binding
+from jitaa import Authority, Capability, MetadataTool, binding
 from scenario import LocalWorker, Scenario
 from workers import Host
 
@@ -32,7 +32,7 @@ class RustPublicationTests(unittest.TestCase):
             return super().run(result)
 
     def setUp(self):
-        self.host = Host(lambda alias: LocalWorker(), bindings=_ephemeral_authorization.Workers())
+        self.host = Host(lambda alias: LocalWorker(), bindings=_jitaa_rust.Workers())
         self.addCleanup(self.host.close)
         for alias in FIELDS:
             self.host.start(alias)
@@ -43,7 +43,7 @@ class RustPublicationTests(unittest.TestCase):
         self.auth = Authority({(self.lab.owner, alias, resource) for alias, (resource, _) in FIELDS.items()},
                               self.lab.clock, engine="rust", stewards={STEWARD}, capabilities=[REGION],
                               adapters={ADAPTER: {REGION.digest}})
-        self.assertIs(type(self.auth._host), _ephemeral_authorization.Host)
+        self.assertIs(type(self.auth._host), _jitaa_rust.Host)
         self.tool = MetadataTool(self.auth, self.host.verify, self.provider, field="region", adapter="lab",
                                  configuration=CONFIGURATION, store=self.lab)
         self.interrupt = lambda: None

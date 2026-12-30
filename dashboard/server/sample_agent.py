@@ -1,7 +1,7 @@
 """The agent behind "Add sample agent". It connects the way your own agent does: EA_MCP_GATEWAY and EA_MCP_KEY in its environment."""
 import time
 
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 with Agent() as agent:
     tool = next(t for t in agent.list_tools() if t.get("title") == "order_status")

@@ -10,14 +10,14 @@ import sys
 import unittest
 from collections import Counter
 
-import _ephemeral_authorization
+import _jitaa_rust
 import rust_binding_suite as suite
 import sys as _sys
 from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-from authorization import Authority
+from jitaa import Authority
 
 KINDS = sorted(suite.DECISIONS)
 
@@ -45,10 +45,10 @@ def listed(calls, kinds):
 
 def main():
     chosen = type(Authority(set(), lambda: 0.0, engine="rust"))
-    host = _ephemeral_authorization.Host
+    host = _jitaa_rust.Host
     print(f"Python {platform.python_version()} on {platform.platform()}. `Authority(..., engine=\"rust\")` is "
           f"`{chosen.__module__}.{chosen.__name__}`. Its host is `{host.__module__}.{host.__name__}` from "
-          f"`{_ephemeral_authorization.__file__}`.\n")
+          f"`{_jitaa_rust.__file__}`.\n")
     print("| Case | Compiled decisions | Other compiled calls | Status | Note |\n| --- | --- | --- | --- | --- |")
     statuses, decisions = Counter(), Counter()
     for reference, native in suite.SHARED:

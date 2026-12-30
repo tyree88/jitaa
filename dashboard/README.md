@@ -1,6 +1,6 @@
 # JITAA dashboard
 
-A local application owns the agent lifecycle. The [Python authorization core](../src/authorization.py) decides which reads are allowed. The business examples use synthetic inventory. Workloads and project research use the local cluster.
+A local application owns the agent lifecycle. The [Python authorization core](../src/jitaa/authorization.py) decides which reads are allowed. The business examples use synthetic inventory. Workloads and project research use the local cluster.
 
 ## Start here
 

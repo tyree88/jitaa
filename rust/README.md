@@ -60,7 +60,7 @@ authority = Authority(permissions, clock, engine="rust")
 tool = MetadataTool(authority, host.verify, provider)
 ```
 
-**One engine decides each call** ([#129](https://github.com/tyree88/ephemeral-agents/issues/129)). `Authority(..., engine="rust")` returns a [`RustAuthority`](../src/_rust_authority.py). It holds no assignment, no state and no count, so no Python check can stand in for one that Rust lacks. The Python engine in [`authorization.py`](../src/authorization.py) stays the default and is the reference in the tests. No call is decided by both.
+**One engine decides each call** ([#129](https://github.com/tyree88/ephemeral-agents/issues/129)). `Authority(..., engine="rust")` returns a [`RustAuthority`](../src/jitaa/_rust_authority.py). It holds no assignment, no state and no count, so no Python check can stand in for one that Rust lacks. The Python engine in [`authorization.py`](../src/jitaa/authorization.py) stays the default and is the reference in the tests. No call is decided by both.
 
 A green suite is not the coverage. [`tests/rust_coverage.py`](../tests/rust_coverage.py) runs each shared case alone and counts the compiled decisions in it. A case without one is uncovered, never passing. The [M6 coverage record](../dev-docs/rust-m6-coverage.md) holds the table, the cases that are not shared and the rules it still lacks.
 
@@ -142,10 +142,10 @@ The folder `package` in your directory then holds seven files:
 
 | File | Who needs it |
 | --- | --- |
-| `ephemeral_agents-*.whl` | A trusted Python host: the Python package |
-| `ephemeral_authorization_python-*.whl` | The same host: the Rust extension |
+| `jitaa-*.whl` | A trusted Python host: the Python package |
+| `jitaa_rust-*.whl` | The same host: the Rust extension |
 | `ephemeral-service` | A supervisor that runs the [Rust host as a process](#the-rust-host-as-a-process) |
-| `ephemeral_agents_local-*.whl` | A Python worker: [its client](../sdk/python/README.md#read-through-the-rust-host) for the service |
+| `jitaa_client-*.whl` | A Python worker: [its client](../sdk/python/README.md#read-through-the-rust-host) for the service |
 | `client.mjs` | A JavaScript worker: the same client as one plain file, with no npm package |
 | `LICENSE` | Apache License 2.0 text for the packaged files |
 | `NOTICE` | Attribution notices for the packaged files |
@@ -188,7 +188,7 @@ The tests run from the folder `suite`, outside the checkout. It holds the tests,
 
 It ends with the versions it used and a SHA-256 hash of each file of the package and each file in the wheels. `SHA256SUMS` in your directory keeps the hashes. Compare them only for the same commit, directory, Rust version and platform: Rust still derives part of the extension's bytes from the build path. The hash is also the only way to tell which commit a service or a client is from.
 
-The script builds from `git archive`, which writes the commit into `src/authorization.py`, `src/_rust_authority.py` and the extension. Those three files hold every rule, limit and compiled class of the Rust engine. Every Rust class loads through `_rust_authority.py`, which compares the three and raises `ImportError` when one differs. An install from a checkout has no commit to compare, so reinstall the extension after each change there. [PFL-198](../dev-docs/PITFALLS.md#reproducibility-and-release) lists what the comparison does not cover.
+The script builds from `git archive`, which writes the commit into `src/jitaa/authorization.py`, `src/jitaa/_rust_authority.py` and the extension. Those three files hold every rule, limit and compiled class of the Rust engine. Every Rust class loads through `_rust_authority.py`, which compares the three and raises `ImportError` when one differs. An install from a checkout has no commit to compare, so reinstall the extension after each change there. [PFL-198](../dev-docs/PITFALLS.md#reproducibility-and-release) lists what the comparison does not cover.
 
 Run on 2026-12-25 from a clean clone, with macOS 26.6.2 on arm64, CPython 3.12.3, pip 24.0, Rust 1.97.0, setuptools 84.2.1, maturin 1.16.0 and Node 26.7.0: every check passed, with a network and again without one. [PR #238](https://github.com/tyree88/ephemeral-agents/pull/238) records an earlier run, when the package held the first two wheels only. The `rust-decisions` job in CI runs the script on Linux for each pull request.
 
@@ -212,21 +212,21 @@ Install the two wheels of the host into a new environment. It needs no package i
 ```sh
 cd /tmp/ephemeral-packages/package
 python3.12 -m venv NEW_ENV
-NEW_ENV/bin/python -m pip install --no-index ephemeral_agents-*.whl ephemeral_authorization_python-*.whl
+NEW_ENV/bin/python -m pip install --no-index jitaa-*.whl jitaa_rust-*.whl
 ```
 
 ```text
-Processing ./ephemeral_agents-0.1.0-py3-none-any.whl
-Processing ./ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl
-Installing collected packages: ephemeral-authorization-python, ephemeral-agents
-Successfully installed ephemeral-agents-0.1.0 ephemeral-authorization-python-0.1.0
+Processing ./jitaa-0.1.0-py3-none-any.whl
+Processing ./jitaa_rust-0.1.0-cp312-cp312-macosx_11_0_arm64.whl
+Installing collected packages: jitaa-rust, jitaa
+Successfully installed jitaa-0.1.0 jitaa-rust-0.1.0
 ```
 
 Give a Python worker of the service an environment of its own, with the SDK and no engine. A JavaScript worker imports `client.mjs` from where you put it. The service is one program that the supervisor starts, and it needs no install.
 
 ```sh
 python3.12 -m venv WORKER_ENV
-WORKER_ENV/bin/python -m pip install --no-index ephemeral_agents_local-*.whl
+WORKER_ENV/bin/python -m pip install --no-index jitaa_client-*.whl
 ```
 
 Check the package against the hashes of their build, for example after you copy the directory to another machine. The command prints one line for each file of the package and for each file in the wheels, and exits 0 when all match.
@@ -236,24 +236,25 @@ Check the package against the hashes of their build, for example after you copy 
 ```
 
 ```text
-files/_ephemeral_authorization/__init__.py: OK
-files/_ephemeral_authorization/_ephemeral_authorization.cpython-312-darwin.so: OK
-files/_rust_authority.py: OK
-files/authorization.py: OK
+files/_jitaa_rust/__init__.py: OK
+files/_jitaa_rust/_jitaa_rust.cpython-312-darwin.so: OK
+files/jitaa/__init__.py: OK
+files/jitaa/_rust_authority.py: OK
+files/jitaa/authorization.py: OK
 ...
 package/LICENSE: OK
 package/NOTICE: OK
 package/client.mjs: OK
 package/ephemeral-service: OK
-package/ephemeral_agents-0.1.0-py3-none-any.whl: OK
-package/ephemeral_agents_local-0.1.0-py3-none-any.whl: OK
-package/ephemeral_authorization_python-0.1.0-cp312-cp312-macosx_11_0_arm64.whl: OK
+package/jitaa-0.1.0-py3-none-any.whl: OK
+package/jitaa_client-0.1.0-py3-none-any.whl: OK
+package/jitaa_rust-0.1.0-cp312-cp312-macosx_11_0_arm64.whl: OK
 ```
 
 Ask the environment which build it holds. The import works only when its three files are from one build, and then the command prints that commit.
 
 ```sh
-NEW_ENV/bin/python -I -c "import _rust_authority; print(_rust_authority.BUILD)"
+NEW_ENV/bin/python -I -c "from jitaa import _rust_authority; print(_rust_authority.BUILD)"
 ```
 
 ```text
@@ -291,7 +292,7 @@ The load average was 6.9, 8.9 and 9.8 before the three rounds. The service has 8
 cd /tmp/ephemeral-packages/source
 CARGO_TARGET_DIR=NEW_TARGET python3 -B rust/bench/install.py NEW_DIRECTORY                   # From source
 CARGO_TARGET_DIR=NEW_TARGET python3 -B rust/bench/install.py NEW_DIRECTORY \
-  "$PWD"/../package/ephemeral_agents-*.whl "$PWD"/../package/ephemeral_authorization_python-*.whl  # Built wheels
+  "$PWD"/../package/jitaa-*.whl "$PWD"/../package/jitaa_rust-*.whl  # Built wheels
 ```
 
 The M4 trials then ran on the installed wheels, two pairs at one worker, at a load average of 5.2 to 5.5. For this `source/rust/bench` was copied to `rust/bench` in a copy of `suite`, which holds no engine. Every trial passed the benchmark's own checks: 6,500 reads with 6,000 delivered in the mixed run, 10,000 reads with none delivered in the cancellation run.
@@ -312,15 +313,15 @@ M4 measured no service. A read through the packaged service took 71 µs at the m
 Both packages keep version `0.1.0` until the next release. A plain `pip install` of another pair therefore exits 0 and changes nothing. For each wheel it prints that the package `is already installed with the same version as the provided wheel`. Use a new environment, or name both old wheels with `--force-reinstall`:
 
 ```sh
-python -m pip install --no-index --force-reinstall OLD/package/ephemeral_agents-*.whl OLD/package/ephemeral_authorization_python-*.whl
+python -m pip install --no-index --force-reinstall OLD/package/jitaa-*.whl OLD/package/jitaa_rust-*.whl
 ```
 
-It uninstalls both packages and ends with `Successfully installed ephemeral-agents-0.1.0 ephemeral-authorization-python-0.1.0`. Ask [which build is installed](#install-and-verify-a-build) again: it prints the commit of the old pair.
+It uninstalls both packages and ends with `Successfully installed jitaa-0.1.0 jitaa-rust-0.1.0`. Ask [which build is installed](#install-and-verify-a-build) again: it prints the commit of the old pair.
 
 To go back to the Python engine, leave out `engine` or pass `engine="python"`. To remove the Rust engine, uninstall it. `engine="rust"` then raises `ModuleNotFoundError`:
 
 ```sh
-python -m pip uninstall -y ephemeral-authorization-python
+python -m pip uninstall -y jitaa-rust
 ```
 
 Restart the host after either step. A host that already runs Rust keeps the build it loaded. A host that has not selected Rust yet keeps the `authorization.py` it loaded and finds the other files of the new pair, so `engine="rust"` raises the `ImportError` for another build until the restart. A restart forgets every approval, so approve again.
@@ -434,7 +435,7 @@ The host crate refuses a policy outside the rules of the Python setters ([#130](
 
 Through the binding, `Malformed` is `ValueError("Invalid request")`. Behind the Python API the setter still runs first and raises its own `ValueError`, such as `Invalid steward policy`.
 
-**The digest of a definition.** An owner approves a pinned assignment by the digest of its definition, and an adapter is approved for a digest. So `Host::define` takes no digest on trust. It computes the digest from the reference and the fields, by the rule of `Capability.digest` in [`authorization.py`](../src/authorization.py): SHA-256 of the JSON `{"fields":["region"],"name":"region","version":1}`, with the keys in that order and no spaces, written as `sha256:` and 64 hexadecimal digits. A definition that comes with any other text is refused with `Malformed`, so the digest that an owner approved cannot stand for other fields, another name or another version. With its own digest, a changed definition of a registered version is refused with `Redefined`, as before.
+**The digest of a definition.** An owner approves a pinned assignment by the digest of its definition, and an adapter is approved for a digest. So `Host::define` takes no digest on trust. It computes the digest from the reference and the fields, by the rule of `Capability.digest` in [`authorization.py`](../src/jitaa/authorization.py): SHA-256 of the JSON `{"fields":["region"],"name":"region","version":1}`, with the keys in that order and no spaces, written as `sha256:` and 64 hexadecimal digits. A definition that comes with any other text is refused with `Malformed`, so the digest that an owner approved cannot stand for other fields, another name or another version. With its own digest, a changed definition of a registered version is refused with `Redefined`, as before.
 
 The locked offline dependencies have no SHA-256, so the host crate has [its own](host/src/sha256.rs), 64 lines, and no new dependency. It is for this public digest only and is not constant-time. The [host tests](host/src/tests.rs) hold digests from `hashlib` and from `Capability.digest`. The [binding suite](../tests/rust_binding_suite.py) gives the compiled host 4,000 generated definitions, with every length of a name: the host takes the text of `Capability.digest` for each, and refuses that text with one digit changed.
 
@@ -510,7 +511,7 @@ Limits: the names live in memory, for the life of one host. A write without a na
 [`Workers`](host/src/workers.rs) decides which worker a channel proves. It is separate from the engine: the trusted host passes it when it starts.
 
 ```python
-host = workers.Host(launch, bindings=_ephemeral_authorization.Workers())
+host = workers.Host(launch, bindings=_jitaa_rust.Workers())
 ```
 
 An alias names one live instance and is never used again, not even after its worker is gone. A channel that proves no worker, or more than one, names nobody. A worker that is unbound during a read finishes without its result.
@@ -527,7 +528,7 @@ The host writes a restricted [record](host/src/audit.rs) of each decision in the
 - **What ends access never waits.** The change is applied first, for every assignment it covers. A refused record is owed and written before any later one. Until then `close`, `restrict` and `suspend` raise `Unconfirmed`. Repeating the call writes it. A surrender, a kept failure and an expiry that another call finds do not raise: they answer as usual while their record is owed.
 - **An interrupt** while the log writes counts as a refusal, and then reaches the caller. If the log had already stored the record, an approval can have a record but no assignment, and an ending can be recorded twice.
 
-With `engine="rust"` the log is `authority.events`. The facade appends each record to it. Replace it with any object whose `append` raises to refuse a record. When `append` raises an ordinary error, the facade writes one line to the `authorization` logger with the phase, the reason and the request ID, and never the error's text. The bare compiled host takes a callable as its log and gives no such signal.
+With `engine="rust"` the log is `authority.events`. The facade appends each record to it. Replace it with any object whose `append` raises to refuse a record. When `append` raises an ordinary error, the facade writes one line to the `jitaa.authorization` logger with the phase, the reason and the request ID, and never the error's text. The bare compiled host takes a callable as its log and gives no such signal.
 
 The log and what is owed live in memory, so a restart loses both, with every handle.
 
@@ -729,11 +730,11 @@ Open:
 | 231.11 Interface differences | A pool of 2^63 or more raises `ValueError`. Changing a pool mapping in place does not reach Rust: assign a new mapping. |
 | 232.2 Generated request IDs are not compared | Python's `settle` record has no request ID and Rust's has a generated one. The comparison does not see it. |
 | 232.3 Four weakened guards on request IDs | The comparison now requires a request ID that is not empty and not a handle. The four changes were not run again. |
-| 232 second pass, A One interrupt can lose one record (Python engine) | `_settled_log` takes a record out before its `try`. An interrupt in that moment loses that record, whichever it is. This code is older than the Rust host and is unchanged. The comments in [`authorization.py`](../src/authorization.py) and PFL-184 now say "one record". The Rust `Audit::settled` removes a record only after the log took it. |
+| 232 second pass, A One interrupt can lose one record (Python engine) | `_settled_log` takes a record out before its `try`. An interrupt in that moment loses that record, whichever it is. This code is older than the Rust host and is unchanged. The comments in [`authorization.py`](../src/jitaa/authorization.py) and PFL-184 now say "one record". The Rust `Audit::settled` removes a record only after the log took it. |
 | The 2^53 limit | No test reads a clock between 2^53 and 2^63. Reproduce it with a clock that returns `2**53 + 1`. |
 | 235.6 The random comparison never reaches the path that production uses | Partly closed: it now changes the list of endings a worker may be told, compares the status reason, and sends a discovery from a caller that no channel proves. Still open: [what it does not reach](#how-the-host-is-checked). Its clock has no negative, boolean, text or raising reading. Nothing asserts that a refused pool was reached. |
 | 235.7 `reading` and `bind_read` are run by Python | Unchanged. This document now says so [above](#run-the-protected-tool-with-rust). |
-| 235.8 The same decision with a different surface | Not run again. By reading, the three lines it names in [`_rust_authority.py`](../src/_rust_authority.py) are unchanged: `authorize` returns a tuple of fields where Python returns `None` for an unpinned assignment, a store's answer that is a `str` subclass is dropped, and `record_denial` takes no `now`. The review also lists the key order of a reply, a verifier that returns a non-string, an ending asked from inside a log callback, and error texts that differ. |
+| 235.8 The same decision with a different surface | Not run again. By reading, the three lines it names in [`_rust_authority.py`](../src/jitaa/_rust_authority.py) are unchanged: `authorize` returns a tuple of fields where Python returns `None` for an unpinned assignment, a store's answer that is a `str` subclass is dropped, and `record_denial` takes no `now`. The review also lists the key order of a reply, a verifier that returns a non-string, an ending asked from inside a log callback, and error texts that differ. |
 | 235.10 The policy setters (`_pushed`) | Not run again. The code is unchanged. The review saw that an interrupt inside `define` leaves the Python copy with a definition that Rust never got, and that it fails closed. Calling `__init__` again builds a new host and forgets every handle. `copy.copy` shares the host. `deepcopy` and `pickle` raise `TypeError`. |
 | 235.11 `_ending()` turns every `RuntimeError` into `Unconfirmed` | Unchanged. The review calls it a suspicion: it found no false "access ended". |
 | 235.12, second half | `workers.Host` still decides in Python that an identity which no trusted mapping names is unbound. `if self._bindings:` still relies on the compiled table being truthy. |
@@ -773,7 +774,7 @@ Python writes one record itself. When the compiled call fails with anything but 
 
 Only the class itself selects Rust ([PFL-208](../dev-docs/PITFALLS.md#rust-authorization-core)). The compiled gate has its own lifetime, age limit and transformations, so a subclass that asks for `engine="rust"` gets `ValueError("This declassifier has no Rust engine")` instead of a gate that ignores what the subclass changed. The class itself gets the same error when its `LIFETIME`, `MAX_AGE` or `TRANSFORMS` is no longer the one it ships with. None of the three can be set on one Rust gate either (`AttributeError`): the Python engine would read the new value and Rust would not ([PFL-226](../dev-docs/PITFALLS.md#rust-authorization-core)). The gate asks again before each call that reaches Rust, a policy setter included ([PFL-238](../dev-docs/PITFALLS.md#rust-authorization-core)). One of the three changed afterwards, on the class or in the gate's own `__dict__`, or a subclass that the gate is given once it exists, stops every call with the same `ValueError`. Nothing is decided, recorded or changed, and the gate works again once the shipped value is back. Unchanged means the shipped object or the same whole number: `60.0` and a value whose `__eq__` always agrees are refused. The three read back as Rust's own while the class differs. A copy of a Rust gate is refused (`TypeError`), because it would share the compiled one. What remains: a value written into the gate's own `__dict__` reads back as written while its calls are refused, and code that edits this module itself (its table of shipped values, the check, or a function of the class) is not seen. The mediator of messages follows the same rule for `LIMIT` and `REFERENCE`, and the authority for the two limits of a case. The four policies go to Rust through their setters and read back as copies that cannot be edited. The clock, the verifier, the release check and `events` are read at each call, so replacing one takes effect.
 
-The rules are the ones in [`Declassifier`](../src/authorization.py), in the same order. Six things differ:
+The rules are the ones in [`Declassifier`](../src/jitaa/authorization.py), in the same order. Six things differ:
 
 - **An approval waits for its record.** If the log refuses it, nothing is proposed, delivered or recalled, and the caller gets the generic denial. A withheld or expired answer stays closed, and its record is written before any later one. The Python engine still changes state first and shows the log's error ([PFL-188](../dev-docs/PITFALLS.md#rust-authorization-core)).
 - **Numbers are 64-bit.** A larger value, parameter or bound is refused with `ValueError`. Nothing is rounded.
@@ -911,7 +912,7 @@ The synthetic provider uses a temporary file on macOS or Linux. The host opens i
 
 To challenge the tests, work in a disposable copy.
 
-- **Python engine.** Remove `check("release")` from [MetadataTool.invoke](../src/authorization.py) and rerun the first command. The protected client test must fail on disclosed bytes.
+- **Python engine.** Remove `check("release")` from [MetadataTool.invoke](../src/jitaa/authorization.py) and rerun the first command. The protected client test must fail on disclosed bytes.
 - **Rust engine.** Remove `check(Phase::Release)?;` from `Gate::read` in [`host/src/gate.rs`](host/src/gate.rs), reinstall the binding and rerun the second command. On this branch all five cases failed, three of them on disclosed bytes. Removing `py.detach` from `run` in the [binding](python/src/lib.rs) was tried the same way: the shared case for an ending that waits for a commit failed. `python3 rust/guards.py ../guards-copy` removes every Rust guard once in the same way, and [the rule inventory](../dev-docs/rust-m6-rules.md) names the test that failed for each.
 - **Fixture.** In a fresh copy, remove `self.path.unlink()` from the test fixture. The direct access test must detect the exposed file.
 

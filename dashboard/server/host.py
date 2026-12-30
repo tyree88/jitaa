@@ -14,7 +14,7 @@ from threading import Lock
 from contextlib import ExitStack, closing, suppress
 from dataclasses import replace
 
-from authorization import TERMINAL, Authority, MetadataTool
+from jitaa.authorization import TERMINAL, Authority, MetadataTool
 from examples.delegation.review import publishable
 from examples.postgres.agent import unique_fields
 from examples.postgres.fixture import fixture
@@ -47,7 +47,7 @@ class LabAuthority(Authority):
 
 
 if ENGINE == "rust":
-    from _rust_authority import RustAuthority
+    from jitaa._rust_authority import RustAuthority
 
     class LabAuthority(RustAuthority):
         unavailable = False

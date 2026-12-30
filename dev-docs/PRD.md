@@ -1,6 +1,6 @@
 # Product requirements · JITAA
 
-*Just-in-Time Agent Access (formerly Ephemeral Agents). Python packages retain the `ephemeral-agents` and `ephemeral-agents-local` names in `v0.1.0`.*
+*Just-in-Time Agent Access (formerly Ephemeral Agents). The Python packages are `jitaa`, `jitaa-client` and the optional `jitaa-rust`.*
 
 **Release target: local reference implementation.** The primary user is a developer adding revocable access to an existing agent tool. The operator who approves work needs to stop one assignment without taking another offline.
 

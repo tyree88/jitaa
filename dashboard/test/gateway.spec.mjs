@@ -79,7 +79,7 @@ async function verifyRead(page,namespace,name){
   await click(page,'Open live graph')
   const python=spawn('python3',['-B','-c',`
 import sys,json
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 with Agent("http://127.0.0.1:3118/ops/mcp",sys.stdin.readline().strip()) as agent:
     items=agent.discover_workloads("Deployment")
     args={"uid":next(t["uid"] for t in items if t["name"]=="${name}" and t["namespace"]=="${namespace}")}

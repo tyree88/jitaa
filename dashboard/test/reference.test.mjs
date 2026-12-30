@@ -87,7 +87,7 @@ async function gateway(events,stale){
 
 const worker=`
 import json, os, sys
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 class Recorded(Agent):
     reply = None
@@ -117,10 +117,10 @@ script, log, *stale = sys.argv[1:]
 if stale:
     # TEST-ONLY stale strategy: a decision is taken once, at the first use of an approval, and every later use gets that
     # answer again. Nothing that ends the assignment afterwards reaches the engine's next decision.
-    import authorization
+    from jitaa import authorization
     classes = [authorization.Authority]
     if os.environ.get("EPHEMERAL_ENGINE") == "rust":
-        import _rust_authority
+        from jitaa import _rust_authority
         classes.append(_rust_authority.RustAuthority)
 
     def frozen(authorize):

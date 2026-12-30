@@ -2,7 +2,7 @@
 import json
 import time
 
-from authorization import Authority, Capability, MetadataTool, binding
+from jitaa import Authority, Capability, MetadataTool, binding
 from cluster import TargetChanged, collection, identity, number, status_object
 from health import related, ports, mismatch
 from cluster_settings import CONTEXT

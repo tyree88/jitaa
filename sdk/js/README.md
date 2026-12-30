@@ -2,7 +2,7 @@
 
 *Single-file client: [`client.mjs`](client.mjs) (`Copyright 2026 Tyree Pearson`, SPDX: `Apache-2.0`).*
 
-Connects one JavaScript worker process to the standalone [Rust host (`ephemeral-service`)](../../rust/README.md#the-rust-host-as-a-process) over an inherited socket or Duplex stream. It is the JavaScript twin of [`ephemeral_agents.host`](../python/README.md#read-through-the-rust-host). It uses zero external dependencies and holds no policy, key, or provider credential.
+Connects one JavaScript worker process to the standalone [Rust host (`ephemeral-service`)](../../rust/README.md#the-rust-host-as-a-process) over an inherited socket or Duplex stream. It is the JavaScript twin of [`jitaa_client.host`](../python/README.md#read-through-the-rust-host). It uses zero external dependencies and holds no policy, key, or provider credential.
 
 - **Runtime:** Node.js with `JSON.parse` reviver `source` support (Node 22+; CI and local checks target Node 26).
 - **Exports:** `Worker`, `AccessDenied`, `HostUnavailable`.

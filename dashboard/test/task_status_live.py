@@ -39,11 +39,11 @@ from unittest.mock import patch
 _src = str(Path(__file__).resolve().parents[2] / "src")
 if _src not in sys.path:
     sys.path.append(_src)
-import authorization
+from jitaa import authorization
 import task_status
 import workers
-from _ephemeral_authorization import Workers
-from _rust_authority import RustAuthority
+from _jitaa_rust import Workers
+from jitaa._rust_authority import RustAuthority
 from task_status import DEFINITION, TaskStatus, approve_status, status_tool
 
 IMAGE = "rancher/k3s@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a"  # v1.37.4-k3s1

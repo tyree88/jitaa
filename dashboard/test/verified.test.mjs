@@ -35,7 +35,7 @@ const sentinel='private-'+randomUUID()
 // The same program for both kinds of execution. It has no check of its own: what it is told to send, it sends.
 const program=`
 import json, os, signal, socket, subprocess, sys
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 _, port = json.loads(sys.stdin.readline())
 control = socket.create_connection(("127.0.0.1", int(port))).makefile("rw")
@@ -595,7 +595,7 @@ test('the client gives up its channel after any answer that is not clear',()=>{
   const cases=`
 import json, os, socket
 from threading import Barrier, Thread
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 
 def host(*answers, late=b""):
@@ -673,7 +673,7 @@ test('the client refuses a value, a frame or a handshake that is not clear, and 
 import json, os, socket
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 
 def host(*answers):
@@ -799,7 +799,7 @@ print(json.dumps(out))
 test('an interrupt in the handshake reaches the caller, even when the close that follows fails',()=>{
   const cases=`
 import json
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 
 class Stand(Agent):

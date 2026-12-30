@@ -71,7 +71,7 @@ runpy.run_path(script, run_name="__main__")
 // One thread for each call, because an Agent waits for its reply.
 const worker=`
 import json, sys, threading
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 def ask(agent, line):
     call, name, args = json.loads(line)

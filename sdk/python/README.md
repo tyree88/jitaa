@@ -1,6 +1,6 @@
 # JITAA Python SDK
 
-*Distribution name: `ephemeral-agents-local` (`0.1.0`), import name: `ephemeral_agents` (formerly Ephemeral Agents).*
+*Distribution name: `jitaa-client` (`0.1.0`), import name: `jitaa_client` (formerly Ephemeral Agents).*
 
 This package connects one Python execution to the local [MCP gateway](../../dashboard/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
 
@@ -13,7 +13,7 @@ This standalone check discovers the connected Deployment inventory and requests 
 
 ```python
 from getpass import getpass
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 with Agent("http://127.0.0.1:3100/ops/mcp", getpass("Connection key: ")) as agent:
     for item in agent.discover_workloads("Deployment"):
@@ -40,10 +40,10 @@ The channel is what the host checks. The client has no check of its own, and an 
 
 ## Read through the Rust host
 
-`ephemeral_agents.host` connects one worker process to the [Rust host](../../rust/README.md#the-rust-host-as-a-process). The supervisor that starts the worker passes down one connected socket and the handle of an approved assignment. The socket is the worker's identity, so the client has no name, key or provider credential to give.
+`jitaa_client.host` connects one worker process to the [Rust host](../../rust/README.md#the-rust-host-as-a-process). The supervisor that starts the worker passes down one connected socket and the handle of an approved assignment. The socket is the worker's identity, so the client has no name, key or provider credential to give.
 
 ```python
-from ephemeral_agents.host import Worker
+from jitaa_client.host import Worker
 
 with Worker(channel) as worker:  # The inherited socket or its descriptor
     assignment = worker.assignment(handle)

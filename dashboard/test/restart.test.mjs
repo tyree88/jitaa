@@ -48,7 +48,7 @@ server.listen(Number(process.env.PORT),'127.0.0.1',()=>{
 // The answer of each call, or the name of the error that the SDK raised.
 const worker=`
 import json, sys
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 def say(*row):
     print(json.dumps(row), flush=True)

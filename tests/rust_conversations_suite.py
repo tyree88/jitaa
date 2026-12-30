@@ -17,14 +17,14 @@ from time import sleep
 from types import MappingProxyType
 from unittest.mock import patch
 
-import _ephemeral_authorization
+import _jitaa_rust
 import test_conversations
 import sys as _sys
 from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-from authorization import Conversations, Unconfirmed
+from jitaa import Conversations, Unconfirmed
 
 
 class RustTalk:
@@ -41,7 +41,7 @@ class RustTalk:
 
     def mediator(self, *args):
         talk = super().mediator(*args)
-        self.assertIs(type(talk._native), _ephemeral_authorization.Conversations)
+        self.assertIs(type(talk._native), _jitaa_rust.Conversations)
         for state in ("_conversations", "_inbox", "_held", "_retired", "_open"):
             self.assertFalse(hasattr(talk, state))
         return talk
@@ -386,7 +386,7 @@ class RustMediatorTests(unittest.TestCase):
         for round_ in range(1500):
             now, pairs, ids, records = 0, [], ({}, {}), []
             talk = Conversations(self.POLICY, clock, verify, preapproved=self.PREAPPROVED)
-            rust = _ephemeral_authorization.Conversations(records.append, clock)  # Both read this one clock.
+            rust = _jitaa_rust.Conversations(records.append, clock)  # Both read this one clock.
             rust.allow(self.POLICY)
             rust.preapprove(list(self.PREAPPROVED))
             for step in range(40):
@@ -437,7 +437,7 @@ class RustMediatorTests(unittest.TestCase):
         """A bare mediator with one permitted conversation, for `log` to accept or refuse from now on. It reads
         `self.now`."""
         self.now = 0
-        rust = _ephemeral_authorization.Conversations(log, lambda: self.now)
+        rust = _jitaa_rust.Conversations(log, lambda: self.now)
         rust.allow(self.POLICY)
         rust.preapprove(list(self.PREAPPROVED))
         return rust, rust.permit(("operator", self.A, self.B, "check", 30, 3, 3))
@@ -524,7 +524,7 @@ class RustMediatorTests(unittest.TestCase):
 
     def test_the_mediator_reads_its_own_clock_once_for_each_decision(self):
         written, ticks = [], iter(range(9))
-        talk = _ephemeral_authorization.Conversations(written.append, lambda: next(ticks))
+        talk = _jitaa_rust.Conversations(written.append, lambda: next(ticks))
         talk.allow(self.POLICY)  # A change of policy is not dated.
         one = talk.permit(("operator", self.A, self.B, "check", 30, 1, 1))
         talk.ask(self.A, (one, "hi"))
@@ -544,11 +544,11 @@ class RustMediatorTests(unittest.TestCase):
                 refused.append(str(error))
                 raise
 
-        talk = _ephemeral_authorization.Conversations(back, lambda: 0)
+        talk = _jitaa_rust.Conversations(back, lambda: 0)
         talk.allow(self.POLICY)
         with self.assertRaisesRegex(PermissionError, "^Conversation denied$"):
             talk.permit(terms)
-        talk = _ephemeral_authorization.Conversations([].append, back)
+        talk = _jitaa_rust.Conversations([].append, back)
         talk.allow(self.POLICY)
         with self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
             talk.permit(terms)

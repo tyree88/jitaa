@@ -16,11 +16,11 @@ Both paths check permission before the fetch and again before returning the resu
 Install the local wheel in a Python 3.12+ environment. Run from the directory containing the wheel. No runtime dependencies or network access are required.
 
 ```sh
-python -m pip install --no-index ./ephemeral_agents-*.whl
-# Alternatively, use uv pip install --python /path/to/python --offline ./ephemeral_agents-*.whl
+python -m pip install --no-index ./jitaa-*.whl
+# Alternatively, use uv pip install --python /path/to/python --offline ./jitaa-*.whl
 ```
 
-From a source checkout, build with `uv build --wheel` or install with `python -m pip install .`. The build uses setuptools 84.2.1. The distribution is `ephemeral-agents` (`0.1.0`). Its import is `authorization`. This preview packages the local Python authority. Its [Rust engine](../rust/README.md#build-and-rehearse-both-packages) needs a second wheel built from the same `git archive` export (installing straight from a `git clone` leaves `_rust_authority.BUILD` as `$Format:%H$`). This page uses the default Python engine, which has no Tasks. [Your first protected tool](first-protected-tool.md) installs both and protects a real provider for one Task.
+From a source checkout, build with `uv build --wheel` or install with `python -m pip install .`. The build uses setuptools 84.2.1. The distribution is `jitaa` (`0.1.0`). Its import is `jitaa`. This preview packages the local Python authority. Its [Rust engine](../rust/README.md#build-and-rehearse-both-packages) needs a second wheel built from the same `git archive` export (installing straight from a `git clone` leaves `_rust_authority.BUILD` as `$Format:%H$`). This page uses the default Python engine, which has no Tasks. [Your first protected tool](first-protected-tool.md) installs both and protects a real provider for one Task.
 
 ## Complete example
 
@@ -28,7 +28,7 @@ One trusted host owns one read operation. Use a distinct authority for each cont
 
 ```python
 from time import monotonic
-from authorization import Authority
+from jitaa import Authority
 
 ea = Authority({("owner", "agent", "item")}, monotonic)
 handle = ea.approve_read("owner", worker="agent", resource="item",
@@ -102,10 +102,10 @@ For example, a cancelled release and retry appear as follows. The aliases are sh
 
 ## Public interface reference
 
-Use these exact public imports and signatures from `authorization` (`ephemeral-agents` `0.1.0`). Request identifiers (`worker`, `recipient`, `resource`, `request_key`) and `adapter` names must match `^[a-z0-9][a-z0-9_-]{0,63}$`; `owner` is checked against `permissions`.
+Use these exact public imports and signatures from `jitaa` (`0.1.0`). Request identifiers (`worker`, `recipient`, `resource`, `request_key`) and `adapter` names must match `^[a-z0-9][a-z0-9_-]{0,63}$`; `owner` is checked against `permissions`.
 
 ```text
-from authorization import Authority, MetadataTool, Capability, Unconfirmed
+from jitaa import Authority, MetadataTool, Capability, Unconfirmed
 ```
 
 | Symbol | Caller role | Key parameters and constraints | Return / behavior |
@@ -133,5 +133,5 @@ Workers must only receive a generic denial. Keep detailed reasons, stack traces,
 | `ValueError` | Malformed identifier, invalid `duration` (outside `1..300`), invalid `reads` (outside `1..1000`), invalid clock reading, changed inputs under reused `request_key`, unknown `engine`, or conflicting `projection`. | No | Fix input validation or use a new `request_key` for changed scope. |
 | `LookupError` | Tool called `guard.get()` with no active `bind_read()` in the current context. | No | Deny the request; never fall back to unguarded provider access. |
 | `Unconfirmed` | Ending, restriction, suspension, or retirement could not confirm a write outcome or audit log write (access is already stopped). | Possibly (write outcome may be unknown) | Keep access closed; reconcile provider state and retry the ending/retirement command (`dev-docs/rust-m10-cutover.md`). |
-| `ImportError` mentioning `_ephemeral_authorization` | `engine="rust"` was requested without installing the Rust wheel (`./rust/python`). | No | Install both wheels from one `git archive` export ([first-protected-tool.md](first-protected-tool.md)). |
-| `ImportError` mentioning `another build` | `authorization.py`, `_rust_authority.py`, and `_ephemeral_authorization` carry mismatched `BUILD` stamps (`PFL-198`). | No | Reinstall both packages from the same `git archive HEAD` export into a clean environment (or with `--force-reinstall`). |
+| `ImportError` mentioning `_jitaa_rust` | `engine="rust"` was requested without installing the Rust wheel (`./rust/python`). | No | Install both wheels from one `git archive` export ([first-protected-tool.md](first-protected-tool.md)). |
+| `ImportError` mentioning `another build` | `authorization.py`, `_rust_authority.py`, and `_jitaa_rust` carry mismatched `BUILD` stamps (`PFL-198`). | No | Reinstall both packages from the same `git archive HEAD` export into a clean environment (or with `--force-reinstall`). |

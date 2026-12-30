@@ -22,14 +22,13 @@ from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
 
-import _ephemeral_authorization
+import _jitaa_rust
 import sys as _sys
 from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-import _rust_authority
-import authorization
+from jitaa import _rust_authority, authorization
 from cutover_rehearsal import Side, Switch
 from scenario import Scenario
 
@@ -63,7 +62,7 @@ def host():
         approve=side.authority.approve, retire=side.authority.retire, unsettled=side.authority.unsettled,
         log=lambda: list(side.authority.events), close=side.host.close,
         invoke=lambda worker, message, method: side.clients[worker].invoke(side.tool, message, method)))
-    parts = authorization, _rust_authority, _ephemeral_authorization
+    parts = authorization, _rust_authority, _jitaa_rust
     print(json.dumps({"console": address, "builds": [part.BUILD for part in parts],
                       "installed": all(part.__file__.startswith(sys.prefix) for part in parts)}), flush=True)
     sys.stdin.read()
@@ -119,7 +118,7 @@ class InstalledSwitch(Switch):
         """Install the wheels of this build, then start its host. No other host process may still run."""
         self.assertEqual([side.process.poll() for side in self.sides], [0] * len(self.sides))
         wheels = [next(Path(os.environ["EA_" + build.upper()]).glob(name + "-*.whl"))
-                  for name in ("ephemeral_agents", "ephemeral_authorization_python")]
+                  for name in ("jitaa", "jitaa_rust")]
         environment = self.folder / ("environment" if self.old_environment else build)
         if not environment.exists():
             subprocess.run([sys.executable, "-m", "venv", environment], check=True)
@@ -130,7 +129,7 @@ class InstalledSwitch(Switch):
         side = Process(build, python, self.outside, self.permissions)
         self.addCleanup(side.host.close)
         self.sides.append(side)
-        stamp = re.search(r'^BUILD = "(.+)"$', zipfile.ZipFile(wheels[0]).read("authorization.py").decode(), re.M)[1]
+        stamp = re.search(r'^BUILD = "(.+)"$', zipfile.ZipFile(wheels[0]).read("jitaa/authorization.py").decode(), re.M)[1]
         self.assertEqual((side.told["builds"], side.told["installed"]), ([stamp] * 3, True))
         self.assertEqual(len({side.told["builds"][0] for side in self.sides}), len(self.sides))  # Two builds.
         return side

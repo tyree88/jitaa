@@ -1,7 +1,7 @@
 // Copyright 2026 Tyree Pearson
 // SPDX-License-Identifier: Apache-2.0
 
-// A worker's client for the Rust host, the JavaScript twin of ephemeral_agents.host. It asks for protected
+// A worker's client for the Rust host, the JavaScript twin of jitaa_client.host. It asks for protected
 // reads. The host decides and releases. It caches no decision and never retries.
 
 const VERSION = 1

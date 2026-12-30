@@ -10,9 +10,10 @@ from threading import RLock, Thread
 from types import MappingProxyType
 from weakref import ref
 
-import authorization
-from _ephemeral_authorization import BUILD as EXTENSION
-from authorization import _RUST, Authority, Request, Unconfirmed, _only_rust, _uncopied, binding
+from _jitaa_rust import BUILD as EXTENSION
+
+from . import authorization
+from .authorization import _RUST, Authority, Request, Unconfirmed, _only_rust, _uncopied, binding
 
 # rust/package.sh builds from `git archive`, which writes the commit here, in authorization.py and in the extension
 # (PFL-198). An authorization.py that a host loaded before this build was installed may have none.
@@ -21,7 +22,7 @@ if not EXTENSION == BUILD == getattr(authorization, "BUILD", None):
     raise ImportError("The Rust extension is from another build than this package. Install both from one build.")
 # Only after the check, so that an older extension is refused as another build. authorization.py takes the compiled
 # mediator and gate from here, so every Rust class passes the check.
-from _ephemeral_authorization import Conversations, Declassifier, Host, Task  # noqa: E402, F401
+from _jitaa_rust import Conversations, Declassifier, Host, Task  # noqa: E402, F401
 
 
 def _pushed(name, push):
@@ -121,7 +122,7 @@ class RustAuthority(Authority):
         try:
             self.events.append(event)
         except Exception:
-            logging.getLogger("authorization").error("Audit record not written: phase=%s reason=%s request=%s",
+            logging.getLogger("jitaa.authorization").error("Audit record not written: phase=%s reason=%s request=%s",
                                                      event["phase"], event["reason"], event["request_id"])
             raise
 

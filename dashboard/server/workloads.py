@@ -4,7 +4,7 @@ import sys
 import threading
 import time
 
-from authorization import Authority, Capability, MetadataTool, binding
+from jitaa import Authority, Capability, MetadataTool, binding
 from cluster import TargetChanged, WatchExpired, changed, checks, inventory, read_status, watch_cursor
 from cluster_settings import local_api, CONTEXT
 from pod import PodAgent, Stopped, supervise

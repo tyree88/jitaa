@@ -4,7 +4,7 @@ This page holds the detail behind the [README](../README.md). Run its commands f
 
 ## Install and demonstrate permission & revocation
 
-> **Package & import names at version `0.1.0`:** This version keeps the existing distribution and module names (`ephemeral-agents`, `import authorization`, `ephemeral-agents-local`, `import ephemeral_agents`, and `EPHEMERAL_ENGINE`) while the repository and brand transition to **JITAA**. Packages are built from source today.
+> **Package and import names:** the library is `jitaa` (`from jitaa import Authority`), the agent client is `jitaa-client` (`from jitaa_client import Agent`) and the optional Rust engine is `jitaa-rust`. They were `ephemeral-agents`, `ephemeral-agents-local` and `ephemeral-authorization-python` until this change, and the old names no longer work. The setting `EPHEMERAL_ENGINE` and the program `ephemeral-service` keep their names. Packages are built from source today.
 
 ### Path A · Protect a Python read (default Python engine, no runtime dependencies)
 
@@ -14,7 +14,7 @@ Requires **Python 3.12+**. `pip install .` builds from this checkout and fetches
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-python -I -c "from authorization import Authority; print(Authority.__name__)"
+python -I -c "from jitaa import Authority; print(Authority.__name__)"
 ```
 
 On Windows PowerShell: `py -3.12 -m venv .venv`, `.venv\Scripts\Activate.ps1`, then run the same `pip install` and import check.
@@ -23,7 +23,7 @@ Save this minimal demonstration of an authorized read, wrong-scope denial (`0` p
 
 ```python
 from time import monotonic
-from authorization import Authority
+from jitaa import Authority
 
 ea = Authority(
     {("owner", "agent-a", "alpha"), ("owner", "agent-b", "alpha")},
@@ -83,12 +83,12 @@ git archive HEAD | tar -x -C "$BUILD"
 cd "$BUILD"
 python3.12 -m venv .venv
 .venv/bin/python -m pip install . ./rust/python
-.venv/bin/python -I -c "import _rust_authority; print(_rust_authority.BUILD)"
+.venv/bin/python -I -c "from jitaa import _rust_authority; print(_rust_authority.BUILD)"
 ```
 
-> **Why `git archive HEAD` is required (`PFL-198`):** `.gitattributes` substitutes the commit SHA into `src/authorization.py`, `src/_rust_authority.py`, and `rust/python/src/lib.rs` during `git archive`. `src/_rust_authority.py` refuses to start if the three stamps disagree. Installing straight from an unarchived `git clone` leaves the literal placeholder `$Format:%H$`, which cannot detect a mismatched pair.
+> **Why `git archive HEAD` is required (`PFL-198`):** `.gitattributes` substitutes the commit SHA into `src/jitaa/authorization.py`, `src/jitaa/_rust_authority.py`, and `rust/python/src/lib.rs` during `git archive`. `src/jitaa/_rust_authority.py` refuses to start if the three stamps disagree. Installing straight from an unarchived `git clone` leaves the literal placeholder `$Format:%H$`, which cannot detect a mismatched pair.
 
-Note: `ephemeral-agents` packages `authorization` and `_rust_authority` only. Multi-process worker helpers ([workers.py](../src/workers.py)) and the Kubernetes status adapter stay in the exported source tree. For a complete `Task`-scoped walkthrough, see [docs/first-protected-tool.md](first-protected-tool.md). It reads a throwaway k3s API server in a container, with made-up Deployments and no pods. It requires Docker. The first run downloads about 90 MB for the API server image, on top of the Rust toolchain and crates, and needs about 1 GB of disk in all. For reproducible wheels and the standalone `ephemeral-service` binary, see [rust/README.md](../rust/README.md#build-and-rehearse-both-packages).
+Note: the `jitaa` package holds the authority only (`src/jitaa/`). Multi-process worker helpers ([workers.py](../src/workers.py)) and the Kubernetes status adapter stay in the exported source tree. For a complete `Task`-scoped walkthrough, see [docs/first-protected-tool.md](first-protected-tool.md). It reads a throwaway k3s API server in a container, with made-up Deployments and no pods. It requires Docker. The first run downloads about 90 MB for the API server image, on top of the Rust toolchain and crates, and needs about 1 GB of disk in all. For reproducible wheels and the standalone `ephemeral-service` binary, see [rust/README.md](../rust/README.md#build-and-rehearse-both-packages).
 
 ## Guided Playground
 
@@ -99,9 +99,9 @@ With the dashboard running, open <http://127.0.0.1:3100/playground> for a script
 ## Repository layout
 
 - **Root (`/`):** `README.md`, `LICENSE`, `NOTICE`, `pyproject.toml`, and zero-install `quickstart.py`.
-- **`src/` (Python host/core):** `authorization.py` and `_rust_authority.py` (`pip install .`, package `ephemeral-agents`), plus local repo helpers (`workers.py`, `_sqlite_approval.py`, `_sqlite_history.py`).
+- **`src/` (Python host/core):** the package `jitaa` in `src/jitaa/` (`pip install .`), plus local repo helpers (`workers.py`, `_sqlite_approval.py`, `_sqlite_history.py`).
 - **`rust/` (opt-in native engine):** Compiled policy core, PyO3 extension (`rust/python`, `engine="rust"` for `Task` lifecycle), and standalone host process (`rust/service`, `ephemeral-service`).
-- **`sdk/` (optional worker clients):** [`sdk/python/`](../sdk/python/README.md) (`ephemeral-agents-local`) and single-file [`sdk/js/client.mjs`](../sdk/js/README.md) connecting workers to the local loopback MCP gateway or `ephemeral-service`; hold no policy or credentials.
+- **`sdk/` (optional worker clients):** [`sdk/python/`](../sdk/python/README.md) (`jitaa-client`) and single-file [`sdk/js/client.mjs`](../sdk/js/README.md) connecting workers to the local loopback MCP gateway or `ephemeral-service`; hold no policy or credentials.
 - **`examples/` (minimal integrations):** `task/` (`k3s` read), `postgres/` (write ledger), and `delegation/` (in-host specialist review; not delegated grants).
 - **`dashboard/`:** the Next.js app. `app/operations/` holds the dashboard and `app/(demos)/` the guided demos, whose addresses stay the same (`/playground`, `/principles`, `/recovery`). `server/` holds the local `127.0.0.1` MCP gateway, the API and the agents.
 - **`dev-docs/`:** product requirements, architecture requirements, specification, build plan, pitfalls and the records of the Rust work.
@@ -123,7 +123,7 @@ How to read the statuses:
 | --- | --- | --- |
 | Python core (`engine="python"`), SQLite / signed-SQLite recovery | **Checked in CI** (`acceptance` job) | [docs/python.md](python.md) · [docs/sqlite-recovery.md](sqlite-recovery.md) |
 | Rust extension (`engine="rust"`), Tasks, nested tasks, chains, delegated grants | **Checked in CI** (`rust-decisions`, `rust-python-binding`; in-memory only) | [rust/README.md](../rust/README.md) · [dev-docs/rust-m9-compatibility.md](../dev-docs/rust-m9-compatibility.md) |
-| Standalone Rust service (`ephemeral-service`), Python (`ephemeral-agents-local`) & JS clients | **Checked in CI** (`rust-decisions`; reads & findings only) | [sdk/python/README.md](../sdk/python/README.md) · [rust/README.md](../rust/README.md#the-rust-host-as-a-process) |
+| Standalone Rust service (`ephemeral-service`), Python (`jitaa-client`) & JS clients | **Checked in CI** (`rust-decisions`; reads & findings only) | [sdk/python/README.md](../sdk/python/README.md) · [rust/README.md](../rust/README.md#the-rust-host-as-a-process) |
 | Playground, Operations UI & local loopback MCP gateway | **Checked in CI** (`playground` job; synthetic/loopback) | [dashboard/README.md](../dashboard/README.md) · [docs/operations-acceptance.md](operations-acceptance.md) |
 | Kubernetes Deployment status read (`k3s`) & PostgreSQL 17.10 write ledger | **Matrix recorded on real containers** (recorded at `c55a23d8`; `first_tool.py` k3s read and `examples/postgres/run.sh` direct checks are in `offline.yml`; both `--record` matrix runs are manual) | [docs/adapter-matrix.md](adapter-matrix.md) · [docs/first-protected-tool.md](first-protected-tool.md) · [examples/postgres/README.md](../examples/postgres/README.md) |
 | Docker container workers & single-host SPIFFE/SPIRE mTLS lab | **Checked in release workflow** (`release.yml`, `dev` → `main` PRs) | [lab/README.md](../lab/README.md) · [tests/docker_suite.py](../tests/docker_suite.py) |

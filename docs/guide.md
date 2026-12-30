@@ -1,6 +1,6 @@
 # JITAA guide
 
-*JITAA (Just-in-Time Agent Access), formerly Ephemeral Agents. Python packages retain the `ephemeral-agents` and `ephemeral-agents-local` names in `v0.1.0`.*
+*JITAA (Just-in-Time Agent Access), formerly Ephemeral Agents. The Python packages are `jitaa`, `jitaa-client` and the optional `jitaa-rust`.*
 
 This guide holds the detail behind the [README](../README.md). Run its commands from the repository root.
 
@@ -8,7 +8,7 @@ This guide holds the detail behind the [README](../README.md). Run its commands 
 
 JITAA is an authorization layer that you run beside your agents. It is not a hosted service. It checks the live assignment at the **tool**, the gatekeeper between an AI agent and a database or storage bucket: once before the call, and again before a result leaves or a write commits. It has three parts:
 
-- **Authorization layer.** The [host](../src/authorization.py) approves, checks and revokes access. Python decides by default. A host can select the [Rust engine](../rust/README.md#run-the-protected-tool-with-rust) instead, which is [due to become the default](#status).
+- **Authorization layer.** The [host](../src/jitaa/authorization.py) approves, checks and revokes access. Python decides by default. A host can select the [Rust engine](../rust/README.md#run-the-protected-tool-with-rust) instead, which is [due to become the default](#status).
 - **Python SDK.** Install the [core](python.md) to guard your own reads, or the [gateway client](../sdk/python/README.md) to connect an agent to the local dashboard.
 - **UI.** In the [Operations dashboard and Playground](../dashboard/README.md), an owner approves access, watches the calls that go through the host and revokes access.
 
@@ -24,13 +24,13 @@ From a source checkout, use Python 3.12 or newer. The Python core runs locally w
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-python -I -c "from authorization import Authority; print(Authority.__name__)"
+python -I -c "from jitaa import Authority; print(Authority.__name__)"
 python quickstart.py
 ```
 
 On Windows use `py -3.12 -m venv .venv` and activate with `.venv\Scripts\Activate.ps1` in PowerShell. The isolated import prints `Authority` and verifies the installation outside the source import path. The quickstart runs the local checkout. Expect one withheld result, zero calls on retry and a successful independent read.
 
-For an offline install, run `python -m pip install --no-index path/to/the-wheel.whl` with the actual wheel path. For a tool with a real provider, a proved worker and a Task that you can end, follow [Your first protected tool](first-protected-tool.md). The [Python guide](python.md) covers direct async reads, framework bindings and decision traces. The package name is `ephemeral-agents` and the import name is `authorization`. The [gateway client](../sdk/python/README.md) is a separate package, `ephemeral-agents-local`, that connects an agent to the local dashboard.
+For an offline install, run `python -m pip install --no-index path/to/the-wheel.whl` with the actual wheel path. For a tool with a real provider, a proved worker and a Task that you can end, follow [Your first protected tool](first-protected-tool.md). The [Python guide](python.md) covers direct async reads, framework bindings and decision traces. The package name is `jitaa` and the import name is `authorization`. The [gateway client](../sdk/python/README.md) is a separate package, `jitaa-client`, that connects an agent to the local dashboard.
 
 ### Adapt a real tool
 
@@ -40,7 +40,7 @@ One trusted host owns one read operation. Use a distinct authority for each cont
 
 ```python
 from time import monotonic
-from authorization import Authority
+from jitaa import Authority
 
 ea = Authority({("owner", "agent", "item")}, monotonic)
 handle = ea.approve_read("owner", worker="agent", resource="item",
@@ -93,7 +93,7 @@ Four concepts carry the example. The **owner** chooses the scope. A **worker** p
 
 To adapt [protect](../quickstart.py), replace the synthetic channel lookup and provider. Keep the owner controls private. Pass the checked resource directly to storage. Filter to your approved schema before returning. Never stream, publish or cache results inside the block. Map exceptions to a generic denial at your worker boundary. An admitted call can still finish.
 
-The guard is for one trusted, host-defined read contract per authority. It cannot inspect an arbitrary tool’s output. Use [MetadataTool](../src/authorization.py) for built-in message validation, field filtering and versioned adapters. Set `Authority(..., projection="status")` to select status explicitly. Otherwise the first tool sets the default once, and approvals made before it take that field. Later tools can omit the field or assert the same default. A policy change affects only fresh approvals.
+The guard is for one trusted, host-defined read contract per authority. It cannot inspect an arbitrary tool’s output. Use [MetadataTool](../src/jitaa/authorization.py) for built-in message validation, field filtering and versioned adapters. Set `Authority(..., projection="status")` to select status explicitly. Otherwise the first tool sets the default once, and approvals made before it take that field. Later tools can omit the field or assert the same default. A policy change affects only fresh approvals.
 
 See the [22-story acceptance record](../dev-docs/issue-1.md) and the [SQLite compatibility check](sqlite-recovery.md#check-compatibility-before-opening-a-v1-store).
 
@@ -200,7 +200,7 @@ PYTHONPATH=src:tests python3 -B -m unittest test_authorization.AuthorizationTest
 python3 -m unittest discover -s tests -v
 ```
 
-To read the core implementation, start with [the example approval](../tests/approval.example.json), then [the tool](../src/authorization.py) and [the acceptance tests](../tests/test_authorization.py).
+To read the core implementation, start with [the example approval](../tests/approval.example.json), then [the tool](../src/jitaa/authorization.py) and [the acceptance tests](../tests/test_authorization.py).
 
 The host uses Python by default. With the [optional Rust binding](../rust/README.md#run-the-protected-tool-with-rust), the host can select `engine="rust"`. The Rust host then decides every call from its own memory: approvals, state, restrictions, read limits and shared pools, adapters, failure reviews, required narrower operations, guarded reads and writes, a worker's own status, surrender and discovery, requests under a preapproval, cases for broader authority and offers, launch and bind checks, and each audit record. What Python still runs can refuse a call and can never allow one ([which checks](../rust/README.md#run-the-protected-tool-with-rust)). On some routes Python or JavaScript still decides which worker asks, and Rust trusts that answer ([which routes](../dev-docs/rust-m9-compatibility.md#what-still-runs-on-python-only)). The trusted Python process still supplies the provider, the store, the clock and the log. Messages between agents have their own [Rust mediator](../rust/README.md#messages-between-agents-in-the-rust-host), and disclosure has its own [Rust gate](../rust/README.md#disclosure-in-the-rust-host). The SQLite store has no Rust engine. The examples use Python by default. The Docker, SPIRE, PostgreSQL and Playground suites [run on either engine](../rust/README.md#run-the-integration-suites-on-rust).
 
@@ -262,7 +262,7 @@ Each principle's status is computed from its tested clauses: see the [principle 
 <details>
 <summary><b>Architecture & runtime comparison (Python vs. Docker vs. SPIFFE/SPIRE)</b></summary>
 
-All three launchers use [AuthorizationCases](../tests/test_authorization.py), the shared test cases, against [the same approval](../tests/approval.example.json), synthetic inventory and [policy](../src/authorization.py). The same cases also run on the SQLite store and the signed SQLite store. The Rust binding runs them too, except [the ones it lists](../rust/README.md#how-the-host-is-checked). The [recorded launcher comparison](https://github.com/tyree88/ephemeral-agents/blob/db34781d4627f1368102416d7a59e3bbd08bd1fe/lab/README.md#L13-L17) covered **16 shared tests** plus launcher-specific checks. The totals below describe those runs.
+All three launchers use [AuthorizationCases](../tests/test_authorization.py), the shared test cases, against [the same approval](../tests/approval.example.json), synthetic inventory and [policy](../src/jitaa/authorization.py). The same cases also run on the SQLite store and the signed SQLite store. The Rust binding runs them too, except [the ones it lists](../rust/README.md#how-the-host-is-checked). The [recorded launcher comparison](https://github.com/tyree88/ephemeral-agents/blob/db34781d4627f1368102416d7a59e3bbd08bd1fe/lab/README.md#L13-L17) covered **16 shared tests** plus launcher-specific checks. The totals below describe those runs.
 
 ![Three worker launchers use one metadata tool. SPIRE issues identities on the optional TLS path. The tool checks the host binding and the live assignment before reading storage and before returning the region.](offline.svg)
 

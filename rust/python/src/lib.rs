@@ -1320,7 +1320,7 @@ fn unverified(_: Unavailable) -> PyErr {
 }
 
 #[pymodule]
-fn _ephemeral_authorization(module: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _jitaa_rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     // `git archive` writes the commit here, and _rust_authority.py refuses another one.
     module.add("BUILD", "$Format:%H$")?;
     module.add_class::<conversations::Conversations>()?;

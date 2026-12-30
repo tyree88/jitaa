@@ -10,7 +10,7 @@ import re
 import ssl
 from urllib.parse import urlsplit
 
-from authorization import Capability, MetadataTool, binding
+from jitaa import Capability, MetadataTool, binding
 from cluster import TargetChanged, collection, identity, project
 
 TIMEOUT = 6  # Seconds for each wait on the socket.

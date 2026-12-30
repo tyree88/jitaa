@@ -46,15 +46,15 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install . ./rust/python
 ```
 
-It takes less than a minute and prints `Successfully installed ephemeral-agents-0.1.0 ephemeral-authorization-python-0.1.0`. The first package is the Python side, with the import name `authorization`. The second is the Rust engine. You need both, from one commit. This command proves it, because it prints that commit and fails for a mixed pair:
+It takes less than a minute and prints `Successfully installed jitaa-0.1.0 jitaa-rust-0.1.0`. The first package is the Python side, with the import name `jitaa`. The second is the Rust engine. You need both, from one commit. This command proves it, because it prints that commit and fails for a mixed pair:
 
 ```sh
-.venv/bin/python -I -c "import _rust_authority; print(_rust_authority.BUILD)"
+.venv/bin/python -I -c "from jitaa import _rust_authority; print(_rust_authority.BUILD)"
 ```
 
 If it prints `$Format:%H$`, you installed from the clone and not from the export. Such a build cannot tell an old engine from a new one.
 
-The two packages do not hold everything. `workers.py`, which starts and checks the workers, the Kubernetes adapter and the throwaway API server are files of the export (not bundled inside the `ephemeral-agents` wheel). The example finds them by its own place, so leave it there.
+The two packages do not hold everything. `workers.py`, which starts and checks the workers, the Kubernetes adapter and the throwaway API server are files of the export (not bundled inside the `jitaa` wheel). The example finds them by its own place, so leave it there.
 
 ## 3. Run it
 
@@ -209,7 +209,7 @@ This tool reads. A write needs more: see [reads and writes in the Rust host](../
 
 | You see | Cause | Do this |
 | --- | --- | --- |
-| `No module named '_ephemeral_authorization'` | The Rust engine is not in this environment. | Run the `pip install` line of step 2. |
+| `No module named '_jitaa_rust'` | The Rust engine is not in this environment. | Run the `pip install` line of step 2. |
 | `The Rust extension is from another build than this package. Install both from one build.` | The two packages are from two commits. | Run the `pip install` line of step 2 in one export. |
 | `Kubernetes API required: Docker could not get the k3s image.` | Docker does not run, or it cannot reach Docker Hub. The line above it is Docker's own message. | Start Docker, check the network and run again. |
 | `Kubernetes API required: the k3s container did not start.` | Often too little memory for Docker. The container may use up to 1500 MB. | Give Docker more memory and run again. |

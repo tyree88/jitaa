@@ -9,7 +9,7 @@ import time
 from contextlib import ExitStack, suppress
 from types import MappingProxyType
 
-from authorization import METHODS
+from jitaa.authorization import METHODS
 
 
 # The suites and examples read this in the trusted host only. Authority refuses a name it does not know.
@@ -23,7 +23,7 @@ if os.environ.get("EA_HOST") not in (None, "", "python", ENGINE):
 def bindings():
     """With Rust selected, the compiled host also decides which worker a channel proves."""
     if ENGINE == "rust":
-        from _ephemeral_authorization import Workers  # A missing extension stops here.
+        from _jitaa_rust import Workers  # A missing extension stops here.
         return Workers()
 
 

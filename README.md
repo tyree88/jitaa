@@ -67,7 +67,7 @@ Install from the repository root with `python3 -m pip install .` in a virtual en
 
 ```python
 from time import monotonic
-from authorization import Authority
+from jitaa import Authority
 
 orders = {"order-1042": {"status": "packed", "email": "customer@example.com"}}  # Your database.
 
@@ -114,7 +114,7 @@ Your MCP server must offer HTTP, on `127.0.0.1` or public HTTPS, without a sign-
 3. **Install the client** from the repository root with `python3 -m pip install ./sdk/python`, and call the tool through it:
 
    ```python
-   from ephemeral_agents import Agent
+   from jitaa_client import Agent
 
    with Agent() as agent:
        tool = next(t for t in agent.list_tools() if t.get("title") == "your_tool_name")

@@ -18,7 +18,7 @@ from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-import authorization
+from jitaa import authorization
 
 ROOT = Path(__file__).resolve().parents[1]
 ENFORCED, PARTIAL, OBSERVED, UNSUPPORTED, UNVERIFIED = (
@@ -188,7 +188,7 @@ def load(paths):
 
 def main(paths):
     try:
-        import _rust_authority  # noqa: F401 (It refuses an extension from another build than authorization.py.)
+        from jitaa import _rust_authority  # noqa: F401 (It refuses an extension from another build than authorization.py.)
     except ImportError as error:
         raise SystemExit(f"No result counts here. {error}") from None
     commit, records = authorization.BUILD, load(paths)

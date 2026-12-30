@@ -112,7 +112,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         with unittest.mock.patch.object(self.auth, "_append", failing):
             self.denied_write(handle, staged=1)
         # The host fenced. An ending finds no commit left to wait for.
-        with unittest.mock.patch("authorization.COMMIT_WAIT", 5), ThreadPoolExecutor(1) as pool:
+        with unittest.mock.patch("jitaa.authorization.COMMIT_WAIT", 5), ThreadPoolExecutor(1) as pool:
             with self.assertRaises(PermissionError):
                 pool.submit(self.auth.surrender, self.a, handle, "host").result(timeout=1)
 

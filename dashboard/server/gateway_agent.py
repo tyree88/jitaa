@@ -4,7 +4,7 @@ import json
 import re
 import sys
 
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 from local_models import resolve_model
 from planner import LIMIT, LocalModel
 

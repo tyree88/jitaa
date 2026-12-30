@@ -107,18 +107,18 @@ class ResearchTest(EngineProof, unittest.TestCase):
         self.assertEqual(sum(k == "released" for k, _ in self.events), 1)
 
     def test_selection_can_only_reference_released_evidence(self):
-        candidates = [{"path":"src/authorization.py", "line":536, "text":"Discovery grants and reads nothing."}]
+        candidates = [{"path":"src/jitaa/authorization.py", "line":536, "text":"Discovery grants and reads nothing."}]
         answer, refs = research.finding(candidates, "Discovery authorizes a read.")
         self.assertEqual(answer, candidates[0]["text"])
-        self.assertEqual(refs, [{"path":"src/authorization.py", "line":536}])
+        self.assertEqual(refs, [{"path":"src/jitaa/authorization.py", "line":536}])
         self.assertNotIn("dashboard/server/research.py", research.SCOPE["a"])
 
     def test_discovery_and_cancellation_find_the_implementation_and_tests(self):
         for words, path, marker in [
-            ("capabilities worker discover discovery authorize read", "src/authorization.py", "Discovery grants and reads nothing"),
-            ("discovery grant read permission", "src/authorization.py", "Discovery grants and reads nothing"),
+            ("capabilities worker discover discovery authorize read", "src/jitaa/authorization.py", "Discovery grants and reads nothing"),
+            ("discovery grant read permission", "src/jitaa/authorization.py", "Discovery grants and reads nothing"),
             ("data release owner revokes access read", "tests/test_authorization.py", "cancellation_during_read_withholds"),
-            ("data release owner revokes access read", "src/authorization.py", "Cancellation may win before release"),
+            ("data release owner revokes access read", "src/jitaa/authorization.py", "Cancellation may win before release"),
         ]:
             result = research.matches(research.source(path)[0], words.split())
             self.assertIn(marker, result[0]["text"])

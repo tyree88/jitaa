@@ -5,7 +5,7 @@ from time import monotonic
 
 sys.path.append(str(Path(__file__).resolve().parent / "src"))
 
-from authorization import Authority
+from jitaa import Authority
 
 
 def protect(verify, provider):

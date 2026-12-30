@@ -11,7 +11,7 @@ from workload import EXPIRE, PENDING, SAMPLES, WARMUP, percentiles, schedule, tr
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT), str(ROOT / "tests")]
-from authorization import Authority, MetadataTool
+from jitaa import Authority, MetadataTool
 from protected import verify
 from scenario import Scenario
 

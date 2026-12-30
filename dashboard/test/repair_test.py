@@ -11,7 +11,7 @@ from cluster import TargetChanged, status_object as live_status
 from engine import EngineProof
 from diagnosis import Investigator, Stopped
 from health import mismatch
-from authorization import MetadataTool
+from jitaa import MetadataTool
 from repair import ProbeStore, apply_and_verify, proposal, rollout
 
 

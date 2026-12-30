@@ -18,7 +18,7 @@ from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-from authorization import UNDATED, Authority, Capability, MetadataTool, Request, Unconfirmed, binding
+from jitaa.authorization import UNDATED, Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from workers import Host
 from scenario import IssuanceSnapshot, LocalWorker, Scenario
 
@@ -552,7 +552,7 @@ class AuthorizationCases:
 
         self.approval()
         self.auth.events = RefusingLog(self.auth.events, refuses)
-        with self.assertLogs("authorization", "ERROR"), \
+        with self.assertLogs("jitaa.authorization", "ERROR"), \
                 self.assertRaisesRegex(Unconfirmed, "^Access ended, but its record is not written yet$"):
             self.auth.retire()
         self.assertEqual((set(inner), self.auth.unsettled()["owed"]),
@@ -718,7 +718,7 @@ class AuthorizationCases:
         """The audit log refuses events inside the block. Yields the operator's log lines."""
         self.auth.events = RefusingLog(self.auth.events, refuses)
         try:
-            with self.assertLogs("authorization", "ERROR") as logged:
+            with self.assertLogs("jitaa.authorization", "ERROR") as logged:
                 yield logged.output
         finally:
             self.auth.events.refuses = lambda event: False
@@ -1010,7 +1010,7 @@ class AuthorizationCases:
         beta = self.approval(action="metadata.write", resource="beta", request_key="write-beta")
         peer = self.approval(action="metadata.write", worker=self.b, recipient=self.b, request_key="write-peer")
         paused, entered, resume = self.paused_commit()
-        with patch("authorization.COMMIT_WAIT", 5), paused, ThreadPoolExecutor(1) as executor:
+        with patch("jitaa.authorization.COMMIT_WAIT", 5), paused, ThreadPoolExecutor(1) as executor:
             write = executor.submit(self.write, beta, resource="beta")
             try:
                 self.assertTrue(entered.wait(5))
@@ -1056,7 +1056,7 @@ class AuthorizationCases:
 
         def waits(end, patience=10):
             asked.clear()
-            with patch("authorization.COMMIT_WAIT", patience):
+            with patch("jitaa.authorization.COMMIT_WAIT", patience):
                 ending = pool.submit(end)
                 self.assertTrue(asked.wait(5))
             return ending
@@ -1158,7 +1158,7 @@ class AuthorizationCases:
             "restrict": lambda handle: self.auth.restrict("beta-owner", "owner", "alpha"),
         }
         writer, reader = self.writer(), self.approval(request_key="read")
-        with self.held_commit(writer) as (pool, first, _), patch("authorization.COMMIT_WAIT", 10):
+        with self.held_commit(writer) as (pool, first, _), patch("jitaa.authorization.COMMIT_WAIT", 10):
             for name, end in strangers.items():
                 with self.subTest(ender=name):
                     # It is refused without the wait in which it could stop the grant.
@@ -1238,7 +1238,7 @@ class AuthorizationCases:
     def late_commit(self, handle, resource, during):
         """Run one write whose commit is held while `during` runs; return what the worker got and its request ID."""
         paused, entered, resume = self.paused_commit()
-        with patch("authorization.COMMIT_WAIT", 0.2), paused, ThreadPoolExecutor(1) as executor:
+        with patch("jitaa.authorization.COMMIT_WAIT", 0.2), paused, ThreadPoolExecutor(1) as executor:
             write = executor.submit(self.write, handle, resource=resource)
             try:
                 self.assertTrue(entered.wait(5))
@@ -1410,7 +1410,7 @@ class AuthorizationCases:
         handle = self.writer()
 
         def during():
-            with patch("authorization.Thread.start", side_effect=RuntimeError("can't start new thread")):
+            with patch("jitaa.authorization.Thread.start", side_effect=RuntimeError("can't start new thread")):
                 with self.assertRaises(Unconfirmed):
                     self.auth.close(self.owner, handle, "cancelled")
             self.assertEqual(self.auth.close(self.owner, handle, "cancelled"), "cancelled")
@@ -1509,7 +1509,7 @@ class AuthorizationCases:
 
         reachable = False
         with patch.object(self.lab, "revoke", revoke, create=True), patch.object(self.lab, "commit", lost), \
-                patch("authorization.COMMIT_WAIT", 0.2):
+                patch("jitaa.authorization.COMMIT_WAIT", 0.2):
             with self.assertRaises(TimeoutError):
                 self.write(handle)
             # The write is over for the host, yet the store may still land it.
@@ -1655,7 +1655,7 @@ class AuthorizationCases:
             self.auth.resume(self.owner, handle)
             return prepare(*args)
 
-        with patch("authorization.COMMIT_WAIT", 0.2), patch.object(self.lab, "prepare", overtaken), \
+        with patch("jitaa.authorization.COMMIT_WAIT", 0.2), patch.object(self.lab, "prepare", overtaken), \
                 patch.object(self.lab, "revoke", side_effect=TimeoutError("unreachable"), create=True):
             with self.assertRaises(PermissionError):
                 self.write(handle)
@@ -1713,7 +1713,7 @@ class AuthorizationCases:
         handle = self.writer()
         with patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")), \
                 patch.object(self.lab, "revoke", side_effect=SystemExit, create=True), \
-                patch("authorization.COMMIT_WAIT", 0.2):
+                patch("jitaa.authorization.COMMIT_WAIT", 0.2):
             with self.assertRaises(TimeoutError):
                 self.write(handle)
         self.assertEqual(self.auth._asking, set())
@@ -1775,7 +1775,7 @@ class AuthorizationCases:
 
                 handles = [self.approval(action="metadata.write", resource=resource, request_key=f"first-{name}")]
                 start = len(self.lab.writes)
-                with patch("authorization.COMMIT_WAIT", 0.5), patch.object(self.lab, "commit", paused), \
+                with patch("jitaa.authorization.COMMIT_WAIT", 0.5), patch.object(self.lab, "commit", paused), \
                         patch.object(self.auth, "_drain", marked), ThreadPoolExecutor(3) as executor:
                     try:
                         first = executor.submit(self.write, handles[0], resource=resource)
@@ -1832,7 +1832,7 @@ class AuthorizationCases:
             self.assertTrue(resume.wait(5))
             raise OSError("store")
 
-        with patch("authorization.COMMIT_WAIT", 0.2), patch.object(self.lab, "commit", failing), \
+        with patch("jitaa.authorization.COMMIT_WAIT", 0.2), patch.object(self.lab, "commit", failing), \
                 ThreadPoolExecutor(1) as executor:
             write = executor.submit(self.write, handle)
             try:
@@ -4179,7 +4179,7 @@ class MemoryClockCases:
                 raise TimeoutError("unreachable")
             return answer[0]
 
-        with patch.object(self.lab, "revoke", revoke, create=True), patch("authorization.COMMIT_WAIT", 0.2):
+        with patch.object(self.lab, "revoke", revoke, create=True), patch("jitaa.authorization.COMMIT_WAIT", 0.2):
             with patch.object(self.lab, "commit", side_effect=TimeoutError("reply lost")), \
                     patch.object(old, "_late", Interrupted()), self.assertRaises(KeyboardInterrupt):
                 self.tool.write(self.host.worker(self.a).channel,
@@ -4361,7 +4361,7 @@ class AuthorizationTests(LocalWorkerCases, MemoryClockCases, AuthorizationCases,
 
 class EngineSelectionTests(unittest.TestCase):
     def test_only_explicit_rust_selection_requires_the_binding(self):
-        with patch.dict("sys.modules", {"_ephemeral_authorization": None}):
+        with patch.dict("sys.modules", {"_jitaa_rust": None}):
             Authority(set(), Scenario().clock)
             with self.assertRaises(ImportError):
                 Authority(set(), Scenario().clock, engine="rust")

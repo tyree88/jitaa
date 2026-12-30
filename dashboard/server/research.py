@@ -8,7 +8,7 @@ from functools import lru_cache
 import time
 from contextlib import ExitStack
 
-from authorization import Authority, Capability, MetadataTool, binding
+from jitaa import Authority, Capability, MetadataTool, binding
 from examples.postgres.inference import completion
 from planner import LocalModel, PlanningError
 
