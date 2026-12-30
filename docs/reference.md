@@ -103,7 +103,7 @@ With the dashboard running, open <http://127.0.0.1:3100/playground> for a script
 - **`rust/` (opt-in native engine):** Compiled policy core, PyO3 extension (`rust/python`, `engine="rust"` for `Task` lifecycle), and standalone host process (`rust/service`, `ephemeral-service`).
 - **`sdk/` (optional worker clients):** [`sdk/python/`](../sdk/python/README.md) (`jitaa-client`) and single-file [`sdk/js/client.mjs`](../sdk/js/README.md) connecting workers to the local loopback MCP gateway or `ephemeral-service`; hold no policy or credentials.
 - **`examples/` (minimal integrations):** `task/` (`k3s` read), `postgres/` (write ledger), and `delegation/` (in-host specialist review; not delegated grants).
-- **`dashboard/`:** the Next.js app. `app/operations/` holds the dashboard and `app/(demos)/` the guided demos, whose addresses stay the same (`/playground`, `/principles`, `/recovery`). `server/` holds the local `127.0.0.1` MCP gateway, the API and the agents.
+- **`dashboard/`:** the Next.js app. `app/` holds the pages: `operations/` is the dashboard and `(demos)/` the guided demos (`/playground`, `/principles`, `/recovery`). `features/` holds what the dashboard does, one folder each for `agents`, `approvals`, `connections`, `live-graph` and `investigations`. `ui/` holds the parts that they share, such as the button and the field. `server/` holds the local `127.0.0.1` MCP gateway, the API and the agents.
 - **`dev-docs/`:** product requirements, architecture requirements, specification, build plan, pitfalls and the records of the Rust work.
 - **`lab/`, `docs/`, `tests/`, `tools/local_ci/`:** Identity fixture, user/API guides and principles, offline/parity/container test suites, and the local CI controller that runs the maintainer's `dev` checks.
 

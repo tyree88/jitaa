@@ -1,4 +1,4 @@
-import {investigation} from './investigation.mjs'
+import {investigation} from '../investigations/investigation.mjs'
 
 // The owner stream is independent of exporter reports. Use host-assigned
 // identities and the same UID resolution as the permission review screen.

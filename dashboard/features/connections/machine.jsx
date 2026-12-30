@@ -1,4 +1,7 @@
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useState} from 'react'
+import {Button} from '../../ui/button'
+import {Dialog} from '../../ui/dialog'
+import {Check,Field} from '../../ui/field'
 
 export function connectionName(value){
   return value.replace(/[^\p{L}\p{N} ._:@/-]/gu,' ').trim().slice(0,64)
@@ -27,7 +30,7 @@ export function Machine({session,feeds,open}){
   const offline=feeds.state!=='Connected'
   return <section className="ivBox netRegistry machine" id="machine" aria-label="On this machine">
     <div className="opRow"><h2>On this machine</h2>
-      <div className="opButtons"><button disabled={!data} onClick={()=>{select('');refresh(r=>r+1)}}>Rescan</button></div>
+      <div className="opButtons"><Button disabled={!data} onClick={()=>{select('');refresh(r=>r+1)}}>Rescan</Button></div>
     </div>
     {!data?<p role="status">Checking local configuration…</p>:data.error?<p role="alert">Could not read local configuration. Reload the dashboard and try again.</p>:<>
       <div className="machineSummary">
@@ -51,8 +54,8 @@ export function Machine({session,feeds,open}){
           return <div key={key} className="machineRow">
             <div><strong>{label}</strong><small>Kubernetes · {key==='lab'?'Local lab':'Kubeconfig'}</small></div>
             <code>{watches.length?watches.map(w=>w.address+' · '+w.state).join(', '):data.namespaces?.[key]||'default'}</code>
-            <div className="opButtons"><button disabled={offline} onClick={()=>open({action:'add',choices:data,context:key})}>
-              {watches.length?'Add watch':'Review context'}</button></div>
+            <div className="opButtons"><Button disabled={offline} onClick={()=>open({action:'add',choices:data,context:key})}>
+              {watches.length?'Add watch':'Review context'}</Button></div>
           </div>
         })}
         {entries.map(row=>{
@@ -62,8 +65,8 @@ export function Machine({session,feeds,open}){
             <div><strong>{row.label}</strong><small>{row.app} · {row.transport}</small></div>
             <code>{row.problem||row.address}</code>
             {active?<code data-state={source.state}>{source.state}</code>:row.problem?<small>Unavailable</small>:
-              <div className="opButtons"><button disabled={offline} aria-label={'Review '+row.app+' '+row.label}
-                onClick={()=>open({action:'connect',row,source})}>{source?'Reconnect':'Review'}</button></div>}
+              <div className="opButtons"><Button disabled={offline} aria-label={'Review '+row.app+' '+row.label}
+                onClick={()=>open({action:'connect',row,source})}>{source?'Reconnect':'Review'}</Button></div>}
           </div>
         })}
         {!clusters.length&&!entries.length&&<p>{app||search?'No matching configurations.':'No local entries found. Use Connect source to add a server manually.'}</p>}
@@ -73,15 +76,13 @@ export function Machine({session,feeds,open}){
 }
 
 export function Verified({chosen}){
-  return <label className="gwTrust"><input type="checkbox" name="verified" defaultChecked={chosen}/>Only a supervised execution can read here. An agent that connects with a key is refused.</label>
+  return <Check className="gwTrust" name="verified" defaultChecked={chosen}>Only a supervised execution can read here. An agent that connects with a key is refused.</Check>
 }
 
 export function ReviewServer({session,intent:{row,source},close}){
-  const dialog=useRef()
   const [pending,wait]=useState(false)
   const [error,fail]=useState('')
   const local=row.transport==='stdio'
-  useEffect(()=>{dialog.current.showModal()},[])
   async function submit(e){
     e.preventDefault()
     const form=new FormData(e.currentTarget)
@@ -97,20 +98,19 @@ export function ReviewServer({session,intent:{row,source},close}){
       wait(false)
     }
   }
-  return <dialog className="netDialog gwDialog" ref={dialog} aria-label="Review MCP server"
-    onCancel={e=>{e.preventDefault();if(!pending)close()}}>
+  return <Dialog className="gwDialog" label="Review MCP server" busy={pending} close={close}>
     <form onSubmit={submit}>
       <code>{row.app} · {row.transport} · {row.address}</code>
       <h2>Connect {row.label}?</h2>
       <p>{local?'Starts a separate process as your user with the arguments and environment configured in '+row.app+'. Package runners may download and execute code. Review the full command in that app first.':
         'Contacts this endpoint over Streamable HTTP. Sign-in sessions from other apps are unavailable here.'}</p>
       <p>Lists tools now and every minute until disconnect or host restart. Agents share this connection and need separate approval for each new read scope.</p>
-      <label>Connection name<input name="name" autoComplete="off" required maxLength={64} defaultValue={source?.name||connectionName(row.app+' / '+row.label)}/></label>
-      <label className="gwTrust"><input type="checkbox" name="confirmed" required/>I trust this {local?'command and its configured settings':'endpoint'} and want to connect it.</label>
+      <Field label="Connection name" name="name" autoComplete="off" required maxLength={64} defaultValue={source?.name||connectionName(row.app+' / '+row.label)}/>
+      <Check className="gwTrust" name="confirmed" required>I trust this {local?'command and its configured settings':'endpoint'} and want to connect it.</Check>
       <Verified chosen={source?.verified}/>
       {error&&<p role="alert">{error}</p>}
-      <div className="opButtons"><button className="opPrimary" disabled={pending}>{pending?'Connecting…':local?'Start and connect':'Connect server'}</button>
-        <button type="button" disabled={pending} onClick={close}>Cancel</button></div>
+      <div className="opButtons"><Button kind="primary" disabled={pending}>{pending?'Connecting…':local?'Start and connect':'Connect server'}</Button>
+        <Button type="button" disabled={pending} onClick={close}>Cancel</Button></div>
     </form>
-  </dialog>
+  </Dialog>
 }

@@ -1,4 +1,5 @@
-import { checks } from './investigation.mjs'
+import {checks} from './investigation.mjs'
+import {Button} from '../../ui/button'
 
 function outcome(scope,events) {
   if (!scope) return ''
@@ -54,16 +55,16 @@ export function AccessMap({model,roles,events,filter,setFilter,select,selected})
               return <div key={s.event.seq} className="dbPath" data-state={s.state}
                 data-muted={!!focused&&!pressed || !!selected&&!s.items.some(t=>t.uid===selected)}>
                 <Wire delta={(edges.length-1)/2-i} live={s.state==='Active'}/>
-                <button aria-pressed={pressed} onClick={pick} title={s.event.trace.fields.join(' · ')}
+                <Button aria-pressed={pressed} onClick={pick} title={s.event.trace.fields.join(' · ')}
                   aria-label={roles[id]+' · '+checks[s.check]+' · '+status}>
                   <b>{checks[s.check]}</b><small>{status}</small>
-                </button>
+                </Button>
                 <Wire live={s.state==='Active'}/>
-                <button title={trace} aria-pressed={!!selected && s.items.some(t=>t.uid===selected)}
+                <Button title={trace} aria-pressed={!!selected && s.items.some(t=>t.uid===selected)}
                   onClick={()=>multi?pick():select(selected===item.uid?'':item.uid)}>
                   <b>{multi?s.items.length+' '+item.kind+'s':item.name}</b>
                   <small>{action} · {multi?'Review UIDs':item.namespace}</small>
-                </button>
+                </Button>
               </div>
             })}
           </div>
@@ -72,7 +73,7 @@ export function AccessMap({model,roles,events,filter,setFilter,select,selected})
     </div>
     {focused ? <div className="dbInspect" data-agent={focused.id}>
       <div className="opRow"><b>{roles[focused.id]} · {checks[focused.check]}</b>
-        <button onClick={()=>setFilter({scope:null})}>Clear permission ×</button></div>
+        <Button onClick={()=>setFilter({scope:null})}>Clear permission ×</Button></div>
       <p>{focused.event.trace.fields.join(' · ')}</p>
       {focused.items.map(t=>{
         const result = results.findLast(row=>row.target?.uid===t.uid)?.event

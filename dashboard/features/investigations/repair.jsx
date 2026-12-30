@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import {useEffect,useState} from 'react'
+import {Button} from '../../ui/button'
 
 export function Route({events,active,position,seek}) {
   const snapshot = events.slice(0,position)
@@ -32,7 +33,7 @@ export function Route({events,active,position,seek}) {
       <input type="range" aria-label="Replay investigation" min="1" max={events.length} value={position}
         onChange={e=>seek(Number(e.target.value))}/>
       </div><code>{position} / {events.length}</code>
-      {position!==events.length && <button onClick={()=>seek(events.length)}>Latest</button>}
+      {position!==events.length && <Button onClick={()=>seek(events.length)}>Latest</Button>}
     </div>}
   </section>
 }
@@ -88,10 +89,10 @@ export function Repair({scope,events,session,select,replay}) {
         <div><b>1 patch · Up to {samples} status checks · {duration}s</b>
           <code>{pending?Math.max(0,Math.ceil((expires-now)/1000))+'s to decide':
             applied?observations.length+' rollout checks':'Awaiting host confirmation'}</code></div>
-        {pending && <div className="opButtons"><button onClick={()=>session.decide('deny',id)}>Deny repair</button>
-          <button className="opPrimary" disabled={now>=expires} onClick={e=>{
+        {pending && <div className="opButtons"><Button onClick={()=>session.decide('deny',id)}>Deny repair</Button>
+          <Button kind="primary" disabled={now>=expires} onClick={e=>{
             if(e.detail<2) session.decide('apply',id)
-          }}>Approve &amp; verify</button></div>}
+          }}>Approve &amp; verify</Button></div>}
       </div>
     </>}
   </section>

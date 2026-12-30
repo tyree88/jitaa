@@ -1,4 +1,6 @@
 import {useEffect,useState} from 'react'
+import {Button} from '../../ui/button'
+import {Field} from '../../ui/field'
 
 // The server lists installed weights and resolves the selected digest again at launch.
 export function useLocalModel(session,enabled=true,role='planner'){
@@ -22,11 +24,11 @@ export function useLocalModel(session,enabled=true,role='planner'){
   const selected=choice || data?.[role]
   const id=problem?'':models.find(m=>m.id===selected)?.id || (choice?'':models[0].id)
   const picker=<div className="modelPicker">
-    {problem?<p role="status">{problem} {data&&<button type="button" onClick={()=>retry(n=>n+1)}>Retry</button>}</p>:
-      <label>Local model<select name="modelId" value={id} required onChange={e=>choose(e.target.value)}>
+    {problem?<p role="status">{problem} {data&&<Button type="button" onClick={()=>retry(n=>n+1)}>Retry</Button>}</p>:
+      <Field label="Local model" as="select" name="modelId" value={id} required onChange={e=>choose(e.target.value)}>
         {!id&&<option value="">Select an available model</option>}
         {models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
-      </select></label>}
+      </Field>}
   </div>
   return {id,picker}
 }

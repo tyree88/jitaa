@@ -7,7 +7,7 @@ import {Readable} from 'node:stream'
 import {gzipSync} from 'node:zlib'
 import {feeds} from '../server/feeds.mjs'
 import {dashboardURL} from '../server/sources.mjs'
-import {activity,calls,evidence,merge,paths,reach,record,selected} from '../app/operations/network.mjs'
+import {activity,calls,evidence,merge,paths,reach,record,selected} from '../features/live-graph/network.mjs'
 
 const run=(hub,input,owner='a')=>hub.command(owner,input,(status,result)=>({status,...result}))
 const span={

@@ -72,7 +72,7 @@ test('AgentCore inventory follows continuation tokens and only projects runtime 
 })
 
 test('a failed sync preserves the last sample and same-name replacement reports both UIDs',async ()=>{
-  const {recordSync}=await import('../app/operations/sync.mjs')
+  const {recordSync}=await import('../features/connections/sync.mjs')
   const snapshot=uid=>({items:[{name:'checkout',uid}],a2a:{id:uid,started:20,returned:58},observedAt:40})
   const first=recordSync({history:[]},snapshot('one'),null)
   assert.equal(first.history[0].duration,38)

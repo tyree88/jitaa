@@ -1,42 +1,19 @@
-import {ConnectAgent,GatewayAccess} from './gateway'
 import {useState} from 'react'
-import {Reach} from './registry'
-import {assignments,called,calls,cut,evidence,label,localRows,paths,record,selected,stamp} from './network.mjs'
+import {ConnectAgent} from '../agents/connect-agent'
+import {GatewayAccess} from '../agents/gateway-access'
+import {Reach} from '../connections/reach'
+import {Calls} from './calls'
+import {Inspect} from './event-details'
+import {evidence,label,localRows,paths,record,selected,stamp} from './network.mjs'
+import {Badge} from '../../ui/badge'
+import {Button} from '../../ui/button'
 
 const hues=['#9bc1ff','#e8a0ec','#7ce1bf','#ffc483','#c3a8ff','#78dce8']
+
 function color(value){
   let n=0
   for(const c of value) n=(n*31+c.charCodeAt(0))>>>0
   return hues[n%hues.length]
-}
-
-function Inspect({row,source,follow,filterTrace,rows,pick}){
-  if(!row) return <p>Select a path to inspect its latest event.</p>
-  const {at,received,source:_,id,seq,kind,trace,parent,spanId,...fields}=row
-  const parentRow=parent && rows.find(r=>r.trace===trace&&r.spanId===parent)
-  return <>
-    <div className="opRow"><h2>Event details</h2><code>{kind}</code></div>
-    <p>{source}</p>
-    <dl>
-      <div><dt>Observed</dt><dd>{new Date(at).toISOString()}</dd></div>
-      {kind==='Trace' && <div><dt>Received</dt><dd>{new Date(received).toISOString()}</dd></div>}
-      {Object.entries({...fields,trace,spanId,parent}).filter(([,value])=>value!=null).map(([key,value])=>
-        <div key={key}><dt>{key}</dt><dd>{key==='duration'?Number(value.toFixed(3))+' ms':String(value)}</dd></div>)}
-    </dl>
-    {kind==='Engine' && <p>Written by the authorization engine. The time is when the gateway received it.</p>}
-    {kind==='Gateway' && row.operation==='Released' && <p>The gateway released this result. It does not see whether the agent received it.</p>}
-    {row.call && <div className="opButtons"><button onClick={()=>follow(row)}>Follow call</button></div>}
-    {trace && <>
-      <div className="opButtons">
-        <button onClick={()=>filterTrace(trace)}>Follow trace</button>
-        {parentRow && <button onClick={()=>pick(parentRow.id)}>Parent span ↗</button>}
-      </div>
-      <p>Reported by the exporter. Trace IDs link spans across sources and do not establish identity. The report proves no permission, gateway decision or delivery.</p>
-    </>}
-    {kind==='Kubernetes' && <p>Object metadata. The watch does not identify the caller.</p>}
-    {kind==='Inventory' && <p>Directory metadata. No permission or invocation is implied.</p>}
-    {kind==='Discovery' && <p>Directory read. Listed capabilities do not establish use or permission.</p>}
-  </>
 }
 
 function save(value){
@@ -58,56 +35,13 @@ function Selection({selection:{source,agent,call},select,feeds,names,roles}){
       {source&&!['run','lab'].includes(source)&&<code>{own?.gateway?.execution?'Execution '+own.gateway.execution:'Connection '+source}</code>}
       {call&&<code>Call {call}</code>}</p>
     <div className="opButtons">
-      {call&&source&&<button onClick={()=>select({source,...(agent&&{agent})})}>All calls</button>}
-      <button onClick={()=>select({})}>Clear selection</button>
+      {call&&source&&<Button onClick={()=>select({source,...(agent&&{agent})})}>All calls</Button>}
+      <Button onClick={()=>select({})}>Clear selection</Button>
     </div>
   </div>
 }
 
-// Where the authority of one call came from, as the engine recorded it, and what is left of it now.
-function Lineage({call:c,feeds}){
-  const known=assignments(feeds),own=known.find(a=>a.assignment===c.assignment)
-  if(!c.assignment) return <p>No grant is recorded for this call.</p>
-  const above=known.find(a=>a.assignment===own?.upstream)
-  const state=a=>a.confirmed==='unknown'?'state not known':a.confirmed.phase+' at '+stamp(a.confirmed.at)
-  const rows=[['Agent',called(feeds,c.execution)+' · Execution '+c.execution],
-    ['Task',!own||own.task==='unknown'?'Not known':own.task??'This engine has no tasks and no delegation'],
-    ['Allowance above',!own||own.upstream==='unknown'?'Not known':!own.upstream?'None. The owner approved this itself.':
-      own.upstream+' · '+(above?called(feeds,above.execution)+' · '+state(above):'Its records are not known')],
-    [own?.delegation?'Allowance':'Grant',c.assignment+' · '+(own?state(own):'state not known')],
-    ['Asked for by',!own||own.requester==='unknown'?'Not known':called(feeds,own.requester)],
-    ['Authority now',cut(feeds)??(own?own.live+(own.live==='Allowed'?' until '+stamp(own.deadline):''):'Not known')]]
-  return <dl className="netLineage" aria-label="Where the authority came from">{rows.map(([name,value])=>
-    <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
-}
-
-// Each gateway call of the selection, newest first. The followed one shows its steps: what the gateway, the engine and the
-// provider did.
-function Calls({rows,names,call,follow,feeds}){
-  const [limit,expand]=useState(12)
-  const all=calls(rows).toReversed()
-  const steps=call?selected(rows,{call}).sort((a,b)=>a.seq-b.seq):[]
-  return <section className="ivBox netCalls" aria-label="Calls and decisions">
-    <div className="opRow"><h2>Calls and decisions</h2><code>{all.length} {all.length===1?'call':'calls'}</code></div>
-    {!all.length&&<p>No gateway call in this selection.</p>}
-    {all.slice(0,limit).map(c=><div key={c.call}>
-      <button className="netCall" aria-pressed={c.call===call} onClick={()=>follow(c)}>
-        <span>{names.get(c.source)}</span><span>{c.tool||'Unknown tool'}{c.target&&' · '+c.target}</span>
-        <b>{c.outcome==='unknown'?'No outcome':c.outcome}</b><code>{stamp(c.phases[0].at).slice(0,12)}</code>
-      </button>
-      {c.call===call&&<Lineage call={c} feeds={feeds}/>}
-      {c.call===call&&<ol className="netSteps">{steps.map(r=><li key={r.id}><b>{r.operation==='Provider answered'?'Provider':r.kind}</b>
-        {' · '+[r.operation,r.decision,r.result].filter(Boolean).join(' · ')} <code>{stamp(r.at)}</code></li>)}</ol>}
-      {c.call===call&&<p>{c.incomplete&&'Older steps of this call are gone. '}{c.receipt?'The gateway does not see whether the agent received the result.':
-        c.outcome==='unknown'?c.phases.some(p=>p.operation==='Invoked')&&(cut(feeds)||feeds.sources.find(s=>s.id===c.source)?.gateway?.closed)?
-          'Nobody recorded an outcome. The provider may have got this call. Check there before you repeat it.':'Nobody recorded an outcome yet.':
-          c.outcome==='Withheld'?'The provider got this call. The end of the access does not undo what it did.':''}</p>}
-    </div>)}
-    {all.length>limit&&<button className="ivUse" onClick={()=>expand(limit+12)}>Show more calls · {all.length-limit} remaining</button>}
-  </section>
-}
-
-export function Network({session,roles,feeds,inventory,focus,panel,selection,select,graph,setGraph}){
+export function LiveGraph({session,roles,feeds,inventory,focus,panel,selection,select,graph,setGraph}){
   const {query,kind,picked,frozen}=graph
   const {source='',agent,call}=selection
   const set=fields=>setGraph(prev=>({...prev,...fields}))
@@ -148,10 +82,10 @@ export function Network({session,roles,feeds,inventory,focus,panel,selection,sel
     <div className="opRow opTitle">
       <h1>{panel}</h1>
       <div className="opButtons">
-        <code className="ivTag"><i data-live={feeds.state==='Connected'&&!frozen}/>{frozen?'View paused':feeds.state}</code>
-        <button onClick={()=>freeze(frozen?null:{rows,feeds,at:new Date().toISOString()})}>{frozen?'Resume':'Pause view'}</button>
-        <button onClick={()=>save(record({feeds:frozen?.feeds||feeds,rows,visible,paused:frozen?.at}))}>Export JSON</button>
-        <button onClick={()=>focus('Connections')}>Manage connections ↗</button>
+        <Badge live={feeds.state==='Connected'&&!frozen}>{frozen?'View paused':feeds.state}</Badge>
+        <Button onClick={()=>freeze(frozen?null:{rows,feeds,at:new Date().toISOString()})}>{frozen?'Resume':'Pause view'}</Button>
+        <Button onClick={()=>save(record({feeds:frozen?.feeds||feeds,rows,visible,paused:frozen?.at}))}>Export JSON</Button>
+        <Button onClick={()=>focus('Connections')}>Manage connections ↗</Button>
         <ConnectAgent {...{session,feeds,inventory}} focus={view=>{if(view!==panel) focus(view);if(view!=='Connections'){reset();freeze(null)}}}/>
       </div>
     </div>
@@ -165,9 +99,9 @@ export function Network({session,roles,feeds,inventory,focus,panel,selection,sel
     <GatewayAccess {...{session,feeds,selection,panel}} select={choose}
       hold={replay?'A replay sends no approval. Open the live graph to approve.':frozen&&'Resume the view to approve. This request waits now.'}/>
     <div className="netSources"  aria-label="Connection activity">
-      {feeds.sources.map(s=><button key={s.id} aria-pressed={s.id===source} onClick={()=>choose(source===s.id?{}:{source:s.id})}>
+      {feeds.sources.map(s=><Button key={s.id} aria-pressed={s.id===source} onClick={()=>choose(source===s.id?{}:{source:s.id})}>
         <i data-active={!s.problem && (s.records||s.lastTrace||s.state==='Active')?'yes':'no'}/><b>{s.name}</b>
-        <small>{label(s)} · {feeds.state!=='Connected'&&'Last known '}{s.state}{s.records?' · '+s.records.length:''}</small></button>)}
+        <small>{label(s)} · {feeds.state!=='Connected'&&'Last known '}{s.state}{s.records?' · '+s.records.length:''}</small></Button>)}
     </div>
     {chosen&&<><Reach source={chosen}/>{!chosen.gateway&&<p>{evidence(chosen).join(' · ')}</p>}</>}
     {replay&&chain.length>0&&<div className="dbScrub">
@@ -186,7 +120,7 @@ export function Network({session,roles,feeds,inventory,focus,panel,selection,sel
         <option value="">All evidence</option>
         {['Engine','Gateway','Trace','Supervisor','Kubernetes','Discovery','Inventory'].map(k=><option key={k}>{k}</option>)}
       </select>
-      <button onClick={()=>reset()}>Reset</button>
+      <Button onClick={()=>reset()}>Reset</Button>
     </div>}
     {shows('Decisions','Replay')&&<Calls {...{rows:mine,names,call,follow,feeds}}/>}
     {shows('Access map','Decisions','Replay')&&<div className="netGrid">
@@ -237,10 +171,10 @@ export function Network({session,roles,feeds,inventory,focus,panel,selection,sel
     </div>}
     {shows('Decisions','Replay')&&<section className="ivBox netLog">
       <div className="opRow"><h2>Event stream</h2><code>Newest received first · UTC</code></div>
-      <div>{visible.map(r=><button key={r.id} aria-pressed={current?.id===r.id} onClick={()=>pick(r)}>
+      <div>{visible.map(r=><Button key={r.id} aria-pressed={current?.id===r.id} onClick={()=>pick(r)}>
         <time>{stamp(r.received).slice(0,12)}</time><span style={{color:color(r.actor)}}>{r.actor}</span>
         <span className="gwEvent">{r.operation}{r.tool&&<small>{r.tool}</small>}</span><span>{r.target}</span><code>{names.get(r.source)}</code>
-      </button>)}</div>
+      </Button>)}</div>
       {!visible.length && <p>No matching events.</p>}
     </section>}
   </div>

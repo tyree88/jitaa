@@ -1,12 +1,21 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Icon, download } from '../icons'
-import {useFeeds} from './registry'
+import {Button} from '../../ui/button'
+import {Field} from '../../ui/field'
+import { Icon, download } from '../../ui/icons'
 import { useRun } from '../use-run'
+import {useFeeds} from '../../features/connections/use-feeds'
+import {Research} from '../../features/investigations/research'
+import {Workloads} from '../../features/investigations/workloads'
+// Every style sheet of the page, in the order that decides which rule wins.
+import '../../features/agents/gateway.css'
+import '../../features/live-graph/network.css'
 import './operations.css'
-import Research from './research'
-import Workloads from './workloads'
+import '../../features/investigations/research.css'
+import '../../features/connections/connections.css'
+import '../../features/investigations/workloads.css'
+import './dashboard.css'
 
 const tools = ['Overview','Access map','Requests','Decisions','Assignments','Workers','Resources','Replay']
 const slug = name=>name.toLowerCase().replaceAll(' ','-')
@@ -42,10 +51,10 @@ function OwnerSignIn({login, initialError}) {
     <h2>Owner sign in</h2>
     <p>Sign in with your workspace owner key. Keys are verified against stored hashes on the host and never saved in the browser.</p>
     <form onSubmit={submit}>
-      <label>Owner key<input type="password" name="key" value={key} onChange={e=>setKey(e.target.value)} required autoComplete="off"/></label>
-      <label>Workspace (optional)<input type="text" name="workspace" value={workspace} onChange={e=>setWorkspace(e.target.value)} maxLength={64} autoComplete="off"/></label>
+      <Field label="Owner key" type="password" name="key" value={key} onChange={e=>setKey(e.target.value)} required autoComplete="off"/>
+      <Field label="Workspace (optional)" type="text" name="workspace" value={workspace} onChange={e=>setWorkspace(e.target.value)} maxLength={64} autoComplete="off"/>
       {error && <p role="alert">{error}</p>}
-      <div className="opButtons"><button type="submit" className="opPrimary" disabled={pending || !key}>{pending ? 'Signing in…' : 'Sign in'}</button></div>
+      <div className="opButtons"><Button type="submit" kind="primary" disabled={pending || !key}>{pending ? 'Signing in…' : 'Sign in'}</Button></div>
     </form>
   </section>
 }
@@ -127,19 +136,19 @@ export default function Operations() {
       <button className="dbFind" onClick={find}><Icon name="Search"/>Find<kbd>⌘ K</kbd></button>
       <h3>Cluster</h3>
       <nav aria-label="Investigation tools">
-        {tools.map(item=><button key={item} aria-label={item}
+        {tools.map(item=><Button key={item} aria-label={item}
           disabled={!canBrowse} aria-current={mode==='workloads' && panel.name===item?'location':undefined}
           onClick={()=>choose('workloads',item)}><Icon name={item}/>{item}
           {item==='Requests' && pending>0 && <code aria-label="Pending requests">{pending}</code>}
-        </button>)}
+        </Button>)}
       </nav>
       <h3>Workspace</h3>
       <nav aria-label="Workspace">
-        {['Live graph','Connections'].map(name=><button key={name} aria-current={panel.name===name?'location':undefined}
+        {['Live graph','Connections'].map(name=><Button key={name} aria-current={panel.name===name?'location':undefined}
           onClick={()=>choose('workloads',name)} aria-label={name}><Icon name={name}/>{name}
-            {name==='Live graph' && waiting>0 && <code aria-label="Gateway requests">{waiting}</code>}</button>)}
-        <button disabled={!canSwitch && current!=='research'} aria-current={mode==='research'?'location':undefined}
-          onClick={()=>choose('research')}><Icon name="Research"/>Project research</button>
+            {name==='Live graph' && waiting>0 && <code aria-label="Gateway requests">{waiting}</code>}</Button>)}
+        <Button disabled={!canSwitch && current!=='research'} aria-current={mode==='research'?'location':undefined}
+          onClick={()=>choose('research')}><Icon name="Research"/>Project research</Button>
       </nav>
       {!workspace && waiting>0 && <button className="gwAlert" onClick={()=>choose('workloads','Live graph')}>Review agent access ↗</button>}
       {!canSwitch && <small className="dbLock">Finish this task to start another.</small>}
@@ -148,7 +157,7 @@ export default function Operations() {
           live.auth?.mode==='verified'?(live.auth.authenticated?live.auth.principal+' · '+live.auth.workspace:'Sign in required'):
           'Local evaluation · unverified loopback cookie'}</code>
         {live.auth?.mode==='verified' && live.auth.authenticated &&
-          <button type="button" onClick={live.logout}>Sign out</button>}
+          <Button type="button" onClick={live.logout}>Sign out</Button>}
       </div>
     </div>
   </aside>

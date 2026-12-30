@@ -22,8 +22,8 @@ import {CallToolRequestSchema,CancelledNotificationSchema,ListToolsRequestSchema
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {playground} from '../server/api.mjs'
-import {ending,evidence,merge,paths,record} from '../app/operations/network.mjs'
-import {advise,ask as query,check,told} from '../app/operations/authority.mjs'
+import {ending,evidence,merge,paths,record} from '../features/live-graph/network.mjs'
+import {advise,ask as query,check,told} from '../features/agents/authority.mjs'
 import {until} from './until.mjs'
 
 const sdk=fileURLToPath(new URL('../../sdk/python',import.meta.url))

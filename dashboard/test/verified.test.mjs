@@ -24,7 +24,7 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js'
 import {feeds} from '../server/feeds.mjs'
 import {Gateway} from '../server/gateway.mjs'
-import {record} from '../app/operations/network.mjs'
+import {record} from '../features/live-graph/network.mjs'
 
 const app=fileURLToPath(new URL('..',import.meta.url))
 const sdk=fileURLToPath(new URL('../../sdk/python',import.meta.url))

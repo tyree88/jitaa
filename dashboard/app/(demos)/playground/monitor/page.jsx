@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Icon, download } from '../../../icons'
+import { Icon, download } from '../../../../ui/icons'
 import { outcome, role, taskFor } from '../../../../server/examples.mjs'
 import { useRun } from '../../../use-run'
 import { eventLabel, modelErrors, Setup, steps, useSetup } from '../../../run-view'

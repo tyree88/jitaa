@@ -1,7 +1,7 @@
-import { Cube } from './investigation'
+import {Cube} from '../../ui/cube'
 
 // Namespace groups come from the same metadata snapshot as the inventory.
-export default function Landscape({context,items,namespace,choose,loading,error}) {
+export function Landscape({context,items,namespace,choose,loading,error}) {
   const groups = new Map()
   for (const item of items) {
     if (!groups.has(item.namespace)) groups.set(item.namespace,[])

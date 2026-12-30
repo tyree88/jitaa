@@ -1,9 +1,11 @@
-import {Registry} from './registry'
 import {useEffect,useState} from 'react'
+import {Registry} from './registry'
 import {recordSync} from './sync.mjs'
-import './connections.css'
+import {Badge} from '../../ui/badge'
+import {Button} from '../../ui/button'
 
 const time = at=>new Date(at).toISOString().slice(11,23)+' UTC'
+
 const external = {
   a2a:['A2A agent','Agent card · Skills','EA_A2A_CARD_URL','A trusted A2A v1 agent card URL. Only the public card is fetched.'],
   mcp:['MCP server','Streamable HTTP · Tools','EA_MCP_URL','A trusted Streamable HTTP endpoint. Sync lists tools without invoking them.'],
@@ -53,7 +55,7 @@ function Source({id,enabled,send}) {
     <div><strong>{name}</strong><small>{scope}</small></div>
     <div><span data-state={status}>{enabled===undefined?'Checking':enabled?status||'Configured':'Not configured'}</span>
       {result && <small>{time(result.observedAt)}</small>}</div>
-    <div className="opButtons">{enabled && <button onClick={read} disabled={status==='Syncing'}>Sync {name}</button>}</div>
+    <div className="opButtons">{enabled && <Button onClick={read} disabled={status==='Syncing'}>Sync {name}</Button>}</div>
     <details>
       <summary>{result?result.name+' · '+result.host+' · '+result.rows.length+' records':'Connection settings'}</summary>
       {result && result.rows.map((row,i)=><div className="cxRecord" key={i}><b>{row.name}</b><code>{row.detail}</code></div>)}
@@ -94,12 +96,12 @@ export function Connections({inventory,session,focus,feeds}) {
   },[])
   return <div className="cx">
     <div className="opRow opTitle"><h1>Connections</h1>
-      <div className="opButtons"><button className="opPrimary" disabled={loading} onClick={refresh}>{loading?'Syncing…':'Sync inventory'}</button></div>
+      <div className="opButtons"><Button kind="primary" disabled={loading} onClick={refresh}>{loading?'Syncing…':'Sync inventory'}</Button></div>
     </div>
     <Registry inventory={inventory} session={session} feeds={feeds} focus={focus}/>
     <section className="ivBox cxPipeline" aria-label="Inventory trace">
       <div className="opRow"><h2>Inventory sync</h2>
-        <code className="ivTag"><i data-live={!!catalog && !error}/>{error?catalog?'Stale · Sync failed':'Sync failed':catalog?time(observedAt):'Connecting…'}</code>
+        <Badge live={!!catalog && !error}>{error?catalog?'Stale · Sync failed':'Sync failed':catalog?time(observedAt):'Connecting…'}</Badge>
       </div>
       {error && <p role="alert">The local inventory request failed. Check the agent, MCP process and Kubernetes context. {catalog && 'Showing the last successful sync.'}</p>}
       {catalog && <>

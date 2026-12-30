@@ -1,4 +1,5 @@
-import {useLocalModel} from './model'
+import {useLocalModel} from '../agents/local-model'
+import {Button} from '../../ui/button'
 
 export function Question({session, ready, question, setQuestion, pin, unpin}) {
   const model=useLocalModel(session)
@@ -16,7 +17,7 @@ export function Question({session, ready, question, setQuestion, pin, unpin}) {
       }}}/>
     <div className="opRow">
       {model.picker}
-      <div className="opButtons"><button className="opPrimary" disabled={!ready || !model.id || !question.trim()}>Investigate →</button></div>
+      <div className="opButtons"><Button kind="primary" disabled={!ready || !model.id || !question.trim()}>Investigate →</Button></div>
     </div>
     <p>{pin?'Restricted to this UID and its related pods.':'Your question determines the scope.'} Each read request and repair needs approval.</p>
   </form>

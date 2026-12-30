@@ -21,7 +21,7 @@ import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/st
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import {merge,record} from '../app/operations/network.mjs'
+import {merge,record} from '../features/live-graph/network.mjs'
 import {until} from './until.mjs'
 
 const app=fileURLToPath(new URL('..',import.meta.url))

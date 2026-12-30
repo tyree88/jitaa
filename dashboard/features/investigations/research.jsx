@@ -1,10 +1,12 @@
-import {useLocalModel} from './model'
-import { useEffect, useRef, useState } from 'react'
+import {useEffect,useRef,useState} from 'react'
+import {useLocalModel} from '../agents/local-model'
 import scope from '../../server/research-scope.json'
-import './research.css'
+import {Button} from '../../ui/button'
 
 const names = { a:'Code', b:'Docs' }
+
 const ids = ['a','b']
+
 const labels = {
   approved:'Task approved', launching:'Creating pod', started:'Pod running', bound:'Pod UID checked',
   catalog:'Scope discovered', granted:'Read access granted', loading:'Loading local model',
@@ -14,7 +16,9 @@ const labels = {
   denied:'Request denied', blockedRelease:'Delivery withheld', failure:'Task failed', exitFailed:'Pod cleanup unconfirmed',
   closed:'Access closed', notStarted:'Pod not started', inconclusive:'Model unavailable', exited:'Worker retired', checkpoint:'Run closed',
 }
+
 const clock = at => new Date(at).toISOString().slice(11,23)
+
 const duration = (start, end) => ((end-start)/1000).toFixed(2)+'s'
 
 function activity(e) {
@@ -126,8 +130,8 @@ function Agent({id,session,inspect}) {
       {busy && <code>{last?.trace?.path || last?.trace?.tool || w.pod || w.execution}</code>}
       {w && !answer && !busy && !issue && <p>No answer published. Earlier releases remain in the access log.</p>}
     </div>
-    {contexts.length>0 && <div className="rsRefs">{contexts.map(e => <button title={e.trace.path} key={e.seq} onClick={()=>inspect({event:e})}>
-      {e.trace.path.split('/').at(-1)} · L{e.trace.data[0]?.line}–{e.trace.data.at(-1)?.line}</button>)}</div>}
+    {contexts.length>0 && <div className="rsRefs">{contexts.map(e => <Button title={e.trace.path} key={e.seq} onClick={()=>inspect({event:e})}>
+      {e.trace.path.split('/').at(-1)} · L{e.trace.data[0]?.line}–{e.trace.data.at(-1)?.line}</Button>)}</div>}
   </section>
 }
 
@@ -152,7 +156,7 @@ function Journal({events,inspect}) {
   </section>
 }
 
-export default function Research({session,mast,download,task='',setTask}) {
+export function Research({session,mast,download,task='',setTask}) {
   const {events,latest,act,busy,error,run} = session
   const [item,inspect] = useState()
   const [editing,setEditing] = useState(false)
@@ -172,21 +176,21 @@ export default function Research({session,mast,download,task='',setTask}) {
   return <div className="ops research dbShell">
     {mast}
     <div className="opBody">
-      <div className="opBar"><button onClick={()=>document.querySelector('.opJournal').scrollIntoView()}>Access log</button>
+      <div className="opBar"><Button onClick={()=>document.querySelector('.opJournal').scrollIntoView()}>Access log</Button>
         <span className="opStatus" data-live={active}>{status}</span>
-        <button disabled={!events.length} title="Includes this question, source excerpts and model inputs" onClick={()=>download(events)}>Export JSON</button></div>
+        <Button disabled={!events.length} title="Includes this question, source excerpts and model inputs" onClick={()=>download(events)}>Export JSON</Button></div>
       <main>
         <div className="opRow opTitle"><h1>Investigate the project</h1><code>Current working tree</code></div>
-        {error && <p role="alert">{error}<button onClick={()=>location.reload()}>Reconnect</button></p>}
+        {error && <p role="alert">{error}<Button onClick={()=>location.reload()}>Reconnect</Button></p>}
         {compose ? <form className="rsComposer" onSubmit={launch}>
           <label htmlFor="mission">Research question</label>
           <textarea id="mission" placeholder="Ask about the code or documentation" value={task} maxLength={500} required onChange={e=>setTask(e.target.value)} rows={2}/>
           <div className="opRow">{model.picker}
-            <div className="opButtons">{editing && <button type="button" onClick={()=>setEditing(false)}>Back</button>}
-              <button className="opPrimary" disabled={busy || !model.id || !task.trim()}>Approve &amp; run</button></div></div>
+            <div className="opButtons">{editing && <Button type="button" onClick={()=>setEditing(false)}>Back</Button>}
+              <Button kind="primary" disabled={busy || !model.id || !task.trim()}>Approve &amp; run</Button></div></div>
           <p>Two Kubernetes pods · Read-only access to the listed files for up to 5 minutes</p>
         </form> : <div className="opRow rsQuestion"><h2>{question}</h2><code>{events[0]?.trace?.selection?.name}</code>
-          {finished && <div className="opButtons"><button className="opPrimary" onClick={()=>{setTask(question);setEditing(true)}}>New task</button></div>}</div>}
+          {finished && <div className="opButtons"><Button kind="primary" onClick={()=>{setTask(question);setEditing(true)}}>New task</Button></div>}</div>}
         {latest && !compose && <section className="rsStrip" aria-label="Agent access">
           <Timing events={events} latest={latest}/>
           {ids.map(id => <div key={id} data-agent={id}><b>{names[id]}</b><Access session={session} id={id}/></div>)}

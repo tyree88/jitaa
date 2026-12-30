@@ -235,7 +235,7 @@ When only the answer to your decision is lost and the host still runs, send the 
 
 ### Facts about access
 
-**Who can do what now, and the record of each fact** lists for the selected agent or connection, or for all, who can do what now, who gave it, until when, how many calls are left and what an end takes along. Code writes every line (`app/operations/authority.mjs`), and no model takes part. Each line names the engine records and gateway events that show it, or says that it is not known. The deadline, the tool and the target come from what the gateway holds now and are named so, because no engine record has them. What a call changed at the provider is always not known. A report of an exporter never counts as access.
+**Who can do what now, and the record of each fact** lists for the selected agent or connection, or for all, who can do what now, who gave it, until when, how many calls are left and what an end takes along. Code writes every line (`features/agents/authority.mjs`), and no model takes part. Each line names the engine records and gateway events that show it, or says that it is not known. The deadline, the tool and the target come from what the gateway holds now and are named so, because no engine record has them. What a call changed at the provider is always not known. A report of an exporter never counts as access.
 
 For a selected agent the first line names the narrowest end that covers all that it holds, and what else ends with it. When two ends are as narrow, it says so and names none. It ends nothing itself.
 

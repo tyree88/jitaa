@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { investigation } from '../app/operations/investigation.mjs'
+import { investigation } from '../features/investigations/investigation.mjs'
 
 const app = {kind:'Deployment',namespace:'test',name:'checkout',uid:'deploy-1'}
 const other = {...app,uid:'deploy-2'}

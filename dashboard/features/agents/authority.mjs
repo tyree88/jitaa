@@ -1,4 +1,4 @@
-import {assignments,called,ending,evidence,issuing,reach} from './network.mjs'
+import {assignments,called,ending,evidence,issuing,reach} from '../live-graph/network.mjs'
 
 // Who can do what now, read from the same snapshot and events as the page. Each fact names the records that prove it. A
 // fact holds IDs and never the name of an agent or a connection, because such a name is text that somebody chose.
