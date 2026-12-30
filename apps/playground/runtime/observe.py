@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 from kubernetes import config
 from kubernetes.config.kube_config import KUBE_CONFIG_DEFAULT_LOCATION, KubeConfigMerger
 from cluster import KINDS, LIMIT, META, collection, get
-from pod import local_api, CONFIG, CONTEXT
+from cluster_settings import local_api, CONFIG, CONTEXT
 
 
 def contexts():

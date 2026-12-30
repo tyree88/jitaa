@@ -5,7 +5,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
-from pod import local_api
+from cluster_settings import local_api
 
 
 def remove(apps, name, uid):

@@ -6,7 +6,8 @@ import time
 
 from authorization import Authority, Capability, MetadataTool, binding
 from cluster import TargetChanged, WatchExpired, changed, checks, inventory, read_status, watch_cursor
-from pod import local_api, CONTEXT, PodAgent, Stopped, supervise
+from cluster_settings import local_api, CONTEXT
+from pod import PodAgent, Stopped, supervise
 from workers import ENGINE
 
 SECONDS = 120

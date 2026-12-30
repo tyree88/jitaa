@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 from shutil import which
 
-from pod import ROOT
+from cluster_settings import ROOT
 
 MODEL = "Qwen3 4B Instruct 2507"
 DIGEST = "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"

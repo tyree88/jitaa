@@ -12,7 +12,8 @@ from authorization import Authority, Capability, MetadataTool, binding
 from examples.postgres.inference import completion
 from planner import LocalModel, PlanningError
 
-from pod import HERE, ROOT, PodAgent, Stopped, supervise
+from cluster_settings import HERE, ROOT
+from pod import PodAgent, Stopped, supervise
 from workers import ENGINE
 
 SCOPE = json.loads((HERE / "research-scope.json").read_text())
