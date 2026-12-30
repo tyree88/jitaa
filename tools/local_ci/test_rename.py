@@ -1,4 +1,4 @@
-"""Offline private-rename regressions; no runner or GitHub calls."""
+"""Offline rename and repository identity regressions; no runner or GitHub calls."""
 import base64
 import unittest
 from unittest.mock import patch
@@ -7,7 +7,7 @@ import controller
 import snapshot
 
 
-class PrivateRename(unittest.TestCase):
+class RepositoryIdentity(unittest.TestCase):
     def test_registration_and_snapshot_pin_jitaa_identity(self):
         self.assertEqual(controller.REPO, "tyree88/jitaa")
         self.assertEqual(snapshot.REPO, "tyree88/jitaa")
@@ -17,15 +17,15 @@ class PrivateRename(unittest.TestCase):
         self.assertIn("--url https://github.com/tyree88/jitaa --token", script)
         self.assertNotIn("tyree88/ephemeral-agents", script)
 
-    def test_private_repo_allowed_public_or_changed_identity_refused(self):
-        repo = {"id": 1499025359, "private": True, "owner": {"id": 24638772}}
+    def test_public_repo_allowed_changed_identity_refused(self):
+        repo = {"id": 1499025359, "private": False, "owner": {"id": 24638772}}
         with patch.object(controller, "api", return_value=repo) as api:
             controller.trusted_repo()
             api.assert_called_once_with("repos/tyree88/jitaa")
-        for changed in ({"private": False}, {"id": 2}, {"owner": {"id": 2}}):
+        for changed in ({"id": 2}, {"owner": {"id": 2}}):
             with self.subTest(changed=changed), patch.object(
                     controller, "api", return_value={**repo, **changed}):
-                with self.assertRaisesRegex(RuntimeError, "identity or visibility"):
+                with self.assertRaisesRegex(RuntimeError, "identity changed"):
                     controller.trusted_repo()
 
     def test_push_authorization_uses_new_workflow_ref_and_checks_bytes(self):
@@ -39,7 +39,7 @@ class PrivateRename(unittest.TestCase):
                "labels": [controller.label_for(run, "acceptance")]}
         workflow = (controller.HERE.parent.parent / ".github/workflows/offline.yml").read_bytes()
         responses = {
-            "repos/tyree88/jitaa": {"id": controller.REPO_ID, "private": True,
+            "repos/tyree88/jitaa": {"id": controller.REPO_ID, "private": False,
                                     "owner": {"id": controller.OWNER_ID}},
             "repos/tyree88/jitaa/git/ref/heads/dev": {"object": {"sha": "abc"}},
             "repos/tyree88/jitaa/contents/.github/workflows/offline.yml?ref=abc": {

@@ -45,8 +45,8 @@ def repo_path(path):
 
 def trusted_repo():
     repo = api(f"repos/{REPO}")
-    if repo["id"] != REPO_ID or not repo["private"] or repo["owner"]["id"] != OWNER_ID:
-        raise RuntimeError("Repository identity or visibility changed")
+    if repo["id"] != REPO_ID or repo["owner"]["id"] != OWNER_ID:
+        raise RuntimeError("Repository identity changed")
 
 
 def label_for(run, name):

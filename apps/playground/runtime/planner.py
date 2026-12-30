@@ -8,7 +8,7 @@ from pathlib import Path
 from examples.postgres.agent import unique_fields
 from examples.postgres.inference import completion, model
 from health import FIELDS
-from pod import ROOT
+from cluster_settings import ROOT
 
 from local_models import MODEL, DIGEST, resolve_model
 

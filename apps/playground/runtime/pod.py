@@ -1,20 +1,16 @@
 """Disposable cluster workers. Only the host has Kubernetes credentials."""
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, suppress
 import json
-from pathlib import Path
 import secrets
 import select
 import subprocess
 import sys
 import threading
 import time
-from urllib.parse import urlparse
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
-CONFIG = ROOT / ".scratch/operations/kubeconfig"
-NAMESPACE = "ea-research"
-CONTEXT = "kind-ea-824c"
+from cluster_settings import CONFIG, CONTEXT, HERE, NAMESPACE, local_api
+from workers import bindings
+
 IMAGE = "python:3.12-slim"
 KUBE = ["kubectl", "--kubeconfig", str(CONFIG), "--context", CONTEXT, "-n", NAMESPACE]
 OUTPUT = threading.Lock()
@@ -28,16 +24,6 @@ def send(alias, kind, **fields):
 def kube(*args, data=None, timeout=12):
     return subprocess.run([*KUBE, "--request-timeout=10s", *args], input=data or "", text=True,
                           capture_output=True, check=True, timeout=timeout).stdout
-
-
-@contextmanager
-def local_api():
-    from kubernetes import config
-    with config.new_client_from_config(config_file=str(CONFIG), context=CONTEXT, persist_config=False) as api:
-        endpoint = urlparse(api.configuration.host)
-        if endpoint.scheme != "https" or endpoint.hostname != "127.0.0.1":
-            raise ValueError("Expected the local kind endpoint")
-        yield api
 
 
 def delete_worker(name, uid):
@@ -89,12 +75,6 @@ def pod_spec(name):
 
 class Stopped(Exception):
     pass
-
-
-def bindings():
-    # Not at the top: observe.py and other scripts import this file without the repository root on the path.
-    from workers import bindings
-    return bindings()
 
 
 class _PodWorker:

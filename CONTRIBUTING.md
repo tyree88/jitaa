@@ -11,11 +11,18 @@ Thank you for your interest in contributing to **JITAA (Just-in-Time Agent Acces
 
 ## Local Checks Before Opening a Pull Request
 
-From the repository root:
+Run these from the repository root. [offline.yml](.github/workflows/offline.yml) is the full list that a pull request must pass.
 
 ```sh
 # Offline Python core and acceptance suite (no Cargo, Docker, or cloud account required)
 python3 -m unittest discover -s tests -v
+```
+
+When changing `rust/bench` or `tools/local_ci`:
+
+```sh
+python3 -B -m unittest discover -s rust/bench -v
+python3 -B -m unittest discover -s tools/local_ci -v  # As root, set PYTHONDONTWRITEBYTECODE=1.
 ```
 
 When changing files under `rust/`:
@@ -24,8 +31,26 @@ When changing files under `rust/`:
 cargo fmt --manifest-path rust/Cargo.toml --check
 cargo clippy --manifest-path rust/Cargo.toml --locked --offline --all-targets -- -D warnings
 cargo test --manifest-path rust/Cargo.toml --locked --offline
-cargo test --manifest-path rust/host/Cargo.toml --locked
-cargo test --manifest-path rust/service/Cargo.toml --locked
+for part in host service; do
+  cargo fmt --manifest-path rust/$part/Cargo.toml --check
+  cargo clippy --manifest-path rust/$part/Cargo.toml --locked --all-targets -- -D warnings
+  cargo test --manifest-path rust/$part/Cargo.toml --locked
+done
+# The service suite runs this binary.
+cargo build --manifest-path rust/service/Cargo.toml --locked
+python3 -B -m unittest discover -s tests -p rust_service_suite.py -v
+```
+
+When changing files under `apps/playground`:
+
+```sh
+python3 -m pip install kubernetes==29.0.0
+# The Rust host tests run this binary. Without Rust, skip this line and use EA_SKIP_RUST=1 npm test.
+cargo build --manifest-path rust/service/Cargo.toml --locked
+cd apps/playground
+npm ci
+npm test
+npm run build
 ```
 
 When changing documentation or UI files:

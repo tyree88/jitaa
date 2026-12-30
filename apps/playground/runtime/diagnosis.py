@@ -10,7 +10,8 @@ from cluster import TargetChanged, inventory
 from diagnostic import session
 from planner import LIMIT, LocalModel, PlanningError, Workspace, resolve
 from health import FIELDS, confirm, health, related
-from pod import local_api, CONTEXT, PodAgent, Stopped, supervise
+from cluster_settings import local_api, CONTEXT
+from pod import PodAgent, Stopped, supervise
 from workers import ENGINE
 from workloads import SECONDS
 from repair import apply_and_verify, proposal, SAMPLES, DURATION

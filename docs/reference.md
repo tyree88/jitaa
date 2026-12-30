@@ -104,7 +104,7 @@ With the dashboard running, open <http://127.0.0.1:3100/playground> for a script
 - **`sdk/` (optional worker clients):** [`sdk/python/`](../sdk/python/README.md) (`ephemeral-agents-local`) and single-file [`sdk/js/client.mjs`](../sdk/js/README.md) connecting workers to the local loopback MCP gateway or `ephemeral-service`; hold no policy or credentials.
 - **`examples/` (minimal integrations):** `task/` (`k3s` read), `postgres/` (write ledger), and `delegation/` (in-host specialist review; not delegated grants).
 - **`apps/playground/` (reference app):** Next.js Playground, Operations UI, and local `127.0.0.1` MCP gateway.
-- **`lab/`, `docs/`, `tests/`, `tools/local_ci/`:** Identity fixture, user/API guides and principles, offline/parity/container test suites, and legacy private-VM CI controller helpers (hosted CI uses `.github/workflows/`).
+- **`lab/`, `docs/`, `tests/`, `tools/local_ci/`:** Identity fixture, user/API guides and principles, offline/parity/container test suites, and the local CI controller that runs the maintainer's `dev` checks.
 
 *Protocol limits:* MCP support today is the local `127.0.0.1` loopback gateway in `apps/playground/` (not remote/hosted MCP), and `examples/delegation/` routes specialists inside one host (not cross-service A2A).
 

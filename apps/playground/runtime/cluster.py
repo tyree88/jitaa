@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import json
 import re
 
-from pod import NAMESPACE
+from cluster_settings import NAMESPACE
 
 # No API paths or selectors come from a task, worker, or browser.
 KINDS = {

@@ -7,9 +7,10 @@ on:
 permissions:
   contents: read
 
+# The owner's own dev changes run on the maintainer's Mac (tools/local_ci). Everything else, forks included, stays on GitHub's machines.
 jobs:
   acceptance:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == github.repository_owner && (github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('ea-dev-{0}-{1}-acceptance', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,7 +39,7 @@ jobs:
       - run: python3 -B -m unittest discover -s tools/local_ci -v
 
   rust-decisions:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == github.repository_owner && (github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('ea-dev-{0}-{1}-rust-decisions', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 10
     defaults:
       run:
@@ -88,7 +89,7 @@ jobs:
       - run: ./package.sh "$RUNNER_TEMP/packages"
 
   rust-python-binding:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == github.repository_owner && (github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('ea-dev-{0}-{1}-rust-python-binding', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,7 +124,7 @@ jobs:
       - run: python3 -B -m unittest discover -s tests -p cutover_rehearsal.py -v
 
   postgres:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == github.repository_owner && (github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('ea-dev-{0}-{1}-postgres', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,7 +157,7 @@ jobs:
       - run: python3 -B -m unittest discover -s tests -p test_first_tool.py -v
 
   playground:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == github.repository_owner && (github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('ea-dev-{0}-{1}-playground', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 25  # Both engines took 14 minutes on a slow runner.
     defaults:
       run:

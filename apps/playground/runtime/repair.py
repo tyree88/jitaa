@@ -5,7 +5,7 @@ import time
 from authorization import Authority, Capability, MetadataTool, binding
 from cluster import TargetChanged, collection, identity, number, status_object
 from health import related, ports, mismatch
-from pod import CONTEXT
+from cluster_settings import CONTEXT
 from workers import ENGINE
 
 SAMPLES = 60
