@@ -10,7 +10,9 @@ Each VM is fresh, with no host mounts, forwarded SSH agent, host Docker socket o
 
 ## Public repository
 
-The repository is public, so a fork can edit its workflow and request the label of a waiting local runner. GitHub may then assign that job to the guest. The root-owned pre-job hook compares the repository, actor, run, attempt, job and commit with the approved ones and fails the job before its steps run. The controller then stops. The guest holds no host login, no host files and no private-network access. Keep **Settings > Actions > General > Require approval for all external contributors** on, so such a job does not start without the maintainer. No real fork run has tested this.
+The repository is public, so a fork can edit its workflow and request the label of a waiting local runner. GitHub may then assign that job to the guest. The root-owned pre-job hook compares the repository, actor, run, attempt, job and commit with the approved ones. On a mismatch it kills the runner processes, because a failed hook alone still lets steps with `always()` or `failure()` run. The controller then stops and needs an inspection. The guest holds no host login, no host files and no private-network access. Keep **Settings > Actions > General > Require approval for all external contributors** on, so such a job does not start without the maintainer. No real fork run has tested this.
+
+The local machines are ARM64. A change into `dev` therefore gets no Linux x64 run until its release pull request into `main`, which uses GitHub's machines.
 
 ## Runtime identity (local pilot finding)
 
