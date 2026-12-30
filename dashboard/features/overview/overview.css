@@ -1,0 +1,92 @@
+/* The access overview: flat panels, small type and tables, so that many agents fit on one screen. */
+.ov { --card:#111214; --on:#1f9d8b; --bad:#e0662f; --idle:#7d7a72; display:grid; gap:14px; padding:22px 0 40px; font-size:14px }
+.ov h1 { font-size:24px; letter-spacing:-.01em }
+.ops .ov h2 { font-size:15px; letter-spacing:0; font-weight:650 }
+.ovTop,.ovHead,.ovStatus,.ovLegend,.ovLegend span,.ovTabs { display:flex; align-items:center }
+.ovTop { justify-content:space-between; gap:16px; flex-wrap:wrap }
+.ovTop p { color:var(--ink-dim); font-size:13px; margin-top:4px }
+.ov .opButtons button,.ovHead>button { padding:7px 13px; font-size:13px; border-radius:7px }
+.ovTop .ivTag { display:inline-flex }
+.ovTiles { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px }
+.ovTile { display:grid; justify-items:start; justify-content:start; gap:3px; text-align:left; padding:13px 16px; border:var(--line); border-radius:8px; background:var(--card) }
+.ovTile span { color:var(--ink-dim); font-size:13px; font-weight:500 }
+.ovTile strong { font-size:30px; line-height:1.1; font-weight:650; font-variant-numeric:proportional-nums }
+.ovTile small { color:var(--ink-dim); font-size:12.5px }
+.ovTile:hover { border-color:#eae7d940; background:#17181b }
+.ovTile[data-tone=wait] { border-color:var(--gold-hi); box-shadow:inset 3px 0 var(--gold-hi) }
+.ovTile[data-tone=bad] { border-color:var(--bad); box-shadow:inset 3px 0 var(--bad) }
+.ovPanel { border:var(--line); border-radius:8px; background:var(--card); min-width:0; display:flex; flex-direction:column }
+.ovHead { gap:12px; padding:11px 16px; border-bottom:var(--line); min-height:52px; flex-wrap:wrap }
+.ovHead small { color:var(--ink-dim); font-size:12.5px }
+.ovHead>:is(button,input):last-child { margin-left:auto }
+.ovHead>button { color:var(--ink-dim); border:var(--line) }
+.ovHead input { background:#0c0d0f; color:var(--ink); border:1px solid #ffffff24; border-radius:7px; padding:8px 11px; font:400 13px var(--font-display); width:min(270px,100%) }
+.ovTabs { gap:2px; flex-wrap:wrap }
+.ovTabs button { padding:6px 11px; border-radius:6px; font-size:13px; font-weight:500; color:var(--ink-dim) }
+.ovTabs button[aria-pressed=true] { background:#ffffff12; color:var(--ink) }
+.ovScroll { overflow:auto }
+.ov table { width:100%; border-collapse:collapse; font-size:13.5px; font-variant-numeric:tabular-nums }
+.ov th { text-align:left; font-size:12px; font-weight:500; color:var(--ink-dim); padding:9px 16px; border-bottom:var(--line); white-space:nowrap }
+.ov td { padding:7px 16px; border-bottom:1px solid #eae7d90f; height:46px; white-space:nowrap }
+.ov tbody tr:last-child td { border-bottom:0 }
+.ov tbody tr:hover { background:#ffffff06 }
+.ovAccess tr[data-tone=wait] { background:var(--gold-hi-a08) }
+.ovAccess tr[data-tone=wait] td:first-child { box-shadow:inset 3px 0 var(--gold-hi) }
+.ovNum { text-align:right!important }
+td.ovNum>button { display:inline-flex; padding:5px 12px; border-radius:6px; font-size:13px; min-width:72px }
+td.ovNum>button:not([class]) { border:var(--line); color:var(--ink-dim) }
+.ovNum[data-soon=true] { color:var(--gold-hi); font-weight:600 }
+.ovName { display:inline; font-weight:600; text-align:left; text-decoration:underline; text-decoration-color:#eae7d938; text-underline-offset:3px }
+.ovStatus { display:inline-flex; gap:7px; white-space:nowrap }
+.ovStatus i,.ov [data-kind] { width:8px; height:8px; border-radius:50%; flex:none; background:var(--idle) }
+.ovStatus[data-tone=wait] i { background:var(--gold-hi) }
+.ovStatus[data-tone=on] i { background:var(--on) }
+.ovStatus[data-tone=bad] i { background:var(--bad) }
+.ovMeter { display:inline-block; vertical-align:middle; width:56px; height:4px; margin-right:9px; border-radius:2px; background:#1f9d8b3d; overflow:hidden }
+.ovMeter i { display:block; height:100%; background:var(--on) }
+.ovHide { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden }
+.ov .ivUse { padding:12px 16px; font-size:13px }
+.ovEmpty { padding:18px 16px; color:var(--ink-dim) }
+.ovGrid { display:grid; grid-template-columns:minmax(0,1.7fr) repeat(2,minmax(0,1fr)); gap:14px }
+.ovLegend { gap:18px; padding:12px 16px 0; font-size:13px; color:var(--ink-dim) }
+.ovLegend span { gap:7px }
+.ovLegend b { color:var(--ink); font-weight:600 }
+.ov [data-kind] { border-radius:2px }
+.ov [data-kind=released] { background:var(--on) }
+.ov [data-kind=stopped] { background:var(--bad) }
+.ovCalls .ovScroll { max-height:236px; margin-top:8px }
+.ovChart { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 10px; padding:16px; font-size:12px; color:var(--ink-dim) }
+.ovAxis { display:flex; flex-direction:column; justify-content:space-between; text-align:right; margin-block:-8px }
+.ovPlot { position:relative; display:flex; height:170px; background:linear-gradient(#eae7d912 1px,transparent 1px) 0 0/100% 50%; border-bottom:1px solid #eae7d930 }
+.ovBar { flex:1; height:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; gap:2px; z-index:1 }
+.ovBar:hover { background:#ffffff08 }
+.ovBar i[data-kind] { width:min(70%,16px); height:auto; min-height:3px; border-radius:0; flex:none }
+.ovBar i[data-kind]:first-child { border-radius:4px 4px 0 0 }
+.ovMissing { position:absolute; inset:0 auto 0 0; display:grid; place-items:center; background:repeating-linear-gradient(135deg,#ffffff08 0 1px,transparent 1px 7px) }
+.ovTicks { grid-column:2; display:flex; justify-content:space-between }
+.ovTip { position:absolute; z-index:2; bottom:calc(100% - 46px); transform:translateX(-50%); display:grid; gap:4px; min-width:142px; padding:10px 12px; border:1px solid #ffffff2b; border-radius:7px; background:#1c1d21; color:var(--ink); pointer-events:none; box-shadow:0 8px 24px #0007 }
+.ovTip span { display:flex; align-items:center; gap:7px }
+.ovTip em { margin-left:auto; font-style:normal; font-weight:600 }
+.ovList { list-style:none; margin:0; padding:4px 0 }
+.ovList li { display:flex; align-items:center; gap:10px; padding:8px 16px; font-size:13px }
+.ovList li>* { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.ovList li>b { font-weight:600; flex:none; max-width:55% }
+.ovList li>span:not(.ovStatus) { color:var(--ink-dim); flex:1 }
+.ovList .ovStatus { flex:none }
+.netDialog.ovDrawer { margin:0 0 0 auto; height:100dvh; max-height:none; width:min(640px,100vw); border-radius:0; border-width:0 0 0 1px; padding:0 0 24px }
+.netDialog.ovDrawer::backdrop { background:#05060a99; backdrop-filter:none }
+.ovDrawer .ovHead h2 { margin:0 }
+.ovDrawer>:not(.ovHead) { margin:16px }
+@media(max-width:1280px){
+  .ovGrid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .ovCalls { grid-column:1/-1 }
+}
+@media(max-width:850px){
+  .ovTop .ivTag { display:inline-flex }
+.ovTiles { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .ovGrid { grid-template-columns:minmax(0,1fr) }
+  .ovHead>input:last-child { margin-left:0; width:100% }
+}
+td.ovNum>.opPrimary { color:var(--bg); background:var(--gold-hi); font-weight:650 }
+td.ovNum>.opPrimary:hover { color:var(--bg); background:var(--ink) }
+td.ovNum>.gwRevoke { color:#ffab91; border:1px solid #ffab9166 }

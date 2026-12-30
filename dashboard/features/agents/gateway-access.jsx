@@ -10,7 +10,7 @@ import {assignments,called,cut,direct,ending} from '../live-graph/network.mjs'
 import {Countdown} from '../../ui/countdown'
 import {Button} from '../../ui/button'
 
-function AgentAccess({session,source,feeds,selection={},select,hold}){
+export function AgentAccess({session,source,feeds,selection={},select,hold}){
   const [error,fail]=useState('')
   const [busy,wait]=useState('')
   const aside=useId()

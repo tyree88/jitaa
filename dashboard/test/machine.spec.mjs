@@ -41,7 +41,7 @@ test('review machine entries from the agent dialog, sync a stdio server and disc
     await expect(saved).toContainText('Synced')
     await expect(machine).toContainText('1 MCP server synced')
     await expect(saved).toContainText('Only a supervised execution can read here.')
-    await saved.locator('summary').click()
+    await saved.getByRole('button',{name:/^Details of /}).click()
     await expect(saved).toContainText('read_status')
     await click('Disconnect')
     await click('Disconnect source')

@@ -111,7 +111,7 @@ export function ConnectAgent({session,feeds,inventory,focus}){
     try{
       await session.send('feeds',{action:'sample'})
       setSample('')
-      focus('Live graph')
+      focus('Access')
     }catch(err){setSample(err.status===409?'Remove an old connection first.':'Could not start the sample. Check Connections.')}
   }
   return <>
@@ -122,6 +122,6 @@ export function ConnectAgent({session,feeds,inventory,focus}){
       set(false)
       focus('Connections')
       requestAnimationFrame(()=>document.getElementById('machine')?.scrollIntoView({block:'start'}))
-    }} created={()=>{set(false);focus('Live graph')}}/>}
+    }} created={()=>{set(false);focus('Access')}}/>}
   </>
 }

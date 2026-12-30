@@ -96,8 +96,8 @@ export function Connections({inventory,session,focus,feeds}) {
       .catch(()=>{if(current)setFailed(true)})
     return ()=>{current=false}
   },[])
-  return <div className="cx">
-    <div className="opRow opTitle"><h1>Connections</h1>
+  return <div className="cx ov">
+    <div className="ovTop"><div><h1>Connections</h1><p>The tools that agents can ask for, and the apps and agents that ask.</p></div>
       {!deployed&&<div className="opButtons"><Button kind="primary" disabled={loading} onClick={refresh}>{loading?'Syncing…':'Sync inventory'}</Button></div>}
     </div>
     <Registry inventory={inventory} session={session} feeds={feeds} focus={focus}/>

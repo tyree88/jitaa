@@ -1,7 +1,7 @@
 import {useState} from 'react'
 import {Button} from '../../ui/button'
 
-export function AgentKey({credential,dynamic,app,done,finish='Open live graph'}){
+export function AgentKey({credential,dynamic,app,done,finish='Done'}){
   const [status,setStatus]=useState('')
   const endpoint=location.origin+'/ops/mcp'
   const remote=!['127.0.0.1','localhost'].includes(location.hostname)

@@ -11,6 +11,7 @@ import {homedir} from 'node:os'
 import {delimiter,dirname} from 'node:path'
 import {z} from 'zod'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {history as recorded} from './history.mjs'
 import {machine} from './machine.mjs'
 import {dashboardURL,directory,exposed,listMcpTools} from './sources.mjs'
 import {receive} from './telemetry.mjs'
@@ -97,6 +98,7 @@ export function feeds(file=':memory:',origin,deployed){
       UNIQUE(source,dedup));
     CREATE INDEX IF NOT EXISTS recent ON events(owner,seq);
     CREATE TABLE IF NOT EXISTS gaps(source TEXT PRIMARY KEY, dropped INTEGER)`)
+  const log=recorded(db)
   const sources=new Map()
   const listeners=new Map()
   const insert=db.prepare('INSERT OR IGNORE INTO events(seq,owner,source,dedup,row) VALUES(?,?,?,?,?)')
@@ -143,6 +145,7 @@ export function feeds(file=':memory:',origin,deployed){
           const dedup=row.spanId?row.trace+'/'+row.spanId:null
           const seq=++last
           if(insert.run(seq,owner,source,dedup,JSON.stringify(event)).changes) delta.push({...event,seq})
+          log.add(owner,row)
         }
         const old=trim.all(owner,owner,capacity-1)
         for(const row of old) gap.run(row.source)
@@ -364,6 +367,7 @@ export function feeds(file=':memory:',origin,deployed){
     if(deployed&&(['models','machine','connect','contexts'].includes(input.action)||input.config?.route?.local===true||
       ['k8s','aws'].includes(input.config?.type))) return reply(400)
     const machineScope=principal?owner+':'+principal:owner
+    const note=(operation,{cfg})=>log.add(owner,{at:Date.now(),kind:'Owner',actor:cfg.name,operation,target:cfg.type==='gateway'?'MCP gateway':access(cfg),result:cfg.type,...(principal&&{principal})})
     if(input.action==='models'){
       try{return reply(200,await localModels())}catch{return reply(503)}
     }
@@ -379,6 +383,10 @@ export function feeds(file=':memory:',origin,deployed){
         }),
       ])
       return reply(200,{servers:m.servers,issues:m.issues,...k})
+    }
+    if(['history','activity'].includes(input.action)){
+      const found=input.action==='history'?log.search(owner,input):log.count(owner,input)
+      return found?reply(200,found):reply(400)
     }
     if(input.action==='sample'){
       // The owner's own two commands, sent for them. The agent still has to ask, and only the owner approves.
@@ -467,6 +475,7 @@ export function feeds(file=':memory:',origin,deployed){
         else gateway.emit('Registered')
         return reply(201,{id,credential})
       }
+      note('Connection added',source)
       publish(owner,id)
       return reply(201,{id,token})
     }
@@ -499,6 +508,7 @@ export function feeds(file=':memory:',origin,deployed){
     if(input.action==='rotate' && !['k8s','gateway'].includes(s.cfg.type)){
       const token=s.cfg.type==='app'?appKey():key()
       db.prepare('UPDATE sources SET token=? WHERE id=?').run(digest(token),s.id)
+      note('Key replaced',s)
       // The old key opened these runs.
       const ended=await Promise.all(runs(s).filter(r=>r.gateway?.over===false).map(r=>r.gateway.finish('Revoked',principal)))
       return reply(200,{id:s.id,token,...(ended.includes(false)&&{outcome:'unconfirmed'})})
@@ -509,6 +519,7 @@ export function feeds(file=':memory:',origin,deployed){
       next.records=s.records
       next.updated=s.updated
     }else if(input.action==='remove'){
+      note('Connection removed',s)
       const ended=[]
       // An execution stays listed until its end is known, so that the disconnect of a source still finds it and waits too.
       if(s.gateway?.over===false) ended.push(await s.gateway.finish('Revoked',principal))

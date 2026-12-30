@@ -15,7 +15,7 @@ npm start
 
 | Goal | Start here | What to verify |
 | --- | --- | --- |
-| See access approved and ended without your own agent | [Live graph](http://127.0.0.1:3100/operations?view=live-graph) | Choose **Add sample agent** twice, allow the field `status`, then end one assignment. The first agent is blocked and the second still reads. |
+| See access approved and ended without your own agent | [Access](http://127.0.0.1:3100/operations?view=access) | Choose **Add sample agent** twice, review each request, allow the field `status`, then end one read. The first agent is blocked and the second still reads. |
 | Connect an existing source | [Connections](http://127.0.0.1:3100/operations?view=connections) | Review a trusted MCP entry or choose a Kubernetes namespace and kind. Confirm that the source syncs or starts watching. |
 | Supervise an agent | [Live graph](http://127.0.0.1:3100/operations?view=live-graph) | Choose **Connect agent**. Use the [Python client](../sdk/python/README.md) or a [local model](#local-model-selection). Inspect a pending scope, approve it, then revoke while the execution is active. Follow the call to distinguish invocation from release. |
 | Diagnose a workload and verify a change | [Investigations](http://127.0.0.1:3100/operations) | Set up the [dedicated lab](#local-kubernetes-setup) and [repair exercise](#review-a-repair). Review the exact probe change and the rollout evidence. |
@@ -85,7 +85,7 @@ The dashboard provides a per-source write-only key and exporter settings. The [r
 
 Filter secrets before export. The receiver projects identifiers, timing, span status and selected service, agent, tool, RPC, model, pod and target attributes. It drops raw span names, prompts, arguments, replies, headers and status messages. Use service.name, gen_ai.agent.name, gen_ai.operation.name and gen_ai.tool.name for the clearest paths. Propagate trace context across services. Exporter reports can be incomplete, delayed or inaccurate. They cannot grant authority, prove a delivery or change what the gateway recorded, also when they use the names of a gateway call. The dashboard does not infer uninstrumented calls or stream an unfinished span.
 
-The [local host](server/feeds.mjs) stores connector settings, hashed keys and the latest 300 connector observations per browser workspace in the ignored .scratch/operations/feeds.sqlite file on port 3100. Within that window a source, trace ID and span ID identify a retry. Server-sent events send a current snapshot on reconnect, followed by updates. The host numbers every row once and does not use a number again while it runs, so a row that arrives twice counts once and a late one takes its place. It counts the rows that each source lost to the limit, also across a restart, and the live graph shows them as a **Gap**. Host reports and the last 12 local sync samples have separate lifetimes. This is a trusted single-machine workspace with an HTTP-only browser cookie, not enterprise identity or tenant isolation. **Disconnect** stops collection, revokes its key and removes the source's saved observations. Disconnect before clearing browser data. The host may continue collecting after the tab closes.
+The [local host](server/feeds.mjs) stores connector settings, hashed keys and the latest 300 connector observations per browser workspace in the ignored .scratch/operations/feeds.sqlite file on port 3100. Within that window a source, trace ID and span ID identify a retry. Server-sent events send a current snapshot on reconnect, followed by updates. The host numbers every row once and does not use a number again while it runs, so a row that arrives twice counts once and a late one takes its place. It counts the rows that each source lost to the limit, also across a restart, and the live graph shows them as a **Gap**. Host reports and the last 12 local sync samples have separate lifetimes. This is a trusted single-machine workspace with an HTTP-only browser cookie, not enterprise identity or tenant isolation. **Disconnect** stops collection, revokes its key and removes the source's saved observations. The [history](#the-history) stays. Disconnect before clearing browser data. The host may continue collecting after the tab closes.
 
 See [feed checks](test/feeds.test.mjs) for isolation, retention, restart and key rotation. [Browser checks](test/workloads.spec.mjs) exercise Kubernetes watch changes and incoming traces. [Protocol checks](test/sources.test.mjs) use local MCP and A2A endpoints and an offline AWS client.
 
@@ -214,6 +214,12 @@ The stream and the export leave out the task text, credentials, handles, tool ar
 
 This is a single-host prototype. For a session-only agent, possession of the key plus the MCP session identifies a connection and does not attest the process. For a supervised agent the host knows the process that it started, and [no more than that](#who-is-behind-an-execution). An agent with another provider route or credentials can bypass it. Run the agent without those routes for mandatory mediation. Do not expose the local listener as an enterprise identity service. The graph and its export are operational history. The copy of the engine's records in them is not a signed or durable audit.
 
+### The history
+
+**Activity** shows what the host itself recorded: requests for approval, decisions and the owner who made them, the outcome of each call, and connections that were added or removed. Reports of exporters are not in it, because the host cannot vouch for them. The search runs on the host over all kept entries. **Every step** adds the request and the dispatch of each call. **Export CSV** saves up to 10,000 entries of the current search. The chart under **Access** counts the outcomes of calls in the same history and marks the time that it has no entries for.
+
+The history is the table `history` in the stored file, separate from the 300 rows of the live graph. It keeps about the latest 100,000 entries of each workspace, also after a restart and after **Disconnect**. It holds names, IDs and tool names, and no values of a tool. It is for reading only: nobody gets access from it, and it is not a signed audit.
+
 ### After a restart of the host
 
 A restart ends all access, also after a crash. No approval or session comes back, and the new host does not repeat a call or a decision.
@@ -221,7 +227,7 @@ A restart ends all access, also after a crash. No approval or session comes back
 | Kept in the stored file, on port 3100 or in `EA_DATA_DIR` | Gone with the host |
 | --- | --- |
 | Connections. An endpoint is listed again, which calls no tool. An imported command stays **Paused** until you review it again. | Every execution, approval, allowance and waiting request, with the private process that decided them |
-| The latest 300 rows of your browser workspace and a count of the rows that were lost, shown as a **Gap** | The engine's records. The graph says that they are gone, and **Assignments** is empty. |
+| The [history](#the-history). The latest 300 rows of your browser workspace and a count of the rows that were lost, shown as a **Gap** | The engine's records. The graph says that they are gone, and **Assignments** is empty. |
 | Exporter keys, which can only send reports, and the lasting keys of apps, which can only connect and ask | One-time agent keys, MCP sessions and the channels of supervised agents. A worker is refused. It needs a new key, or you start it again. |
 
 On another port nothing is stored. The kept rows are for reading only: no command acts on an execution that has ended, and only **Disconnect** removes its rows. Another browser workspace does not see them. An open page shows no access while the host is away. The new host does not know that page, so reload it.

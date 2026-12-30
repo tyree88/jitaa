@@ -7,13 +7,7 @@
 .netDialog .opButtons { margin-top:20px }
 .netDialog pre { white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.6 var(--font-data); padding:12px; background:var(--black-a26) }
 .netPair { display:grid; grid-template-columns:1fr 1fr; gap:10px }
-.netSource { padding:16px 0 0; border-top:var(--line); margin-top:16px }
-.netSource .opRow>div:first-child { flex:1 1 220px }
-.netSource .opRow>div:nth-child(2) { flex:1 1 180px }
-.netSource small { display:block; color:var(--ink-dim); margin-top:4px; overflow-wrap:anywhere }
-.netSource b[data-failed] { color:var(--live); font:12px var(--font-data) }
-.netSource b[data-failed=true],.netRegistry [role=alert] { color:#ff9e82 }
-.netSource .opButtons button { font-size:13px; padding:8px 13px }
+.netRegistry [role=alert] { color:#ff9e82 }
 .netControls { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto; gap:10px; margin:16px 0 }
 .netControls button { color:var(--gold-hi); padding-inline:12px }
 .netGrid { display:grid; grid-template-columns:minmax(0,1fr) minmax(300px,29%); gap:var(--gap); margin-bottom:var(--gap) }
@@ -54,7 +48,7 @@
   .netPair { grid-template-columns:1fr }
 }
 
-.netSources { display:flex; flex-wrap:wrap; gap:8px }
+.netSources { display:flex; flex-wrap:wrap; gap:8px; max-height:132px; overflow:auto }
 .netSources button { padding:8px 12px; font-size:13px; border:var(--line); background:#111214; border-radius:6px }
 .netSources button[aria-pressed=true] { border-color:var(--gold-hi) }
 .netSources small { color:var(--ink-dim); font-size:12px }
@@ -81,7 +75,6 @@
 .netReach { margin:10px 0 0; font-size:14px; color:var(--ink-dim) }
 .netReach p { margin:4px 0 }
 .netReach b { color:var(--ink); margin-right:8px }
-.netSource strong+code { margin-left:8px }
 .netSources button { flex-wrap:wrap }
 .netSelection { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px 16px; margin:12px 0; padding:10px 16px; border:1px solid var(--gold-a38); border-radius:8px; background:var(--gold-hi-a08); font-size:14px }
 .netSelection p { margin:0; display:flex; flex-wrap:wrap; gap:4px 16px; overflow-wrap:anywhere; min-width:0 }
@@ -93,3 +86,16 @@
 .netSteps code { color:var(--ink-dim) }
 .netCalls :is(button,summary):focus-visible,.netLog button:focus-visible { outline-offset:-3px }
 @media(max-width:700px) { .netCall { grid-template-columns:1fr 1.4fr } }
+
+.netSource td { vertical-align:top }
+.netSource small { display:block; color:var(--ink-dim); margin-top:2px; font-size:12.5px; white-space:normal; overflow-wrap:anywhere }
+.netSource td:first-child { min-width:190px }
+.netSource td:nth-child(2) { white-space:normal; overflow-wrap:anywhere; min-width:160px }
+.netSource td:nth-child(3) { min-width:200px }
+.netSource .opButtons { justify-content:flex-end; flex-wrap:nowrap }
+.ov .netSource tr:first-child td { border-bottom:0; border-top:1px solid #eae7d90f }
+.ov .netSource .acMore td { min-width:0 }
+.netRegistry .ovHead .opButtons { margin-left:auto }
+.netRegistry .ovHead>input:last-child { margin-left:0; width:100% }
+.ov.net>.netControls,.ov.net>.netSelection { margin:0 }
+.ov .netGrid,.ov .netCalls,.ov.cx .ivBox { margin-bottom:0 }

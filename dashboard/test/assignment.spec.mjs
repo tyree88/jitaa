@@ -127,6 +127,7 @@ test('the owner sees which reads a disconnect ends, and only those end',async({p
     await list()
     await approve('gamma')
     await page.goto('http://127.0.0.1:3118/operations?view=connections')
+    await page.getByText(/^Access of each agent/).click()
     const waiting=read('delta')
     await expect(card).toContainText('Requested delta')
     await expect(card).toContainText('End execution ends alpha of Reader, beta of Reader, gamma of Reader, delta of Reader (waiting).')
@@ -199,8 +200,9 @@ test('each connection says what can be seen and stopped there, and shows no cont
     expect(reply.status()).toBe(200)
     await expect(row('Traces')).toContainText(/Last report \d\d:/)
     for(const [name,buttons] of [['Card',['Trace key','Disconnect']],['Runtimes',['Retry','Trace key','Disconnect']],['Traces',['Trace key','Disconnect']]]){
-      await expect(row(name).getByRole('button')).toHaveText(buttons)
+      await expect(row(name).locator('.opButtons').getByRole('button')).toHaveText(buttons)
     }
+    await page.getByText(/^Access of each agent/).click()
     await expect(page.getByRole('button',{name:/^(Approve|Deny|End|Revoke)/})).toHaveText(['End execution','End assignment · alpha'])
     const dialog=page.getByRole('dialog',{name:'Source settings'})
     for(const [name,text] of [['Card',nothing],['Traces',nothing],['Provider',aside]]){
@@ -639,6 +641,7 @@ test('a disconnect names every read and allowance that ends with it, also of ano
       expect((await helper.read(tool)).structuredContent).toEqual({status:tool+' ready'})
     }
     await page.goto(origin+'/operations?view=connections')
+    await page.getByText(/^Access of each agent/).click()
     const dialog=page.getByRole('dialog',{name:'Source settings'}),rows=dialog.getByRole('listitem')
     const open=name=>page.locator('.netSource').filter({has:page.getByText(name,{exact:true})}).getByRole('button',{name:'Disconnect'}).click()
     const row=(name,tool,allowance='')=>new RegExp('^'+name+' · Provider · '+tool+' · .*'+(allowance&&' · Allowance to delegate')+' · Allowed$')
@@ -683,6 +686,7 @@ test('the disconnect of a provider ends the allowances on it, as it says, and no
       expect((await client.callTool({name:'delegate_read',arguments:{allowance:assignment,worker:to,reads:3,seconds:30}})).isError).not.toBe(true)
     }
     await page.goto(origin+'/operations?view=connections')
+    await page.getByText(/^Access of each agent/).click()
     await page.locator('.netSource').filter({has:page.getByText('Provider',{exact:true})}).getByRole('button',{name:'Disconnect'}).click()
     const dialog=page.getByRole('dialog',{name:'Source settings'})
     await expect(dialog).toContainText('Ends 2 reads and 1 allowance in 2 executions.')

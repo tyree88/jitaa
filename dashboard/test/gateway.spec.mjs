@@ -76,7 +76,7 @@ async function verifyRead(page,namespace,name){
   await register(page,'Python observer',true)
   await page.getByText('Show one-time connection key').click()
   const credential=await page.locator('dialog details pre').innerText()
-  await click(page,'Open live graph')
+  await click(page,'Done')
   const python=spawn('python3',['-B','-c',`
 import sys,json
 from jitaa_client import Agent

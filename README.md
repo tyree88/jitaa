@@ -12,7 +12,7 @@ your agent  →  JITAA: may this agent still read this?  →  your tool or datab
 
 **Use it when** several agents read sensitive data and you must be able to stop one of them. For example, two support agents each work on a customer's order, and one starts to read more than it should. You end its access to orders, and it can still finish its reply with what it has. Its next call is refused before it reaches the database, a result that is still on its way is held back, and the other agent keeps working.
 
-![Dashboard. Sample agent 1: access ended, last call blocked, agent still connected. Sample agent 2: active, last call released.](docs/dashboard.png)
+![Dashboard, Access page. Sample agent 2 may read order_status, with 5 of 20 calls used and an End button. Sample agent 1 has no access. 7 calls were released and 3 stopped.](docs/dashboard.png)
 
 *Agent 1 lost its access and is still running. Agent 2 keeps reading.*
 
@@ -52,14 +52,14 @@ npm ci
 npm run dev
 ```
 
-Open <http://127.0.0.1:3100/operations?view=live-graph>.
+Open <http://127.0.0.1:3100/operations?view=access>.
 
 1. **Choose *Add sample agent*.** It connects a made-up order tool and starts a small [agent program](dashboard/server/sample_agent.py). The agent asks to read `order_status` and waits. The tool has not been called.
-2. **Approve it.** Type `status` in *Allowed output fields*, tick the box and choose *Approve access* within 45 seconds. The agent now reads every 6 seconds. The tool also returns an `email`, which the agent never receives, because you did not allow that field.
+2. **Approve it.** Choose *Review* in its row. Type `status` in *Allowed output fields*, tick the box and choose *Approve access* within 45 seconds. The agent now reads every 6 seconds. The tool also returns an `email`, which the agent never receives, because you did not allow that field.
 3. **Add and approve a second sample agent.**
-4. **End the first one.** Choose *End assignment · order_status*, the link at the right of the tool's row, not *End execution*, which ends the agent's whole session. Its next call is blocked before it reaches the tool. Its program keeps running, and the second agent keeps reading.
+4. **End the first one.** Choose *End* in the row of its `order_status`. Its next call is blocked before it reaches the tool. Its program keeps running, and the second agent keeps reading.
 
-Calls, approvals and refusals are listed further down the same page. You can ignore *Local inventory unavailable*, which is about an optional Kubernetes lab. If a request times out, add another sample agent. An approval ends by itself after 5 minutes or 20 calls, which is about 2 minutes at the pace of the sample.
+*Activity* lists each approval, call and refusal. You can ignore *Local inventory unavailable*, which is about an optional Kubernetes lab. If a request times out, add another sample agent. An approval ends by itself after 5 minutes or 20 calls, which is about 2 minutes at the pace of the sample.
 
 ## Run it for your team
 
@@ -149,7 +149,7 @@ Your program and the protected tool are trusted, and only they hold the credenti
 
 ## Limitations
 
-- **Records of decisions are kept in memory**, in the library and in the dashboard. A restart loses them. The dashboard keeps its latest 300 events on disk.
+- **Records of decisions are kept in memory**, in the library and in the dashboard. A restart loses them. The dashboard keeps a history of approvals, calls and ends on disk, but it is not a signed audit log.
 - **No recall of delivered data or committed effects.** Cancellation stops subsequent calls and withholds unreleased results only.
 - **Python is the default engine.** `Authority()` defaults to `engine="python"` (per-assignment grants). Explicit `Task` lifecycle and delegated grants require `engine="rust"`. The `examples/delegation` review runs on the Python engine by default and, on either engine, does not use delegated grants.
 - **Rust is in-memory only.** `engine="rust"` and `ephemeral-service` keep state in memory; restarting ends all live handles. SQLite persistence (`#139`) is Python-only today.

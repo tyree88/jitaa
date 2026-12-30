@@ -69,7 +69,7 @@ Any MCP client with Streamable HTTP works too: use the address above and the hea
 
 - **The key lasts.** Your app uses it each time it starts. Each connection is a run of its own, shown as *name · run 1*, *run 2* and so on, and up to 8 can be open at once. A run whose app stopped without closing it ends after 5 minutes at most.
 - **The key gives no access.** Each run asks for each read. An owner has 45 seconds to approve it. The approval then lasts 5 minutes or 20 calls. After a refusal, a missed request or an end, open a new `Agent` to ask again.
-- **End one read or one run** in the live graph. The other runs go on.
+- **See and end access** under **Access**. It lists who can read what now, with the calls and the time left. **End** stops that one read; open a run to end it whole. The other runs go on.
 - **End the app** with **Disconnect** under Connections. Its key and all its runs stop. **New key** replaces the key and ends the runs that used the old one.
 
 An owner must be there to approve, so an app that has to work unattended does not fit yet.
@@ -83,10 +83,12 @@ To show calls that do not go through the dashboard, connect a source of the type
 | Add an owner | `docker compose run --rm dashboard node owner-key.mjs grace`, then `docker compose restart dashboard`. Owners of one workspace share its connections and approvals. A last word, such as `node owner-key.mjs grace billing`, puts the owner in a workspace of its own. |
 | Remove an owner, or replace a key | Remove the entry from `owners.json` in the volume `data`, restart, and add the owner again for a new key. |
 | Update | `git pull`, then the same `up -d --build` command as before. |
-| Back up | Copy the volume `data`. It holds the key hashes, the connections **with the access tokens of your tools in plain text**, and the latest 300 events of each workspace. Protect it like a password. |
+| Back up | Copy the volume `data`. It holds the key hashes, the connections **with the access tokens of your tools in plain text**, and the history of each workspace. Protect it like a password. |
+| Find out what happened | **Activity** lists approvals, calls, ends and changes of the connections, with the owner who made each decision. Search it, or export it as CSV. It keeps about the latest 100,000 entries of each workspace, also of apps and tools that you disconnected. |
+| Delete the history | Stop the dashboard and delete the rows of the table `history` in `feeds.sqlite` in the volume `data`. |
 | Check that it runs | `docker compose ps`, or `GET /healthz`. |
 
-**A restart ends all access and signs the owners out.** Connections, app keys and the latest events stay. An app connects again with its key, and you approve its reads again.
+**A restart ends all access and signs the owners out.** Connections, app keys and the history stay. An app connects again with its key, and you approve its reads again.
 
 ## Settings
 

@@ -76,17 +76,23 @@ export function LiveGraph({session,roles,feeds,inventory,focus,panel,selection,s
   }
   const follow=row=>choose({source:source||row.source,...(agent&&{agent}),call:row.call})
   const chosen=feeds.sources.find(s=>s.id===source)
+  const waiting=feeds.sources.filter(s=>s.state==='Needs approval').length
   const failed=feeds.sources.filter(s=>s.problem)
   const gaps=feeds.sources.filter(s=>s.dropped||s.decisions?.dropped||s.type==='gateway'&&!s.decisions)
-  return <div className="net">
-    <div className="opRow opTitle">
-      <h1>{panel}</h1>
+  return <div className="net ov">
+    <div className="ovTop">
+      <div><h1>{panel}</h1><p>How calls move from each agent to its tools, as the host sees them.</p></div>
       <div className="opButtons">
         <Badge live={feeds.state==='Connected'&&!frozen}>{frozen?'View paused':feeds.state}</Badge>
         <Button onClick={()=>freeze(frozen?null:{rows,feeds,at:new Date().toISOString()})}>{frozen?'Resume':'Pause view'}</Button>
         <Button onClick={()=>save(record({feeds:frozen?.feeds||feeds,rows,visible,paused:frozen?.at}))}>Export JSON</Button>
         <Button onClick={()=>focus('Connections')}>Manage connections ↗</Button>
-        <ConnectAgent {...{session,feeds,inventory}} focus={view=>{if(view!==panel) focus(view);if(view!=='Connections'){reset();freeze(null)}}}/>
+        <ConnectAgent {...{session,feeds,inventory}} focus={view=>{
+          if(view==='Connections') return focus(view)
+          if(panel!=='Live graph') focus('Live graph')
+          reset()
+          freeze(null)
+        }}/>
       </div>
     </div>
     {feeds.state==='Disconnected' && <p role="alert">Source stream {feeds.closed?'closed. Showing previous data. Reload the page to connect to the host again.':'disconnected. Showing previous data. Reconnecting…'}</p>}
@@ -96,8 +102,8 @@ export function LiveGraph({session,roles,feeds,inventory,focus,panel,selection,s
     ].filter(Boolean).join(', ')).join(' · ')}</p>}
     <Selection {...{selection,select,feeds,names,roles}}/>
     {(frozen||replay)&&<p role="status" className="netGap">{frozen?'View paused at '+frozen.at.slice(11,19)+' UTC. ':'Replay of recorded events. '}The agents below show the live state, and their stop controls act on it.</p>}
-    <GatewayAccess {...{session,feeds,selection,panel}} select={choose}
-      hold={replay?'A replay sends no approval. Open the live graph to approve.':frozen&&'Resume the view to approve. This request waits now.'}/>
+    {panel==='Live graph'&&waiting>0&&<div className="netSelection"><p role="status"><b>{waiting===1?'1 request waits':waiting+' requests wait'} for your approval</b></p>
+      <Button kind="primary" onClick={()=>focus('Access')}>Review</Button></div>}
     <div className="netSources"  aria-label="Connection activity">
       {feeds.sources.map(s=><Button key={s.id} aria-pressed={s.id===source} onClick={()=>choose(source===s.id?{}:{source:s.id})}>
         <i data-active={!s.problem && (s.records||s.lastTrace||s.state==='Active')?'yes':'no'}/><b>{s.name}</b>
@@ -177,5 +183,7 @@ export function LiveGraph({session,roles,feeds,inventory,focus,panel,selection,s
       </Button>)}</div>
       {!visible.length && <p>No matching events.</p>}
     </section>}
+    <GatewayAccess {...{session,feeds,selection,panel}} select={choose}
+      hold={replay?'A replay sends no approval. Open the live graph to approve.':frozen&&'Resume the view to approve. This request waits now.'}/>
   </div>
 }

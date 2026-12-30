@@ -1,5 +1,7 @@
 const icons = {
   'Live graph': 'M2 12h4l3-9 5 18 3-9h5',
+  Access: 'M12 2 4 5v6c0 5 3.4 8.6 8 11 4.6-2.4 8-6 8-11V5zM9 12l2 2 4-4',
+  Activity: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
   Connections: 'M3 7h6v6H3zM15 11h6v6h-6zM9 10h4V7h5v4M6 13v5h6v-4h3',
   'Access map': 'M5 12h6m0 0 5-7m-5 7 5 7M1 10h4v4H1zM16 3h5v5h-5zM16 16h5v5h-5z',
   Requests: 'M3 6h18v13H3zM3 12h5l2 3h4l2-3h5',

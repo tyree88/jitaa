@@ -15,9 +15,13 @@ import './operations.css'
 import '../../features/investigations/research.css'
 import '../../features/connections/connections.css'
 import '../../features/investigations/workloads.css'
+import '../../features/overview/overview.css'
+import '../../features/history/activity.css'
 import './dashboard.css'
 
 const tools = ['Overview','Access map','Requests','Decisions','Assignments','Workers','Resources','Replay']
+// The views of the workspace. They need no cluster and no model, so a deployed dashboard has them all.
+const views = ['Access','Activity','Live graph','Connections']
 const slug = name=>name.toLowerCase().replaceAll(' ','-')
 // The page keeps its state in the address. The selection adds only IDs there, and never a name or a text.
 function address(parts,selection) {
@@ -70,7 +74,7 @@ export default function Operations() {
   const [asked,setPanel] = useState({name:'Overview'})
   // The other panels need the cluster and the models of a developer's machine. A deployed dashboard has neither.
   const deployed = live.auth?.deployed
-  const panel = deployed && asked.name!=='Connections' ? {name:'Live graph'} : asked
+  const panel = deployed && !views.includes(asked.name) ? {name:views[0]} : asked
   const [menu,toggle] = useState(false)
   // One selection for every panel: {source} is an agent, which has one execution, or a connection. A call can narrow it.
   const [selection,setSelection] = useState({})
@@ -91,7 +95,7 @@ export default function Operations() {
   useEffect(() => {
     function restore() {
       const query = new URLSearchParams(location.search)
-      const name = [...tools,'Connections','Live graph'].find(item=>slug(item)===query.get('view'))
+      const name = [...tools,...views].find(item=>slug(item)===query.get('view'))
       setChoice(query.has('research')?'research':'workloads')
       setPanel({name:name || 'Overview'})
       setSelection(readSelection(query))
@@ -103,7 +107,7 @@ export default function Operations() {
   }, [])
   const current = live.latest?.example==='research' ? 'research' : 'workloads'
   const canSwitch = !live.latest || live.latest.phase === 'finished'
-  const workspace = ['Connections','Live graph'].includes(panel.name)
+  const workspace = views.includes(panel.name)
   const mode = workspace ? 'workloads' : canSwitch && choice ? choice : current
   const session = !workspace && live.latest && mode !== current ? {...live, latest:undefined, events:[]} : live
   const brand = <div className="opBrand"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="3.4" aria-hidden="true">
@@ -137,6 +141,14 @@ export default function Operations() {
     </div>
     <div className="dbNav">
       <button className="dbFind" onClick={find}><Icon name="Search"/>Find<kbd>⌘ K</kbd></button>
+      <h3>Workspace</h3>
+      <nav aria-label="Workspace">
+        {views.map(name=><Button key={name} aria-current={panel.name===name?'location':undefined}
+          onClick={()=>choose('workloads',name)} aria-label={name}><Icon name={name}/>{name}
+            {name===views[0] && waiting>0 && <code aria-label="Gateway requests">{waiting}</code>}</Button>)}
+        {!deployed && <Button disabled={!canSwitch && current!=='research'} aria-current={mode==='research'?'location':undefined}
+          onClick={()=>choose('research')}><Icon name="Research"/>Project research</Button>}
+      </nav>
       {!deployed && <><h3>Cluster</h3>
       <nav aria-label="Investigation tools">
         {tools.map(item=><Button key={item} aria-label={item}
@@ -145,15 +157,7 @@ export default function Operations() {
           {item==='Requests' && pending>0 && <code aria-label="Pending requests">{pending}</code>}
         </Button>)}
       </nav></>}
-      <h3>Workspace</h3>
-      <nav aria-label="Workspace">
-        {['Live graph','Connections'].map(name=><Button key={name} aria-current={panel.name===name?'location':undefined}
-          onClick={()=>choose('workloads',name)} aria-label={name}><Icon name={name}/>{name}
-            {name==='Live graph' && waiting>0 && <code aria-label="Gateway requests">{waiting}</code>}</Button>)}
-        {!deployed && <Button disabled={!canSwitch && current!=='research'} aria-current={mode==='research'?'location':undefined}
-          onClick={()=>choose('research')}><Icon name="Research"/>Project research</Button>}
-      </nav>
-      {!workspace && waiting>0 && <button className="gwAlert" onClick={()=>choose('workloads','Live graph')}>Review agent access ↗</button>}
+      {!workspace && waiting>0 && <button className="gwAlert" onClick={()=>choose('workloads',views[0])}>Review agent access ↗</button>}
       {!canSwitch && <small className="dbLock">Finish this task to start another.</small>}
       <div className="dbLinks">
         <code><Icon name="Workers"/>{live.error?'Host unavailable':live.run===undefined?'Connecting…':
