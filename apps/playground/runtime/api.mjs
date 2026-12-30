@@ -1,12 +1,11 @@
 import {createHmac, randomBytes} from 'node:crypto'
 import {selectModel} from './gateway.mjs'
-import {feeds,revision} from './feeds.mjs'
+import {feeds,frame,openStream,revision,send} from './feeds.mjs'
 import {loadPrincipals} from './principals.mjs'
 import { inventoryAgent, cardPath } from './inventory-agent.mjs'
 import { configured, readSource } from './sources.mjs'
 import { PodRun } from './research.mjs'
 import { Recovery } from './recovery.mjs'
-import { createUIMessageStream, pipeUIMessageStreamToResponse } from 'ai'
 import { presets } from './examples.mjs'
 import { Investigation } from './run.mjs'
 import { CheckRequired, check, register } from './principles.mjs'
@@ -17,28 +16,20 @@ const EXPIRED_MSG = 'Operator session expired. Existing grants were not revoked.
 const UNAUTHORIZED_MSG = 'Principal not authorized for this workspace. Existing grants were not revoked.'
 
 function stream(run, response) {
-  const stream = createUIMessageStream({
-    async execute({ writer }) {
-      const send = data => writer.write({ type: 'data-event', data })
-      // A reconnect replays the bounded journal. No command runs on a GET.
-      run.events.forEach(send)
-      if (run.phase === 'finished') return
-      await new Promise(resolve => {
-        function done() {
-          run.listeners.delete(listener)
-          response.off('close', done)
-          resolve()
-        }
-        function listener(event) {
-          send(event)
-          if (event.phase === 'finished') done()
-        }
-        run.listeners.add(listener)
-        response.once('close', done)
-      })
-    },
-  })
-  pipeUIMessageStreamToResponse({ response, stream, headers: { 'Cache-Control': 'no-store' } })
+  openStream(response)
+  // A reconnect replays the bounded journal, in one write so the slow-tab limit of send() cannot cut it.
+  // No command runs on a GET.
+  response.write(run.events.map(frame).join(''))
+  const end = () => response.end('data: [DONE]\n\n')
+  if (run.phase === 'finished') return end()
+  function listener(event) {
+    send(response, event)
+    if (event.phase !== 'finished') return
+    run.listeners.delete(listener)
+    end()
+  }
+  run.listeners.add(listener)
+  response.once('close', () => run.listeners.delete(listener))
 }
 
 // One check at a time for the whole host process, however many listeners it serves.

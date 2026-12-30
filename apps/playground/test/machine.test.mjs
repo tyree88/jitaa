@@ -62,6 +62,16 @@ test('local configuration is inert, reviewed per owner and bound to one gateway 
   assert.equal(data.servers.length,4)
   assert.equal(data.servers.filter(s=>s.problem).length,3)
   assert.doesNotMatch(JSON.stringify(data),/secret-|Hidden|TEST_LOG|machine-fixture/)
+  // A client that does not start is logged here, and the browser learns only its name.
+  const path=process.env.PATH
+  const logged=t.mock.method(console,'error',()=>{})
+  process.env.PATH=home
+  const broken=await scan().finally(()=>{process.env.PATH=path})
+  assert.equal(broken.issue,'Kubernetes client')
+  assert.doesNotMatch(JSON.stringify(broken),/ENOENT|python3/)
+  assert.equal(logged.mock.callCount(),1)
+  assert.equal(logged.mock.calls[0].arguments[1].code,'ENOENT')
+  logged.mock.restore()
   const config=row=>({name:'Local status',id:row.id,version:row.version,confirmed:true})
   const connect=(config,owner)=>send({action:'connect',config},owner)
   const selection=config(data.servers.find(s=>!s.problem))

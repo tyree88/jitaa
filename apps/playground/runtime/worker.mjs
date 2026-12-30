@@ -1,7 +1,7 @@
 import { createConnection, isIP, Socket } from 'node:net'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
-import { checkStatus, registerRegionTool, turn } from './agent.mjs'
+import { checkStatus, turn } from './agent.mjs'
 import { AccessDenied, Worker } from '../../../sdk/js/client.mjs'
 
 // Confirm the internal fixture has no direct PostgreSQL route from this worker.
@@ -41,7 +41,6 @@ if (process.argv[2] === 'inherited') {
     return JSON.parse(value)
   }
 }
-const regionTool = registerRegionTool(exchange)
 
 process.once('disconnect', () => channel.destroy())
 channel.once('close', () => process.exit(0))
@@ -56,7 +55,7 @@ process.on('message', async input => {
     if (!['alpha', 'beta'].includes(input.resource)) {
       return process.send(await checkStatus(exchange, selection, assess, input.quantity))
     }
-    process.send(await turn(regionTool, selection, assess))
+    process.send(await turn(exchange, selection, assess))
   } catch {
     // Discard this connection so a late response cannot become the next answer.
     process.exit(1)

@@ -70,6 +70,16 @@ const managed=new Set(['mcp','a2a','aws'])
 const access=cfg=>cfg.address?cfg.address:cfg.type==='k8s'?cfg.namespace+'/'+cfg.kind:
   cfg.type==='aws'?cfg.region:managed.has(cfg.type)?new URL(cfg.url).host:'OTLP / HTTP'
 
+export function openStream(res){
+  res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Accel-Buffering':'no'})
+  res.flushHeaders()
+}
+export const frame=data=>'data: '+JSON.stringify(data)+'\n\n'
+export function send(res,data){
+  // Slow tabs reconnect to a bounded snapshot instead of queuing events.
+  if(!res.write(frame(data)) && res.writableLength>2*1024*1024) res.destroy()
+}
+
 // Store connector configuration and observations. Execution keys and grants stay in memory.
 // Browser ownership and exporter keys are independent, revocable capabilities.
 export function feeds(file=':memory:',origin){
@@ -103,12 +113,6 @@ export function feeds(file=':memory:',origin){
   function snapshot(owner){
     return {sources:view(owner),events:recent.all(owner,capacity).map(({seq,row})=>({...JSON.parse(row),seq})),
       decisions:forOwner(owner).flatMap(s=>s.decisions.rows).sort((a,b)=>b.seq-a.seq)}
-  }
-  function send(res,data){
-    if(!res.write('data: '+JSON.stringify(data)+'\n\n')) {
-      // Slow tabs reconnect to a bounded snapshot instead of queuing events.
-      if(res.writableLength>2*1024*1024) res.destroy()
-    }
   }
   // The records of the engine stay in memory with their execution, so no other row can push them out of the feed.
   function decided(owner,s,row){
@@ -146,7 +150,7 @@ export function feeds(file=':memory:',origin){
   function stream(owner,res){
     const set=listeners.get(owner)||new Set()
     listeners.set(owner,set)
-    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Accel-Buffering':'no'})
+    openStream(res)
     set.add(res)
     send(res,snapshot(owner))
     const timer=setInterval(()=>res.write(': heartbeat\n\n'),15000)
@@ -320,7 +324,10 @@ export function feeds(file=':memory:',origin){
     if(input.action==='machine'){
       const [m,k]=await Promise.all([
         machine(machineScope).catch(()=>({servers:[],issues:['MCP configuration']})),
-        contexts().catch(()=>({contexts:{},kinds:[],issue:'Kubernetes client'})),
+        contexts().catch(error=>{
+          console.error('Could not list the Kubernetes contexts:',error)
+          return {contexts:{},kinds:[],issue:'Kubernetes client'}
+        }),
       ])
       return reply(200,{servers:m.servers,issues:m.issues,...k})
     }
