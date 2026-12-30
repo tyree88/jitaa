@@ -4,16 +4,16 @@ import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
-import { discover, registerRegionTool, turn } from '../runtime/agent.mjs'
+import { discover, turn } from '../runtime/agent.mjs'
 import { startWorker } from '../runtime/supervisor.mjs'
 
-test('list-only discovery and a replaceable region tool', async () => {
+test('list-only discovery and a replaceable region lookup', async () => {
   const inventory = [{ resource: 'alpha', status: 'unknown' }, { resource: 'beta', status: 'verified' }]
   assert.deepEqual(discover(inventory), ['alpha'])
-  const tool = registerRegionTool(async () => ({ region: 'west' }))
-  assert.deepEqual(await turn(tool, { resource: 'alpha' }), { matchesEast: false })
-  await assert.rejects(turn(tool, { resource: 'alpha', owner: true }))
-  await assert.rejects(turn(tool, { resource: 'alpha', sql: 'unsupported' }))
+  const lookup = async () => ({ region: 'west' })
+  assert.deepEqual(await turn(lookup, { resource: 'alpha' }), { matchesEast: false })
+  await assert.rejects(turn(lookup, { resource: 'alpha', owner: true }))
+  await assert.rejects(turn(lookup, { resource: 'alpha', sql: 'unsupported' }))
 })
 
 test('one application worker continues after denial through a local test endpoint', async t => {

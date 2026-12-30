@@ -2,6 +2,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 from threading import Event
 from types import SimpleNamespace
 import unittest
@@ -10,7 +14,8 @@ from unittest.mock import Mock, patch
 from cluster import TargetChanged, WatchExpired, changed, inventory, project, read_status, watch_cursor
 from engine import EngineProof
 from workloads import Monitor, Stopped
-from pod import delete_worker, supervise, NAMESPACE
+from cluster_settings import NAMESPACE
+from pod import delete_worker, supervise
 from gateway_agent import workloads as run_workloads
 from workers import ENGINE, bindings
 
@@ -311,6 +316,18 @@ class PodWorkerProofTests(EngineProof, unittest.TestCase):
         self.assertEqual(a.verify(chan_a), "a")
         a.stop()
         self.assertIsNone(a.verify(chan_a))
+
+
+class StandaloneImportTests(unittest.TestCase):
+    def test_scripts_without_the_repository_root(self):
+        # PFL-274: npm test sets PYTHONPATH, but the Playground starts these without it.
+        runtime = Path(__file__).resolve().parents[1] / "runtime"
+        env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+        for name in ("observe", "cluster", "gateway_cluster", "local_models", "health"):
+            with self.subTest(name):
+                done = subprocess.run([sys.executable, "-B", "-c", f"import {name}"], cwd=runtime, env=env,
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":

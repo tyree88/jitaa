@@ -188,7 +188,7 @@ python3.12 -m venv "$APP/.venv"
 cp src/workers.py "$APP"
 ```
 
-Copy `workers.py` again whenever you install the packages from another commit. Nothing checks that it belongs to them. The same holds for the Kubernetes adapter, if you use it: `task_status.py`, `cluster.py` and `pod.py` from `apps/playground/runtime`.
+Copy `workers.py` again whenever you install the packages from another commit. Nothing checks that it belongs to them. The same holds for the Kubernetes adapter, if you use it: `task_status.py`, `cluster.py` and `cluster_settings.py` from `apps/playground/runtime`.
 
 Start your program from a copy of `first_tool.py`, without the `ROOT` and `sys.path` lines. Keep `protect`, the Tasks, the Grants and the order of the calls. The parts to replace are in two files:
 

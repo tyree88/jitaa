@@ -79,7 +79,7 @@ export function useRun(base='/play') {
     window.addEventListener('online', online)
     connection.onmessage = ({ data }) => {
       if (data === '[DONE]') return connection.close()
-      const event = JSON.parse(data).data
+      const event = JSON.parse(data)
       if (event.run !== run || event.seq <= count) return
       if (event.seq !== count + 1) {
         setError('Incomplete timeline. Reload to recover the run.')
