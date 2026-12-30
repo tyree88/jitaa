@@ -43,14 +43,14 @@ Use one domain context for the repository. See [domain docs](docs/agents/domain.
 
 ### Product requirements
 
-Use [PRD.md](PRD.md) as the product contract and long-term direction. Before implementing or reviewing an issue, read the relevant PRD outcome and linked GitHub issue, not unrelated requirements. Reference the product outcome and issue in the change review. When the stated outcome is demonstrably verified, update its PRD status and link the exact evidence; distinguish dev-only, released, skipped and unsupported behavior. Retain completed requirements. GitHub Issues and the build plan own the implementation scope and dependencies; do not start future PRD direction without a scoped, authorized issue.
+Use [PRD.md](dev-docs/PRD.md) as the product contract and long-term direction. Before implementing or reviewing an issue, read the relevant PRD outcome and linked GitHub issue, not unrelated requirements. Reference the product outcome and issue in the change review. When the stated outcome is demonstrably verified, update its PRD status and link the exact evidence; distinguish dev-only, released, skipped and unsupported behavior. Retain completed requirements. GitHub Issues and the build plan own the implementation scope and dependencies; do not start future PRD direction without a scoped, authorized issue.
 
 ### Foundational architectural principles
 
-Search the [foundational architectural principles](docs/architecture-principles.md) before design, implementation or review. The file is long, so read the sections for the affected area, not the whole file. Identify the relevant P numbers and check the linked behavior against the current code. Preserve implemented guarantees, describe partial coverage precisely and keep proposals outside the current scope unless explicitly adopted. Surface conflicts with the [architecture requirements](ARD.md) before changing behavior. Update the shared principles and regression links when a guarantee or limitation changes.
+Search the [foundational architectural principles](docs/architecture-principles.md) before design, implementation or review. The file is long, so read the sections for the affected area, not the whole file. Identify the relevant P numbers and check the linked behavior against the current code. Preserve implemented guarantees, describe partial coverage precisely and keep proposals outside the current scope unless explicitly adopted. Surface conflicts with the [architecture requirements](dev-docs/ARD.md) before changing behavior. Update the shared principles and regression links when a guarantee or limitation changes.
 
 ### Engineering pitfalls
 
-1. Before implementation, search [PITFALLS.md](PITFALLS.md) for the affected files, features and runtimes. The file is long, so read the matching rows, not the whole file. Check whether the proposed change could reintroduce a known failure.
+1. Before implementation, search [PITFALLS.md](dev-docs/PITFALLS.md) for the affected files, features and runtimes. The file is long, so read the matching rows, not the whole file. Check whether the proposed change could reintroduce a known failure.
 2. During implementation, record new failure modes and update existing rows when a cause, fix or limitation changes. Keep stable IDs and link the issue, PR and regression evidence. Mark missing or manual coverage explicitly.
-3. In every PR review, report the relevant PFL IDs, checks run, results and remaining risks. If none apply, say so briefly. Follow the [maintenance guide](PITFALLS.md#checks-and-maintenance).
+3. In every PR review, report the relevant PFL IDs, checks run, results and remaining risks. If none apply, say so briefly. Follow the [maintenance guide](dev-docs/PITFALLS.md#checks-and-maintenance).

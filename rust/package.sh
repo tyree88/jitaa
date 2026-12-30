@@ -103,10 +103,10 @@ other/bin/python -I -c "$refused" "No module named '_ephemeral_authorization'"
 # The tests of this commit and the host code that they start, with no product file of the source beside them: no engine,
 # no SDK and no service. The JavaScript client there is the packaged one.
 unset PYTHONPATH EA_RUST_SERVICE
-mkdir -p suite/src suite/sdk/js suite/apps/playground
+mkdir -p suite/src suite/sdk/js suite/dashboard
 cp -R source/tests source/examples suite
 cp source/src/workers.py source/src/_sqlite_*.py suite/src
-cp -R source/apps/playground/test suite/apps/playground/test
+cp -R source/dashboard/test suite/dashboard/test
 cp package/client.mjs suite/sdk/js/client.mjs
 # M3 and M7 on the installed extension: `1,0,1,1`, also beside the frozen control `1,1,1,1`, the broken client, and what
 # was read, released and published in each commissioned run.

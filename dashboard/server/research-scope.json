@@ -1,0 +1,29 @@
+{
+  "a": [
+    "src/authorization.py",
+    "src/workers.py",
+    "src/_sqlite_approval.py",
+    "src/_sqlite_history.py",
+    "dashboard/server/host.py",
+    "tests/test_authorization.py",
+    "tests/test_sqlite_approval.py",
+    "tests/test_sqlite_authorization.py",
+    "dashboard/server/run.mjs",
+    "dashboard/server/api.mjs",
+    "dashboard/server/bridge.mjs",
+    "dashboard/server/supervisor.mjs",
+    "dashboard/server/worker.mjs"
+  ],
+  "b": [
+    "docs/guide.md",
+    "dev-docs/CONTEXT.md",
+    "dev-docs/ARD.md",
+    "dev-docs/PRD.md",
+    "dev-docs/SPEC.md",
+    "docs/architecture-principles.md",
+    "docs/adr/0001-trusted-runtime.md",
+    "docs/bring-your-own-agent.md",
+    "docs/sqlite-recovery.md",
+    "dashboard/README.md"
+  ]
+}

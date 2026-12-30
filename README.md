@@ -33,15 +33,13 @@ Not supported: refunds and other calls that change something through an outside 
 
 | Folder | What it is | Do you need it? |
 | --- | --- | --- |
-| [`apps/playground/`](apps/playground/README.md) | The dashboard, and the gateway that MCP calls go through | Yes, for MCP tools |
+| [`dashboard/`](dashboard/README.md) | The dashboard, and the gateway that MCP calls go through | Yes, for MCP tools |
 | [`src/`](docs/python.md) | The Python library. `pip install .` installs it | Yes, for Python functions |
 | [`sdk/`](sdk/python/README.md) | The Python client that connects your agent to the dashboard. Also a [JavaScript client](sdk/js/README.md), for the Rust engine only | Yes, with the dashboard, unless you use an MCP client |
 | [`examples/`](docs/guide.md#examples--labs) | Example integrations to copy from | Optional |
 | [`docs/`](docs/guide.md) | Guides and reference | Optional |
 | [`rust/`](rust/README.md) | A second engine, which can end a whole task at once | Optional |
-| `lab/`, `tests/`, `tools/` | Checks for people who work on JITAA | No |
-
-The other documents at the top level, such as `PRD.md`, `ARD.md`, `SPEC.md`, `BUILD_PLAN.md` and `PITFALLS.md`, are plans and rules for people who work on JITAA. You do not need them to use it.
+| `dev-docs/`, `lab/`, `tests/`, `tools/` | Plans, specifications and checks for people who work on JITAA | No |
 
 ## Try it in the dashboard
 
@@ -49,14 +47,14 @@ Requires **Node 26**, **Python 3.12** as `python3`, Git, and macOS or Linux. No 
 
 ```sh
 git clone https://github.com/tyree88/jitaa.git
-cd jitaa/apps/playground
+cd jitaa/dashboard
 npm ci
 npm run dev
 ```
 
 Open <http://127.0.0.1:3100/operations?view=live-graph>.
 
-1. **Choose *Add sample agent*.** It connects a made-up order tool and starts a small [agent program](apps/playground/runtime/sample_agent.py). The agent asks to read `order_status` and waits. The tool has not been called.
+1. **Choose *Add sample agent*.** It connects a made-up order tool and starts a small [agent program](dashboard/server/sample_agent.py). The agent asks to read `order_status` and waits. The tool has not been called.
 2. **Approve it.** Type `status` in *Allowed output fields*, tick the box and choose *Approve access* within 45 seconds. The agent now reads every 6 seconds. The tool also returns an `email`, which the agent never receives, because you did not allow that field.
 3. **Add and approve a second sample agent.**
 4. **End the first one.** Choose *End assignment · order_status*, the link at the right of the tool's row, not *End execution*, which ends the agent's whole session. Its next call is blocked before it reaches the tool. Its program keeps running, and the second agent keeps reading.
@@ -126,7 +124,7 @@ Your MCP server must offer HTTP, on `127.0.0.1` or public HTTPS, without a sign-
    To use an MCP client instead, add a Streamable HTTP server with the URL from `EA_MCP_GATEWAY` and the header `Authorization: Bearer <EA_MCP_KEY>`. The client must wait at least 45 seconds for an answer. After it reconnects it needs a new key.
 4. **Approve, watch and end access** in the dashboard, as above.
 
-Remove the direct connection to your tool from the agent: JITAA controls only the calls that go through it. The [dashboard guide](apps/playground/README.md#mcp-enforcement-gateway) has the details, including Kubernetes sources and owner sign-in.
+Remove the direct connection to your tool from the agent: JITAA controls only the calls that go through it. The [dashboard guide](dashboard/README.md#mcp-enforcement-gateway) has the details, including Kubernetes sources and owner sign-in.
 
 ## How it works
 
@@ -151,14 +149,14 @@ Your program and the protected tool are trusted, and only they hold the credenti
 
 | You want to | Go to |
 | --- | --- |
-| Learn the dashboard | [apps/playground/README.md](apps/playground/README.md) |
+| Learn the dashboard | [dashboard/README.md](dashboard/README.md) |
 | Protect Python code | [docs/python.md](docs/python.md) · [docs/guide.md](docs/guide.md) |
 | Connect an agent | [sdk/python/README.md](sdk/python/README.md) · [sdk/js/README.md](sdk/js/README.md) |
 | Run more examples | [Specialist review](examples/delegation/README.md) · [PostgreSQL](examples/postgres/README.md) · [all examples and labs](docs/guide.md#examples--labs) |
 | Install the Rust engine, or see what is checked and the folder layout | [docs/reference.md](docs/reference.md) |
-| Review the security | [SECURITY.md](SECURITY.md) · [ARD.md](ARD.md) · [SPEC.md](SPEC.md) · [docs/adapter-matrix.md](docs/adapter-matrix.md) · [PITFALLS.md](PITFALLS.md) |
-| Read the direction | [PRD.md](PRD.md) · [docs/architecture-principles.md](docs/architecture-principles.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
-| Contribute | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [Issue flow](docs/agents/issue-tracker.md) · [BUILD_PLAN.md](BUILD_PLAN.md) |
+| Review the security | [SECURITY.md](SECURITY.md) · [ARD.md](dev-docs/ARD.md) · [SPEC.md](dev-docs/SPEC.md) · [docs/adapter-matrix.md](docs/adapter-matrix.md) · [PITFALLS.md](dev-docs/PITFALLS.md) |
+| Read the direction | [PRD.md](dev-docs/PRD.md) · [docs/architecture-principles.md](docs/architecture-principles.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
+| Contribute | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [Issue flow](docs/agents/issue-tracker.md) · [BUILD_PLAN.md](dev-docs/BUILD_PLAN.md) |
 
 ## Contributing
 

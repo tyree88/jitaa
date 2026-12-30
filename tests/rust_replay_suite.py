@@ -3,7 +3,7 @@
 Each case runs two real client processes through the protected tool on `Authority(..., engine="rust")`. It asserts the
 reply the client got, the provider calls it added and the records. It proves the engine three ways: the authority is
 the Rust one over the compiled host, the compiled host and the compiled worker bindings count what they decided, and
-every Python decision fails the test if it runs. Evidence and limits: docs/rust-m6-replay.md."""
+every Python decision fails the test if it runs. Evidence and limits: dev-docs/rust-m6-replay.md."""
 
 import inspect
 import json
@@ -403,7 +403,7 @@ class BrokenClientReplay(RustOnly, BrokenSDKCases, unittest.TestCase):
 
     engine = "rust"
     # It replaces `Authority.authorize`, which this engine never calls for a read. The same control on Rust removes
-    # the release check from a build: docs/rust-m6-rules.md.
+    # the release check from a build: dev-docs/rust-m6-rules.md.
     test_control_trusting_cached_allow_discloses_canary = None
     # What this engine needs from outside, and the record of a release and a retry denied while it is missing.
     OUTAGES = {"verifier": "verifier_unavailable", "clock": "clock_unavailable", "log": None}

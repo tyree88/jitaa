@@ -158,7 +158,7 @@ The engine decides twice: at `invoke`, before the provider is asked, and at `rel
 authority.end_task("ann", task_a)
 ```
 
-This stops every Grant of Task A for good. Task B goes on. If Task A ends while the provider is answering, the provider has served the request and the worker still gets nothing. [Another run](../apps/playground/README.md#prove-a-task-scoped-status-read) proves that case and more.
+This stops every Grant of Task A for good. Task B goes on. If Task A ends while the provider is answering, the provider has served the request and the worker still gets nothing. [Another run](../dashboard/README.md#prove-a-task-scoped-status-read) proves that case and more.
 
 ### Compare the two records
 
@@ -188,14 +188,14 @@ python3.12 -m venv "$APP/.venv"
 cp src/workers.py "$APP"
 ```
 
-Copy `workers.py` again whenever you install the packages from another commit. Nothing checks that it belongs to them. The same holds for the Kubernetes adapter, if you use it: `task_status.py`, `cluster.py` and `cluster_settings.py` from `apps/playground/runtime`.
+Copy `workers.py` again whenever you install the packages from another commit. Nothing checks that it belongs to them. The same holds for the Kubernetes adapter, if you use it: `task_status.py`, `cluster.py` and `cluster_settings.py` from `dashboard/server`.
 
 Start your program from a copy of `first_tool.py`, without the `ROOT` and `sys.path` lines. Keep `protect`, the Tasks, the Grants and the order of the calls. The parts to replace are in two files:
 
 | Part | Where it is now | What yours must do |
 | --- | --- | --- |
 | `Server` and `connect` | `first_tool.py` | Go away. Your host connects to your provider with its own credential. |
-| `TaskStatus` | [`task_status.py`](../apps/playground/runtime/task_status.py) | Write your own class with `read(resource, request_id)`. It gets the alias, finds the real object in its own configuration, makes one call and returns a dictionary such as `{"status": value}`. It raises an error for anything unexpected and never tries again. |
+| `TaskStatus` | [`task_status.py`](../dashboard/server/task_status.py) | Write your own class with `read(resource, request_id)`. It gets the alias, finds the real object in its own configuration, makes one call and returns a dictionary such as `{"status": value}`. It raises an error for anything unexpected and never tries again. |
 | `configuration` of the provider | `task_status.py` | A plain dictionary of what decides where a call goes: address, objects, options. Put no secret in it. |
 | `DEFINITION` | `task_status.py` | `Capability("your-name", 1, ("status",))`. The only fields are `status` and `region`. The value can be any JSON value. |
 | `status_tool` and `approve_status` | `task_status.py` | Write your own two. The adapter name, the field and the definition are fixed inside these. Make the same two calls, `MetadataTool(...)` and `authority.approve(...)`, with yours, and keep `task` required. |

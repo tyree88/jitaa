@@ -34,7 +34,7 @@ Reports **within** the claimed `0.1.x` boundary include:
 - A mixed Python/Rust build loading silently when built from `git archive` (`PFL-198`).
 - A regression that allows a write commit after an acknowledged revocation when the store implements `revoke`.
 
-Explicit architectural assumptions and documented non-goals (see [ARD.md](ARD.md), [docs/architecture-principles.md](docs/architecture-principles.md), and [PITFALLS.md](PITFALLS.md)):
+Explicit architectural assumptions and documented non-goals (see [ARD.md](dev-docs/ARD.md), [docs/architecture-principles.md](docs/architecture-principles.md), and [PITFALLS.md](dev-docs/PITFALLS.md)):
 
 - **Trusted host assumption.** JITAA is not a multi-tenant hosted service and does not sandbox hostile code sharing host privileges.
 - **No bypass protection for unmediated credentials.** If a worker holds direct provider credentials or network access around the protected tool, the tool cannot enforce revocation.

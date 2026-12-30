@@ -94,7 +94,7 @@ Note: `ephemeral-agents` packages `authorization` and `_rust_authority` only. Mu
 
 ![Playground recording: the owner approves 2 agents, both read, the owner revokes Agent A, then A is denied and B completes.](playground-revoke.gif)
 
-With the dashboard running, open <http://127.0.0.1:3100/playground> for a scripted run with synthetic inventory, or `/principles` to run the checks tagged to the 47 principles. See [apps/playground/README.md](../apps/playground/README.md).
+With the dashboard running, open <http://127.0.0.1:3100/playground> for a scripted run with synthetic inventory, or `/principles` to run the checks tagged to the 47 principles. See [dashboard/README.md](../dashboard/README.md).
 
 ## Repository layout
 
@@ -103,10 +103,11 @@ With the dashboard running, open <http://127.0.0.1:3100/playground> for a script
 - **`rust/` (opt-in native engine):** Compiled policy core, PyO3 extension (`rust/python`, `engine="rust"` for `Task` lifecycle), and standalone host process (`rust/service`, `ephemeral-service`).
 - **`sdk/` (optional worker clients):** [`sdk/python/`](../sdk/python/README.md) (`ephemeral-agents-local`) and single-file [`sdk/js/client.mjs`](../sdk/js/README.md) connecting workers to the local loopback MCP gateway or `ephemeral-service`; hold no policy or credentials.
 - **`examples/` (minimal integrations):** `task/` (`k3s` read), `postgres/` (write ledger), and `delegation/` (in-host specialist review; not delegated grants).
-- **`apps/playground/` (reference app):** Next.js Playground, Operations UI, and local `127.0.0.1` MCP gateway.
+- **`dashboard/`:** the Next.js app. `app/operations/` holds the dashboard and `app/(demos)/` the guided demos, whose addresses stay the same (`/playground`, `/principles`, `/recovery`). `server/` holds the local `127.0.0.1` MCP gateway, the API and the agents.
+- **`dev-docs/`:** product requirements, architecture requirements, specification, build plan, pitfalls and the records of the Rust work.
 - **`lab/`, `docs/`, `tests/`, `tools/local_ci/`:** Identity fixture, user/API guides and principles, offline/parity/container test suites, and the local CI controller that runs the maintainer's `dev` checks.
 
-*Protocol limits:* MCP support today is the local `127.0.0.1` loopback gateway in `apps/playground/` (not remote/hosted MCP), and `examples/delegation/` routes specialists inside one host (not cross-service A2A).
+*Protocol limits:* MCP support today is the local `127.0.0.1` loopback gateway in `dashboard/` (not remote/hosted MCP), and `examples/delegation/` routes specialists inside one host (not cross-service A2A).
 
 ## Integrations and verification status
 
@@ -121,13 +122,13 @@ How to read the statuses:
 | Layer | Status at version `0.1.0` | Where to look |
 | --- | --- | --- |
 | Python core (`engine="python"`), SQLite / signed-SQLite recovery | **Checked in CI** (`acceptance` job) | [docs/python.md](python.md) · [docs/sqlite-recovery.md](sqlite-recovery.md) |
-| Rust extension (`engine="rust"`), Tasks, nested tasks, chains, delegated grants | **Checked in CI** (`rust-decisions`, `rust-python-binding`; in-memory only) | [rust/README.md](../rust/README.md) · [docs/rust-m9-compatibility.md](rust-m9-compatibility.md) |
+| Rust extension (`engine="rust"`), Tasks, nested tasks, chains, delegated grants | **Checked in CI** (`rust-decisions`, `rust-python-binding`; in-memory only) | [rust/README.md](../rust/README.md) · [dev-docs/rust-m9-compatibility.md](../dev-docs/rust-m9-compatibility.md) |
 | Standalone Rust service (`ephemeral-service`), Python (`ephemeral-agents-local`) & JS clients | **Checked in CI** (`rust-decisions`; reads & findings only) | [sdk/python/README.md](../sdk/python/README.md) · [rust/README.md](../rust/README.md#the-rust-host-as-a-process) |
-| Playground, Operations UI & local loopback MCP gateway | **Checked in CI** (`playground` job; synthetic/loopback) | [apps/playground/README.md](../apps/playground/README.md) · [docs/operations-acceptance.md](operations-acceptance.md) |
+| Playground, Operations UI & local loopback MCP gateway | **Checked in CI** (`playground` job; synthetic/loopback) | [dashboard/README.md](../dashboard/README.md) · [docs/operations-acceptance.md](operations-acceptance.md) |
 | Kubernetes Deployment status read (`k3s`) & PostgreSQL 17.10 write ledger | **Matrix recorded on real containers** (recorded at `c55a23d8`; `first_tool.py` k3s read and `examples/postgres/run.sh` direct checks are in `offline.yml`; both `--record` matrix runs are manual) | [docs/adapter-matrix.md](adapter-matrix.md) · [docs/first-protected-tool.md](first-protected-tool.md) · [examples/postgres/README.md](../examples/postgres/README.md) |
 | Docker container workers & single-host SPIFFE/SPIRE mTLS lab | **Checked in release workflow** (`release.yml`, `dev` → `main` PRs) | [lab/README.md](../lab/README.md) · [tests/docker_suite.py](../tests/docker_suite.py) |
 | Local Qwen model-driven specialist review (`examples/delegation`) & research-layer primitives (P09, P29, P33–P36, P38–P43) | **Experimental / opt-in** | [examples/delegation/EVALUATION.md](../examples/delegation/EVALUATION.md) · [docs/architecture-principles.md](architecture-principles.md) |
-| Remote/hosted MCP, enterprise OAuth/WAG federation, GKE/cloud deployment, multi-host revocation, Rust default switch (`#143`), Rust SQLite (`#139`), supervisor agent (`#269`), simplified Python/Rust integration API (`#378`, proposed) | **Future / not proven** | [PRD.md](../PRD.md) · [docs/guide.md#status](guide.md#status) |
+| Remote/hosted MCP, enterprise OAuth/WAG federation, GKE/cloud deployment, multi-host revocation, Rust default switch (`#143`), Rust SQLite (`#139`), supervisor agent (`#269`), simplified Python/Rust integration API (`#378`, proposed) | **Future / not proven** | [PRD.md](../dev-docs/PRD.md) · [docs/guide.md#status](guide.md#status) |
 
 ## How JITAA decides
 
@@ -147,4 +148,4 @@ sequenceDiagram
 | **Check twice at the tool** | Check before admission (`0` provider calls on denial) and again before releasing a read or committing a write (withholding in-flight results if ended mid-call). |
 | **Fail closed** | Missing authority, unavailable verifier, broken clock, or host restart denies access. Only the protected tool holds provider credentials on the mediated path. |
 
-**Trust boundary:** The host, verifier, authority, clock, and protected tool are trusted. In a mediated deployment, the tool holds standing provider privilege as an outer bound. Compromise of the host or direct worker access to provider credentials bypasses JITAA. Full contract: [ARD.md](../ARD.md) and [SPEC.md](../SPEC.md).
+**Trust boundary:** The host, verifier, authority, clock, and protected tool are trusted. In a mediated deployment, the tool holds standing provider privilege as an outer bound. Compromise of the host or direct worker access to provider credentials bypasses JITAA. Full contract: [ARD.md](../dev-docs/ARD.md) and [SPEC.md](../dev-docs/SPEC.md).

@@ -30,13 +30,13 @@ Use the [existing public operations](../src/authorization.py) on the trusted hos
 
 ## Independent process proof in the Playground
 
-The [Playground host](../apps/playground/runtime/host.py) uses a private Unix domain stream socket on macOS or Linux in one PID namespace. The application supervisor supplies the expected live execution to the host over a trusted registration path. Match kernel peer credentials (`SO_PEERCRED`, UID and PID) on the accepted socket to that registration while the supervisor tracks the original process lifetime. Pin a fresh alias to that connection. Check liveness at invocation and release. Retire the binding on exit or disconnect. Require fresh registration and approval on replacement, even with a reused PID.
+The [Playground host](../dashboard/server/host.py) uses a private Unix domain stream socket on macOS or Linux in one PID namespace. The application supervisor supplies the expected live execution to the host over a trusted registration path. Match kernel peer credentials (`SO_PEERCRED`, UID and PID) on the accepted socket to that registration while the supervisor tracks the original process lifetime. Pin a fresh alias to that connection. Check liveness at invocation and release. Retire the binding on exit or disconnect. Require fresh registration and approval on replacement, even with a reused PID.
 
 This design assumes trusted supervision and no socket passing or inheritance by other workers. A PID alone, a shared UID, a ready message or a claimed alias cannot prove continuity. Linux peer credentials describe the connecting peer. They do not attest code or remote machines. Keep this platform choice in the example. The portable core only consumes the verifier. The private-pipe test above does not exercise this socket design.
 
 ## Acceptance coverage
 
-The [existing tests](../tests/test_authorization.py) exercise the [T1–T9 contract](../SPEC.md#testing-decisions). The last column identifies the independent application checks. See the [walkthrough](../apps/playground/README.md) for commands and platform limits.
+The [existing tests](../tests/test_authorization.py) exercise the [T1–T9 contract](../dev-docs/SPEC.md#testing-decisions). The last column identifies the independent application checks. See the [walkthrough](../dashboard/README.md) for commands and platform limits.
 
 | Case | Existing test (omit the `test_` prefix) | Integration follow-up |
 | --- | --- | --- |

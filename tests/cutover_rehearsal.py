@@ -6,7 +6,7 @@ the Rust extension. From the repository root:
 
     python -B -m unittest discover -s tests -p cutover_rehearsal.py -v
 
-installed_switch.py runs one case of this file between two installed builds. See docs/rust-m10-cutover.md for the
+installed_switch.py runs one case of this file between two installed builds. See dev-docs/rust-m10-cutover.md for the
 procedure and the recorded runs."""
 
 import json

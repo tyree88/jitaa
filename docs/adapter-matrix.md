@@ -1,6 +1,6 @@
 # What each provider adapter enforces
 
-[Issue #267](https://github.com/tyree88/ephemeral-agents/issues/267) · [Contract and printer](../tests/adapter_matrix.py) · [Kubernetes adapter](../apps/playground/README.md#prove-a-task-scoped-status-read) · [PostgreSQL adapter](../examples/postgres/README.md#check-the-matrix)
+[Issue #267](https://github.com/tyree88/ephemeral-agents/issues/267) · [Contract and printer](../tests/adapter_matrix.py) · [Kubernetes adapter](../dashboard/README.md#prove-a-task-scoped-status-read) · [PostgreSQL adapter](../examples/postgres/README.md#check-the-matrix)
 
 Two adapters are held to one contract of 13 lines. This page says what a real run of each one showed. It is a statement about these two adapters at the exact versions below. It is no certification, and it says nothing about another provider, version or commit.
 
@@ -35,7 +35,7 @@ This is the printed result for `c55a23d8d42c546203143d62bf41861bb9a27eed`. The c
 Kubernetes read:
 
 - Engine `c55a23d8d42c546203143d62bf41861bb9a27eed`. Kubernetes v1.37.4+k3s1, `rancher/k3s@sha256:df13d70f3ae9f8b4fc60516ef6c78d6f7da7367e41016611ed9a7f2e9b804f9a`. Python 3.12.3. 2026-12-27T14:35:42+00:00.
-- `PYTHONPATH=.:apps/playground/runtime python3 -B apps/playground/test/task_status_live.py --record FILE`: 38 rows, 0 failed.
+- `PYTHONPATH=.:dashboard/server python3 -B dashboard/test/task_status_live.py --record FILE`: 38 rows, 0 failed.
 - SHA-256: `task_status.py` `b548356f1d7324d77ec80d7dfcdfff979fe5cb49d3a24dd45b2f6ec8630ed346`, `cluster.py` `1070bb0873c6674467b2a0b9635b6769ca4eea35262f49958c90eeced3b8129e`, `task_status_live.py` `4700a57660fc38443664925bfa0225794a3575fb4b24f56a2436699a055bb677`
 - Line 9, partially enforced: The run ends the host. It does not kill the process, which holds the engine and the adapter together.
 - Line 10, partially enforced: The run stops the API server and pins another certificate. The adapter alone cannot be lost, because it runs in the process of the engine.
@@ -76,7 +76,7 @@ python3.12 -m venv .venv && .venv/bin/python -m pip install --no-deps ./rust/pyt
 Stay in that directory. Each run takes about a minute:
 
 ```sh
-PYTHONPATH=src:.:apps/playground/runtime .venv/bin/python -B apps/playground/test/task_status_live.py --record kubernetes.json
+PYTHONPATH=src:.:dashboard/server .venv/bin/python -B dashboard/test/task_status_live.py --record kubernetes.json
 PYTHONPATH=src:.:tests .venv/bin/python -B -m examples.postgres.prove --record postgres.json
 PYTHONPATH=src:.:tests .venv/bin/python -B tests/adapter_matrix.py kubernetes.json postgres.json
 ```

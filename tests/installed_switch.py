@@ -6,7 +6,7 @@ its start installs a build and starts a host process, and its close stops that p
 
     EA_PREVIOUS=DIRECTORY_OF_WHEELS EA_CANDIDATE=ANOTHER python -B -m unittest discover -s tests -p installed_switch.py -v
 
-See docs/rust-m10-cutover.md for the procedure."""
+See dev-docs/rust-m10-cutover.md for the procedure."""
 
 import json
 import os

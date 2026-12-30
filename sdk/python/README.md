@@ -2,7 +2,7 @@
 
 *Distribution name: `ephemeral-agents-local` (`0.1.0`), import name: `ephemeral_agents` (formerly Ephemeral Agents).*
 
-This package connects one Python execution to the local [MCP gateway](../../apps/playground/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
+This package connects one Python execution to the local [MCP gateway](../../dashboard/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
 
 1. From the repository root install into your agent's environment with `python3 -m pip install ./sdk/python`.
 2. Open the [live graph](http://127.0.0.1:3100/operations?view=live-graph). Choose **Connect agent → Bring my own agent**, give this execution a name and choose under **What this agent can find** the connections that it may discover. It finds nothing in the others. No workload selection is required.
@@ -29,7 +29,7 @@ Keep the key out of prompts, logs, source files and command-line arguments. A ke
 
 ## Use an inherited channel
 
-A host that starts the agent itself can give it one end of a socket pair instead of an endpoint and a key. Use `Agent(channel=3)` with the inherited descriptor, or pass the socket object. The [gateway](../../apps/playground/README.md#who-is-behind-an-execution) does this for the agents that it starts and shows them as **Supervised**. The methods and their limits are the same.
+A host that starts the agent itself can give it one end of a socket pair instead of an endpoint and a key. Use `Agent(channel=3)` with the inherited descriptor, or pass the socket object. The [gateway](../../dashboard/README.md#who-is-behind-an-execution) does this for the agents that it starts and shows them as **Supervised**. The methods and their limits are the same.
 
 - Make the `Agent` before you start any other process. That keeps the channel from programs started with `exec`. A forked child shares it.
 - Threads that share an `Agent` wait for each other, because the channel carries one request at a time.
@@ -68,7 +68,7 @@ An object stays bound to the handle it was made with. After a cancellation it ke
 Limits of this client:
 
 - **A request has at most 256 bytes**, with its serial and handle. That leaves a resource about 120 ASCII characters, or 84 with a task. Any other character is sent escaped and takes 6 bytes or 12. A longer request gets `PermissionError`, and the host then ends the channel, so the next call is `ConnectionError`.
-- **A provider failure looks like a refusal.** The host records `failed` with `retry_permitted`, and the worker still sees only `Access denied`. The worker cannot tell the two apart. Its supervisor can, in the host's log ([PFL-223](../../PITFALLS.md)).
+- **A provider failure looks like a refusal.** The host records `failed` with `retry_permitted`, and the worker still sees only `Access denied`. The worker cannot tell the two apart. Its supervisor can, in the host's log ([PFL-223](../../dev-docs/PITFALLS.md)).
 - **It is not the other surfaces.** `Agent` above speaks to the MCP gateway and raises `PermissionError("Gateway session refused")` and `RuntimeError`. The in-process `MetadataTool` raises a provider's own exception again and records a value that is not text as `malformed_request`. This client has the errors of the table and no others.
 - **A forked child shares the channel**, and the serial count as it was at the fork. Only a program that the worker starts with `exec` is kept off the channel. Use a `Worker` in one process.
 - **Numbers.** A decimal with more digits than a Python float holds comes back rounded. A number that is not finite, such as `1e400`, is an unexpected answer, and so is an integer of more than 4,300 digits, which Python does not convert. The service sends neither: there a provider answer with a number beyond a 64-bit float is [no result](../../rust/README.md#the-rust-host-as-a-process).

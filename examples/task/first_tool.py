@@ -14,7 +14,7 @@ from time import monotonic
 
 # No package holds these files. Last on the path, so that the two installed packages come before their source.
 ROOT = Path(__file__).resolve().parents[2]
-sys.path += [str(ROOT), str(ROOT / "src"), str(ROOT / "apps/playground/runtime"), str(ROOT / "apps/playground/test")]
+sys.path += [str(ROOT), str(ROOT / "src"), str(ROOT / "dashboard/server"), str(ROOT / "dashboard/test")]
 
 from _ephemeral_authorization import Workers  # noqa: E402
 from authorization import Authority, binding  # noqa: E402

@@ -2,7 +2,7 @@
 
     PYTHONPATH=src:.:tests python3 -B tests/adapter_matrix.py [RESULT ...]
 
-RESULT is what a run wrote with `--record`: `apps/playground/test/task_status_live.py` against Kubernetes and
+RESULT is what a run wrote with `--record`: `dashboard/test/task_status_live.py` against Kubernetes and
 `examples/postgres/prove.py` against PostgreSQL. A line counts only by the rows of such a run, made with the engine
 and the adapter files of this tree. Everything else is unverified. Exits 1 when a line is unverified, when any row of a run
 failed, or when the installed engine is not the commit of this tree. docs/adapter-matrix.md explains the words."""
@@ -57,9 +57,9 @@ ONE_PROCESS = "The run ends the host. It does not kill the process, which holds 
 ADAPTERS = {
     "kubernetes": dict(
         title="Kubernetes read",
-        files=["apps/playground/runtime/task_status.py", "apps/playground/runtime/cluster.py",
-               "apps/playground/test/task_status_live.py"],
-        command="PYTHONPATH=src:.:apps/playground/runtime python3 -B apps/playground/test/task_status_live.py "
+        files=["dashboard/server/task_status.py", "dashboard/server/cluster.py",
+               "dashboard/test/task_status_live.py"],
+        command="PYTHONPATH=src:.:dashboard/server python3 -B dashboard/test/task_status_live.py "
                 "--record FILE",
         claims=[
             (ENFORCED, "", dict(denied=["denied: worker B with task A's grant", "denied: worker A with task B's grant",

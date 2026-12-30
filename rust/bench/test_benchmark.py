@@ -21,7 +21,7 @@ class BenchmarkTests(unittest.TestCase):
         output = StringIO()
         with Path(__file__).with_name("m4-v1.jsonl").open() as lines, redirect_stdout(output):
             tables(collect(lines))
-        report = (ROOT / "docs/rust-m4-results.md").read_text()
+        report = (ROOT / "dev-docs/rust-m4-results.md").read_text()
         for table in output.getvalue().strip().split("\n\n"):
             self.assertIn(table, report)
 

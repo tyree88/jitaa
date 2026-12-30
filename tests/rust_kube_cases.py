@@ -1,6 +1,6 @@
 """The Deployment status adapter on the compiled Rust host (#265). Workers are verified processes. The other side is a
 port that counts connections and never answers, so nothing here is evidence for Kubernetes and no answer is made up:
-`apps/playground/test/task_status_live.py` holds that run. The adapter is imported in the tests, because the SPIRE
+`dashboard/test/task_status_live.py` holds that run. The adapter is imported in the tests, because the SPIRE
 lab does not mount it (PFL-197)."""
 
 import json
@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from scenario import LocalWorker
 
-APP = Path(__file__).resolve().parents[1] / "apps/playground"
+APP = Path(__file__).resolve().parents[1] / "dashboard"
 TOKEN = "made-up.token"
 DENIALS = {
     "wrong resource": ("outside_assignment", 0), "wrong action": ("outside_assignment", 0),
@@ -38,7 +38,7 @@ class RustKubeTests(unittest.TestCase):
         cls.certificate = certificate()
 
     def setUp(self):
-        path = [str(APP / "runtime"), str(APP / "test")]
+        path = [str(APP / "server"), str(APP / "test")]
         with patch.object(sys, "path", sys.path + path):
             import task_status
             import task_status_live
