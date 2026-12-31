@@ -16,6 +16,8 @@ npm run dev
 
 Open <http://127.0.0.1:3100/operations?view=access> and choose *Add sample agent*. This also adds *Sample orders*, a made-up MCP tool named `order_status`, which your own agent uses below. Ignore the request of the sample agent.
 
+If another program uses port 3100, start with `PORT=3110 npm run dev` and open port 3110 instead.
+
 ## 2. Get a key for your agent
 
 1. Choose *Connect agent* and name it `support-bot`.
