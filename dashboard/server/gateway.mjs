@@ -383,7 +383,7 @@ export class Gateway {
     const p=this.holding(assignment)??[...this.grants.values()].find(g=>g.line?.includes(assignment))
     if(!p) return
     const ended=await Promise.all(this.family(p).map(g=>this.retire(g,'Request ended',principal)))
-    return {assignment,outcome:ended.includes('unconfirmed')?'unconfirmed':ended[0]}
+    return {assignment,outcome:ended.includes('unconfirmed')?'unconfirmed':ended.find(Boolean)}
   }
   // The owner lets this agent ask for grants of one approved read for other executions. The engine decides whom it can
   // name, how many, how much and until when. A read that came by delegation is not passed on: the new branch would not
@@ -511,7 +511,7 @@ export class Gateway {
         await this.pending.gate.promise
         continue
       }
-      if(this.grants.size>=24) return existing?this.take(existing):null
+      if(!existing&&this.grants.size>=24) return null // The next assignment of a read takes the place of the last one.
       const ms=Math.min(45000,this.until-performance.now())
       const p={rule,call,uid,note:(op,details)=>note(op,{request:call,assignment:p.assignment,...details}),requests:new Set(),gate:Promise.withResolvers(),target:uid?label(rule.input):rule.remote?providerName(rule):this.target,
         deadline:Date.now()+ms,until:performance.now()+ms,

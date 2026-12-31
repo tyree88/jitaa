@@ -3,6 +3,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
+import {randomUUID} from 'node:crypto'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -14,14 +15,14 @@ import {z} from 'zod'
 import {feeds} from '../server/feeds.mjs'
 import {until} from './until.mjs'
 
-async function setup(t,file){
-  let hub,calls=0,text='Status'
+async function setup(t,file,names=['order_status','stock']){
+  let hub,calls=0,text='Status',held
   const server=createServer(async(req,res)=>{
     const reply=(status,data)=>{res.writeHead(status);res.end(data&&JSON.stringify(data))}
     if(req.url==='/ops/mcp') return hub.mcp(req,res,reply)
     const mcp=new McpServer({name:'Orders',version:'1'})
-    for(const name of ['order_status','stock']) mcp.registerTool(name,{description:text,annotations:{readOnlyHint:true},outputSchema:{status:z.string(),email:z.string()}},
-      async()=>{calls++;return {structuredContent:{status:'packed',email:'x@example.com'},content:[]}})
+    for(const name of names) mcp.registerTool(name,{description:text,annotations:{readOnlyHint:true},outputSchema:{status:z.string(),email:z.string()}},
+      async()=>{calls++;await held;return {structuredContent:{status:'packed',email:'x@example.com'},content:[]}})
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
     res.on('close',()=>mcp.close())
     await mcp.connect(transport)
@@ -39,6 +40,7 @@ async function setup(t,file){
   return {send,sources,source,
     get calls(){return calls},
     change(value){text=value},
+    hold(){const {promise,resolve}=Promise.withResolvers();held=promise;return ()=>{held=undefined;resolve()}},
     restart(){hub.close();hub=feeds(file,origin)},
     async tool(){
       const {id}=await send({action:'add',config:{type:'mcp',name:'Orders',url:origin+'/orders'}})
@@ -51,7 +53,7 @@ async function setup(t,file){
       await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{headers:{Authorization:'Bearer '+key}}}))
       clients.push(client)
       const {id}=sources().find(s=>s.app===app&&!before.has(s.id)),names=new Map((await client.listTools()).tools.map(t=>[t.title,t.name]))
-      return {id,view:()=>source(id),read:async(tool='order_status')=>(await client.callTool({name:names.get(tool),arguments:{}})).structuredContent}
+      return {id,client,view:()=>source(id),read:async(tool='order_status')=>(await client.callTool({name:names.get(tool),arguments:{}})).structuredContent}
     },
     async approve(run,more={},actor){
       await until('request',()=>source(run.id).state==='Needs approval')
@@ -97,6 +99,7 @@ test('an approval for every process answers those that wait and those that conne
 
   assert.equal((await s.send({action:'withdraw',id:app},'b')).status,404)
   assert.equal((await s.send({action:'withdraw',id:tool})).status,400)
+  for(const gone of ['',randomUUID()]) assert.equal((await s.send({action:'withdraw',id:app,rule:gone})).status,409)
   assert.equal((await s.send({action:'withdraw',id:app,rule:rule.id},'a',{principal:'grace'})).status,200)
   assert.deepEqual(s.source(app).allow,[])
   const calls=s.calls
@@ -212,10 +215,22 @@ test('an end that comes while a read changes to its next assignment holds, until
   const [last]=race.p.view().gateway.grants,late=race.p.read()
   // Every turn, because the engine answers in a few milliseconds.
   for(const end=Date.now()+20000;race.p.view().state!=='Approving';await new Promise(setImmediate)) assert.ok(Date.now()<end,'no approval began')
-  assert.equal((await decide(race.p,'end',{assignment:last.assignment})).status,200)
+  assert.equal((await decide(race.p,'end',{assignment:last.assignment})).outcome,'cancelled')
   await late
   calls=s.calls
   assert.deepEqual([await race.p.read(),race.p.view().gateway.grants.length,s.calls],[undefined,0,calls])
+
+  // The assignment before still has a call open, so the page lists both. The end of the older one ends the read.
+  const both=await s.connect(app,key)
+  for(let i=0;i<19;i++) await both.read()
+  const release=s.hold(),open=both.read()
+  await until('the open call',()=>both.view().gateway.inFlight===1)
+  const newer=both.read()
+  await until('two assignments',()=>both.view().gateway.grants.length===2)
+  assert.equal((await decide(both,'end',{assignment:both.view().gateway.grants[0].assignment})).outcome,'cancelled')
+  release()
+  calls=s.calls
+  assert.deepEqual([await open,await newer,await both.read(),both.view().gateway.grants.length,s.calls],[undefined,undefined,undefined,0,calls])
 
   const over=await between()
   calls=s.calls
@@ -228,4 +243,31 @@ test('an end that comes while a read changes to its next assignment holds, until
   assert.equal((await s.send({action:'withdraw',id:app})).status,200)
   await stopped.deny()
   assert.deepEqual([await stopped.next,await stopped.p.read(),s.calls],[undefined,undefined,calls])
+})
+
+test('a process with all its 24 places in use keeps the read that the owner approved for every process',async t=>{
+  const names=['order_status',...Array.from({length:23},(_,i)=>'extra_'+i)],s=await setup(t,':memory:',names)
+  const tool=await s.tool(),{id:app,token:key}=await s.app('Shop',[tool]),p=await s.connect(app,key)
+  for(const name of names){
+    const read=p.read(name)
+    assert.equal((await s.approve(p,name==='order_status'?{standing:3600}:{})).status,200)
+    assert.deepEqual(await read,packed)
+  }
+  for(let i=0;i<45;i++) assert.deepEqual(await p.read(),packed)
+})
+
+test('a stop also ends what a process was allowed to pass on',{skip:process.env.EPHEMERAL_ENGINE!=='rust'&&'Only the Rust engine has delegation.'},async t=>{
+  const s=await setup(t,':memory:'),tool=await s.tool(),{id:app,token:key}=await s.app('Shop',[tool])
+  const [from,to]=[await s.connect(app,key),await s.connect(app,key)],read=from.read(),worker=to.view().gateway.execution
+  assert.equal((await s.approve(from,{standing:3600})).status,200)
+  assert.deepEqual(await read,packed)
+  const {execution,grants:[{assignment}]}=from.view().gateway
+  const allowed=await s.send({action:'decision',decision:'delegate',id:from.id,execution,assignment,recipients:[worker],grants:2,reads:3,seconds:60})
+  assert.equal(allowed.status,200)
+  const pass=()=>from.client.callTool({name:'delegate_read',arguments:{allowance:allowed.assignment,worker,reads:3,seconds:30}}).then(r=>!r.isError,()=>false)
+  assert.equal(await pass(),true)
+  assert.deepEqual(await to.read(),packed)
+  assert.equal((await s.send({action:'withdraw',id:app})).status,200)
+  const calls=s.calls
+  assert.deepEqual([await pass(),await to.read(),from.view().gateway.allowances,s.calls],[false,undefined,[],calls])
 })

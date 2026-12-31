@@ -191,8 +191,9 @@ jobs:
       - run: npm ci
       # test/rust.test.mjs runs on this binary. Without it the step below fails: nothing skips those tests here.
       - run: cargo build --manifest-path ../rust/service/Cargo.toml --locked
-      - run: npm test
+      # test/deployment.test.mjs starts the production server, so the build comes first.
       - run: npm run build
+      - run: npm test
       - run: npx playwright install --with-deps chromium
         if: runner.environment == 'github-hosted'
       - run: npx playwright install chromium

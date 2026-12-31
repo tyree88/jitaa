@@ -569,11 +569,12 @@ export function feeds(file=':memory:',origin,deployed){
       return reply(200,{id:s.id,token,...(ended.includes(false)&&{outcome:'unconfirmed'})})
     }
     if(input.action==='withdraw'&&s.cfg.type==='app'){
-      // No process gets the read from now on, and those that have it lose it. Without a name this is all of them.
+      // No process gets the read from now on, and those that have it lose it, also what they can pass on of it. Without a name this is all of them.
       const over=(s.cfg.allow||[]).filter(a=>input.rule===undefined||a.id===input.rule)
+      if(input.rule!==undefined&&!over.length) return reply(409)
       restrict(owner,(a,app)=>app!==s||!over.includes(a),principal)
       const ended=await Promise.all(runs(s).filter(r=>r.gateway&&!r.gateway.closed).flatMap(({gateway})=>[...gateway.grants.values()]
-        .filter(g=>g.assignment&&!g.recipients&&over.some(a=>a.key===route(g.rule))).map(g=>gateway.retire(g,undefined,principal))))
+        .filter(g=>(g.assignment||g.recipients)&&over.some(a=>a.key===route(g.rule))).map(g=>gateway.retire(g,undefined,principal))))
       if(ended.includes('unconfirmed')){
         publish(owner,s.id)
         return reply(503,{outcome:'unconfirmed'})

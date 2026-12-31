@@ -114,7 +114,7 @@ export EPHEMERAL_ENGINE=rust
 python3 -B -m unittest discover -s tests -p docker_suite.py -v
 ./lab/run.sh
 examples/postgres/run.sh
-cd dashboard && npm ci && npm test && npm run postgres && npm run build && PLAY_DB=1 npm run browser
+cd dashboard && npm ci && npm run build && npm test && npm run postgres && PLAY_DB=1 npm run browser
 ```
 
 `lab/run.sh` builds the extension inside the lab image. That build downloads Debian's Cargo, maturin and the locked crates.
