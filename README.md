@@ -20,6 +20,8 @@ your agent  →  JITAA: may this agent still read this?  →  your tool or datab
 
 ## Is it for you?
 
+**Start here:** [try the sample agent](#try-it-in-the-dashboard). It needs no agent or tool of your own. Then connect your own, with the row below that fits.
+
 | Your tools are | Use | What you can protect today |
 | --- | --- | --- |
 | Python functions, in any agent framework | [The Python library](#protect-a-python-function) | Reads, such as "look up this order". Your code approves each record, for up to 5 minutes, and ends access. The library has no dashboard |
@@ -119,11 +121,11 @@ The [Python guide](docs/python.md) covers async tools. To see access end in the 
 
 ## Connect your own agent and MCP tool
 
-Your MCP server must offer HTTP, on `127.0.0.1` or public HTTPS, and must mark the tool as read-only (`readOnlyHint`). A stdio server works if an app such as Claude Code or Cursor already has it in its user settings: under *Connections*, review it in *On this machine*. Such a connection serves one agent only, so add one for each agent.
+You need an MCP server with a read-only tool, and the dashboard running as above.
 
-1. **Add the tool.** Under *Connections*, choose *Connect source*, pick *MCP server* and enter its address, and its access token if it needs one. Leave the box under it empty: it refuses agents that connect with a key, as yours does.
-2. **Register the agent.** Choose *Connect agent*, name it, tick your tool and choose *Create connection key*. *Copy environment* gives you `EA_MCP_GATEWAY` and `EA_MCP_KEY`. Set them for the agent process only. A one-time key opens one session and must be used within 5 minutes. Choose *Lasting key* for an app that connects again and again.
-3. **Install the client** from the repository root with `python3 -m pip install ./sdk/python`, and call the tool through it:
+1. **Add the tool.** Under *Connections*, choose *Connect source*, pick *MCP server* and enter its address, and its access token if it needs one.
+2. **Register your agent.** Choose *Connect agent*, name it, tick your tool and choose *Create connection key*. *Copy environment* gives you `EA_MCP_GATEWAY` and `EA_MCP_KEY`. Set both where your agent runs, and start it within 5 minutes.
+3. **Call the tool from your agent.** Install the client from the repository root with `python3 -m pip install ./sdk/python`:
 
    ```python
    from jitaa_client import Agent
@@ -133,10 +135,11 @@ Your MCP server must offer HTTP, on `127.0.0.1` or public HTTPS, and must mark t
        print(agent.call_tool(tool["name"]))  # Waits for your approval. PermissionError after you end access.
    ```
 
-   To use an MCP client instead, add a Streamable HTTP server with the URL from `EA_MCP_GATEWAY` and the header `Authorization: Bearer <EA_MCP_KEY>`. The client must wait at least 45 seconds for an answer. After it reconnects, a one-time key must be replaced.
-4. **Approve, watch and end access** in the dashboard, as above.
+4. **Approve, watch and end access** in the dashboard, as with the sample.
 
-Remove the direct connection to your tool from the agent: JITAA controls only the calls that go through it. The [dashboard guide](dashboard/README.md#mcp-enforcement-gateway) has the details, including Kubernetes sources and owner sign-in.
+Then remove the direct connection to your tool from the agent. JITAA controls only the calls that go through it.
+
+Something does not fit, or you use another MCP client? See [what your tool and agent need](dashboard/README.md#what-your-tool-and-agent-need).
 
 ## How it works
 
@@ -149,28 +152,25 @@ Your program and the protected tool are trusted, and only they hold the credenti
 
 ## Limitations
 
-- **Records of decisions are kept in memory**, in the library and in the dashboard. A restart loses them. The dashboard keeps a history of approvals, calls and ends on disk, but it is not a signed audit log.
-- **No recall of delivered data or committed effects.** Cancellation stops subsequent calls and withholds unreleased results only.
-- **Every check uses synthetic data on one host.** None of them is a claim that JITAA is ready for production.
-- **Python is the default engine.** `Authority()` defaults to `engine="python"` (per-assignment grants). Explicit `Task` lifecycle and delegated grants require `engine="rust"`. The `examples/delegation` review runs on the Python engine by default and, on either engine, does not use delegated grants.
-- **Rust is in-memory only.** `engine="rust"` and `ephemeral-service` keep state in memory; restarting ends all live handles. SQLite persistence (`#139`) is Python-only today.
-- **Mediated access, not revoked provider tokens.** Kubernetes and PostgreSQL adapters keep host credentials valid after a task ends; enforcement lives at the host/tool boundary.
-- **A write past its commit check can land after access ends.** Expiry does not wait for such a write, and no test bounds how late it lands. On both engines, cancellation, completion, surrender, restriction and suspension (and ending a `Task` on the Rust engine) wait up to `COMMIT_WAIT` (2 s) for it. That bounds the host's wait, not the effect: on a store without `revoke` the ending is then acknowledged, the write is kept as a failure, and it may still land later. A store that offers `revoke` is asked to refuse the write; access still ends, but the ending call, except a worker's surrender, raises `Unconfirmed` until the store reports the outcome ([P07](docs/architecture-principles.md#p07)).
-- **One host decides.** Not a multi-tenant hosted platform, sandbox for hostile host code, or cross-host revocation service.
+- **JITAA cannot take data back.** Ending access stops the next call and holds back a result that is still on its way. What the agent already received stays with it.
+- **JITAA does not cancel passwords or tokens.** It controls the calls that go through it. An agent with its own credentials can go around it.
+- **A write that has already started can still land** after you end access. This concerns the library only: the dashboard allows reads.
+- **A restart ends all access** and loses the list of decisions. The dashboard keeps a history on disk, but it is not a signed audit log.
+- **One machine decides.** JITAA is not a hosted service for many customers, and not a sandbox for code that you do not trust.
+- **It is not proven in production.** Every check uses made-up data on one machine.
+
+The [exact limits](docs/reference.md#limits-in-detail) cover the two engines, writes and stored state.
 
 ## Where to go next
 
 | You want to | Go to |
 | --- | --- |
-| Learn the dashboard | [dashboard/README.md](dashboard/README.md) |
-| Run it for a team | [docs/deploy.md](docs/deploy.md) |
-| Protect Python code | [docs/python.md](docs/python.md) · [docs/guide.md](docs/guide.md) |
-| Connect an agent | [sdk/python/README.md](sdk/python/README.md) · [sdk/js/README.md](sdk/js/README.md) |
-| Run more examples | [Specialist review](examples/delegation/README.md) · [PostgreSQL](examples/postgres/README.md) · [all examples and labs](docs/guide.md#examples--labs) |
-| Install the Rust engine, or see what is checked and the folder layout | [docs/reference.md](docs/reference.md) |
-| Review the security | [SECURITY.md](SECURITY.md) · [ARD.md](dev-docs/ARD.md) · [SPEC.md](dev-docs/SPEC.md) · [docs/adapter-matrix.md](docs/adapter-matrix.md) · [PITFALLS.md](dev-docs/PITFALLS.md) |
-| Read the direction | [PRD.md](dev-docs/PRD.md) · [docs/architecture-principles.md](docs/architecture-principles.md) · [docs/operations-acceptance.md](docs/operations-acceptance.md) |
-| Contribute | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [Issue flow](docs/agents/issue-tracker.md) · [BUILD_PLAN.md](dev-docs/BUILD_PLAN.md) |
+| Learn the dashboard | [Dashboard guide](dashboard/README.md) |
+| Run it for a team | [Deployment guide](docs/deploy.md) |
+| Protect Python code | [Python guide](docs/python.md) |
+| Copy an example | [Examples](docs/guide.md#examples--labs) |
+| Look up a rule, or see what is checked | [Reference](docs/reference.md) |
+| Review the security | [Security policy](SECURITY.md) |
 
 ## Contributing
 
