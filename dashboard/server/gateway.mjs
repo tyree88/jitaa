@@ -1,6 +1,6 @@
 import {createHash,randomBytes,randomUUID} from 'node:crypto'
 import {execFile,spawn} from 'node:child_process'
-import {promisify} from 'node:util'
+import {isDeepStrictEqual,promisify} from 'node:util'
 import {createInterface} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {Server} from '@modelcontextprotocol/sdk/server/index.js'
@@ -28,6 +28,8 @@ const endings=new Set(['cancelled','completed','expired','surrendered','revoked'
 const label=t=>t.namespace+'/'+t.name
 // The read that a grant is for, in every execution.
 export const route=rule=>JSON.stringify([rule.source,rule.tool,rule.kubernetes?rule.input.uid:undefined,rule.digest])
+// The same read, also after a change of the tool's definition.
+const place=rule=>route({...rule,digest:undefined})
 // What a worker asks for on its own channel when it is done. Over HTTP this is the DELETE of the session.
 const Close=z.object({method:z.literal('close')})
 const response=result=>({structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}]})
@@ -151,6 +153,7 @@ export class Gateway {
     this.clients=new Map()
     this.cfg=cfg
     this.grants=new Map()
+    this.read=new Map() // What each read here was last approved for, also after its end.
     this.catalog=new Map()
     this.discoveries=0
     this.record=record
@@ -354,7 +357,7 @@ export class Gateway {
     }
     if(!p.active){
       const late=performance.now()>=p.until
-      if(late||!this.current(rule)||automatic&&!this.standing(p.rule)){
+      if(late||!this.current(rule)||automatic&&!this.covered(p.rule)){
         await this.retire(p,late?'Request expired':'Request ended',principal)
         return false
       }
@@ -363,15 +366,22 @@ export class Gateway {
       // so both take it from one reading of the clock.
       this.expire(left)
       Object.assign(p,{active:true,deadline:this.deadline,until:this.until})
+      this.read.set(place(rule),rule)
       this.settle(p,'Active')
       p.note('Approved',by)
     }
     return {assignment:p.assignment,deadline:p.deadline}
   }
+  // The owner's approval for every process, unless this process had other inputs or fields for the same read. The agent
+  // cannot see the inputs, so a change of them is a decision of the owner.
+  covered(rule){
+    const given=this.standing(rule),last=this.read.get(place(rule))
+    if(!last||given&&isDeepStrictEqual(given.input,last.input)&&isDeepStrictEqual(new Set(given.fields),new Set(last.projection))) return given
+  }
   // The engine makes one assignment for this process, as after a click. True when the owner approved this read for every
   // process of the app.
   standby(){
-    const p=this.pending,given=p&&this.state==='Needs approval'&&this.standing(p.rule)
+    const p=this.pending,given=p&&this.state==='Needs approval'&&this.covered(p.rule)
     if(!given) return false
     this.decide('approve',p.call,{server:p.rule.source,tool:p.rule.tool,trusted:true,input:given.input,fields:given.fields},given.by,true)
     return true
@@ -429,6 +439,7 @@ export class Gateway {
     const p=this.entry({rule,target,uid,upstream:above.assignment,assignment,reads})
     this.grants.set(key,p)
     this.asked=true // The engine holds something of this execution now, so it must hear of its end.
+    this.read.set(place(rule),rule)
     this.begin(p,until)
     p.note('Delegated grant')
     return true
@@ -505,7 +516,9 @@ export class Gateway {
         await existing.gate.promise // One that ended stays inactive, and the refusal then names it.
         // The approval for every process also goes on for one that runs longer. What the owner ended stays ended.
         if(this.grants.get(key)!==existing) continue
-        if(!existing.active||existing.upstream||existing.used<existing.reads&&existing.until-performance.now()>60000||!this.standing(rule)) return this.take(existing)
+        // With other inputs or fields it asks the owner, and only when no call is left.
+        const left=existing.used<existing.reads&&(!this.covered(rule)||existing.until-performance.now()>60000)
+        if(!existing.active||existing.upstream||left||!this.standing(rule)) return this.take(existing)
       }
       if(this.pending){
         await this.pending.gate.promise
