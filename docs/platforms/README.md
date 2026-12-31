@@ -5,6 +5,7 @@ Each guide sets up a real agent, puts JITAA around one of its tools, and then ap
 | Platform | Who runs the agent | Where JITAA runs | Guide |
 | --- | --- | --- | --- |
 | LangGraph and LangChain | Your own program | The dashboard on your machine | [LangGraph](langgraph.md) |
+| A lead agent with helpers, in Python or LangGraph | Your own programs | The container on your machine | [Lead and helpers](orchestrator.md) |
 | Claude Managed Agents | Anthropic. The tool stays in your program | The dashboard on your machine. Anthropic never connects to it | [Claude Managed Agents](claude-managed-agents.md) |
 | OpenAI Agents API | OpenAI. The tool stays in your program | The dashboard on your machine. OpenAI never connects to it | [OpenAI Agents API](openai-agents-api.md) |
 
