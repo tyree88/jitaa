@@ -28,6 +28,8 @@ const endings=new Set(['cancelled','completed','expired','surrendered','revoked'
 const label=t=>t.namespace+'/'+t.name
 // The read that a grant is for, in every execution.
 export const route=rule=>JSON.stringify([rule.source,rule.tool,rule.kubernetes?rule.input.uid:undefined,rule.digest])
+// The same read, also after a change of the tool's definition.
+const place=rule=>route({...rule,digest:undefined})
 // What a worker asks for on its own channel when it is done. Over HTTP this is the DELETE of the session.
 const Close=z.object({method:z.literal('close')})
 const response=result=>({structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}]})
@@ -151,7 +153,7 @@ export class Gateway {
     this.clients=new Map()
     this.cfg=cfg
     this.grants=new Map()
-    this.read=new Map() // What the owner last approved for each read here, also after its end.
+    this.read=new Map() // What each read here was last approved for, also after its end.
     this.catalog=new Map()
     this.discoveries=0
     this.record=record
@@ -364,7 +366,7 @@ export class Gateway {
       // so both take it from one reading of the clock.
       this.expire(left)
       Object.assign(p,{active:true,deadline:this.deadline,until:this.until})
-      this.read.set(route(rule),rule)
+      this.read.set(place(rule),rule)
       this.settle(p,'Active')
       p.note('Approved',by)
     }
@@ -373,7 +375,7 @@ export class Gateway {
   // The owner's approval for every process, unless this process had other inputs or fields for the same read. The agent
   // cannot see the inputs, so a change of them is a decision of the owner.
   covered(rule){
-    const given=this.standing(rule),last=this.read.get(route(rule))
+    const given=this.standing(rule),last=this.read.get(place(rule))
     if(!last||given&&isDeepStrictEqual(given.input,last.input)&&isDeepStrictEqual(new Set(given.fields),new Set(last.projection))) return given
   }
   // The engine makes one assignment for this process, as after a click. True when the owner approved this read for every
@@ -437,6 +439,7 @@ export class Gateway {
     const p=this.entry({rule,target,uid,upstream:above.assignment,assignment,reads})
     this.grants.set(key,p)
     this.asked=true // The engine holds something of this execution now, so it must hear of its end.
+    this.read.set(place(rule),rule)
     this.begin(p,until)
     p.note('Delegated grant')
     return true
