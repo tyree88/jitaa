@@ -6,8 +6,9 @@ Each guide sets up a real agent, puts JITAA around one of its tools, and then ap
 | --- | --- | --- | --- |
 | LangGraph and LangChain | Your own program | The dashboard on your machine | [LangGraph](langgraph.md) |
 | Claude Managed Agents | Anthropic. The tool stays in your program | The dashboard on your machine. Anthropic never connects to it | [Claude Managed Agents](claude-managed-agents.md) |
+| OpenAI Agents API | OpenAI. The tool stays in your program | The dashboard on your machine. OpenAI never connects to it | [OpenAI Agents API](openai-agents-api.md) |
 
-**The pattern is the same in both.** The agent gets an ordinary tool. The body of that tool asks JITAA instead of your database:
+**The pattern is the same in all of them.** The agent gets an ordinary tool. The body of that tool asks JITAA instead of your database:
 
 ```text
 agent  →  tool function in your program  →  JITAA: may it still read this?  →  your data
