@@ -4,7 +4,7 @@ import {Button} from '../../ui/button'
 
 const groups=[['','All'],['decision','Decisions'],['call','Calls'],['agent','Agents'],['connection','Connections']]
 const ranges=[['','Any time'],['1','Last hour'],['24','Last 24 hours'],['168','Last 7 days']]
-export const tones={Approved:'on',Released:'on','Delegation allowed':'on',Withheld:'bad',Blocked:'bad',Failed:'bad',Denied:'bad',Revoked:'bad','End unconfirmed':'bad','Approval refused':'bad',Unavailable:'bad'}
+export const tones={Approved:'on',Released:'on','Delegation allowed':'on','Approved for every process':'on','Stopped for every process':'bad',Withheld:'bad',Blocked:'bad',Failed:'bad',Denied:'bad',Revoked:'bad','End unconfirmed':'bad','Approval refused':'bad',Unavailable:'bad'}
 const stamp=at=>new Date(at).toISOString().replace('T',' ').slice(0,19)
 const columns=[['at','Time (UTC)'],['actor','Agent or connection'],['user','User'],['operation','Event'],['tool','Tool'],['target','Target'],['principal','Owner']]
 

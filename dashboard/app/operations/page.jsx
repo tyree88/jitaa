@@ -5,6 +5,7 @@ import {Button} from '../../ui/button'
 import {Field} from '../../ui/field'
 import { Icon, download } from '../../ui/icons'
 import { useRun } from '../use-run'
+import {useAlerts} from '../../features/approvals/use-alerts'
 import {useFeeds} from '../../features/connections/use-feeds'
 import {Research} from '../../features/investigations/research'
 import {Workloads} from '../../features/investigations/workloads'
@@ -93,6 +94,7 @@ export default function Operations() {
     if (url!==location.pathname+location.search) history[replace?'replaceState':'pushState'](null,'',url)
     window.scrollTo(0,0)
   }
+  useAlerts(feeds.sources,()=>choose('workloads',views[0]))
   useEffect(() => {
     function restore() {
       const query = new URLSearchParams(location.search)

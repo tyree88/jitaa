@@ -7,7 +7,7 @@ import {Rows} from './rows'
 import {Allowance,Pass,listed} from '../approvals/delegation'
 import {Grant} from '../approvals/grant'
 import {Request} from '../approvals/request'
-import {assignments,called,cut,direct,ending} from '../live-graph/network.mjs'
+import {assignments,called,cut,direct,ending,standing} from '../live-graph/network.mjs'
 import {Countdown} from '../../ui/countdown'
 import {Button} from '../../ui/button'
 
@@ -23,11 +23,13 @@ export function AgentAccess({session,source,feeds,selection={},select,hold}){
   const chosen=selection.source===source.id
   // The session is still open, but nothing that the owner approved is left in it.
   const ended=!unknown&&state==='Connected'&&!g.grants?.length&&!g.allowances?.length&&assignments(feeds).some(a=>a.execution===g.execution)
-  async function decide(decision,{request,form,assignment,terms}={}){
+  // Connected, but each read that it holds has no call left.
+  const spent=!unknown&&!waiting&&g.grants?.length>0&&!g.allowances?.length&&g.grants.every(r=>standing(r,feeds.decisions)==='No calls left')
+  async function decide(decision,{request,form,assignment,terms,standing}={}){
     fail('')
     wait(terms?decision+assignment:assignment??decision)
     try{
-      await send(session,source,decision,{request,form,assignment,terms})
+      await send(session,source,decision,{request,form,assignment,terms,standing})
     }catch(err){fail(refusal(err))}
     finally{wait('')}
   }
@@ -35,7 +37,7 @@ export function AgentAccess({session,source,feeds,selection={},select,hold}){
   return <article className="gwAccess" data-state={unknown?undefined:ended?'Access ended':state} aria-label={name+' gateway'} aria-current={chosen}>
     <div className="opRow">
       <div className="gwName">
-        <b>{name}</b><span>{unknown??(ended?'Access ended · agent still Connected':state)}</span>{chosen&&<b>Selected</b>}
+        <b>{name}</b><span>{unknown??(ended?'Access ended · agent still Connected':spent?'No calls left · agent still Connected':state)}</span>{chosen&&<b>Selected</b>}
         <code>{(g.model?'Local · '+g.model:'External agent')+(g.supervised?' · Supervised':' · Session only')}</code>
         {g.deadline&&!unknown&&!ended&&<Countdown deadline={g.deadline}/>}
       </div>
@@ -66,7 +68,7 @@ export function AgentAccess({session,source,feeds,selection={},select,hold}){
       <Allowance allowance={r} {...{name,feeds,unknown}} below={ends.filter(a=>a.upstream===r.assignment)}
         busy={busy===r.assignment} end={()=>{if(busy!==r.assignment) decide('end',{assignment:r.assignment})}}/>}/>
     <Rows items={waiting?[{...g,state,id:g.request}]:[]} over={r=>short(r)+' · Request '+r.id+(g.grants?.some(a=>a.request===r.id)?' is approved':' is over')} row={r=>
-      <Request request={r} {...{name,about,busy,connected,hold,decide}} marked={!!selection.source&&r.requestedSource===selection.source}/>}/>
+      <Request request={r} app={feeds.sources.find(s=>s.id===source.app)?.name} {...{name,about,busy,connected,hold,decide}} marked={!!selection.source&&r.requestedSource===selection.source}/>}/>
     {!g.closed&&(g.engineTask!==undefined||ends.length>0)&&<p className="gwAside">{g.engineTask?'Task '+g.engineTask+'. ':g.engineTask===null?'This engine has no tasks and no delegation. ':'No task of its own yet. '}
       End execution ends {unknown?'what is open then. That is not known now.':ends.length?listed(ends,feeds)+'.':'no open assignment.'}</p>}
     {!g.closed&&<p id={aside} className="gwAside">End stops only what goes through the gateway. {direct}</p>}

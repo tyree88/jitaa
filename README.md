@@ -27,7 +27,7 @@ your agent  →  JITAA: may this agent still read this?  →  your tool or datab
 
 If your agent must choose the record, use the library.
 
-Not supported: refunds and other calls that change something through an outside API, and unattended jobs through the dashboard. Writes inside one PostgreSQL transaction have [an example](examples/postgres/README.md). JITAA cannot stop an agent that has its own credentials for the same data. This is an early version (`0.1.0`), built from source. One dashboard runs on one machine; your agents can run on others. See [Limitations](#limitations).
+Not supported: refunds and other calls that change something through an outside API, and unattended jobs through the dashboard, except reads that you [approved for every process](docs/deploy.md) of an app before. Writes inside one PostgreSQL transaction have [an example](examples/postgres/README.md). JITAA cannot stop an agent that has its own credentials for the same data. This is an early version (`0.1.0`), built from source. One dashboard runs on one machine; your agents can run on others. See [Limitations](#limitations).
 
 ## What is in this repository
 

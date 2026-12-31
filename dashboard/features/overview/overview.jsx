@@ -2,6 +2,8 @@ import {useState} from 'react'
 import {AgentAccess} from '../agents/gateway-access'
 import {ConnectAgent} from '../agents/connect-agent'
 import {called,evidence,stamp} from '../live-graph/network.mjs'
+import {Standing} from '../approvals/standing'
+import {AlertButton} from '../approvals/use-alerts'
 import {Badge} from '../../ui/badge'
 import {Button} from '../../ui/button'
 import {useNow} from '../../ui/countdown'
@@ -10,7 +12,7 @@ import {useRefresh} from '../history/use-refresh'
 import {refusal,send} from '../agents/decide.mjs'
 import {Switchboard} from './switchboard'
 import {Timeline} from './timeline'
-import {accessRows,says} from './overview.mjs'
+import {accessRows,says,started} from './overview.mjs'
 
 const clock=ms=>{
   const s=Math.max(0,Math.ceil(ms/1000))
@@ -123,31 +125,55 @@ export function AccessOverview({session,feeds,inventory,focus}){
   const words=query.trim().toLowerCase()
   const found=rows.filter(r=>filters[filter][1](r)&&[r.name,r.app,says(r.about),r.about?.client,r.tool,r.connection,r.target,r.status].join(' ').toLowerCase().includes(words))
   const decided=feeds.decisions.filter(d=>!d.call&&verbs[d.operation]).slice(0,8)
-  async function act(id,decision,run,assignment,texts){
+  const apps=feeds.sources.filter(s=>s.type==='app'),kids=source?.gateway?.execution?started(feeds.sources,source.gateway.execution):[]
+  const ruled=(run,tool,to)=>apps.find(a=>a.id===feeds.sources.find(s=>s.id===run)?.app)?.allow?.filter(a=>!tool||a.tool===tool&&a.source===to)||[]
+  // An end of one process does not end the approval for all of them, and a new process would get the read at once.
+  const remind=(run,tool,to)=>ruled(run,tool,to).length&&fail('Done. A new process of this app still gets '+ruled(run,tool,to).map(a=>a.tool).join(', ')+'. To end that too, choose Stop under Approved for every process.')
+  const unsure='The end of an approval for every process is not confirmed. Check the list under the board.'
+  async function withdraw(app,rule){
+    await session.send('feeds',{action:'withdraw',id:app,rule})
+  }
+  async function stopRule(r){
+    fail('')
+    wait(r.id)
+    try{await withdraw(r.app.id,r.id)}catch(err){fail(err.status===503?'The end of some reads is not confirmed. Check the board.':refusal(err))}
+    finally{wait()}
+  }
+  async function act(id,decision,run,assignment,texts,request){
     fail('')
     wait(id)
-    try{await send(session,feeds.sources.find(s=>s.id===run),decision,{assignment})}
+    try{await send(session,feeds.sources.find(s=>s.id===run),decision,{assignment,request});return true}
     catch(err){fail(err.status===409?texts[0]:[400,401,403,503].includes(err.status)?refusal(err):texts[1])}
     finally{wait()}
   }
-  const end=r=>act(r.id,'end',r.source,r.assignment,[r.tool+' of '+r.name+' was over already or changed. Check the board.','The end of '+r.tool+' of '+r.name+' is not confirmed. Check the board.'])
-  const stop=r=>act(r.id,'revoke',r.id,undefined,[r.name+' was over already or changed. Check the board.','The end of '+r.name+' is not confirmed. Check the board.'])
+  const end=async r=>await act(r.id,'end',r.source,r.assignment,[r.tool+' of '+r.name+' was over already or changed. Check the board.','The end of '+r.tool+' of '+r.name+' is not confirmed. Check the board.'])&&remind(r.source,r.tool,r.to)
+  const stop=async r=>await act(r.id,'revoke',r.id,undefined,[r.name+' was over already or changed. Check the board.','The end of '+r.name+' is not confirmed. Check the board.'])&&remind(r.id)
+  const reopen=r=>act(r.id,'reopen',r.source,undefined,['This read is not over yet, or the process is gone. Check the board.','Not confirmed. Check the board.'],r.request)
   // All reads that one row stands for. Each is an end of its own, so one that fails does not keep the others.
-  async function cut(group){
+  // For all processes of an app, its approval for every process goes first, so that no new one gets the read meanwhile.
+  async function cut(group,app){
     fail('')
     wait(group.id)
+    const first=group.reads[0],rules=ruled(first.source,first.tool,first.to)
+    const kept=app?(await Promise.allSettled(rules.map(a=>withdraw(first.agent,a.id)))).some(d=>d.status==='rejected'):false
     const done=await Promise.allSettled(group.reads.map(r=>send(session,feeds.sources.find(s=>s.id===r.source),'end',{assignment:r.assignment})))
     const missed=done.filter(d=>d.status==='rejected'&&d.reason.status!==409).length
-    if(missed) fail('The end of '+missed+' of '+done.length+' reads is not confirmed. Check the board.')
+    if(kept) fail(unsure)
+    else if(missed) fail('The end of '+missed+' of '+done.length+' reads is not confirmed. Check the board.')
+    else if(!app) remind(first.source,first.tool,first.to)
     wait()
   }
   // Each process ends on its own, for the same reason. The key of the app still works, so a new process can connect.
   async function clear(group){
     fail('')
     wait(group.id)
+    const run=group.runs[0].id,all=!group.within
+    const kept=all&&ruled(run).length>0&&await withdraw(group.runs[0].agent).then(()=>false,()=>true)
     const done=await Promise.allSettled(group.runs.map(r=>send(session,feeds.sources.find(s=>s.id===r.id),'revoke')))
     const missed=done.filter(d=>d.status==='rejected'&&d.reason.status!==409).length
-    if(missed) fail('The end of '+missed+' of '+done.length+' processes is not confirmed. Check the board.')
+    if(kept) fail(unsure)
+    else if(missed) fail('The end of '+missed+' of '+done.length+' processes is not confirmed. Check the board.')
+    else if(!all) remind(run)
     wait()
   }
   const n=value=>known?value:'–'
@@ -155,7 +181,7 @@ export function AccessOverview({session,feeds,inventory,focus}){
     <div className="ovTop">
       <div><h1>Access overview</h1><p>{session.auth?.workspace?'Workspace '+session.auth.workspace+' · ':''}<Badge live={known}>{known?'Live':feeds.state}</Badge>
         {!known&&feeds.at&&<> Last update {time(feeds.at)} UTC</>}</p></div>
-      <div className="opButtons"><ConnectAgent {...{session,feeds,inventory}} focus={view=>view!=='Access'&&focus(view)}/></div>
+      <div className="opButtons"><AlertButton/><ConnectAgent {...{session,feeds,inventory}} focus={view=>view!=='Access'&&focus(view)}/></div>
     </div>
     {feeds.state==='Disconnected'&&<p role="alert">The dashboard lost the connection to its host. The board shows the last known state.</p>}
     {error&&<p role="alert">{error}</p>}
@@ -175,9 +201,10 @@ export function AccessOverview({session,feeds,inventory,focus}){
         <Button aria-pressed={list} onClick={()=>setList(!list)}>{list?'Show board':'Show list'}</Button>
       </div>
       {list?found.length>0&&<AccessTable {...{rows:found,now,known,open,end,busy}}/>:
-        found.length>0&&<Switchboard {...{session,feeds,rows:found,now,known,busy,end,cut,stop,clear,open,fail,focus}}/>}
+        found.length>0&&<Switchboard {...{session,feeds,rows:found,now,known,busy,end,cut,stop,clear,reopen,open,fail,focus}}/>}
       {!found.length&&<p className="ovEmpty">{rows.length?'Nothing matches.':'No agent is connected. Connect one, or add the sample agent to see how it works.'}</p>}
     </section>
+    <Standing apps={apps} stop={stopRule} {...{known,busy}}/>
     <div className="ovGrid">
       {chart?<CallChart {...{...chart,setMinutes}}/>:
         <section className="ovPanel ovCalls"><div className="ovHead"><h2>Calls to tools</h2></div><p className="ovEmpty" role="status">{counts?.failed?'Could not read the history.':'Reading the history…'}</p></section>}
@@ -197,6 +224,9 @@ export function AccessOverview({session,feeds,inventory,focus}){
       <div className="ovHead"><h2>{!source?'This agent is gone':source.state==='Needs approval'?'Review request':'Agent access'}</h2><Button onClick={()=>open()}>Close</Button></div>
       {source?.gateway?.closed?<p role="status">This process is over. It has no access.</p>:
         source&&<AgentAccess {...{session,feeds,source}}/>}
+      {kids.length>0&&<div className="ovChain"><Button kind="stop" disabled={!known||!!busy} onClick={()=>clear({id:source.id,within:true,runs:[source,...kids]})}>
+        {busy===source.id?'Ending…':source.gateway.closed?'End the '+kids.length+' that it started':'End this and the '+kids.length+' that it started'}</Button>
+        <small>{kids.map(k=>k.name).join(', ')}</small></div>}
       {source?.gateway?.execution&&<Timeline key={source.id} {...{session,feeds,source,open}}/>}
     </Dialog>}
   </div>

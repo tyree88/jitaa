@@ -33,7 +33,7 @@
 .ovAccess tr[data-tone=wait] { background:var(--gold-hi-a08) }
 .ovAccess tr[data-tone=wait] td:first-child { box-shadow:inset 3px 0 var(--gold-hi) }
 .ovNum { text-align:right!important }
-td.ovNum>button { display:inline-flex; padding:5px 12px; border-radius:6px; font-size:13px; min-width:72px }
+td.ovNum>button, .ovChain>button { display:inline-flex; padding:5px 12px; border-radius:6px; font-size:13px; min-width:72px }
 td.ovNum>button:not([class]) { border:var(--line); color:var(--ink-dim) }
 .ovNum[data-soon=true] { color:var(--gold-hi); font-weight:600 }
 .ovName { display:inline; font-weight:600; text-align:left; text-decoration:underline; text-decoration-color:#eae7d938; text-underline-offset:3px }
@@ -78,12 +78,15 @@ td.ovNum>button:not([class]) { border:var(--line); color:var(--ink-dim) }
 .ovDrawer .ovHead h2 { margin:0 }
 .ovDrawer>:not(.ovHead) { margin:16px }
 .ops .ovTimeline h3 { text-transform:none; color:var(--ink); font-family:inherit; margin:18px 0 0; font-size:15px; font-weight:600; letter-spacing:0 }
+.ovChain { display:grid; gap:8px; justify-items:start }
+.ovChain small { color:var(--ink-dim) }
 .ovTimeline .ovList li { padding-inline:0; min-height:36px }
 @media(max-width:1280px){
   .ovGrid { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .ovCalls { grid-column:1/-1 }
 }
 @media(max-width:850px){
+  .ovStanding td:last-child { position:sticky; right:0; background:var(--card) } /* Stop stays in reach while the table scrolls. */
   .ovTop .ivTag { display:inline-flex }
 .ovTiles { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .ovGrid { grid-template-columns:minmax(0,1fr) }
@@ -91,4 +94,4 @@ td.ovNum>button:not([class]) { border:var(--line); color:var(--ink-dim) }
 }
 td.ovNum>.opPrimary { color:var(--bg); background:var(--gold-hi); font-weight:650 }
 td.ovNum>.opPrimary:hover { color:var(--bg); background:var(--ink) }
-td.ovNum>.gwRevoke { color:#ffab91; border:1px solid #ffab9166 }
+td.ovNum>.gwRevoke, .ovChain>.gwRevoke { color:#ffab91; border:1px solid #ffab9166 }

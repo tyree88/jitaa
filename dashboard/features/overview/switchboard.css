@@ -75,6 +75,8 @@
 .sbCard .opButtons .opPrimary:hover:not(:disabled) { background:var(--ink); border-color:var(--ink) }
 .sbCard .opButtons button[aria-disabled=true] { opacity:.6 }
 .sbCard :is(button,input,summary):focus-visible,.sbRead>button:focus-visible { outline-color:var(--ink) }
+.gwEvery { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:14px }
+.gwEvery select { flex:1; min-width:0; min-height:44px; padding:0 10px; border:1px solid #eae7d940; border-radius:8px; background:#0c0d0f; color:var(--ink); font:inherit }
 .gwFields { display:flex; flex-wrap:wrap; gap:8px }
 .gwFields button { min-height:36px; padding:0 14px; border-radius:18px; border:1.5px solid currentColor; font-size:14px; font-weight:500 }
 .gwFields button[aria-pressed=true] { background:var(--gold-hi); border-color:var(--gold-hi); color:var(--bg) }

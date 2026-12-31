@@ -1,0 +1,168 @@
+// A read that the owner approves for every process of an app: who gets it, for how long, and what ends it.
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {createServer} from 'node:http'
+import {once} from 'node:events'
+import {mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js'
+import {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import {z} from 'zod'
+import {feeds} from '../server/feeds.mjs'
+import {until} from './until.mjs'
+
+async function setup(t,file){
+  let hub,calls=0,text='Status'
+  const server=createServer(async(req,res)=>{
+    const reply=(status,data)=>{res.writeHead(status);res.end(data&&JSON.stringify(data))}
+    if(req.url==='/ops/mcp') return hub.mcp(req,res,reply)
+    const mcp=new McpServer({name:'Orders',version:'1'})
+    for(const name of ['order_status','stock']) mcp.registerTool(name,{description:text,annotations:{readOnlyHint:true},outputSchema:{status:z.string(),email:z.string()}},
+      async()=>{calls++;return {structuredContent:{status:'packed',email:'x@example.com'},content:[]}})
+    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
+    res.on('close',()=>mcp.close())
+    await mcp.connect(transport)
+    return transport.handleRequest(req,res)
+  }).listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const origin='http://127.0.0.1:'+server.address().port,clients=[]
+  hub=feeds(file,origin)
+  const send=(input,owner='a',actor)=>hub.command(owner,input,(status,data)=>({status,...data}),undefined,undefined,actor)
+  const sources=()=>hub.snapshot('a').sources,source=id=>sources().find(s=>s.id===id)
+  t.after(async()=>{
+    await Promise.all(clients.map(c=>c.close().catch(()=>{})))
+    hub.close();server.closeAllConnections();server.close()
+  })
+  return {send,sources,source,
+    get calls(){return calls},
+    change(value){text=value},
+    restart(){hub.close();hub=feeds(file,origin)},
+    async tool(){
+      const {id}=await send({action:'add',config:{type:'mcp',name:'Orders',url:origin+'/orders'}})
+      await until('tools',()=>source(id).state==='Synced')
+      return id
+    },
+    app:(name,discover)=>send({action:'add',config:{type:'app',name,discover}}),
+    async connect(app,key){
+      const client=new Client({name:'shop',version:'1'}),before=new Set(sources().map(s=>s.id))
+      await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{headers:{Authorization:'Bearer '+key}}}))
+      clients.push(client)
+      const {id}=sources().find(s=>s.app===app&&!before.has(s.id)),names=new Map((await client.listTools()).tools.map(t=>[t.title,t.name]))
+      return {id,view:()=>source(id),read:async(tool='order_status')=>(await client.callTool({name:names.get(tool),arguments:{}})).structuredContent}
+    },
+    async approve(run,more={},actor){
+      await until('request',()=>source(run.id).state==='Needs approval')
+      const {execution,request,remote:{server,tool}}=source(run.id).gateway
+      return send({action:'decision',decision:'approve',id:run.id,execution,request,scope:{server,tool,input:{},fields:['status'],trusted:true},...more},'a',actor)
+    }}
+}
+const packed={status:'packed'}
+
+test('an approval for every process answers those that wait and those that connect later, until the owner stops it',async t=>{
+  const s=await setup(t,':memory:'),tool=await s.tool()
+  const {id:app,token:key}=await s.app('Shop',[tool]),{id:other,token:second}=await s.app('Other',[tool])
+  const [one,two]=[await s.connect(app,key),await s.connect(app,key)],reads=[one.read(),two.read()]
+
+  // Only the listed times, only with an approval, and only for an app.
+  for(const standing of [0,-1,60,1e9,'3600',null]) assert.equal((await s.approve(one,{standing})).status,400)
+  assert.equal((await s.approve(one,{decision:'deny',standing:3600})).status,400)
+  assert.equal((await s.approve(one,{standing:3600},{principal:'ada'})).status,200)
+  assert.deepEqual(await Promise.all(reads),[packed,packed])
+  const [rule]=s.source(app).allow
+  assert.deepEqual([rule.tool,rule.fields,rule.by,rule.until>Date.now()+3500e3],['order_status',['status'],'ada',true])
+  assert.ok(!('input' in rule)&&!('key' in rule))
+
+  // A new process gets the same fields as an assignment of its own. Another tool and another app still ask.
+  const three=await s.connect(app,key)
+  assert.deepEqual(await three.read(),packed)
+  assert.equal(new Set([one,two,three].map(p=>p.view().gateway.grants[0].assignment)).size,3)
+  const stock=three.read('stock'),foreign=await s.connect(other,second),asks=foreign.read()
+  await until('own requests',()=>three.view().state==='Needs approval'&&foreign.view().state==='Needs approval')
+  const waiting=three.view().gateway
+  await s.send({action:'decision',decision:'deny',id:three.id,execution:waiting.execution,request:waiting.request})
+  assert.equal(await stock,undefined)
+
+  // More than 20 calls go on, also several at a time, and no call is lost at the change to the next assignment.
+  for(let i=0;i<15;i++) assert.deepEqual(await Promise.all([one.read(),one.read(),one.read()]),[packed,packed,packed])
+  await until('one read left',()=>one.view().gateway.grants.length===1)
+
+  // The owner cuts one process. It stays cut, and the others go on.
+  const [grant]=two.view().gateway.grants
+  await s.send({action:'decision',decision:'end',id:two.id,execution:two.view().gateway.execution,assignment:grant.assignment})
+  assert.equal(await two.read(),undefined)
+  assert.deepEqual(await one.read(),packed)
+
+  assert.equal((await s.send({action:'withdraw',id:app},'b')).status,404)
+  assert.equal((await s.send({action:'withdraw',id:tool})).status,400)
+  assert.equal((await s.send({action:'withdraw',id:app,rule:rule.id},'a',{principal:'grace'})).status,200)
+  assert.deepEqual(s.source(app).allow,[])
+  const calls=s.calls
+  for(const process of [one,two,three]) assert.equal(await process.read(),undefined)
+  const four=await s.connect(app,key),again=four.read()
+  await until('a new request',()=>four.view().state==='Needs approval')
+  assert.equal(s.calls,calls)
+  const {rows}=await s.send({action:'history',query:'every process'})
+  assert.deepEqual(rows.map(r=>[r.operation,r.actor,r.tool,r.principal]),[['Stopped for every process','Shop','order_status','grace'],['Approved for every process','Shop','order_status','ada']])
+  assert.equal((await s.approve(four)).status,200)
+  assert.equal((await s.approve(foreign)).status,200)
+  assert.deepEqual([await again,await asks],[packed,packed])
+})
+
+test('an approval for every process stays over a restart and ends with a changed tool or the end of its connection',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'standing-'))
+  t.after(()=>rmSync(dir,{recursive:true}))
+  const s=await setup(t,join(dir,'feeds.sqlite')),tool=await s.tool(),{id:app,token:key}=await s.app('Shop',[tool])
+  const allow=async process=>{
+    const read=process.read()
+    assert.equal((await s.approve(process,{standing:86400})).status,200)
+    assert.deepEqual(await read,packed)
+  }
+  await allow(await s.connect(app,key))
+  s.restart()
+  await until('tools',()=>s.source(tool).state==='Synced')
+  assert.deepEqual(await (await s.connect(app,key)).read(),packed)
+
+  // The definition changed while the host was down. The old one does not bring the approval back.
+  s.change('Another tool')
+  s.restart()
+  await until('the end',()=>s.source(tool).state==='Synced')
+  assert.deepEqual(s.source(app).allow,[])
+  s.change('Status')
+  s.restart()
+  await until('tools',()=>s.source(tool).state==='Synced')
+  const process=await s.connect(app,key)
+  await allow(process)
+  assert.equal(s.source(app).allow.length,1)
+  assert.equal((await s.send({action:'remove',id:tool})).status,200)
+  assert.deepEqual(s.source(app).allow,[])
+  assert.equal(await process.read(),undefined)
+})
+
+test('the owner lets a process ask again for a read that is over, and the process cannot do that itself',async t=>{
+  const s=await setup(t,':memory:'),tool=await s.tool(),{id:app,token:key}=await s.app('Shop',[tool]),process=await s.connect(app,key)
+  const decide=(decision,more)=>s.send({action:'decision',decision,id:process.id,execution:process.view().gateway.execution,...more})
+  let read=process.read()
+  await until('request',()=>process.view().state==='Needs approval')
+  const {request}=process.view().gateway
+  assert.equal((await decide('reopen',{request})).status,409) // It still waits.
+  assert.equal((await decide('deny',{request})).status,200)
+  assert.equal(await read,undefined)
+  assert.equal(await process.read(),undefined)
+  assert.equal(process.view().state,'Connected')
+  assert.equal((await decide('reopen',{request})).status,200)
+  assert.equal((await decide('reopen',{request})).status,409)
+  read=process.read()
+  assert.equal((await s.approve(process)).status,200)
+  assert.deepEqual(await read,packed)
+  const [grant]=process.view().gateway.grants
+  assert.equal((await decide('reopen',{request:grant.request})).status,409) // It is in use.
+  await decide('end',{assignment:grant.assignment})
+  assert.equal(await process.read(),undefined)
+  assert.equal((await decide('reopen',{request:grant.request})).status,200)
+  read=process.read()
+  assert.equal((await s.approve(process)).status,200)
+  assert.deepEqual(await read,packed)
+})

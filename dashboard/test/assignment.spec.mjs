@@ -939,3 +939,54 @@ test('the owner chooses in the form what an agent can find, and nothing is chose
     }
   },{Second:['gamma']})
 })
+
+for(const width of [1440,390]) test('one approval for every process of an app, a process that asks again, and the stop of it all · '+width,async({page})=>{
+  await page.setViewportSize({width,height:900})
+  await investigate(page,origin,['alpha'],async({calls})=>{
+    const provider=(await host(page)).sources.find(s=>s.name==='Provider').id
+    const {id,token}=await (await page.request.post(origin+'/ops/feeds',{headers:{origin},
+      data:{action:'add',config:{type:'app',name:'Shop',discover:[provider]}}})).json(),clients=[]
+    const start=async()=>{
+      const client=new Client({name:'shop',version:'1'})
+      await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{headers:{authorization:'Bearer '+token}}}))
+      clients.push(client)
+      const {name}=(await client.listTools()).tools.find(tool=>tool.title==='alpha')
+      return ()=>client.callTool({name,arguments:{}}).then(reply=>!reply.isError,()=>false)
+    }
+    try{
+      await page.goto(origin+'/operations?view=access')
+      const one=await start(),first=one(),form=page.getByRole('form',{name:'Request alpha of Shop · process 1'})
+      await expect(page).toHaveTitle(/^\(1\) /)
+      if(width===390) await page.getByRole('button',{name:'Review the request of Shop · process 1'}).click()
+      await form.getByLabel('Allowed output fields',{exact:false}).fill('status')
+      await form.getByRole('checkbox').check()
+      await expect(form.getByLabel('Approve for')).toHaveValue('') // One process, until the owner says more.
+      await form.getByLabel('Approve for').selectOption('3600')
+      await form.getByRole('button',{name:'Approve access'}).click()
+      expect(await first).toBe(true)
+      const two=await start()
+      expect(await two()).toBe(true)
+      await expect(page).not.toHaveTitle(/^\(/)
+
+      const row=page.getByRole('region',{name:'Approved for every process'}).getByRole('row',{name:/Shop/})
+      await expect(row).toContainText('alpha')
+      await page.getByRole('button',{name:'Cut alpha of Shop · process 1',exact:true}).click()
+      await expect(page.getByText('A new process of this app still gets alpha.')).toBeVisible()
+      expect(await one()).toBe(false)
+      await page.getByRole('button',{name:'Let Shop · process 1 ask again for alpha',exact:true}).click()
+      await expect.poll(one).toBe(true)
+
+      const stop=row.getByRole('button',{name:'Stop alpha for every process of Shop'})
+      await stop.scrollIntoViewIfNeeded()
+      await expect(stop).toBeInViewport({ratio:1})
+      await stop.click()
+      const count=calls.alpha
+      await page.getByRole('dialog',{name:'Stop for every process'}).getByRole('button',{name:'Stop for every process'}).click()
+      await expect(row).toHaveCount(0)
+      expect([await one(),await two(),calls.alpha]).toEqual([false,false,count])
+    }finally{
+      await Promise.all(clients.map(client=>client.close().catch(()=>{})))
+      await command(page,{action:'remove',id})
+    }
+  })
+})

@@ -37,11 +37,12 @@ function Read({read:r,now,known,busy,end}){
 }
 
 // A read that is over keeps its place, but its wire stops here. What the agent tries now does not reach the data.
-function Over({read:r,now}){
+function Over({read:r,now,known,busy,reopen}){
   const n=r.blocked.length
   return <div className="sbRead sbOver" data-wire={r.id} data-hit={n>0&&now-r.blocked[0].received<3000}>
     <div><b title={r.tool}>{r.tool}</b><small>{r.how} at {stamp(r.at).slice(0,8)}</small></div>
     <strong role="status">{n?count(n,'call')+' blocked since':'No call since'}</strong>
+    {r.request&&<Button disabled={!known||!!busy} aria-label={'Let '+r.name+' ask again for '+r.tool} onClick={()=>reopen(r)}>{busy===r.id?'Wait…':'Ask again'}</Button>}
   </div>
 }
 
@@ -57,7 +58,7 @@ function Ask({read:r,source,session,known,fail}){
     finally{wait('')}
   }
   const g=source.gateway
-  const form=<Request request={{...g,state:source.state,id:g.request}} name={r.name} about={r.about} connected={known} brief {...{busy,decide}}/>
+  const form=<Request request={{...g,state:source.state,id:g.request}} name={r.name} app={r.app} about={r.about} connected={known} brief {...{busy,decide}}/>
   return <div className="sbRead sbCard" data-wire={r.id} data-to={r.to} data-tone="wait">
     {!sheet&&form}
     <Button aria-label={'Review the request of '+r.name} onClick={()=>open(true)}>Asks</Button>
@@ -81,7 +82,7 @@ const count=(n,one='process')=>n+' '+one+(n===1?'':one.endsWith('s')?'es':'s')
 
 // Agents on the left, connections on the right, and one wire for each read that is allowed now. A wire gets thinner as
 // its time runs out. Its dashes move only while the gateway releases data over it.
-export function Switchboard({session,feeds,rows,now,known,busy,end,cut,stop,clear,open,fail,focus}){
+export function Switchboard({session,feeds,rows,now,known,busy,end,cut,stop,clear,reopen,open,fail,focus}){
   const [chosen,choose]=useState({})
   const root=useRef()
   const [paths,draw]=useState([])
@@ -118,7 +119,7 @@ export function Switchboard({session,feeds,rows,now,known,busy,end,cut,stop,clea
       </div>
       <div className="sbReads">{run.reads.map(r=>r.assignment||!known?<Read key={r.id} read={r} {...{now,known,busy,end}}/>:
         <Ask key={r.id} read={r} {...{source,session,known,fail}}/>)}
-        {known&&run.over.map(r=><Over key={r.id} read={r} now={now}/>)}</div>
+        {known&&run.over.map(r=><Over key={r.id} read={r} {...{now,known,busy,reopen}}/>)}</div>
     </article>
   }
   // An agent, or one user of it, with what its processes hold. Open, it shows them and leaves the reads to them.
@@ -132,7 +133,7 @@ export function Switchboard({session,feeds,rows,now,known,busy,end,cut,stop,clea
             <small>{!known?'Not known':count(g.runs.length)+', '+g.runs.filter(r=>r.reads.some(r=>r.status==='Allowed')).length+' with access'}</small></button>
           <Button aria-label={'End all '+count(g.runs.length)+' of '+label} disabled={!known||!!busy} onClick={()=>clear(g)}>{busy===g.id?'Ending…':'End all'}</Button>
         </div>
-        <div className="sbReads">{!on&&g.reads.map(r=><Shared key={r.id} read={r} name={label} {...{now,known,busy,cut}}
+        <div className="sbReads">{!on&&g.reads.map(r=><Shared key={r.id} read={r} name={label} cut={r=>cut(r,user?undefined:g)} {...{now,known,busy}}
           show={()=>show([g,...(g.users||[]).filter(u=>u.reads.some(r=>tones[r.status]==='wait'))],true)}/>)}</div>
       </article>
       {on&&inside}

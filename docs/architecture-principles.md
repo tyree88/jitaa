@@ -63,7 +63,7 @@ An agent may identify work and propose a plan. The owner decides whether to comm
 **Test.**
 
 - <a id="p01-1"></a>**P01.1** Denying a proposal starts zero workers.
-- <a id="p01-2"></a>**P01.2** A worker that has started makes zero reads until the owner approves its assignment.
+- <a id="p01-2"></a>**P01.2** A worker that has started makes zero reads until the owner approves its assignment. In Operations the owner can approve one exact read in advance for every process of an app, with an end time. Each process still gets [an assignment of its own](../dashboard/test/standing.test.mjs), and the app cannot create, extend or renew that approval.
 - <a id="p01-3"></a>**P01.3** A proposal carries no credentials or permission: it cannot launch a worker or extend its own authority.
 
 <a id="p02"></a>

@@ -20,15 +20,19 @@ export function accessRows(feeds,now=Date.now()){
 
 // The reads that ended while their run goes on, with the calls that the gateway stopped since then. The last one of each
 // tool is enough, and a new request or read of that tool takes its place.
+const endings={'Assignment ended':'Ended','Request expired':'Nobody answered','Request ended':'Connection changed',Denied:'Denied'}
 function over(own,events){
   const mine=events.filter(e=>e.kind==='Gateway'&&e.execution===own[0].execution),found=new Map()
   for(const e of mine){
     const key=JSON.stringify([e.connection,e.tool])
-    if(e.operation!=='Assignment ended'||found.has(key)||own.some(r=>r.tool===e.tool&&r.to===e.connection)) continue
-    found.set(key,{id:e.assignment,tool:e.tool,name:own[0].name,at:e.received,how:e.result==='expired'?'Time was up':e.result==='completed'?'Ended':'Cut',
+    // The owner let it ask again, so what was before does not count.
+    if(e.operation==='Can ask again'&&!found.has(key)) found.set(key)
+    if(!endings[e.operation]||found.has(key)||own.some(r=>r.tool===e.tool&&r.to===e.connection)) continue
+    found.set(key,{id:e.request||e.assignment,request:e.request,source:own[0].source,tool:e.tool,name:own[0].name,at:e.received,
+      how:e.operation!=='Assignment ended'?endings[e.operation]:e.result==='expired'?'Time was up':e.result==='completed'?'Ended':'Cut',
       blocked:mine.filter(b=>b.seq>e.seq&&b.tool===e.tool&&b.connection===e.connection&&['Blocked','Withheld'].includes(b.operation))})
   }
-  return [...found.values()]
+  return [...found.values()].filter(Boolean)
 }
 
 // The board: each run with its reads, and each connection. Both keep the order of the host, so nothing moves under the
@@ -69,6 +73,16 @@ export const groups=runs=>gather(runs,'group',r=>[r.agent,r.app||r.name]).map(g=
   users:g.runs.some(r=>r.about?.user)?gather(g.runs,g.id,r=>[r.about?.user||'',r.about?.user||'No user named']).map(u=>({...u,within:g.runs})):[]}))
 // What a process says about itself, for a line below its name.
 export const says=about=>[about?.user&&'For '+about.user,about?.purpose,about?.parent&&'Started by '+(about.parentName||'a process that is gone')].filter(Boolean).join(' · ')
+
+// The open processes that this one started, and those that they started. It is what the app says.
+export function started(sources,execution){
+  const open=sources.filter(s=>s.gateway?.execution&&!s.gateway.closed),found=new Set(),from=[execution]
+  for(const parent of from) for(const s of open) if(s.about?.parent===parent&&!found.has(s)&&s.gateway.execution!==execution){
+    found.add(s)
+    from.push(s.gateway.execution)
+  }
+  return [...found]
+}
 
 // The same thing many times in a row is one line, with how often and since when. The rows are newest first.
 export function fold(rows){

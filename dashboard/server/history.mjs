@@ -4,7 +4,7 @@ import {z} from 'zod'
 
 const groups={
   decision:['Waiting for approval','Approved','Approval refused','Denied','Ending assignment','Assignment ended','End unconfirmed','Delegation allowed','Delegated grant',
-    'Request expired','Request ended','Revoked'],
+    'Request expired','Request ended','Revoked','Can ask again','Approved for every process','Stopped for every process'],
   call:['Released','Withheld','Blocked','Failed'],
   agent:['Registered','Connected','Ended','Expired','Unavailable','Task incomplete'],
   connection:['Connection added','Connection removed','Key replaced'],

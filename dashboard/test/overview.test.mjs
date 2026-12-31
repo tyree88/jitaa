@@ -1,7 +1,7 @@
 // The access overview shows only what the host sent. What it does not know is not a zero.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {accessRows,board,fold,groups,says} from '../features/overview/overview.mjs'
+import {started,accessRows,board,fold,groups,says} from '../features/overview/overview.mjs'
 
 const now=Date.UTC(2030,0,1,12)
 const run=(id,state,gateway)=>({id,name:id,type:'gateway',app:'shop',state,gateway:{execution:'x-'+id,calls:0,closed:false,grants:[],...gateway}})
@@ -80,4 +80,12 @@ test('the same event many times in a row is one line, and another event or owner
   const lines=fold([row(6,'Released'),row(5,'Released'),row(4,'Blocked'),row(3,'Released'),row(2,'Approved',{principal:'ada'}),row(1,'Approved',{principal:'ben'})])
   assert.deepEqual(lines.map(l=>[l.operation,l.n,l.since,l.at,l.first]),
     [['Released',2,5000,6000,5],['Blocked',1,4000,4000,4],['Released',1,3000,3000,3],['Approved',1,2000,2000,2],['Approved',1,1000,1000,1]])
+})
+
+test('an end of a process can take all that it started along',()=>{
+  const run=(id,parent,closed)=>({id,about:{parent},gateway:{execution:id,closed}})
+  const all=[run('a'),run('b','a'),run('c','b'),run('d'),run('e','a',true),run('x','y'),run('y','x')]
+  assert.deepEqual(started(all,'a').map(s=>s.id),['b','c'])
+  assert.deepEqual(started(all,'d'),[])
+  assert.deepEqual(started(all,'x').map(s=>s.id),['y'])
 })

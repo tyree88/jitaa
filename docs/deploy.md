@@ -76,11 +76,12 @@ Any MCP client with Streamable HTTP works too: use the address above and the hea
   ```
 
   Another MCP client sends its `clientInfo` by itself, and the rest in `initialize` as `"_meta": {"jitaa": {"user": …, "purpose": …, "parent": …}}`. The parent is the value of the response header `Jitaa-Process`. A process cannot change this after it connected. It is on the board, in each request for approval and in the history, so put no secret in it. **It is what your app says, not a proof**, and it gives no access. The end of a parent does not end the processes that it started.
-- **The key gives no access.** Each process asks for each read. An owner has 45 seconds to approve it. The approval then lasts 5 minutes or 20 calls. After a refusal, a missed request or an end, open a new `Agent` to ask again.
+- **The key gives no access.** Each process asks for each read. An owner has 45 seconds to approve it. The approval then lasts 5 minutes or 20 calls. After a refusal, a missed request or an end, that process cannot ask again by itself. Choose **Ask again** on the board, or open a new `Agent`.
+- **Approve once for every process.** In a request, set **Approve for** to *every process* for 1 hour, 1 day, 7 days or 30 days. Then the processes that wait, and each new one, get the same tool, arguments and fields without asking you, whoever they say they work for. Each still gets 5 minutes or 20 calls at a time, and the history shows each one. Another tool or other arguments still ask. The list **Approved for every process** under the board shows these approvals. **Stop** ends one with all its reads. **Cut** and **End all** on the whole agent stop them too, but on one process or one user they do not. An approval also ends when the tool changes or disappears, or when you disconnect the tool or the app.
 - **See and end access** under **Access**. It draws a line from each agent through what it can read now to your data, with the calls and the time left. **Cut** stops that one read, and the board then counts the calls that were blocked. **End** ends one process, and **End all** ends all processes of an agent or of one user. The key still works after that, so a new process can connect and ask. Select a process to see its own history, the process that started it and those that it started. **Show list** gives the same as a table.
 - **End the app** with **Disconnect** under Connections. Its key and all its processes stop. **New key** replaces the key and ends the processes that used the old one.
 
-An owner must be there to approve, so an app that has to work unattended does not fit yet.
+Choose **Turn on alerts** to hear of a new request while you look at another tab. The browser must be open. There is no alert by mail or chat yet, so for an app that works at night, approve its reads for every process first.
 
 To show calls that do not go through the dashboard, connect a source of the type **Agent telemetry** and send OpenTelemetry traces with the settings that it shows. These are reports only. They stop nothing.
 
@@ -91,12 +92,12 @@ To show calls that do not go through the dashboard, connect a source of the type
 | Add an owner | `docker compose run --rm dashboard node owner-key.mjs grace`, then `docker compose restart dashboard`. Owners of one workspace share its connections and approvals. A last word, such as `node owner-key.mjs grace billing`, puts the owner in a workspace of its own. |
 | Remove an owner, or replace a key | Remove the entry from `owners.json` in the volume `data`, restart, and add the owner again for a new key. |
 | Update | `git pull`, then the same `up -d --build` command as before. |
-| Back up | Copy the volume `data`. It holds the key hashes, the connections **with the access tokens of your tools in plain text**, and the history of each workspace. Protect it like a password. |
+| Back up | Copy the volume `data`. It holds the key hashes, the connections **with the access tokens of your tools in plain text**, the arguments of the reads that you approved for every process, and the history of each workspace. Protect it like a password. |
 | Find out what happened | **Activity** lists approvals, calls, ends and changes of the connections, with the owner who made each decision. Search it, or export it as CSV. It keeps about the latest 100,000 entries of each workspace, also of apps and tools that you disconnected. |
 | Delete the history | Stop the dashboard and delete the rows of the table `history` in `feeds.sqlite` in the volume `data`. |
 | Check that it runs | `docker compose ps`, or `GET /healthz`. |
 
-**A restart ends all access and signs the owners out.** Connections, app keys and the history stay. An app connects again with its key, and you approve its reads again.
+**A restart ends all access and signs the owners out.** Connections, app keys and the history stay. An app connects again with its key, and you approve its reads again, except those that you approved for every process.
 
 ## Settings
 

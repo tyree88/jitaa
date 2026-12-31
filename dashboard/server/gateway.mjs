@@ -27,7 +27,7 @@ const terminal=new Set(['Expired','Revoked','Ended','Denied','Unavailable'])
 const endings=new Set(['cancelled','completed','expired','surrendered','revoked'])
 const label=t=>t.namespace+'/'+t.name
 // The read that a grant is for, in every execution.
-const route=rule=>JSON.stringify([rule.source,rule.tool,rule.kubernetes?rule.input.uid:undefined,rule.digest])
+export const route=rule=>JSON.stringify([rule.source,rule.tool,rule.kubernetes?rule.input.uid:undefined,rule.digest])
 // What a worker asks for on its own channel when it is done. Over HTTP this is the DELETE of the session.
 const Close=z.object({method:z.literal('close')})
 const response=result=>({structuredContent:result,content:[{type:'text',text:JSON.stringify(result)}]})
@@ -142,7 +142,8 @@ function project(rule,reply){
 // A gateway belongs to one owner-created execution. Its worker is the process that the host started, on the channel that
 // this process inherited, or whoever holds the registration credential. Never accept caller-supplied routes or handles.
 export class Gateway {
-  constructor(cfg,record,inventory,syncing,shared=authority()){
+  constructor(cfg,record,inventory,syncing,shared=authority(),standing=()=>{}){
+    this.standing=standing // The owner's approval of a read for every process of this app, while it lasts.
     this.authority=shared
     this.syncing=syncing
     this.inventory=inventory
@@ -304,11 +305,19 @@ export class Gateway {
     if(request===undefined) return this.cfg.dynamic?undefined:this.pending
     return [...this.grants.values()].find(p=>p.call===request)
   }
-  async decide(action,request,scope,principal){
-    const by=principal?{principal}:{}
+  async decide(action,request,scope,principal,automatic){
+    const by={...(principal&&{principal}),...(automatic&&{result:'Automatic'})}
     if(this.closed) return false
     if(action==='revoke') return await this.finish('Revoked',principal)||{outcome:'unconfirmed'}
     const p=this.requested(request)
+    if(action==='reopen'){
+      // Only what is over for certain. The agent has to call again, and that is a new request.
+      const [key]=[...this.grants].find(([,g])=>g===p)??[]
+      if(!key||p.recipients||!(p.ending?p.outcome||!p.assignment:p.active&&performance.now()>=p.until)) return false
+      this.grants.delete(key)
+      p.note('Can ask again',{...by,assignment:undefined})
+      return true
+    }
     if(!p||p.ending||!p.active&&performance.now()>=p.until) return false
     if(action==='deny'){
       if(this.state!=='Needs approval'||p!==this.pending) return false
@@ -345,7 +354,7 @@ export class Gateway {
     }
     if(!p.active){
       const late=performance.now()>=p.until
-      if(late||!this.current(rule)){
+      if(late||!this.current(rule)||automatic&&!this.standing(p.rule)){
         await this.retire(p,late?'Request expired':'Request ended',principal)
         return false
       }
@@ -358,6 +367,14 @@ export class Gateway {
       p.note('Approved',by)
     }
     return {assignment:p.assignment,deadline:p.deadline}
+  }
+  // The engine makes one assignment for this process, as after a click. True when the owner approved this read for every
+  // process of the app.
+  standby(){
+    const p=this.pending,given=p&&this.state==='Needs approval'&&this.standing(p.rule)
+    if(!given) return false
+    this.decide('approve',p.call,{server:p.rule.source,tool:p.rule.tool,trusted:true,input:given.input,fields:given.fields},given.by,true)
+    return true
   }
   async end(assignment,principal){
     const p=this.holding(assignment)
@@ -434,7 +451,7 @@ export class Gateway {
   // before the first wait, and only the engine's answer says that the assignment ended. The same read then gets no new
   // prompt in this execution. A request that is at the provider is given up at once: its late result is never offered to
   // the engine for release.
-  async retire(p,reason,principal){
+  async retire(p,reason,principal,outcome='cancelled'){
     const by=principal?{principal}:{}
     if(p.outcome) return p.outcome
     for(const each of [p,...this.authority.below(p)]) halt(each)
@@ -448,9 +465,9 @@ export class Gateway {
       if(!p.assignment) return p.asked&&this.authority.ended?'unconfirmed':undefined
     }
     p.note('Ending assignment',by)
-    const {ok,outcome}=await this.authority.send({phase:'end',worker:this.execution,assignment:p.assignment})
-    if(!ok) p.note('End unconfirmed',by)
-    else if(!p.outcome) this.ended(p,outcome)
+    const reply=await this.authority.send({phase:'end',worker:this.execution,assignment:p.assignment,outcome})
+    if(!reply.ok) p.note('End unconfirmed',by)
+    else if(!p.outcome) this.ended(p,reply.outcome)
     return p.outcome??'unconfirmed'
   }
   settle(p,state){
@@ -459,7 +476,20 @@ export class Gateway {
     this.state=state
     p.gate.resolve(!p.ending)
   }
+  // One call more on it. The count can be higher than the engine's and never lower.
+  take(p){
+    p.used=(p.used||0)+1
+    p.using=(p.using||0)+1
+    return p
+  }
+  // A read that another one replaced ends when its last call is back.
+  async leave(p){
+    if(!p?.replaced||p.using||p.ending) return
+    await this.retire(p,undefined,undefined,'completed')
+    if(p.outcome) this.grants.delete('replaced/'+p.assignment)
+  }
   async access(rule,call,note,signal){
+    let old
     const uid=rule.kubernetes?rule.input.uid:undefined
     const key=route(rule)
     // Serialize distinct approval prompts. Concurrent calls on an identical
@@ -469,7 +499,13 @@ export class Gateway {
       if(existing){
         if(uid && (existing.target!==label(rule.input)||existing.rule.provider!==rule.provider)) return null
         await existing.gate.promise // One that ended stays inactive, and the refusal then names it.
-        return existing
+        // The approval for every process also goes on for one that runs longer. What the owner ended stays ended.
+        if(this.grants.get(key)!==existing) continue
+        if(!existing.active||existing.upstream||existing.used<existing.reads&&existing.until-performance.now()>60000||!this.standing(rule)) return this.take(existing)
+        this.grants.delete(key)
+        this.grants.set('replaced/'+existing.assignment,existing) // Every end still finds it.
+        existing.replaced=true
+        old=existing
       }
       if(this.pending){
         await this.pending.gate.promise
@@ -483,9 +519,10 @@ export class Gateway {
       this.pending=p
       this.grants.set(key,p)
       this.state='Needs approval'
-      p.note('Waiting for approval')
+      if(!this.standby()) p.note('Waiting for approval')
       await p.gate.promise
-      return p
+      this.leave(old)
+      return this.take(p)
     }
   }
   // Asked before the owner, before the provider and before the release, of a direct, a repeated and a delegated read.
@@ -690,6 +727,10 @@ export class Gateway {
       return deny()
     }finally{
       this.inFlight--
+      if(grant){
+        grant.using--
+        this.leave(grant)
+      }
       if(admitted&&!settled&&!this.closed) this.ask('fail',grant,call)
       if(outcome==='Blocked'&&admitted) outcome='Withheld'
       note(outcome,{duration:Math.round(performance.now()-started),

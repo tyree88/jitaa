@@ -1,4 +1,4 @@
-import {Gateway,localModels,selectModel} from './gateway.mjs'
+import {Gateway,localModels,route,selectModel} from './gateway.mjs'
 import {DatabaseSync} from 'node:sqlite'
 import {randomBytes,createHash} from 'node:crypto'
 import {spawn,execFile} from 'node:child_process'
@@ -69,6 +69,8 @@ async function contexts(){
   const {stdout}=await promisify(execFile)('python3',['-B',observer],{timeout:7000})
   return JSON.parse(stdout)
 }
+// How long an owner can approve a read for every process of an app, in seconds.
+const lasting=new Set([3600,86400,604800,2592000])
 const capacity=300
 // The engine's records of all executions of one owner. One execution can use 24 grants of 20 calls and stay below. With
 // many executions each keeps the records of two full reads, because without the record of a grant its state is unknown.
@@ -116,6 +118,7 @@ export function feeds(file=':memory:',origin,deployed){
   function view(owner){
     return forOwner(owner).map(({id,cfg,state,updated,lastTrace,records,problem,gateway,dropped,decisions})=>({
       id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,verified:cfg.verified,app:cfg.app,about:cfg.about,
+      allow:cfg.allow?.filter(a=>Date.now()<a.until).map(({id,tool,source,connection,target,input,fields,until,by})=>({id,tool,source,connection,target,inputs:Object.keys(input),fields,until,by})),
       state:gateway?.state||state,updated,lastTrace,records,problem,dropped,
       // Without a gateway the host does not hold these records any more.
       decisions:gateway&&{dropped:decisions.dropped,since:decisions.rows[0]?.seq??0},
@@ -198,6 +201,7 @@ export function feeds(file=':memory:',origin,deployed){
     s.child?.kill()
   }
   function later(s,delay){
+    clearTimeout(s.timer) // Two requests can both have started it.
     if(active(s)) s.timer=setTimeout(function refreshFeed(){return start(s)},delay).unref()
   }
   function fail(s){
@@ -297,10 +301,26 @@ export function feeds(file=':memory:',origin,deployed){
         const lost=new Set(rows.filter(r=>r.operation==='Changed'||r.operation==='Removed').map(r=>r.target))
         if(lost.size) for(const child of forOwner(s.owner)) child.gateway?.lose(s.id,lost)
       }
+      // An approval for every process holds for the definition that the owner saw, also after a restart.
+      if(s.cfg.type==='mcp') restrict(s.owner,a=>a.source!==s.id||data.rows.some(r=>r.name===a.tool&&r.digest===a.digest&&r.detail==='Read-only hint'))
       Object.assign(s,{state:'Synced',records:data.rows,updated:at,problem:undefined})
       publish(s.owner,s.id,rows)
       later(s,60000)
     }catch{fail(s)}
+  }
+  const note=(owner,operation,{cfg},principal,detail)=>log.add(owner,{at:Date.now(),kind:'Owner',actor:cfg.name,operation,target:cfg.type==='gateway'?'MCP gateway':access(cfg),result:cfg.type,...(principal&&{principal}),...detail})
+  // The reads that an owner approved for every process of an app. They are part of the app, so they stay as its key does.
+  function allow(app,list){
+    app.cfg.allow=list
+    db.prepare('UPDATE sources SET cfg=? WHERE id=?').run(JSON.stringify(app.cfg),app.id)
+  }
+  function restrict(owner,test,principal){
+    for(const app of forOwner(owner)){
+      const over=app.cfg.allow?.filter(a=>!test(a,app))
+      if(!over?.length) continue
+      allow(app,app.cfg.allow.filter(a=>test(a,app)))
+      for(const {tool,connection} of over) note(owner,'Stopped for every process',app,principal,{tool,target:connection})
+    }
   }
   function attach(owner,id,cfg,entry){
     const s={owner,id,cfg,revision:crypto.randomUUID(),controller:new AbortController(),state:managed.has(cfg.type)||cfg.type==='k8s'?'Connecting':'Awaiting traces',
@@ -348,7 +368,8 @@ export function feeds(file=':memory:',origin,deployed){
     // All that the worker finds, asks for, calls and gets back goes through this one view.
     const found=cfg.dynamic?cfg.discover:[cfg.server]
     return source.gateway=new Gateway(cfg,row=>row.kind==='Engine'?decided(owner,source,row):publish(owner,id,[row]),
-      ()=>inventory(owner,local).filter(s=>found.includes(s.id)),syncing,shared)
+      ()=>inventory(owner,local).filter(s=>found.includes(s.id)),syncing,shared,
+      rule=>sources.get(cfg.app)?.cfg.allow?.find(a=>a.key===route(rule)&&a.provider===rule.provider&&Date.now()<a.until))
   }
   const appKey=()=>'ea_app_'+key()
   const runs=app=>[...sources.values()].filter(s=>s.cfg.app===app.id)
@@ -390,7 +411,6 @@ export function feeds(file=':memory:',origin,deployed){
     if(deployed&&(['models','machine','connect','contexts'].includes(input.action)||input.config?.route?.local===true||
       ['k8s','aws'].includes(input.config?.type))) return reply(400)
     const machineScope=principal?owner+':'+principal:owner
-    const note=(operation,{cfg})=>log.add(owner,{at:Date.now(),kind:'Owner',actor:cfg.name,operation,target:cfg.type==='gateway'?'MCP gateway':access(cfg),result:cfg.type,...(principal&&{principal})})
     if(input.action==='models'){
       try{return reply(200,await localModels())}catch{return reply(503)}
     }
@@ -498,7 +518,7 @@ export function feeds(file=':memory:',origin,deployed){
         else gateway.emit('Registered')
         return reply(201,{id,credential})
       }
-      note('Connection added',source)
+      note(owner,'Connection added',source,principal)
       publish(owner,id)
       return reply(201,{id,token})
     }
@@ -518,6 +538,11 @@ export function feeds(file=':memory:',origin,deployed){
         const allowed=await s.gateway.delegate(input.assignment,asked.data,principal)
         return allowed?reply(200,allowed):reply(409)
       }
+      const app=sources.get(s.cfg.app),every=input.standing!==undefined
+      if(every&&(input.decision!=='approve'||!app||!lasting.has(input.standing))) return reply(400)
+      const asked=every&&s.gateway.requested(input.request)
+      const others=()=>(app.cfg.allow||[]).filter(a=>a.key!==route(asked.rule)&&Date.now()<a.until)
+      if(every&&(!asked||others().length>=24)) return reply(409)
       let scope
       if(input.decision==='approve' && s.gateway.requested(input.request)?.rule.remote){
         const parsed=external.safeParse(input.scope)
@@ -526,23 +551,41 @@ export function feeds(file=':memory:',origin,deployed){
       }
       const done=await s.gateway.decide(input.decision,input.request,scope,principal)
       if(!done) return reply(409)
+      if(every&&active(app)){
+        const {rule,target}=asked,{source,connection,provider,tool,digest,input:given,projection}=rule
+        allow(app,[...others(),{id:crypto.randomUUID(),key:route(rule),source,connection,provider,tool,digest,target,input:given,fields:projection,until:Date.now()+input.standing*1000,by:principal}])
+        note(owner,'Approved for every process',app,principal,{tool,target:connection})
+        publish(owner,app.id)
+        for(const run of runs(app)) run.gateway?.standby()
+      }
       return reply(done.outcome==='unconfirmed'?503:200,done===true?{}:done)
     }
     if(input.action==='rotate' && !['k8s','gateway'].includes(s.cfg.type)){
       const token=s.cfg.type==='app'?appKey():key()
       db.prepare('UPDATE sources SET token=? WHERE id=?').run(digest(token),s.id)
-      note('Key replaced',s)
+      note(owner,'Key replaced',s,principal)
       // The old key opened these runs.
       const ended=await Promise.all(runs(s).filter(r=>r.gateway?.over===false).map(r=>r.gateway.finish('Revoked',principal)))
       return reply(200,{id:s.id,token,...(ended.includes(false)&&{outcome:'unconfirmed'})})
     }
-    if(input.action==='retry' && s.problem && !s.cfg.machine){
+    if(input.action==='withdraw'&&s.cfg.type==='app'){
+      // No process gets the read from now on, and those that have it lose it. Without a name this is all of them.
+      const over=(s.cfg.allow||[]).filter(a=>input.rule===undefined||a.id===input.rule)
+      restrict(owner,(a,app)=>app!==s||!over.includes(a),principal)
+      const ended=await Promise.all(runs(s).filter(r=>r.gateway&&!r.gateway.closed).flatMap(({gateway})=>[...gateway.grants.values()]
+        .filter(g=>g.assignment&&!g.recipients&&over.some(a=>a.key===route(g.rule))).map(g=>gateway.retire(g,undefined,principal))))
+      if(ended.includes('unconfirmed')){
+        publish(owner,s.id)
+        return reply(503,{outcome:'unconfirmed'})
+      }
+    }else if(input.action==='retry' && s.problem && !s.cfg.machine){
       stop(s)
       const next=attach(owner,s.id,s.cfg)
       next.records=s.records
       next.updated=s.updated
     }else if(input.action==='remove'){
-      note('Connection removed',s)
+      note(owner,'Connection removed',s,principal)
+      restrict(owner,a=>a.source!==s.id,principal)
       const ended=[]
       // An execution stays listed until its end is known, so that the disconnect of a source still finds it and waits too.
       if(s.gateway?.over===false) ended.push(await s.gateway.finish('Revoked',principal))

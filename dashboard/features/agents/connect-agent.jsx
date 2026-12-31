@@ -112,7 +112,7 @@ export function ConnectAgent({session,feeds,inventory,focus}){
       await session.send('feeds',{action:'sample'})
       setSample('')
       focus('Access')
-    }catch(err){setSample(err.status===409?'Remove an old connection first.':'Could not start the sample. Check Connections.')}
+    }catch(err){setSample(err.status===409?'Could not add it. Remove a connection first: a workspace has room for 16, and one named Sample orders can be in the way.':'Could not start the sample. Check Connections.')}
   }
   return <>
     {sample&&<span role="status">{sample}</span>}

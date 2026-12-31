@@ -88,7 +88,7 @@ def serve(lines):
                 if holder != cmd["worker"]:
                     raise PermissionError("Closure denied")
                 # The state that the engine holds. A repeat, or a grant that ended before, gets its first ending.
-                result = {"outcome": auth.close("owner", handle, "cancelled")}
+                result = {"outcome": auth.close("owner", handle, cmd.get("outcome", "cancelled"))}
             elif phase == "close":
                 for worker, held in grants.values():
                     if worker == cmd["worker"]:
