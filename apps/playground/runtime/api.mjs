@@ -2,6 +2,7 @@ import {createHmac, randomBytes} from 'node:crypto'
 import {selectModel} from './gateway.mjs'
 import {feeds,frame,openStream,revision,send} from './feeds.mjs'
 import {loadPrincipals} from './principals.mjs'
+import {samplePath,sampleTool} from './sample.mjs'
 import { inventoryAgent, cardPath } from './inventory-agent.mjs'
 import { configured, readSource } from './sources.mjs'
 import { PodRun } from './research.mjs'
@@ -130,6 +131,7 @@ export function playground(origin, createRun = () => new Investigation(), base='
     }
     if (req.headers.host !== new URL(origin).host) return reply(403)
     if(hub && req.url==='/ops/mcp') return hub.mcp(req,res,reply)
+    if(hub && req.url===samplePath) return sampleTool(req,res,reply)
     if(hub && req.url==='/ops/v1/traces') return hub.ingest(req,res,reply)
     if (agent && [cardPath,'/ops/a2a'].includes(req.url)) return agent.handle(req,reply)
     if (!req.url.startsWith(base+'/')) return reply(404)

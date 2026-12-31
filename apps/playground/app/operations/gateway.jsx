@@ -131,7 +131,18 @@ function Register({session,inventory,feeds,close,created,discover}){
 
 export function ConnectAgent({session,feeds,inventory,focus}){
   const [open,set]=useState(false)
+  const [sample,setSample]=useState('')
+  async function addSample(){
+    setSample('Adding…')
+    try{
+      await session.send('feeds',{action:'sample'})
+      setSample('')
+      focus('Live graph')
+    }catch(err){setSample(err.status===409?'Remove an old connection first.':'Could not start the sample. Check Connections.')}
+  }
   return <>
+    {sample&&<span role="status">{sample}</span>}
+    <button disabled={feeds.state!=='Connected'||sample==='Adding…'} onClick={addSample}>Add sample agent</button>
     <button className="opPrimary" disabled={feeds.state!=='Connected'} onClick={()=>set(true)}>Connect agent</button>
     {open && <Register {...{session,feeds,inventory}} close={()=>set(false)} discover={()=>{
       set(false)
@@ -311,6 +322,8 @@ function Access({session,source,feeds,selection={},select,hold}){
   const requester=r=>(asked=>!asked||asked==='unknown'?'an agent that no record names':called(feeds,asked))(assignments(feeds).find(a=>a.assignment===r.assignment)?.requester)
   const waiting=['Needs approval','Approving'].includes(state)
   const chosen=selection.source===source.id
+  // The session is still open, but nothing that the owner approved is left in it.
+  const ended=!unknown&&state==='Connected'&&!g.grants?.length&&!g.allowances?.length&&assignments(feeds).some(a=>a.execution===g.execution)
   async function decide(decision,{request,form,assignment,terms}={}){
     fail('')
     wait(terms?decision+assignment:assignment??decision)
@@ -327,12 +340,12 @@ function Access({session,source,feeds,selection={},select,hold}){
     finally{wait('')}
   }
   const short=item=>[item.tool||item.requestedTool,item.connection,item.target].filter(Boolean).join(' · ')
-  return <article className="gwAccess" data-state={unknown?undefined:state} aria-label={name+' gateway'} aria-current={chosen}>
+  return <article className="gwAccess" data-state={unknown?undefined:ended?'Access ended':state} aria-label={name+' gateway'} aria-current={chosen}>
     <div className="opRow">
       <div className="gwName">
-        <b>{name}</b><span>{unknown??state}</span>{chosen&&<b>Selected</b>}
+        <b>{name}</b><span>{unknown??(ended?'Access ended · agent still Connected':state)}</span>{chosen&&<b>Selected</b>}
         <code>{(g.model?'Local · '+g.model:'External agent')+(g.supervised?' · Supervised':' · Session only')}</code>
-        {g.deadline&&!unknown&&<Countdown deadline={g.deadline}/>}
+        {g.deadline&&!unknown&&!ended&&<Countdown deadline={g.deadline}/>}
       </div>
       <div className="opButtons">
         <code>{g.calls} {g.calls===1?'call':'calls'} · {g.inFlight} {waiting?'waiting':'in flight'}</code>
