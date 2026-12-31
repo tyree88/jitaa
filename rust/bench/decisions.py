@@ -2,7 +2,7 @@
 from dataclasses import astuple, replace
 import subprocess
 import resource
-from authorization import Assignment, Authority, Request
+from jitaa.authorization import Assignment, Authority, Request
 from workload import (CANCELLED, EXPIRE, NAMES, PENDING, REASONS, SAMPLES, SCOPE,
                       WARMUP, clock, parallel, peak_bytes, percentiles, require, schedule,
                       summary, track_engine)

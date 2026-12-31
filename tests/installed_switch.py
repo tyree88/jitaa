@@ -6,7 +6,7 @@ its start installs a build and starts a host process, and its close stops that p
 
     EA_PREVIOUS=DIRECTORY_OF_WHEELS EA_CANDIDATE=ANOTHER python -B -m unittest discover -s tests -p installed_switch.py -v
 
-See docs/rust-m10-cutover.md for the procedure."""
+See dev-docs/rust-m10-cutover.md for the procedure."""
 
 import json
 import os
@@ -22,9 +22,13 @@ from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
 
-import _ephemeral_authorization
-import _rust_authority
-import authorization
+import _jitaa_rust
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa import _rust_authority, authorization
 from cutover_rehearsal import Side, Switch
 from scenario import Scenario
 
@@ -58,7 +62,7 @@ def host():
         approve=side.authority.approve, retire=side.authority.retire, unsettled=side.authority.unsettled,
         log=lambda: list(side.authority.events), close=side.host.close,
         invoke=lambda worker, message, method: side.clients[worker].invoke(side.tool, message, method)))
-    parts = authorization, _rust_authority, _ephemeral_authorization
+    parts = authorization, _rust_authority, _jitaa_rust
     print(json.dumps({"console": address, "builds": [part.BUILD for part in parts],
                       "installed": all(part.__file__.startswith(sys.prefix) for part in parts)}), flush=True)
     sys.stdin.read()
@@ -71,7 +75,7 @@ class Process:
         root = Path(__file__).resolve().parent.parent  # The host code of `Side`. It holds no engine in rust/package.sh.
         self.engine = engine
         self.process = subprocess.Popen([python, "-B", __file__], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        text=True, env={**os.environ, "PYTHONPATH": str(root)})
+                                        text=True, env={**os.environ, "PYTHONPATH": f"{root / 'src'}:{root}"})
         self.host = SimpleNamespace(close=self.stop)
         json.dump({"key": current_process().authkey.hex(), "lab": lab, "permissions": sorted(permissions)},
                   self.process.stdin)
@@ -114,7 +118,7 @@ class InstalledSwitch(Switch):
         """Install the wheels of this build, then start its host. No other host process may still run."""
         self.assertEqual([side.process.poll() for side in self.sides], [0] * len(self.sides))
         wheels = [next(Path(os.environ["EA_" + build.upper()]).glob(name + "-*.whl"))
-                  for name in ("ephemeral_agents", "ephemeral_authorization_python")]
+                  for name in ("jitaa", "jitaa_rust")]
         environment = self.folder / ("environment" if self.old_environment else build)
         if not environment.exists():
             subprocess.run([sys.executable, "-m", "venv", environment], check=True)
@@ -125,7 +129,7 @@ class InstalledSwitch(Switch):
         side = Process(build, python, self.outside, self.permissions)
         self.addCleanup(side.host.close)
         self.sides.append(side)
-        stamp = re.search(r'^BUILD = "(.+)"$', zipfile.ZipFile(wheels[0]).read("authorization.py").decode(), re.M)[1]
+        stamp = re.search(r'^BUILD = "(.+)"$', zipfile.ZipFile(wheels[0]).read("jitaa/authorization.py").decode(), re.M)[1]
         self.assertEqual((side.told["builds"], side.told["installed"]), ([stamp] * 3, True))
         self.assertEqual(len({side.told["builds"][0] for side in self.sides}), len(self.sides))  # Two builds.
         return side

@@ -5,7 +5,7 @@ FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0
 COPY --from=server /opt/spire/bin/spire-server /usr/local/bin/
 COPY --from=agent /opt/spire/bin/spire-agent /usr/local/bin/
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/app:/app/tests:/app/lab
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/app/src:/app:/app/tests:/app/lab
 ENTRYPOINT ["python3", "-u", "lab/start.py"]
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS wheel

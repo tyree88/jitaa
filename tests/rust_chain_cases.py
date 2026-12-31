@@ -60,10 +60,15 @@ if __name__ == "__main__":
     provide(sys.argv[1])
     sys.exit()
 
-import _ephemeral_authorization  # noqa: E402 (the provider above needs none of these)
+import _jitaa_rust  # noqa: E402 (the provider above needs none of these)
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 import workers  # noqa: E402
-from _rust_authority import RustAuthority  # noqa: E402
-from authorization import Capability, MetadataTool, Unconfirmed, binding  # noqa: E402
+from jitaa._rust_authority import RustAuthority  # noqa: E402
+from jitaa import Capability, MetadataTool, Unconfirmed, binding  # noqa: E402
 from scenario import LocalWorker  # noqa: E402
 from test_authorization import RefusingLog  # noqa: E402
 
@@ -113,7 +118,7 @@ class ChainLab(unittest.TestCase):
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.addCleanup(self.stop, self.process)
         self.line, self.keys, self.delivered = Lock(), 0, 0
-        self.host = workers.Host(lambda alias: LocalWorker(), bindings=_ephemeral_authorization.Workers())
+        self.host = workers.Host(lambda alias: LocalWorker(), bindings=_jitaa_rust.Workers())
         self.addCleanup(self.host.close)
         self.agent, self.other, *_ = (self.host.start(name) for name in self.WORKERS)
         self.auth = RustAuthority({(owner, worker, resource) for owner in ("ann", "bob")
@@ -123,7 +128,7 @@ class ChainLab(unittest.TestCase):
         self.held = None
         self.orders = self.tool("orders", None)
         self.a, self.b = (self.tool(name, Refunds(self.ask, name)) for name in ("payments-a", "payments-b"))
-        waits = patch("authorization.COMMIT_WAIT", 0.3)
+        waits = patch("jitaa.authorization.COMMIT_WAIT", 0.3)
         waits.start()
         self.addCleanup(waits.stop)
 

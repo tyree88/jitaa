@@ -588,7 +588,7 @@ class PythonClientTests(ClientCases, unittest.TestCase):
 
 
 class JavaScriptClientTests(ClientCases, unittest.TestCase):
-    command = ["node", str(ROOT / "examples/example-app/test/rust-client.mjs")]
+    command = ["node", str(ROOT / "dashboard/test/rust-client.mjs")]
     client_number = 1
 
 

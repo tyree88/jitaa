@@ -6,7 +6,12 @@ from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
-from authorization import Conversations, Declassifier, Unconfirmed
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa import Conversations, Declassifier, Unconfirmed
 from rust_chain_cases import ORDER, ORDERS, REFUND, ChainLab, Counts
 from test_authorization import RefusingLog
 
@@ -163,7 +168,7 @@ class RustNestedTaskTests(ChainLab):
         self.tree()
         refund = self.own(REFUND, "grandchild")
         returned, resume = self.held_commit()
-        with patch("authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
+        with patch("jitaa.authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
             running = pool.submit(self.refund, refund, worker=self.worker("grandchild"))
             try:
                 self.assertTrue(returned.wait(5))

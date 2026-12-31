@@ -1,6 +1,6 @@
 # ADR 0001 · An application-managed authorization runtime
 
-Accepted for design on 2026-12-18 by the maintainer. [Rust M4](../../BUILD_PLAN.md#m4--decide-whether-to-expand-the-transfer) evaluates the transfer. The maintainer [approved the full transfer](https://github.com/tyree88/ephemeral-agents/issues/125#issuecomment-7931789923) on 2026-12-21, without SQLite.
+Accepted for design on 2026-12-18 by the maintainer. [Rust M4](../../dev-docs/BUILD_PLAN.md#m4--decide-whether-to-expand-the-transfer) evaluates the transfer. The maintainer [approved the full transfer](https://github.com/tyree88/ephemeral-agents/issues/125#issuecomment-7931789923) on 2026-12-21, without SQLite.
 
 ## Decision
 
@@ -32,6 +32,6 @@ Acknowledge cancellation only after confirmation. Ordinary cancellation leaves i
 
 An embedded library in a trusted application host can enforce the contract with fewer process boundaries. A separate host makes worker privileges and a shared SDK contract easier to test across languages, at the cost of process supervision, authentication, packaging and transport. The local model trusts the supervisor, runtime distribution, clock and host. It does not contain a privileged host administrator. Process separation alone cannot prevent direct access through independent credentials.
 
-Keep the execution semantics usable by a future organization-managed host shared by applications (B2). Defer remote transport, distributed ordering, bounded offline delegation and additional agent capabilities. Recheck the [comparison plan](../rust-m4-comparison.md) at M6 for the actual process boundary, require a second language at M8 and verify SQLite separately under #139. A default switch still requires #143.
+Keep the execution semantics usable by a future organization-managed host shared by applications (B2). Defer remote transport, distributed ordering, bounded offline delegation and additional agent capabilities. Recheck the [comparison plan](../../dev-docs/rust-m4-comparison.md) at M6 for the actual process boundary, require a second language at M8 and verify SQLite separately under #139. A default switch still requires #143.
 
-The [architecture proposal](https://github.com/tyree88/ephemeral-agents/pull/105) informs the design, especially instance identity, fresh decisions, independent publication, trusted time and revocation. The [current contract](../../ARD.md) describes what has been demonstrated.
+The [architecture proposal](https://github.com/tyree88/ephemeral-agents/pull/105) informs the design, especially instance identity, fresh decisions, independent publication, trusted time and revocation. The [current contract](../../dev-docs/ARD.md) describes what has been demonstrated.

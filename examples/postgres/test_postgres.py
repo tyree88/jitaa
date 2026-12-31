@@ -10,6 +10,11 @@ from fixture import docker, fixture
 from examples.postgres.provider import Postgres, Unavailable
 from gateway import Gateway, IMAGE
 from examples.delegation.review import Finding, PROGRAM, commissioner, discover
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[2] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from workers import DockerWorker
 
 

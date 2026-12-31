@@ -7,7 +7,12 @@ win, and makes the other wait until the first has finished. Needs PostgreSQL 17 
 import secrets
 import subprocess
 
-from authorization import IDENTIFIER
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[2] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa.authorization import IDENTIFIER
 from examples.postgres.fixture import docker
 from examples.postgres.provider import Unavailable
 

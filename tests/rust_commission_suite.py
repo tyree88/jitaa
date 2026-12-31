@@ -7,9 +7,14 @@ from inspect import isfunction
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import _ephemeral_authorization
+import _jitaa_rust
 import test_delegation
-from authorization import Authority
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa import Authority
 from examples.delegation import rust_review
 from examples.delegation.review import Commissioner, Execution, Finding, Proposal, Review, commissioner
 from examples.delegation.rust_review import RustCommissioner, RustExecution, RustReview
@@ -55,7 +60,7 @@ class RustCommissionTests(unittest.TestCase):
 
     def pair(self):
         records = []
-        rust = _ephemeral_authorization.Host({("owner", ROLE, name) for name in ("alpha", "beta")}, records.append, self.clock)
+        rust = _jitaa_rust.Host({("owner", ROLE, name) for name in ("alpha", "beta")}, records.append, self.clock)
         rust.route({ROLE: ("discovery", "reviewer")})
         return Commissioner(self.clock), rust, records
 

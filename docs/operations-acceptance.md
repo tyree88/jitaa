@@ -1,10 +1,10 @@
 # Operations acceptance report · offline part
 
-[Issue #216](https://github.com/tyree88/ephemeral-agents/issues/216) · [Operations tracker #201](https://github.com/tyree88/ephemeral-agents/issues/201) · [Reference investigation](../examples/example-app/README.md#reference-investigation)
+[Issue #216](https://github.com/tyree88/ephemeral-agents/issues/216) · [Operations tracker #201](https://github.com/tyree88/ephemeral-agents/issues/201) · [Reference investigation](../dashboard/README.md#reference-investigation)
 
 ## What this report shows and what it does not
 
-It shows that, at one revision, the offline checks for RQ1 to RQ6 pass on the Python engine and on the Rust extension. These checks run on one machine, with no cluster, model, credential or paid service. The comparison in [`reference.test.mjs`](../examples/example-app/test/reference.test.mjs) also fails, at the count of provider calls, when a test-only stale decision strategy replaces the real one.
+It shows that, at one revision, the offline checks for RQ1 to RQ6 pass on the Python engine and on the Rust extension. These checks run on one machine, with no cluster, model, credential or paid service. The comparison in [`reference.test.mjs`](../dashboard/test/reference.test.mjs) also fails, at the count of provider calls, when a test-only stale decision strategy replaces the real one.
 
 It does not show:
 
@@ -19,7 +19,7 @@ It does not show:
 - Tested revision: `1bc0c3c1d0409ca3de6655da470da8638cee3888`, on branch `test/216-operations-acceptance`, based on `dev` `a5fd23fba22936009523adb4732a1f84b1d2ea6e`. Later commits add this report and merge `dev` `4fe00227be66f0b8e31ffd58b947d0a15b2e8578`, which moved one polling helper of two test files into its own file and changed nothing else.
 - Every command ran in a fresh `git archive` of that revision. Node 26.7.0, Python 3.12.3, Chrome for the browser tests, one macOS machine.
 - For the Rust rows, the extension was built from the same archive (`python3.12 -m venv .venv`, then `.venv/bin/python -m pip install --no-deps ./rust/python`). That venv's `bin` came first in `PATH`, and `EPHEMERAL_ENGINE=rust` was set.
-- Commands start at the repository root unless a row says `examples/example-app`. In `examples/example-app`, `npm ci --prefer-offline` ran first, and `npm run build` ran before the browser tests.
+- Commands start at the repository root unless a row says `dashboard`. In `dashboard`, `npm ci --prefer-offline` ran first, and `npm run build` ran before the browser tests.
 
 ## Evidence by source and environment
 
@@ -44,16 +44,16 @@ Counts are tests run, not assertions. "Pass" means that no test failed. A skippe
 | RQ5 | The same file: `test_redacted_trace` (T8) | `1bc0c3c` | The same command | All pass, 0 skipped | The same run | Offline · Python engine |
 | RQ6 | The same file: `test_frozen_permissions_admit_the_stale_read` (T9) | `1bc0c3c` | The same command | Pass, 0 skipped. Provider calls for the cancelled worker's two reads, a peer and an independent assignment: 1, 0, 1, 1 live and 1, 1, 1, 1 with frozen permissions. | The same run. The test compares these counts exactly. | Offline · Python engine |
 | RQ1 to RQ6 | [`tests/rust_binding_suite.py`](../tests/rust_binding_suite.py), the shared cases on the compiled engine | `1bc0c3c` | `python3 -B -m unittest discover -s tests -p rust_binding_suite.py`, with the venv first in `PATH` | All pass, 0 skipped | Ran 515 tests, OK, 0 skipped | Offline · Rust extension |
-| RQ6 | [`examples/example-app/test/reference.test.mjs`](../examples/example-app/test/reference.test.mjs): three tests, the two real ends and the stale strategy | `1bc0c3c` | In `examples/example-app`: `node --test test/reference.test.mjs` | 3 pass, 0 fail, 0 skipped | 3 pass, 0 fail, 0 skipped. The same clean-checkout run printed the provider counts below. | Offline · Python engine |
+| RQ6 | [`dashboard/test/reference.test.mjs`](../dashboard/test/reference.test.mjs): three tests, the two real ends and the stale strategy | `1bc0c3c` | In `dashboard`: `node --test test/reference.test.mjs` | 3 pass, 0 fail, 0 skipped | 3 pass, 0 fail, 0 skipped. The same clean-checkout run printed the provider counts below. | Offline · Python engine |
 | RQ6 | The same file | `1bc0c3c` | The same command with `EPHEMERAL_ENGINE=rust` | 3 pass, 0 fail, 0 skipped | 3 pass, 0 fail, 0 skipped. The log shows that the Rust engine wrote all 13 and all 14 audit records. | Offline · Rust extension |
 
-The T numbers come from the test names and [SPEC.md](../SPEC.md#testing-decisions). The body of each named test was read against its outcome in [PRD.md](../PRD.md#release-criteria).
+The T numbers come from the test names and [SPEC.md](../dev-docs/SPEC.md#testing-decisions). The body of each named test was read against its outcome in [PRD.md](../dev-docs/PRD.md#release-criteria).
 
 ### Client evidence: what workers and a standard MCP client received
 
 | Check | Revision | Command | Expected | Observed | Environment |
 | --- | --- | --- | --- | --- | --- |
-| [`assignment.test.mjs`](../examples/example-app/test/assignment.test.mjs) runs a Python SDK worker and a plain MCP client, each in both roles. [`discovery.test.mjs`](../examples/example-app/test/discovery.test.mjs) also runs a Python SDK worker and a plain MCP client. [`gateway.test.mjs`](../examples/example-app/test/gateway.test.mjs) runs plain MCP clients only. | `1bc0c3c` | In `examples/example-app`: `node --test test/assignment.test.mjs test/principals.test.mjs test/gateway.test.mjs test/discovery.test.mjs` | 0 fail. Skips named. | 114 tests: 113 pass, 0 fail, 1 skipped | Offline · Python engine |
+| [`assignment.test.mjs`](../dashboard/test/assignment.test.mjs) runs a Python SDK worker and a plain MCP client, each in both roles. [`discovery.test.mjs`](../dashboard/test/discovery.test.mjs) also runs a Python SDK worker and a plain MCP client. [`gateway.test.mjs`](../dashboard/test/gateway.test.mjs) runs plain MCP clients only. | `1bc0c3c` | In `dashboard`: `node --test test/assignment.test.mjs test/principals.test.mjs test/gateway.test.mjs test/discovery.test.mjs` | 0 fail. Skips named. | 114 tests: 113 pass, 0 fail, 1 skipped | Offline · Python engine |
 | The same four files | `1bc0c3c` | The same command with `EPHEMERAL_ENGINE=rust` | 0 fail. Skips named. | 154 tests: 153 pass, 0 fail, 1 skipped | Offline · Rust extension |
 
 The one skipped test is `local agent selects the connected MCP listing from a task and waits for owner fields`. It needs `PLAY_GATEWAY=1`, a local model and a cluster. It did not run.
@@ -66,7 +66,7 @@ The owner acts only through the HTTP routes of the dashboard in `reference.test.
 
 | Check | Revision | Command | Expected | Observed | Environment |
 | --- | --- | --- | --- | --- | --- |
-| [`assignment.spec.mjs`](../examples/example-app/test/assignment.spec.mjs) and [`principals.spec.mjs`](../examples/example-app/test/principals.spec.mjs) | `1bc0c3c` | In `examples/example-app`, after `npm run build`: `CHROME_CHANNEL=chrome npx playwright test assignment.spec.mjs principals.spec.mjs` | 0 fail. Skips named. | 16 tests: 14 pass, 0 fail, 2 skipped | Offline · Python engine |
+| [`assignment.spec.mjs`](../dashboard/test/assignment.spec.mjs) and [`principals.spec.mjs`](../dashboard/test/principals.spec.mjs) | `1bc0c3c` | In `dashboard`, after `npm run build`: `CHROME_CHANNEL=chrome npx playwright test assignment.spec.mjs principals.spec.mjs` | 0 fail. Skips named. | 16 tests: 14 pass, 0 fail, 2 skipped | Offline · Python engine |
 | The same two files | `1bc0c3c` | The same command with `EPHEMERAL_ENGINE=rust` | 0 fail | 16 tests: 16 pass, 0 fail, 0 skipped | Offline · Rust extension |
 
 The two skips are the delegation tests. They skip on the Python engine, because only the Rust engine has delegation. They ran on Rust.
@@ -113,7 +113,7 @@ The stale test covers the assignment end only. It has no variant for the end of 
 
 ### Clean checkout
 
-The command in the [README](../examples/example-app/README.md#reference-investigation) ran in a fresh `git archive` of `1bc0c3c`, after `npm ci --prefer-offline` in `examples/example-app` and with the system `python3` (3.12.3) on `PATH`:
+The command in the [README](../dashboard/README.md#reference-investigation) ran in a fresh `git archive` of `1bc0c3c`, after `npm ci --prefer-offline` in `dashboard` and with the system `python3` (3.12.3) on `PATH`:
 
 ```sh
 node --test test/reference.test.mjs
@@ -127,17 +127,17 @@ Observed: 3 tests, 3 pass, 0 fail, 0 skipped, about 12 seconds. No cluster, weig
 | --- | --- | --- |
 | `PLAY_GATEWAY=1 node --test test/gateway-live.test.mjs` | Needs the kind lab and a local model | NOT RUN |
 | `npm run build && PLAY_GATEWAY=1 npm run browser:chrome -- gateway.spec.mjs` | Needs the kind lab | NOT RUN |
-| Docker, SPIRE and PostgreSQL suites, and `examples/example-app/test/task_status_live.py` | Need containers. They were outside this step. | NOT RUN here |
+| Docker, SPIRE and PostgreSQL suites, and `dashboard/test/task_status_live.py` | Need containers. They were outside this step. | NOT RUN here |
 | Browser tests that need a model, a cluster, PostgreSQL or SQLite (the rest of `npm run browser`) | Outside this step | NOT RUN |
 | The Rust service host (`EA_HOST=rust`) | Outside this step | NOT RUN |
 | `local agent selects the connected MCP listing...` in `gateway.test.mjs` | Needs `PLAY_GATEWAY=1` | skipped |
 | `tools/local_ci` | Another session used the machine's CI virtual machine | NOT RUN |
 
-Older records exist for containers: [`docs/rust-m9-compatibility.md`](rust-m9-compatibility.md) lists Docker, SPIRE and PostgreSQL results for `dev` at `2d663ae202c63c0592a4722046586eaed6c1745b`. They were not repeated here and say nothing about `1bc0c3c`.
+Older records exist for containers: [`dev-docs/rust-m9-compatibility.md`](../dev-docs/rust-m9-compatibility.md) lists Docker, SPIRE and PostgreSQL results for `dev` at `2d663ae202c63c0592a4722046586eaed6c1745b`. They were not repeated here and say nothing about `1bc0c3c`.
 
 ### The opt-in lab run: NOT RUN, waiting for the maintainer
 
-The maintainer must approve the exact access first. The commands are the ones in the [README](../examples/example-app/README.md#gateway-checks), after the [lab setup](../examples/example-app/README.md#local-kubernetes-setup). They are listed here, not run:
+The maintainer must approve the exact access first. The commands are the ones in the [README](../dashboard/README.md#gateway-checks), after the [lab setup](../dashboard/README.md#local-kubernetes-setup). They are listed here, not run:
 
 ```sh
 PLAY_GATEWAY=1 node --test test/gateway-live.test.mjs

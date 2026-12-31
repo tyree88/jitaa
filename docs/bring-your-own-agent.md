@@ -21,7 +21,7 @@ The provider includes a private field. Exact response equality checks that it st
 
 ## What the application connects
 
-Use the [existing public operations](../authorization.py) on the trusted host. The application registers a region lookup that accepts a resource name. Its model has no owner operations.
+Use the [existing public operations](../src/jitaa/authorization.py) on the trusted host. The application registers a region lookup that accepts a resource name. Its model has no owner operations.
 
 1. **Bind the execution.** The host supplies a verifier to `MetadataTool(authority, verify, provider)`. It resolves a live channel to one worker alias or returns no identity. The check uses the parent’s private pipe and process liveness. The test driver simulates the application and trusted host in one parent.
 2. **Approve one assignment.** The host authenticates the owner separately. The owner calls `Authority.approve` with the [example scope](../tests/approval.example.json). It binds worker A to `metadata.read` on alpha for 300 seconds with A as recipient. The trusted adapter retains the opaque handle per assignment outside model context. The test harness passes handles through its echo worker to exercise the tool directly.
@@ -30,13 +30,13 @@ Use the [existing public operations](../authorization.py) on the trusted host. T
 
 ## Independent process proof in the Playground
 
-The [Playground host](../examples/example-app/runtime/host.py) uses a private Unix domain stream socket on macOS or Linux in one PID namespace. The application supervisor supplies the expected live execution to the host over a trusted registration path. Match kernel peer credentials (`SO_PEERCRED`, UID and PID) on the accepted socket to that registration while the supervisor tracks the original process lifetime. Pin a fresh alias to that connection. Check liveness at invocation and release. Retire the binding on exit or disconnect. Require fresh registration and approval on replacement, even with a reused PID.
+The [Playground host](../dashboard/server/host.py) uses a private Unix domain stream socket on macOS or Linux in one PID namespace. The application supervisor supplies the expected live execution to the host over a trusted registration path. Match kernel peer credentials (`SO_PEERCRED`, UID and PID) on the accepted socket to that registration while the supervisor tracks the original process lifetime. Pin a fresh alias to that connection. Check liveness at invocation and release. Retire the binding on exit or disconnect. Require fresh registration and approval on replacement, even with a reused PID.
 
 This design assumes trusted supervision and no socket passing or inheritance by other workers. A PID alone, a shared UID, a ready message or a claimed alias cannot prove continuity. Linux peer credentials describe the connecting peer. They do not attest code or remote machines. Keep this platform choice in the example. The portable core only consumes the verifier. The private-pipe test above does not exercise this socket design.
 
 ## Acceptance coverage
 
-The [existing tests](../tests/test_authorization.py) exercise the [T1–T9 contract](../SPEC.md#testing-decisions). The last column identifies the independent application checks. See the [walkthrough](../examples/example-app/README.md) for commands and platform limits.
+The [existing tests](../tests/test_authorization.py) exercise the [T1–T9 contract](../dev-docs/SPEC.md#testing-decisions). The last column identifies the independent application checks. See the [walkthrough](../dashboard/README.md) for commands and platform limits.
 
 | Case | Existing test (omit the `test_` prefix) | Integration follow-up |
 | --- | --- | --- |

@@ -4,7 +4,12 @@ import json
 import multiprocessing
 from dataclasses import dataclass, field
 
-from authorization import METHODS
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa.authorization import METHODS
 from worker_transport import run_worker
 
 

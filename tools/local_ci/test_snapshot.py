@@ -55,6 +55,8 @@ class SnapshotTests(unittest.TestCase):
         dest = self.base / "trusted-snap"
         manifest = snapshot.freeze_snapshot(repo_dir=self.repo, commit_sha=self.sha, dest_dir=dest)
         self.assertEqual(manifest["commit_sha"], self.sha)
+        self.assertEqual(manifest["repo"], "tyree88/jitaa")
+        self.assertEqual(manifest["repo_id"], 1499025359)
         verified = snapshot.verify_snapshot(dest, expected_commit=self.sha, repo_dir=self.repo)
         self.assertEqual(verified, manifest)
 

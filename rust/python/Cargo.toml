@@ -1,11 +1,13 @@
 [package]
-name = "ephemeral-authorization-python"
+name = "jitaa-rust"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/tyree88/jitaa"
 publish = false
 
 [lib]
-name = "_ephemeral_authorization"
+name = "_jitaa_rust"
 crate-type = ["cdylib"]
 
 [dependencies]

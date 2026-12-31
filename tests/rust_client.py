@@ -6,7 +6,7 @@ import stat
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from ephemeral_agents.host import Worker
+from jitaa_client.host import Worker
 
 
 def sockets():

@@ -7,9 +7,10 @@ on:
 permissions:
   contents: read
 
+# The owner's own dev changes run on the maintainer's Mac (tools/local_ci). Everything else, forks included, stays on GitHub's machines.
 jobs:
   acceptance:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-acceptance"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
+    runs-on: ${{ github.actor == github.repository_owner && (github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('ea-dev-{0}-{1}-acceptance', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,7 +39,7 @@ jobs:
       - run: python3 -B -m unittest discover -s tools/local_ci -v
 
   rust-decisions:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-rust-decisions"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
+    runs-on: ${{ github.actor == github.repository_owner && (github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('ea-dev-{0}-{1}-rust-decisions', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 10
     defaults:
       run:
@@ -88,7 +89,7 @@ jobs:
       - run: ./package.sh "$RUNNER_TEMP/packages"
 
   rust-python-binding:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-rust-python-binding"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
+    runs-on: ${{ github.actor == github.repository_owner && (github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('ea-dev-{0}-{1}-rust-python-binding', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -118,12 +119,12 @@ jobs:
       # Endings raced against a held read or commit, ordered by events.
       - run: python3 -B -m unittest discover -s tests -p rust_race_suite.py -v
       # Each shared case alone: fails when one fails or contradicts the list that names it.
-      - run: PYTHONPATH=. python3 -B tests/rust_coverage.py
+      - run: PYTHONPATH=src:. python3 -B tests/rust_coverage.py
       # The engine switch in both directions, through real client processes (#142).
       - run: python3 -B -m unittest discover -s tests -p cutover_rehearsal.py -v
 
   postgres:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-postgres"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
+    runs-on: ${{ github.actor == github.repository_owner && (github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('ea-dev-{0}-{1}-postgres', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -156,11 +157,11 @@ jobs:
       - run: python3 -B -m unittest discover -s tests -p test_first_tool.py -v
 
   playground:
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.base_ref == 'dev' || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('["ea-dev-{0}-{1}-playground"]', github.run_id, github.run_attempt) || '["ubuntu-latest"]') }}
+    runs-on: ${{ github.actor == github.repository_owner && (github.event_name == 'pull_request' && github.base_ref == 'dev' && github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'push' && github.ref == 'refs/heads/dev') && format('ea-dev-{0}-{1}-playground', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 25  # Both engines took 14 minutes on a slow runner.
     defaults:
       run:
-        working-directory: examples/example-app
+        working-directory: dashboard
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -184,21 +185,22 @@ jobs:
         with:
           node-version: '26'
           cache: npm
-          cache-dependency-path: examples/example-app/package-lock.json
+          cache-dependency-path: dashboard/package-lock.json
       # Parse temporary kubeconfigs in the discovery tests. No live cluster is needed.
       - run: python3 -m pip install kubernetes==29.0.0
       - run: npm ci
       # test/rust.test.mjs runs on this binary. Without it the step below fails: nothing skips those tests here.
-      - run: cargo build --manifest-path ../../rust/service/Cargo.toml --locked
-      - run: npm test
+      - run: cargo build --manifest-path ../rust/service/Cargo.toml --locked
+      # test/deployment.test.mjs starts the production server, so the build comes first.
       - run: npm run build
+      - run: npm test
       - run: npx playwright install --with-deps chromium
         if: runner.environment == 'github-hosted'
       - run: npx playwright install chromium
         if: runner.environment == 'self-hosted'
       - run: npm run browser
       # Both again with the compiled host deciding. test/engine.test.mjs and the browser suite fail if it did not.
-      - run: python3 -m pip install --no-deps ../../rust/python
+      - run: python3 -m pip install --no-deps ../rust/python
       - run: npm test
         env:
           EPHEMERAL_ENGINE: rust

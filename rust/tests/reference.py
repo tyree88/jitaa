@@ -5,8 +5,8 @@ import sys
 from itertools import product
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from authorization import Authority
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from jitaa import Authority
 
 START = 0.25
 DURATION = 10

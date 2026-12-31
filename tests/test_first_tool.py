@@ -2,6 +2,7 @@
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,9 +13,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "src") not in sys.path:
+    sys.path.append(str(ROOT / "src"))
 EXAMPLE = ROOT / "examples/task/first_tool.py"
 PAGE = (ROOT / "docs/first-protected-tool.md").read_text()
-ENGINE = find_spec("_ephemeral_authorization")
+ENGINE = find_spec("_jitaa_rust")
 
 
 def lines(text):
@@ -35,9 +38,10 @@ class MixedBuildTests(unittest.TestCase):
         """Run the example beside a Python package that names `build`, and count what it asks Docker for. The Docker here
         only counts and fails, as one that does not run."""
         with tempfile.TemporaryDirectory() as folder:
+            package = Path(shutil.copytree(Path(find_spec("jitaa").origin).parent, Path(folder, "jitaa")))
             for name in ("authorization.py", "_rust_authority.py"):
-                source = Path(find_spec(name[:-3]).origin).read_text()
-                Path(folder, name).write_text(re.sub(r'(?m)^BUILD = ".*"$', f'BUILD = "{build}"', source))
+                source = (package / name).read_text()
+                (package / name).write_text(re.sub(r'(?m)^BUILD = ".*"$', f'BUILD = "{build}"', source))
             count = Path(folder, "count")
             docker = Path(folder, "docker")
             docker.write_text('#!/bin/sh\necho "$1" >> "${0%/*}/count"\nexit 1\n')
@@ -47,7 +51,7 @@ class MixedBuildTests(unittest.TestCase):
             return count.read_text().split() if count.exists() else [], run.returncode, run.stderr.splitlines()[-1]
 
     def test_an_engine_of_another_build_starts_nothing(self):
-        from _ephemeral_authorization import BUILD
+        from _jitaa_rust import BUILD
         self.assertEqual(self.docker_calls("0" * 40), ([], 1, "ImportError: The Rust extension is from another build than "
                                                        "this package. Install both from one build."))
         # The control: with the engine's own build the same run gets as far as Docker.

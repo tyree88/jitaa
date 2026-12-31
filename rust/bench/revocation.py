@@ -21,7 +21,7 @@ from workload import SAMPLES, require
 
 
 def trial(engine, lanes):
-    sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+    sys.path[:0] = [str(ROOT / "src"), str(ROOT), str(ROOT / "tests")]
     import protected
     row = protected.measure(engine, lanes, True)
     counts = tuple(row[k] for k in ("attempts", "errors", "reads", "delivered", "early", "withheld"))

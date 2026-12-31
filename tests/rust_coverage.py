@@ -1,6 +1,6 @@
 """Count what the compiled host decides in each shared case (#130, PFL-177).
 
-    PYTHONPATH=<directory of the extension>:.:tests python -B tests/rust_coverage.py > table.md
+    PYTHONPATH=<directory of the extension>:src:.:tests python -B tests/rust_coverage.py > table.md
 
 One row per case of the Python reference classes. Each case runs alone on the Rust engine with every Python decision
 disabled. A case without a compiled decision is uncovered, never passing. Exits 1 when a case fails."""
@@ -10,9 +10,14 @@ import sys
 import unittest
 from collections import Counter
 
-import _ephemeral_authorization
+import _jitaa_rust
 import rust_binding_suite as suite
-from authorization import Authority
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa import Authority
 
 KINDS = sorted(suite.DECISIONS)
 
@@ -40,10 +45,10 @@ def listed(calls, kinds):
 
 def main():
     chosen = type(Authority(set(), lambda: 0.0, engine="rust"))
-    host = _ephemeral_authorization.Host
+    host = _jitaa_rust.Host
     print(f"Python {platform.python_version()} on {platform.platform()}. `Authority(..., engine=\"rust\")` is "
           f"`{chosen.__module__}.{chosen.__name__}`. Its host is `{host.__module__}.{host.__name__}` from "
-          f"`{_ephemeral_authorization.__file__}`.\n")
+          f"`{_jitaa_rust.__file__}`.\n")
     print("| Case | Compiled decisions | Other compiled calls | Status | Note |\n| --- | --- | --- | --- | --- |")
     statuses, decisions = Counter(), Counter()
     for reference, native in suite.SHARED:

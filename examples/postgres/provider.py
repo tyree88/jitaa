@@ -2,7 +2,12 @@
 
 import subprocess
 
-from authorization import IDENTIFIER
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[2] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa.authorization import IDENTIFIER
 from examples.postgres.fixture import LOOKUP_ALIAS, sql
 
 

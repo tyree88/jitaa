@@ -6,7 +6,7 @@ the Rust extension. From the repository root:
 
     python -B -m unittest discover -s tests -p cutover_rehearsal.py -v
 
-installed_switch.py runs one case of this file between two installed builds. See docs/rust-m10-cutover.md for the
+installed_switch.py runs one case of this file between two installed builds. See dev-docs/rust-m10-cutover.md for the
 procedure and the recorded runs."""
 
 import json
@@ -16,8 +16,13 @@ from inspect import isbuiltin
 from threading import Event
 from unittest.mock import patch
 
-import _ephemeral_authorization
-from authorization import TERMINAL, Authority, Conversations, Declassifier, MetadataTool, Unconfirmed
+import _jitaa_rust
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa.authorization import TERMINAL, Authority, Conversations, Declassifier, MetadataTool, Unconfirmed
 from examples.delegation import review, rust_review
 from scenario import LocalWorker, Scenario
 from workers import Host
@@ -37,7 +42,7 @@ class Side:
         if (engine == "rust") != (native is not None and isbuiltin(native.authorize)):
             raise RuntimeError("wrong engine")  # Not an `assert`: `python -O` would skip it.
         # The compiled host also decides which worker a channel proves.
-        self.host = Host(lambda alias: LocalWorker(), bindings=native and _ephemeral_authorization.Workers())
+        self.host = Host(lambda alias: LocalWorker(), bindings=native and _jitaa_rust.Workers())
         self.clients = {alias: self.host.start(alias) for alias in lab.workers}
         self.tool = MetadataTool(self.authority, self.host.verify, lambda *read: lab.metadata(*read), store=lab)
 
@@ -226,7 +231,7 @@ class CutoverCases(Switch):
         old, self.lab.now = self.live, 1
         writer = self.approve(old, self.b, "write", "metadata.write")
         in_commit, release_commit = self.held(self.lab, "commit", before=True)
-        with patch("authorization.COMMIT_WAIT", 0.3), ThreadPoolExecutor(1) as pool:
+        with patch("jitaa.authorization.COMMIT_WAIT", 0.3), ThreadPoolExecutor(1) as pool:
             write = pool.submit(self.call, old, self.b, writer, "old")
             try:
                 self.assertTrue(in_commit.wait(10))
@@ -339,7 +344,7 @@ class CutoverCases(Switch):
                 raise interrupts.pop()
             return self.lab.now
 
-        with patch("authorization.COMMIT_WAIT", 0.3), ThreadPoolExecutor(1) as pool:
+        with patch("jitaa.authorization.COMMIT_WAIT", 0.3), ThreadPoolExecutor(1) as pool:
             write = pool.submit(self.call, old, self.b, writer, "old")
             try:
                 self.assertTrue(in_commit.wait(10))

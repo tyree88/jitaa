@@ -4,7 +4,7 @@ from concurrent.futures import Future
 from queue import Queue
 from threading import Thread, local
 
-from authorization import Authority, MetadataTool
+from jitaa import Authority, MetadataTool
 from scenario import LocalWorker, Scenario
 from workers import Host
 from workload import (ALLOW, CANCELLED, EXPIRE, PENDING, REASONS, SAMPLES, SCOPE,
@@ -92,7 +92,7 @@ def verify(auth, lab, waves):
 def measure(engine, lanes, dedicated):
     bindings = None
     if engine == "rust":
-        from _ephemeral_authorization import Workers
+        from _jitaa_rust import Workers
         bindings = Workers()  # The compiled host also decides which worker a channel proves.
     lab, host = Scenario(), Host(lambda _: LocalWorker(), bindings=bindings)
     aliases = [f"worker-{j}" for j in range(lanes)]

@@ -14,10 +14,10 @@ from time import monotonic
 
 # No package holds these files. Last on the path, so that the two installed packages come before their source.
 ROOT = Path(__file__).resolve().parents[2]
-sys.path += [str(ROOT), str(ROOT / "examples/example-app/runtime"), str(ROOT / "examples/example-app/test")]
+sys.path += [str(ROOT), str(ROOT / "src"), str(ROOT / "dashboard/server"), str(ROOT / "dashboard/test")]
 
-from _ephemeral_authorization import Workers  # noqa: E402
-from authorization import Authority, binding  # noqa: E402
+from _jitaa_rust import Workers  # noqa: E402
+from jitaa import Authority, binding  # noqa: E402
 from task_status import DEFINITION, TaskStatus, approve_status, status_tool  # noqa: E402
 from task_status_live import IMAGE, Server  # noqa: E402
 from workers import DockerWorker, Host  # noqa: E402

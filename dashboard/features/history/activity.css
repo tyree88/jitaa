@@ -1,0 +1,10 @@
+.ovHead .acSteps { margin-left:auto; display:flex; white-space:nowrap; align-items:center; gap:7px; color:var(--ink-dim); font-size:13px }
+.ovHead .acSteps input { width:auto; padding:0; accent-color:var(--gold) }
+.ovHead select { background:#0c0d0f; color:var(--ink); border:1px solid #ffffff24; border-radius:7px; padding:8px 11px; font:400 13px var(--font-display) }
+.ovHead select+input:last-child { margin-left:0 }
+.ov .acMore td { height:auto; padding:14px 16px 16px; background:#0c0d0f; white-space:normal }
+.acMore dl>div { display:block; border:0; padding:0 }
+.acMore dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px 24px; margin:0 0 12px }
+.acMore dt { color:var(--ink-dim); font-size:12px }
+.ov .acMore dd { margin:3px 0 0; text-align:left; font:400 12.5px var(--font-data); overflow-wrap:anywhere }
+.acMore button { display:inline-flex; margin-right:8px; padding:5px 12px; border:var(--line); border-radius:6px; font-size:13px }

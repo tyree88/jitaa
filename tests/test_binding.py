@@ -9,7 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from authorization import Authority, MetadataTool
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa import Authority, MetadataTool
 from scenario import Scenario
 
 from workers import Host, StreamWorker
@@ -35,7 +40,7 @@ class SelectionTests(unittest.TestCase):
                                         ("python", "rust", True), ("rust", "rust", True),
                                         ("rust", None, False), ("rust", "python", False), ("auto", None, False)):
             with self.subTest(ea_host=ea_host, engine=engine):
-                env = {k: v for k, v in (("EA_HOST", ea_host), ("EPHEMERAL_ENGINE", engine)) if v is not None}
+                env = {"PYTHONPATH": "src", **{k: v for k, v in (("EA_HOST", ea_host), ("EPHEMERAL_ENGINE", engine)) if v is not None}}
                 started = subprocess.run([sys.executable, "-B", "-c", "import workers"], env=env, capture_output=True,
                                          cwd=Path(__file__).resolve().parents[1])
                 self.assertEqual(started.returncode == 0, starts, started.stderr)
@@ -52,7 +57,7 @@ class WorkerStartTests(unittest.TestCase):
     def test_a_worker_process_loads_no_test_tools(self):
         # Keep the shared fixture free of test tools even for custom worker targets.
         code = "import sys, scenario; print(*sorted({'asyncio', 'unittest'} & set(sys.modules)))"
-        started = subprocess.run([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "..:."}, capture_output=True,
+        started = subprocess.run([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "../src:..:."}, capture_output=True,
                                  text=True, cwd=Path(__file__).resolve().parent)
         self.assertEqual((started.stdout, started.stderr), ("\n", ""))
 
@@ -62,8 +67,8 @@ class WorkerStartTests(unittest.TestCase):
 
         # Spawn imports the target's module in every child (PFL-227).
         module = signature(LocalWorker).parameters["target"].default.__module__
-        code = f"import sys, {module}; print(*sorted({{'authorization', 'asyncio', 'unittest'}} & set(sys.modules)))"
-        loaded = subprocess.check_output([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "..:."},
+        code = f"import sys, {module}; print(*sorted({{'jitaa', 'asyncio', 'unittest'}} & set(sys.modules)))"
+        loaded = subprocess.check_output([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "../src:..:."},
                                          text=True, cwd=Path(__file__).resolve().parent)
         self.assertEqual(loaded, "\n")
 

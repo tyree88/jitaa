@@ -25,7 +25,7 @@ def jobs():
 
 def trial(lanes, pair, mode, engine):
     require((lanes, pair, mode, engine) in jobs(), "invalid trial")
-    sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+    sys.path[:0] = [str(ROOT / "src"), str(ROOT), str(ROOT / "tests")]
     if mode == "decision":
         import decisions
         target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "rust/target"))

@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-REPO = "tyree88/ephemeral-agents"
+REPO = "tyree88/jitaa"
 REPO_ID = 1499025359
 OWNER_ID = 24638772
 JOBS = ("acceptance", "rust-decisions", "rust-python-binding", "postgres", "playground")
@@ -45,8 +45,8 @@ def repo_path(path):
 
 def trusted_repo():
     repo = api(f"repos/{REPO}")
-    if repo["id"] != REPO_ID or not repo["private"] or repo["owner"]["id"] != OWNER_ID:
-        raise RuntimeError("Repository identity or visibility changed")
+    if repo["id"] != REPO_ID or repo["owner"]["id"] != OWNER_ID:
+        raise RuntimeError("Repository identity changed")
 
 
 def label_for(run, name):

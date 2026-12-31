@@ -4,15 +4,20 @@ import sys
 from os import environ
 from unittest.mock import patch
 
-from authorization import Authority
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa import Authority
 from test_authorization import AuthorizationCases
 import workers
 from workers import ENGINE, bindings
 
 if ENGINE == "rust":
-    import _rust_authority
-    from _ephemeral_authorization import Host as Compiled, Workers
-    from _rust_authority import RustAuthority
+    from jitaa import _rust_authority
+    from _jitaa_rust import Host as Compiled, Workers
+    from jitaa._rust_authority import RustAuthority
     from rust_binding_suite import Inspected, RustAuthorizationTests
 
 
@@ -54,7 +59,7 @@ class EngineProof:
         """The compiled host itself wrote every record in the log, and decided which worker each channel proves.
         With Python selected it is not even loaded."""
         if ENGINE == "python":
-            self.assertNotIn("_ephemeral_authorization", sys.modules)
+            self.assertNotIn("_jitaa_rust", sys.modules)
             return
         by_rust = {id(event) for event in self.by_rust}
         for authority in self.opened:

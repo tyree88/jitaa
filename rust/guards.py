@@ -605,14 +605,14 @@ def binding(cases=()):
     if code:
         return "DOES NOT COMPILE " + output[-1200:]
     assert not changed or "Compiling" in output, "The change was not built"
-    built = [path for path in (TARGET / "ext/release").glob("lib_ephemeral_authorization.*") if path.suffix in (".dylib", ".so")]
+    built = [path for path in (TARGET / "ext/release").glob("lib_jitaa_rust.*") if path.suffix in (".dylib", ".so")]
     extension = COPY / "ext"
     extension.mkdir(exist_ok=True)
-    (extension / "_ephemeral_authorization.so").unlink(missing_ok=True)  # A new file, so the loader takes the new code.
-    shutil.copy(built[0], extension / "_ephemeral_authorization.so")
-    path = {"PYTHONPATH": f"{extension}:{COPY}:{COPY / 'tests'}"}
-    where = run([PYTHON, "-B", "-c", "import _ephemeral_authorization as m; print(m.__file__)"], 60, **path)[1]
-    assert where.strip() == str(extension / "_ephemeral_authorization.so"), where
+    (extension / "_jitaa_rust.so").unlink(missing_ok=True)  # A new file, so the loader takes the new code.
+    shutil.copy(built[0], extension / "_jitaa_rust.so")
+    path = {"PYTHONPATH": f"{extension}:{COPY / 'src'}:{COPY}:{COPY / 'tests'}"}
+    where = run([PYTHON, "-B", "-c", "import _jitaa_rust as m; print(m.__file__)"], 60, **path)[1]
+    assert where.strip() == str(extension / "_jitaa_rust.so"), where
     only = [argument for case in cases for argument in ("-k", case)] or ["-f"]
     code, output = run([PYTHON, "-B", "-m", "unittest", "-v", *only, "rust_binding_suite"], 420, **path)
     ran = re.search(r"^Ran (\d+) ", output, re.M)

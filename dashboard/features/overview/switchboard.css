@@ -1,0 +1,125 @@
+/* Agents, the reads they hold and the connections. The wires are drawn behind the cards. */
+.sb { position:relative; display:grid; grid-template-columns:minmax(0,3.1fr) minmax(0,.85fr); gap:clamp(40px,8vw,150px); padding:14px 18px 22px }
+.ops .sb h2 { font-size:15px; font-weight:600; letter-spacing:0; margin:0 }
+.sbWires { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none }
+.sbWires path { fill:none; stroke:#1f9d8b }
+.sbWires [data-tone=wait] path { stroke:var(--gold-hi) }
+.sbWires [data-tone=off] path { stroke:#7d7a72; stroke-dasharray:5 6 }
+.sbWires [data-tone=bad] path { stroke:#e0662f; stroke-dasharray:5 6 }
+.sbWires [data-tone=wait] [data-part=end] path { stroke-dasharray:.1 10; stroke-linecap:round; stroke-width:5 }
+.sbWires .sbDash { stroke:#c8f5ec; stroke-width:2; stroke-dasharray:4 14; opacity:.75 }
+.sbWires [data-flow=true] .sbDash { stroke-width:3; opacity:1; animation:sbFlow .7s linear infinite }
+@keyframes sbFlow { to { stroke-dashoffset:-18 } }
+@media(prefers-reduced-motion:reduce){ .sbWires [data-flow=true] .sbDash { animation:none } }
+.sbRuns,.sbReads,.sbLinks { display:flex; flex-direction:column; position:relative; min-width:0 }
+.sbRuns { gap:16px }
+.sbNames,.sbRun { display:grid; grid-template-columns:minmax(0,.77fr) minmax(0,1fr); gap:clamp(36px,8vw,150px); align-items:center }
+.sbReads { gap:12px }
+.sbGroup,.sbUser { display:flex; flex-direction:column; gap:16px; position:relative }
+.sbGroup[data-open=true] { padding-bottom:14px; border-bottom:var(--line) }
+.sbGroup>.sbRun~.sbRun .sbAgent,.sbUser .sbAgent { margin-left:24px }
+.sbUser .sbRun~.sbRun .sbAgent { margin-left:48px }
+.sbOpen :is(b,small) { overflow-wrap:anywhere }
+.sbOpen[aria-expanded] { position:relative; padding-left:18px }
+.sbOpen[aria-expanded] b:before { content:"▸" / ""; position:absolute; left:0 }
+.sbOpen[aria-expanded=true] b:before { content:"▾" / "" }
+.sbAgent { display:flex; align-items:center; gap:10px; padding:10px 14px 10px 18px; border-radius:10px; background:#1a1b1f; border:var(--line) }
+.sbOpen { display:block; flex:1; text-align:left; min-width:0 }
+.sbOpen b,.sbOpen small,.sbLink b,.sbLink small,.sbRead b,.sbRead small { display:block; line-height:1.35 }
+.sbOpen b,.sbLink b { font-size:16.5px; font-weight:600 }
+.sbOpen small,.sbLink small { font-size:13.5px; margin-top:2px; color:var(--ink-dim) }
+.sbOpen:hover b { text-decoration:underline; text-underline-offset:3px }
+.sbAgent[data-tone=on] small { color:var(--live) }
+.sbAgent[data-tone=wait] { border-color:var(--gold-hi) }
+.sbAgent[data-tone=wait] small { color:var(--gold-hi) }
+.sbAgent>button:not(.sbOpen) { flex:none; min-height:44px; padding:0 13px; border-radius:7px; border:var(--line); color:var(--ink-dim); font-size:13.5px; font-weight:600 }
+.sbAgent>button:last-child:hover:not(:disabled) { color:#ffab91; border-color:#ffab9188 }
+.sbRead { display:flex; align-items:center; gap:14px; min-height:62px; padding:8px 10px 8px 22px; border-radius:31px; background:#10332f; border:1.5px solid #1f9d8b; color:var(--ink) }
+.sbRead>div { flex:1; min-width:0 }
+.sbRead b { font-size:15.5px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.sbRead small { font-size:13.5px; color:#a9d5cd }
+.ops .sbRead time { font:600 24px/1 var(--font-display); color:inherit; letter-spacing:.01em }
+.sbRead>button { flex:none; min-width:60px; min-height:44px; padding:0 15px; border-radius:22px; background:#ffab91; color:#2a100a; font-size:14.5px; font-weight:600 }
+.sbRead>button:hover:not(:disabled) { background:var(--ink); color:var(--bg) }
+.sbRead:is([data-tone=off],[data-tone=bad]) { background:#1f2024; border-color:#7d7a72 }
+.sbRead:is([data-tone=off],[data-tone=bad]) small { color:var(--ink-dim) }
+.sbRead[data-tone=bad] { border-color:#e0662f }
+.sbRead[data-tone=wait]:not(.sbCard) { background:#241f13; border-color:var(--gold-hi) }
+.sbRead[data-tone=wait]:not(.sbCard) small { color:var(--gold-hi) }
+.sbRead[data-tone=wait]:not(.sbCard)>button { background:var(--gold-hi); color:var(--bg) }
+.sbOver { background:transparent; border:1.5px dashed #7d7a72 }
+.sbOver b { text-decoration:line-through; text-decoration-thickness:1.5px }
+.sbOver small { color:var(--ink-dim) }
+.sbOver strong { font-size:14px; font-weight:600; color:#ffab91; padding-right:14px; text-align:right }
+.sbOver[data-hit=true] { background:#3a1c14; border:1.5px solid #e0662f }
+.sbRead.sbCard { display:block; margin-inline:-36px; padding:18px 22px 20px; border-radius:14px; background:#241f13; border-color:var(--gold-hi) }
+.sbRead.sbCard>button { display:none }
+.sbCard .gwScope { margin:0; padding:0; border:0; gap:10px }
+.sbCard :is(p,code,span,label,summary) { color:inherit; font-size:14px }
+.sbCard p,.sbCard .opButtons { margin:0 }
+.netDialog.sbSheet { width:100vw; max-width:560px; max-height:88dvh; overflow:auto; margin:auto auto 0; padding:22px 22px 14px; border:0; border-top:2px solid var(--gold-hi); border-radius:22px 22px 0 0; background:#241f13; color:var(--ink) }
+.sbSheet>button { width:100%; min-height:44px; margin-top:6px; font-size:15px }
+.sbAsk { display:flex; justify-content:space-between; align-items:baseline; gap:14px }
+.sbAsk b { font-size:20px }
+.ops .sbAsk code { font-weight:600; font-size:15px; white-space:nowrap }
+.sbCard .gwReview { max-width:none }
+.sbCard .gwReview input:not([type=checkbox]) { border:1px solid #eae7d940 }
+.sbCard :is(details,summary) { display:block; width:100%; margin:0 }
+.sbCard .gwReview b { font-size:14px; font-weight:600 }
+.sbCard summary { cursor:pointer; text-decoration:underline; text-underline-offset:3px; border:0; padding:4px 0; font-weight:500 }
+.sbCard details code { display:block; margin:4px 0 }
+.sbCard .gwTrust { align-items:start }
+.sbCard .opButtons { flex-wrap:nowrap }
+.sbCard .opButtons button { min-height:46px; border-radius:8px; border:1px solid #eae7d966; font-size:15px; font-weight:600 }
+.sbCard .opButtons .opPrimary { flex:1; background:var(--gold-hi); border-color:var(--gold-hi); color:var(--bg) }
+.sbCard .opButtons .opPrimary:hover:not(:disabled) { background:var(--ink); border-color:var(--ink) }
+.sbCard .opButtons button[aria-disabled=true] { opacity:.6 }
+.sbCard :is(button,input,summary):focus-visible,.sbRead>button:focus-visible { outline-color:var(--ink) }
+.gwEvery { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:14px }
+.gwEvery select { flex:1; min-width:0; min-height:44px; padding:0 10px; border:1px solid #eae7d940; border-radius:8px; background:#0c0d0f; color:var(--ink); font:inherit }
+.gwFields { display:flex; flex-wrap:wrap; gap:8px }
+.gwFields button { min-height:36px; padding:0 14px; border-radius:18px; border:1.5px solid currentColor; font-size:14px; font-weight:500 }
+.gwFields button[aria-pressed=true] { background:var(--gold-hi); border-color:var(--gold-hi); color:var(--bg) }
+.gwFields button[aria-pressed=true]:before { content:"✓" }
+.sbLinks { gap:16px; justify-content:space-around }
+.sbLinks h2 { position:absolute; top:0 }
+.sbLinks:has(h2) { padding-top:39px }
+.sbRuns h2 { min-height:23px }
+.sbLink { display:block; text-align:left; padding:16px 20px; min-height:76px; border-radius:10px; background:#1a1b1f; border:var(--line) }
+.ops .sbLink:hover { background:#222328; color:var(--ink) }
+.sbLink[data-bad=true] { border-color:#e0662f }
+@media(max-width:1400px){
+  .sb,.sbNames,.sbRun { gap:clamp(24px,4vw,48px) }
+  .sbRead.sbCard { margin-inline:-12px }
+  .sbAgent { flex-wrap:wrap }
+}
+/* A phone keeps the wires. The cards shrink to a name and a time, and a request opens as a sheet. */
+@media(max-width:850px){
+  .sb { grid-template-columns:minmax(0,3.1fr) minmax(0,1fr); gap:24px; padding:12px 7px 18px }
+  .sbNames,.sbRun { grid-template-columns:minmax(0,1fr) minmax(0,1.12fr); gap:16px }
+  .sbNames h2:last-child { visibility:hidden }
+  .ops .sb h2 { font-size:13.5px; white-space:nowrap }
+  .sbAgent,.sbLink { padding:9px 10px; border-radius:14px }
+  .sbAgent { gap:6px }
+  .sbOpen { flex-basis:100% }
+  .sbGroup>.sbRun~.sbRun .sbAgent,.sbUser .sbAgent { margin-left:6px }
+  .sbUser .sbRun~.sbRun .sbAgent { margin-left:12px }
+  .sbOpen b,.sbLink b { font-size:14px }
+  .sbOpen small,.sbLink small { font-size:12px }
+  .sbAgent>button:not(.sbOpen) { flex:1; padding:0 6px; font-size:13px }
+  .sbLink { min-height:60px }
+  .sbWires .sbDash { stroke-width:1 }
+  .sbRead { min-height:0; flex-wrap:wrap; justify-content:space-between; gap:2px; padding:8px 5px 6px 11px; border-radius:18px }
+  .sbRead>div { flex-basis:100% }
+  .sbRead b { font-size:12.5px }
+  .sbRead>div>small { font-size:12px }
+  .sbRead>div>small span { display:block }
+  .sbOver strong { font-size:12px; padding:0; text-align:left }
+  .sbSheet .opButtons button { white-space:nowrap; padding-inline:14px }
+  .ops .sbRead time { font-size:15px; letter-spacing:0 }
+  .sbRead>button { min-width:44px; padding:0 5px; font-size:13.5px }
+  .sbRead.sbCard { margin:0; padding:0; display:flex; border-radius:22px; background:var(--gold-hi) }
+  .sbRead.sbCard>form { display:none }
+  .sbRead.sbCard>button { display:flex; flex:1; background:none; color:var(--bg); font-size:15px }
+  .netDialog.ovDrawer { width:100vw; max-width:none; height:auto; max-height:88dvh; margin:auto 0 0; border-width:0; border-radius:22px 22px 0 0 }
+}

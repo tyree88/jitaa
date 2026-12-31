@@ -12,6 +12,11 @@ from threading import Barrier, Event, Timer
 import unittest.mock
 from unittest.mock import Mock
 
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 from _sqlite_history import ALGORITHM, replay, signature
 from _sqlite_approval import _SQLiteApprovals
 from scenario import LocalWorker
@@ -107,7 +112,7 @@ class SQLiteAuthorizationTests(AuthorizationCases, unittest.TestCase):
         with unittest.mock.patch.object(self.auth, "_append", failing):
             self.denied_write(handle, staged=1)
         # The host fenced. An ending finds no commit left to wait for.
-        with unittest.mock.patch("authorization.COMMIT_WAIT", 5), ThreadPoolExecutor(1) as pool:
+        with unittest.mock.patch("jitaa.authorization.COMMIT_WAIT", 5), ThreadPoolExecutor(1) as pool:
             with self.assertRaises(PermissionError):
                 pool.submit(self.auth.surrender, self.a, handle, "host").result(timeout=1)
 

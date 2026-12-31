@@ -76,7 +76,7 @@ In phase 4 with different aliases, Qwen proposed both. The owner approved two as
 
 ### Negative controls and design decisions
 
-In disposable copies of the implementation for [PR #79](https://github.com/tyree88/ephemeral-agents/pull/79), four independent changes triggered the intended assertions. No setup errors, skips or model abstentions were counted. [Pitfalls and regression links](../../PITFALLS.md#local-models) track the review findings.
+In disposable copies of the implementation for [PR #79](https://github.com/tyree88/ephemeral-agents/pull/79), four independent changes triggered the intended assertions. No setup errors, skips or model abstentions were counted. [Pitfalls and regression links](../../dev-docs/PITFALLS.md#local-models) track the review findings.
 
 | Change | Test | Observed effect |
 | --- | --- | --- |

@@ -13,9 +13,14 @@ from threading import Barrier, Event, Thread
 from types import MappingProxyType
 from unittest.mock import patch
 
-import _ephemeral_authorization
+import _jitaa_rust
 import test_declassification
-from authorization import Declassifier
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa import Declassifier
 from rust_conversations_suite import Watched, both_end
 
 FAULTS = float("nan"), float("inf"), None
@@ -48,7 +53,7 @@ class Compiled:
                          {"policy", "protected", "audiences", "reuse", "_native"})
         self.enterContext(stopped(self, Declassifier, KEPT))
         super().setUp()
-        self.assertIs(type(self.gate._native), _ephemeral_authorization.Declassifier)
+        self.assertIs(type(self.gate._native), _jitaa_rust.Declassifier)
         self.assertTrue(isbuiltin(self.gate._native.propose))
         # Python holds no evidence, decision or finding to decide from.
         self.assertFalse({"_evidence", "_decisions", "_latest", "_known", "_retained"} & set(vars(self.gate)))
@@ -70,7 +75,7 @@ class RustDisclosureTests(unittest.TestCase):
     def setUp(self):
         self.now = 0
         self.records = []
-        self.rust = _ephemeral_authorization.Declassifier(self.records.append, lambda: self.now)
+        self.rust = _jitaa_rust.Declassifier(self.records.append, lambda: self.now)
         self.rust.policy({self.RULE})
 
     def propose(self, evidence, output="true", worker="finance", recipient="sales", purpose="terms"):
@@ -173,7 +178,7 @@ class RustDisclosureTests(unittest.TestCase):
         for round_ in range(6000):
             self.now, records, evidence, decisions = 0, [], [], []
             python = Declassifier(self.POLICY, lambda: self.now, lambda channel: channel)
-            rust = _ephemeral_authorization.Declassifier(records.append, lambda: self.now)  # Both read this clock.
+            rust = _jitaa_rust.Declassifier(records.append, lambda: self.now)  # Both read this clock.
             rust.policy(self.POLICY)
             for name in ("protected", "audiences", "reuse"):
                 value = choose.choice(self.CHANGES[name])
@@ -268,7 +273,7 @@ class RustDisclosureTests(unittest.TestCase):
                 raise OSError("private-audit-detail")
             log.append(event)
 
-        self.records, self.rust = log, _ephemeral_authorization.Declassifier(write, lambda: self.now)
+        self.records, self.rust = log, _jitaa_rust.Declassifier(write, lambda: self.now)
         self.rust.policy({self.RULE})
         self.rust.reuse({("audit", "terms", "credit", "at-least", 3)})
         evidence = self.rust.record("credit", 5, "finance")
@@ -308,12 +313,12 @@ class RustDisclosureTests(unittest.TestCase):
             self.collect(decision, release=interrupt)
         self.assertEqual(self.records[-1]["reason"], "release_refused")
         self.refused("withheld", self.collect, decision)
-        rust = _ephemeral_authorization.Declassifier(interrupt, lambda: 0)
+        rust = _jitaa_rust.Declassifier(interrupt, lambda: 0)
         rust.policy({self.RULE})
         with self.assertRaises(KeyboardInterrupt):
             rust.propose("finance", rust.record("credit", 5, "finance"), "at-least", "sales", "terms", "true")
         # The same for the clock: the gate had no reading, so it refused before the caller got the interrupt.
-        rust = _ephemeral_authorization.Declassifier(self.records.append, interrupt)
+        rust = _jitaa_rust.Declassifier(self.records.append, interrupt)
         count = len(self.records)
         with self.assertRaises(KeyboardInterrupt):
             rust.refuse("finance", "propose")
@@ -354,10 +359,10 @@ class RustDisclosureTests(unittest.TestCase):
                 refused.append(str(error))
                 raise
 
-        bare = _ephemeral_authorization.Declassifier(self.records.append, back)
+        bare = _jitaa_rust.Declassifier(self.records.append, back)
         with self.assertRaisesRegex(ValueError, "^Invalid authority time$"):
             bare.record("credit", 5, "finance")
-        bare = _ephemeral_authorization.Declassifier(back, lambda: 0)
+        bare = _jitaa_rust.Declassifier(back, lambda: 0)
         bare.policy({self.RULE})
         with self.assertRaisesRegex(PermissionError, "^Access denied$"):
             bare.propose("finance", bare.record("credit", 5, "finance"), "at-least", "sales", "terms", "true")
@@ -365,7 +370,7 @@ class RustDisclosureTests(unittest.TestCase):
 
     def test_the_gate_reads_its_own_clock_once_for_each_decision(self):
         ticks = iter(range(9))
-        rust = _ephemeral_authorization.Declassifier(self.records.append, lambda: next(ticks))
+        rust = _jitaa_rust.Declassifier(self.records.append, lambda: next(ticks))
         rust.policy({self.RULE})  # A change of policy is not dated.
         decision = rust.propose("finance", rust.record("credit", 5, "finance"), "at-least", "sales", "terms", "true")
         self.assertEqual(rust.collect("sales", decision, None)[3], 0)  # The value was read at the first reading.
@@ -605,7 +610,7 @@ class RustDisclosureTests(unittest.TestCase):
 
         gate.events = Broken()
         evidence = gate.record("credit", 5, "finance")
-        with self.assertLogs("authorization", logging.ERROR) as logged:
+        with self.assertLogs("jitaa.authorization", logging.ERROR) as logged:
             for worker, message in ((None, {}), ("finance", {}), ("finance", dict(
                     evidence=evidence, transform="at-least", recipient="sales", purpose="terms", output="true"))):
                 with self.assertRaisesRegex(PermissionError, "^Access denied$") as caught:

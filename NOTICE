@@ -1,0 +1,53 @@
+JITAA (Just-in-Time Agent Access)
+Copyright 2026 Tyree Pearson
+
+This product includes software developed by Tyree Pearson.
+Project-created code and documentation are licensed under the Apache
+License, Version 2.0 (the "License").
+
+------------------------------------------------------------------------
+Separate Third-Party Notices and Rights
+------------------------------------------------------------------------
+
+Third-party material is not owned by Tyree Pearson and is not relicensed
+as project-owned work.
+
+A. Embedded Diagram Assets in the Source Repository (docs/*.svg)
+
+The architecture diagrams in docs/delegation.svg, docs/model.svg,
+docs/offline.svg, docs/playground.svg, and docs/postgres.svg are part of
+the source repository only (they are not bundled in the built Python
+wheels, ephemeral-service, or client.mjs) and retain their embedded
+third-party font and generator notices under their respective upstream
+licenses:
+
+1. JetBrains Mono variable WOFF2 font subsets
+   Copyright 2020 The JetBrains Mono Project Authors
+   (https://github.com/JetBrains/JetBrainsMono)
+   Licensed under the SIL Open Font License, Version 1.1
+   (https://openfontlicense.org). Full license text is embedded in each
+   SVG file.
+
+2. Archify SVG diagram runtime and template notices
+   Copyright (c) 2026 tt-a1i (Archify)
+   Copyright (c) 2025 Cocoon AI
+   (https://github.com/Cocoon-AI/architecture-diagram-generator)
+   Licensed under the Apache License, Version 2.0, with pre-transition
+   contributions under the MIT License. Full notices and license texts
+   are preserved in the <metadata id="archify-software-notices"> element
+   of each SVG file.
+
+B. External Rust Crate Dependencies in Compiled Native Builds
+
+The source repository vendors no Rust crates, and the pure-Python
+packages (jitaa, jitaa-client) and JavaScript
+client (client.mjs) have zero third-party runtime dependencies. Compiled
+builds of ephemeral-service and jitaa-rust link
+locked external crates from crates.io (recorded in rust/**/Cargo.lock)
+under their Apache License, Version 2.0 option (MIT OR Apache-2.0):
+
+- Linked into ephemeral-service and jitaa-rust:
+  getrandom, cfg-if, and libc.
+- Linked into jitaa-rust:
+  pyo3 and pyo3-ffi — Copyright (c) 2017-present PyO3 Project and
+  Contributors (https://github.com/PyO3) — and once_cell.

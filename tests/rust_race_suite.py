@@ -15,9 +15,14 @@ from threading import Event
 from time import monotonic, sleep
 from unittest.mock import patch
 
-import _ephemeral_authorization
+import _jitaa_rust
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
 import workers
-from authorization import Authority, MetadataTool, Unconfirmed
+from jitaa import Authority, MetadataTool, Unconfirmed
 from scenario import LocalWorker, Scenario
 
 STEWARD = ("organization", "organization", "alpha")
@@ -85,7 +90,7 @@ class Races(unittest.TestCase):
         return client
 
     def host(self):
-        host = workers.Host(self.launch, bindings=_ephemeral_authorization.Workers())
+        host = workers.Host(self.launch, bindings=_jitaa_rust.Workers())
         self.addCleanup(host.close)
         return host, host.start(self.a), host.start(self.b)
 
@@ -102,7 +107,7 @@ class Races(unittest.TestCase):
         auth = Authority(self.permissions, lab.clock, engine="rust", stewards=(STEWARD,))
         self.above = auth.task(self.owner)
         self.tasks = {"task": auth.task(self.owner), "parent": auth.task(self.owner, self.above)}
-        self.assertIs(type(auth._host), _ephemeral_authorization.Host)
+        self.assertIs(type(auth._host), _jitaa_rust.Host)
         return auth, MetadataTool(auth, host.verify, self.provider, store=lab)
 
     def provider(self, resource, request_id):
@@ -254,7 +259,7 @@ class Races(unittest.TestCase):
                 start = len(auth.events)
                 receipt = store == "landed" and way != "deadline"
                 with patch.object(lab, "commit", held_commit), patch.object(lab, "revoke", revoke, create=True), \
-                        patch("authorization.COMMIT_WAIT", 0.2 if store == "unknown" else WAIT), \
+                        patch("jitaa.authorization.COMMIT_WAIT", 0.2 if store == "unknown" else WAIT), \
                         ThreadPoolExecutor(2) as pool:
                     writing = pool.submit(a.invoke, tool, write(held, "alpha", "held"), "write")
                     try:

@@ -5,7 +5,12 @@ import re
 import unittest
 from unittest.mock import patch
 
-from authorization import METHODS, Authority, Conversations, MetadataTool, _RustConversations
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa.authorization import METHODS, Authority, Conversations, MetadataTool, _RustConversations
 from workers import Host
 from scenario import LocalWorker, Scenario
 

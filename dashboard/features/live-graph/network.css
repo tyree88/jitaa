@@ -1,0 +1,101 @@
+.netDialog { color:var(--ink); background:#141519; border:1px solid var(--gold-a38); border-radius:14px; width:min(520px,94vw); padding:26px; margin:auto; box-shadow:0 24px 90px #0008 }
+.netDialog::backdrop { background:#05060abb; backdrop-filter:blur(5px) }
+.netDialog h2 { margin:0 0 16px }
+.netDialog p { margin:8px 0 12px }
+.netDialog label { display:grid; gap:6px; color:var(--ink); margin-top:14px; font-size:14px; font-weight:500; min-width:0 }
+.netDialog :is(input,select,textarea),.netControls :is(input,select) { background:#0f1114; border:1px solid #ffffff29; border-radius:7px; min-width:0; width:100%; font:400 15px var(--font-display); padding:12px 10px; color:var(--ink) }
+.netDialog .opButtons { margin-top:20px }
+.netDialog pre { white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.6 var(--font-data); padding:12px; background:var(--black-a26) }
+.netPair { display:grid; grid-template-columns:1fr 1fr; gap:10px }
+.netRegistry [role=alert] { color:#ff9e82 }
+.netControls { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto; gap:10px; margin:16px 0 }
+.netControls button { color:var(--gold-hi); padding-inline:12px }
+.netGrid { display:grid; grid-template-columns:minmax(0,1fr) minmax(300px,29%); gap:var(--gap); margin-bottom:var(--gap) }
+.netCanvas { background:radial-gradient(#cfbc8a1d .85px,transparent 1px) 0 0 / 15px 15px,#101215 }
+.netScroll { overflow:auto; max-height:490px; padding:3px; margin-top:15px }
+.netHead,.netGroup { display:grid; align-items:center; grid-template-columns:26% 74% }
+.netHead { grid-template-columns:37% 34% 29%; color:var(--ink-dim); text-transform:uppercase; letter-spacing:.08em; font:11px var(--font-data); padding:12px 0 }
+.netGroup+.netGroup { border-top:var(--line); padding-top:9px; margin-top:9px }
+.netGroup .netActor,.netPath span { display:grid; justify-items:start; justify-content:stretch; text-align:left; padding:10px 12px; background:#181b1f; border-radius:8px; border:1px solid #ffffff20; line-height:1.3; gap:4px }
+.netGroup .netActor { border-color:color-mix(in srgb,var(--tone) 48%,transparent); background:color-mix(in srgb,var(--tone) 9%,#101114); color:var(--tone) }
+.netGroup :is(small,b) { min-width:0; width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:14px; font-weight:550 }
+.netGroup small { font:11px var(--font-data); color:var(--ink-dim) }
+.netPath { display:grid; grid-template-columns:14% 33% 13% 40%; width:100%; height:72px; gap:0 }
+.netPath svg { width:100%; height:72px; overflow:visible; color:var(--tone); opacity:.5; pointer-events:none }
+.netPath path { stroke:currentColor; fill:none; stroke-width:1.3; vector-effect:non-scaling-stroke }
+.netPath circle { fill:currentColor }
+.netPath:is(:hover,[aria-pressed=true]) svg { opacity:1 }
+.netPath:is(:hover,[aria-pressed=true]) span { border-color:var(--tone); background:#1b2024 }
+.netInspector { max-height:575px; overflow:auto }
+.netInspector dl { margin:12px 0 }
+.netInspector dl>div { border-top:var(--line); padding:8px 0; display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap }
+.netInspector dt { text-transform:capitalize; font-size:13px; color:var(--ink-dim) }
+.netInspector dd { font:12px/1.5 var(--font-data); margin:0; overflow-wrap:anywhere }
+.netLog>div+div { overflow:auto; max-height:370px; margin-top:14px }
+.netLog button { width:100%; display:grid; grid-template-columns:100px repeat(2,minmax(0,1fr)) minmax(0,1.4fr) minmax(0,1fr); border-top:var(--line); text-align:left; padding:11px; font-size:14px }
+.netLog button:is(:hover,[aria-pressed=true]) { background:var(--gold-hi-a08) }
+.netLog code { text-align:right }
+@media(max-width:1150px) {
+  .netGrid { grid-template-columns:minmax(0,1fr) }
+  .netInspector { max-height:none }
+}
+@media(max-width:700px) {
+  .netControls { grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto }
+  .netControls input { grid-column:1/-1 }
+  .netLog button { grid-template-columns:1fr 1.2fr; font-size:13px }
+  .netLog code { text-align:left }
+  .netGroup,.netHead { min-width:570px }
+  .netPair { grid-template-columns:1fr }
+}
+
+.netSources { display:flex; flex-wrap:wrap; gap:8px; max-height:132px; overflow:auto }
+.netSources button { padding:8px 12px; font-size:13px; border:var(--line); background:#111214; border-radius:6px }
+.netSources button[aria-pressed=true] { border-color:var(--gold-hi) }
+.netSources small { color:var(--ink-dim); font-size:12px }
+.netSources i { flex:none; width:6px; height:6px; background:var(--gold-hi); border-radius:50% }
+.netSources i[data-active=yes] { background:var(--live) }
+
+.machine,.netRegistry { scroll-margin-top:84px }
+.machineSummary { display:flex; flex-wrap:wrap; gap:6px 22px; margin-top:12px }
+.machineSummary code:first-child { color:#7ebcff }
+.machineSummary code:nth-child(2) { color:#d6b8ff }
+.machine .netControls { grid-template-columns:minmax(0,2fr) minmax(180px,1fr); margin-bottom:6px }
+.machineList { max-height:420px; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable }
+.machineRow { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) 116px; align-items:center; gap:12px; padding:12px 8px; border-bottom:var(--line); overflow-wrap:anywhere; font-size:15px }
+.machineRow:hover { background:var(--gold-hi-a08) }
+.machineRow small { color:var(--ink-dim); display:block; margin-top:3px }
+.machineRow>:last-child { justify-self:end }
+.machineRow [data-state=Synced] { color:var(--live) }
+.machineRow .opButtons button { padding:7px 11px; font-size:13px }
+@media(max-width:700px) {
+  .machine .netControls { grid-template-columns:minmax(0,1fr) }
+  .machineRow { grid-template-columns:minmax(0,1fr) auto; gap:4px 8px }
+  .machineRow>:last-child { grid-column:2; grid-row:1/3 }
+}
+.netReach { margin:10px 0 0; font-size:14px; color:var(--ink-dim) }
+.netReach p { margin:4px 0 }
+.netReach b { color:var(--ink); margin-right:8px }
+.netSources button { flex-wrap:wrap }
+.netSelection { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px 16px; margin:12px 0; padding:10px 16px; border:1px solid var(--gold-a38); border-radius:8px; background:var(--gold-hi-a08); font-size:14px }
+.netSelection p { margin:0; display:flex; flex-wrap:wrap; gap:4px 16px; overflow-wrap:anywhere; min-width:0 }
+.netSelection button { padding:7px 12px; font-size:13px }
+.netCalls { margin-bottom:var(--gap) }
+.netCall { width:100%; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) minmax(0,1fr) auto; text-align:left; padding:11px; border-top:var(--line); font-size:14px; margin-top:4px; overflow-wrap:anywhere }
+.netCall:is(:hover,[aria-pressed=true]) { background:var(--gold-hi-a08) }
+.netCall+.netSteps { margin:6px 0; padding-left:34px; font-size:14px; line-height:1.9; overflow-wrap:anywhere }
+.netSteps code { color:var(--ink-dim) }
+.netCalls :is(button,summary):focus-visible,.netLog button:focus-visible { outline-offset:-3px }
+@media(max-width:700px) { .netCall { grid-template-columns:1fr 1.4fr } }
+
+.netSource td { vertical-align:top }
+.netSource small { display:block; color:var(--ink-dim); margin-top:2px; font-size:12.5px; white-space:normal; overflow-wrap:anywhere }
+.netSource td:first-child { min-width:190px }
+.netSource td:nth-child(2) { white-space:normal; overflow-wrap:anywhere; min-width:160px }
+.netSource td:nth-child(3) { min-width:200px }
+.netSource .opButtons { justify-content:flex-end; flex-wrap:nowrap }
+.ov .netSource tr:first-child td { border-bottom:0; border-top:1px solid #eae7d90f }
+.ov .netSource .acMore td { min-width:0 }
+.netRegistry .ovHead .opButtons { margin-left:auto }
+.netRegistry .ovHead>input:last-child { margin-left:0; width:100% }
+.ov.net>.netControls,.ov.net>.netSelection { margin:0 }
+.ov .netGrid,.ov .netCalls,.ov.cx .ivBox { margin-bottom:0 }

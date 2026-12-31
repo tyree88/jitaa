@@ -6,7 +6,12 @@ from threading import Event, get_ident
 from unittest.mock import Mock, patch
 import unittest
 
-from authorization import MetadataTool
+import sys as _sys
+from pathlib import Path as _Path
+_src = str(_Path(__file__).resolve().parents[1] / "src")
+if _src not in _sys.path:
+    _sys.path.append(_src)
+from jitaa import MetadataTool
 from examples.delegation.review import (Commissioner, Finding, Proposal, PublicationDenied, Specialist,
                                         UnsupportedFinding, discover)
 from scenario import Scenario
@@ -388,7 +393,7 @@ input()
 
         store.commit, store.revoke = held, lambda request_id: asked.set()
         authority.stewards = {("steward", "owner", "alpha")}
-        with patch("authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
+        with patch("jitaa.authorization.COMMIT_WAIT", 10), ThreadPoolExecutor(2) as pool:
             try:
                 write = pool.submit(tool.write, None, {"handle": handle, "resource": "alpha", "value": "first"})
                 self.assertTrue(entered.wait(5))

@@ -1,7 +1,11 @@
 """Run with python3 -B quickstart.py. All identities and provider data are synthetic."""
+from pathlib import Path
+import sys
 from time import monotonic
 
-from authorization import Authority
+sys.path.append(str(Path(__file__).resolve().parent / "src"))
+
+from jitaa import Authority
 
 
 def protect(verify, provider):
