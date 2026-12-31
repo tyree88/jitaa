@@ -18,6 +18,8 @@ const script=name=>fileURLToPath(new URL(name,import.meta.url))
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const providerName=rule=>rule.address||new URL(rule.provider).host
 const deny=()=>({isError:true,content:[{type:'text',text:'Access denied or result withheld'}]})
+// Only for a worker whose access still stands. It names no reason and repeats nothing that the tool said.
+const failed=()=>({isError:true,content:[{type:'text',text:'Tool failed'}]})
 const empty={type:'object',properties:{},additionalProperties:false}
 // A machine command belongs to its connection. Never lend its state to a second
 // execution, even after the first ends. Reconnecting creates a new client.
@@ -673,6 +675,8 @@ export class Gateway {
       provider:rule.provider,connection:rule.source,connectionName:rule.connection}:
       (rule?.remote||rule?.fixed)?{target:rule.connection,connection:rule.source,provider:providerName(rule)}:{}
     let grant,admitted=false,settled=false,outcome='Blocked',result,sample
+    // The clock of the authority can stop while the machine sleeps, so the deadline is checked on this one too.
+    const allowed=()=>this.live(signal)&&performance.now()<grant.until&&this.current(rule)&&this.current(grant.rule)
     const note=(op,details)=>this.emit(op,{tool,call,request:grant?.call,assignment:grant?.assignment,...target,...details})
     const blocked=(!rule&&!discover&&!passing)||task||!this.live(signal)||this.inFlight>=4||rule&&!this.current(rule)
     this.calls++
@@ -699,8 +703,6 @@ export class Gateway {
     }
     try{
       grant=await this.access(rule,call,note,signal)
-      // The clock of the authority can stop while the machine sleeps, so the deadline is checked on this one too.
-      const allowed=()=>this.live(signal)&&performance.now()<grant.until&&this.current(rule)&&this.current(grant.rule)
       if(!grant?.active||!allowed()) return deny()
       const client=await this.connect(grant.rule)
       if(!allowed()) return deny()
@@ -732,7 +734,7 @@ export class Gateway {
       return response(result)
     }catch{
       outcome=this.closed||grant?.ending?'Blocked':'Failed'
-      return deny()
+      return grant?.active&&allowed()?failed():deny()
     }finally{
       this.inFlight--
       if(grant){

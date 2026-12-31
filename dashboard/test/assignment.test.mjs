@@ -71,13 +71,13 @@ runpy.run_path(script, run_name="__main__")
 // One thread for each call, because an Agent waits for its reply.
 const worker=`
 import json, sys, threading
-from jitaa_client import Agent
+from jitaa_client import Agent, ToolFailed
 
 def ask(agent, line):
     call, name, args = json.loads(line)
     try:
         value = agent.call_tool(name, args) if name else [agent.list_tools(), agent._session]
-    except PermissionError:
+    except (PermissionError, ToolFailed):
         value = None
     sys.stdout.write(json.dumps([call, value]) + "\\n")
     sys.stdout.flush()

@@ -632,6 +632,7 @@ def fails(call, *args):
 
 good = lambda req: {"result": {"structuredContent": {"n": req["params"]["name"]}}}
 refused = lambda req: {"result": {"isError": True}}
+broken = lambda req: {"result": {"isError": True, "content": [{"type": "text", "text": "Tool failed"}]}}
 out = {}
 for name, answer in {
     "another id": lambda req: {**good(req), "id": "other"},
@@ -644,6 +645,8 @@ for name, answer in {
     out[name] = [fails(agent.call_tool, "a"), fails(agent.call_tool, "b"), channel.fileno(), seen.count("tools/call")]
 agent, seen, channel = host(refused, good, good)
 out["clear"] = [fails(agent.call_tool, "a"), fails(agent.call_tool, "b", {"no": b"json"}), agent.call_tool("c"), os.get_inheritable(channel.fileno())]
+agent, seen, channel = host(broken, good)
+out["broken"] = [fails(agent.call_tool, "a"), agent.call_tool("b")]
 agent, seen, channel = host(*[good] * 40)
 start, got = Barrier(4), []
 def ask(n):
@@ -662,6 +665,7 @@ print(json.dumps(out))
     'the end':['ConnectionError','RuntimeError',-1,1],
     silence:['TimeoutError','RuntimeError',-1,1],
     clear:['PermissionError','TypeError',{n:'c'},false],
+    broken:['ToolFailed',{n:'b'}],
     threads:[40,true],
     both:['ValueError','ValueError'],
   })

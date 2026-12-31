@@ -9,6 +9,10 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 
+class ToolFailed(RuntimeError):
+    """The tool did not answer, or not in the approved form. The access of this execution still stands."""
+
+
 class Agent:
     """One execution per instance. No cached decisions, retries or provider credentials.
 
@@ -147,6 +151,8 @@ class Agent:
     def call_tool(self, name, arguments=None):
         result = self._send("tools/call", {"name": name, "arguments": {} if arguments is None else arguments})
         if result.get("isError"):
+            if result.get("content") == [{"type": "text", "text": "Tool failed"}]:
+                raise ToolFailed("The tool failed. Your access still stands.")
             raise PermissionError("Gateway withheld the result. Check the live graph.")
         return result["structuredContent"]
 

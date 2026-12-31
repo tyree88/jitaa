@@ -62,7 +62,7 @@ from jitaa_client import Agent
 
 with Agent() as agent:
     tool = next(t for t in agent.list_tools() if t.get("title") == "order_status")
-    print(agent.call_tool(tool["name"]))  # Waits for an owner. PermissionError after a denial or an end.
+    print(agent.call_tool(tool["name"]))  # Waits for an owner. PermissionError after a denial or an end, ToolFailed if the tool broke.
 ```
 
 Any MCP client with Streamable HTTP works too: use the address above and the header `Authorization: Bearer <EA_MCP_KEY>`.

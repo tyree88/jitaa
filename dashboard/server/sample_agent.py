@@ -1,7 +1,7 @@
 """The agent behind "Add sample agent". It connects the way your own agent does: EA_MCP_GATEWAY and EA_MCP_KEY in its environment."""
 import time
 
-from jitaa_client import Agent
+from jitaa_client import Agent, ToolFailed
 
 with Agent() as agent:
     tool = next(t for t in agent.list_tools() if t.get("title") == "order_status")
@@ -10,4 +10,6 @@ with Agent() as agent:
             print("read", agent.call_tool(tool["name"]), flush=True)
         except PermissionError:
             print("denied", flush=True)  # The agent keeps running. Only its access is over.
+        except ToolFailed:
+            print("tool failed", flush=True)
         time.sleep(6)

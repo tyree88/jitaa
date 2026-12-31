@@ -21,7 +21,7 @@ async function until(fn){
 
 async function setup(t,tool='read_status'){
   const requests=[]
-  let waiting
+  let waiting,broken=false
   const server=createServer(async(req,res)=>{
     if(req.url==='/provider'){
       const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
@@ -29,6 +29,7 @@ async function setup(t,tool='read_status'){
       service.registerTool(tool,{annotations:{readOnlyHint:true}},async args=>{
         requests.push(args)
         if(waiting) await waiting.promise
+        if(broken) throw Error('db.internal refused order-1042')
         return {content:[{type:'text',text:'unapproved'}],structuredContent:{ready:3,other:'unapproved'}}
       })
       res.on('close',()=>service.close())
@@ -66,7 +67,7 @@ async function setup(t,tool='read_status'){
     }
     return {client,id,credential,call,events,decide,approve,transport}
   }
-  return {register,open,requests,send,up,source,origin,hold(){waiting=Promise.withResolvers();return waiting}}
+  return {register,open,requests,send,up,source,origin,breaks(value){broken=value},hold(){waiting=Promise.withResolvers();return waiting}}
 }
 
 test('MCP gateway projects fields, blocks changed scope and requires a fresh owner decision',async t=>{
@@ -115,6 +116,29 @@ test('revoke during upstream I/O withholds that result, blocks retries and leave
   const invoked=a.events().find(e=>e.operation==='Invoked')
   assert.ok(invoked && a.events().some(e=>e.operation==='Withheld' && e.call===invoked.call))
   assert.equal((await b.call()).structuredContent.ready,3)
+  assert.equal(requests.length,3)
+})
+
+test('a worker with access learns that the tool failed and nothing more, and one without access does not',async t=>{
+  const {open,hold,requests,breaks}=await setup(t)
+  const a=await open('A')
+  breaks(true)
+  const first=a.call()
+  await a.approve()
+  assert.deepEqual(await first,{isError:true,content:[{type:'text',text:'Tool failed'}]})
+  assert.ok(a.events().some(e=>e.operation==='Failed'))
+  breaks(false)
+  assert.equal((await a.call()).structuredContent.ready,3)
+  // The owner ends the access while the broken tool is still working.
+  breaks(true)
+  const pending=hold()
+  const last=a.call()
+  await until(()=>requests.length===3)
+  assert.equal((await a.decide('revoke')).status,200)
+  pending.resolve()
+  const denied={isError:true,content:[{type:'text',text:'Access denied or result withheld'}]}
+  assert.deepEqual(await last,denied)
+  assert.deepEqual(await a.call(),denied)
   assert.equal(requests.length,3)
 })
 
