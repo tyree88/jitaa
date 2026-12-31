@@ -312,9 +312,9 @@ export class Gateway {
     const p=this.requested(request)
     if(action==='reopen'){
       // Only what is over for certain. The agent has to call again, and that is a new request.
-      const [key]=[...this.grants].find(([,g])=>g===p)??[]
-      if(!key||p.recipients||!(p.ending?p.outcome||!p.assignment:p.active&&performance.now()>=p.until)) return false
-      this.grants.delete(key)
+      const over=g=>g.ending?g.outcome||!g.assignment:g.active&&performance.now()>=g.until
+      if(!p||p.recipients||!this.family(p).every(over)) return false
+      for(const [key,g] of this.grants) if(this.family(p).includes(g)) this.grants.delete(key)
       p.note('Can ask again',{...by,assignment:undefined})
       return true
     }
@@ -376,9 +376,14 @@ export class Gateway {
     this.decide('approve',p.call,{server:p.rule.source,tool:p.rule.tool,trusted:true,input:given.input,fields:given.fields},given.by,true)
     return true
   }
+  // A read that goes on under the approval for every process changes its assignment. The owner ends the read, so its
+  // next assignment ends too, also while the engine still decides on it, and also when the page still showed an older one.
+  family(p){return p.line?[...this.grants.values()].filter(g=>g.line===p.line):[p]}
   async end(assignment,principal){
-    const p=this.holding(assignment)
-    if(p) return {assignment,outcome:await this.retire(p,undefined,principal)}
+    const p=this.holding(assignment)??[...this.grants.values()].find(g=>g.line?.includes(assignment))
+    if(!p) return
+    const ended=await Promise.all(this.family(p).map(g=>this.retire(g,'Request ended',principal)))
+    return {assignment,outcome:ended.includes('unconfirmed')?'unconfirmed':ended[0]}
   }
   // The owner lets this agent ask for grants of one approved read for other executions. The engine decides whom it can
   // name, how many, how much and until when. A read that came by delegation is not passed on: the new branch would not
@@ -489,7 +494,6 @@ export class Gateway {
     if(p.outcome) this.grants.delete('replaced/'+p.assignment)
   }
   async access(rule,call,note,signal){
-    let old
     const uid=rule.kubernetes?rule.input.uid:undefined
     const key=route(rule)
     // Serialize distinct approval prompts. Concurrent calls on an identical
@@ -502,26 +506,30 @@ export class Gateway {
         // The approval for every process also goes on for one that runs longer. What the owner ended stays ended.
         if(this.grants.get(key)!==existing) continue
         if(!existing.active||existing.upstream||existing.used<existing.reads&&existing.until-performance.now()>60000||!this.standing(rule)) return this.take(existing)
-        this.grants.delete(key)
-        this.grants.set('replaced/'+existing.assignment,existing) // Every end still finds it.
-        existing.replaced=true
-        old=existing
       }
       if(this.pending){
         await this.pending.gate.promise
         continue
       }
-      if(this.grants.size>=24) return null
+      if(this.grants.size>=24) return existing?this.take(existing):null
       const ms=Math.min(45000,this.until-performance.now())
       const p={rule,call,uid,note:(op,details)=>note(op,{request:call,assignment:p.assignment,...details}),requests:new Set(),gate:Promise.withResolvers(),target:uid?label(rule.input):rule.remote?providerName(rule):this.target,
         deadline:Date.now()+ms,until:performance.now()+ms,
         timer:setTimeout(()=>this.retire(p,'Request expired'),ms).unref()}
+      if(existing){
+        // Only now, with no wait since the check above, so that an end in the meantime holds.
+        this.grants.set('replaced/'+existing.assignment,existing)
+        existing.replaced=true
+        p.line=existing.line??=[]
+        p.line.push(existing.assignment)
+        if(p.line.length>50) p.line.shift()
+      }
       this.pending=p
       this.grants.set(key,p)
       this.state='Needs approval'
       if(!this.standby()) p.note('Waiting for approval')
       await p.gate.promise
-      this.leave(old)
+      this.leave(existing)
       return this.take(p)
     }
   }

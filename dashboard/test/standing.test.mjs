@@ -166,3 +166,66 @@ test('the owner lets a process ask again for a read that is over, and the proces
   assert.equal((await s.approve(process)).status,200)
   assert.deepEqual(await read,packed)
 })
+
+test('an end that comes while a read changes to its next assignment holds, until the owner lets the process ask again',async t=>{
+  const s=await setup(t,':memory:'),tool=await s.tool(),{id:app,token:key}=await s.app('Shop',[tool])
+  const decide=(p,decision,more)=>s.send({action:'decision',decision,id:p.id,execution:p.view().gateway.execution,...more})
+  // A process that used its 20 calls and calls again, while the request for another tool waits for the owner.
+  async function between(){
+    const p=await s.connect(app,key),first=p.read()
+    if(!s.source(app).allow?.length) assert.equal((await s.approve(p,{standing:3600})).status,200)
+    assert.deepEqual(await first,packed)
+    for(let i=0;i<19;i++) await p.read()
+    const [grant]=p.view().gateway.grants,other=p.read('stock')
+    await until('the other request',()=>p.view().state==='Needs approval')
+    const next=p.read()
+    await until('the next call',()=>p.view().gateway.inFlight===2)
+    return {p,grant,next,deny:async()=>{
+      assert.equal((await decide(p,'deny',{request:p.view().gateway.request})).status,200)
+      assert.equal(await other,undefined)
+    }}
+  }
+  // Without an end it goes on.
+  const goes=await between()
+  await goes.deny()
+  assert.deepEqual(await goes.next,packed)
+
+  // An older page names the assignment that this read had before. The end still ends the read.
+  assert.equal((await decide(goes.p,'end',{assignment:goes.grant.assignment})).status,200)
+  let calls=s.calls
+  assert.equal(await goes.p.read(),undefined)
+  assert.equal(s.calls,calls)
+
+  const cut=await between()
+  calls=s.calls
+  assert.equal((await decide(cut.p,'end',{assignment:cut.grant.assignment})).outcome,'cancelled')
+  await cut.deny()
+  assert.deepEqual([await cut.next,await cut.p.read(),s.calls],[undefined,undefined,calls])
+  assert.equal((await decide(cut.p,'reopen',{request:cut.grant.request})).status,200)
+  assert.deepEqual(await cut.p.read(),packed)
+
+  // While the engine still decides on the next assignment.
+  const race=await between()
+  await race.deny()
+  await race.next
+  for(let i=0;i<19;i++) await race.p.read()
+  const [last]=race.p.view().gateway.grants,late=race.p.read()
+  // Every turn, because the engine answers in a few milliseconds.
+  for(const end=Date.now()+20000;race.p.view().state!=='Approving';await new Promise(setImmediate)) assert.ok(Date.now()<end,'no approval began')
+  assert.equal((await decide(race.p,'end',{assignment:last.assignment})).status,200)
+  await late
+  calls=s.calls
+  assert.deepEqual([await race.p.read(),race.p.view().gateway.grants.length,s.calls],[undefined,0,calls])
+
+  const over=await between()
+  calls=s.calls
+  assert.equal((await decide(over.p,'revoke')).status,200)
+  assert.equal(await over.next.catch(()=>undefined),undefined)
+  assert.equal(s.calls,calls)
+
+  const stopped=await between()
+  calls=s.calls
+  assert.equal((await s.send({action:'withdraw',id:app})).status,200)
+  await stopped.deny()
+  assert.deepEqual([await stopped.next,await stopped.p.read(),s.calls],[undefined,undefined,calls])
+})
