@@ -18,6 +18,8 @@ docker compose up -d
 
 Open <http://localhost:3100/operations>, sign in with the key and choose **Add sample agent** to see an approval, live calls and an end without a tool of your own.
 
+If another program uses port 3100, put `PORT=3110` into a file `.env` next to `compose.yaml`, run `docker compose up -d` again and open port 3110 instead.
+
 ## 2. Put it on a server
 
 Point a domain name at the server and open ports 80 and 443. Then put the name into a file `.env` next to `compose.yaml` and start it with HTTPS:
