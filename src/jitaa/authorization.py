@@ -35,6 +35,10 @@ class _FairLock(type(RLock())):
 
     Whoever waited PASSED_OVER seconds holds `_next` while it waits on. A thread that comes then queues behind it."""
 
+    if not hasattr(RLock(), "_recursion_count"):  # Python 3.12.0 tells the count only in the lock's text.
+        def _recursion_count(self):
+            return int(repr(self).split(" count=")[1].split()[0]) if self._is_owned() else 0
+
     def __init__(self):
         self._next = Lock()
 
