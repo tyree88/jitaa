@@ -32,7 +32,7 @@ export function history(db,keep=100000){
       const grp=group.get(row.operation)
       if(!grp||!['Gateway','Owner'].includes(row.kind)) return
       const {seq,source,received,...kept}=row
-      const text=[row.actor,row.operation,row.tool,row.target,row.principal,row.result,row.provider,row.execution,row.call].filter(Boolean).join(' ').toLowerCase()
+      const text=[row.actor,row.operation,row.tool,row.target,row.principal,row.result,row.provider,row.user,row.purpose,row.client,row.parentName,row.execution,row.call].filter(Boolean).join(' ').toLowerCase()
       insert.run(owner,row.at,grp,row.operation,text,JSON.stringify(kept))
       if(++added%256===0) trim.run(owner,owner,keep)
     },

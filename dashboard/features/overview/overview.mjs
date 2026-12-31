@@ -6,7 +6,7 @@ export function accessRows(feeds,now=Date.now()){
   const app=new Map(feeds.sources.filter(s=>s.type==='app').map(s=>[s.id,s.name]))
   const known=feeds.state==='Connected'
   const rows=feeds.sources.filter(s=>s.gateway?.execution&&!s.gateway.closed).flatMap(s=>{
-    const g=s.gateway,run={source:s.id,execution:g.execution,name:s.name,app:app.get(s.app),calls:g.calls}
+    const g=s.gateway,run={source:s.id,execution:g.execution,name:s.name,app:app.get(s.app),agent:s.app||s.id,about:s.about,calls:g.calls}
     const held=(g.grants||[]).map(r=>({...run,id:r.assignment,assignment:r.assignment,tool:r.tool,connection:r.connection,to:r.source,target:r.target,
       status:known?standing(r,feeds.decisions,now):'Not known',deadline:r.deadline,limit:r.reads,fields:r.fields,
       used:feeds.decisions.filter(d=>d.assignment===r.assignment&&d.operation==='invoke'&&d.decision==='allow').length}))
@@ -40,17 +40,18 @@ export function board(rows,sources,events=[]){
   for(const r of rows) if(r.tool&&!links.some(l=>l.id===r.to)) links.push({id:r.to,name:r.connection||r.target,state:'Not listed'})
   return {runs:[...runs].sort(([a],[b])=>at.get(a)-at.get(b)).map(([id,own])=>({...own[0],id,
       reads:own.filter(r=>r.tool).sort((a,b)=>(a.assignment?0:1)-(b.assignment?0:1)),over:over(own,events)})),
-    links:links.map(l=>({...l,readers:new Set(rows.filter(r=>r.to===l.id&&r.status==='Allowed').map(r=>r.source)).size}))}
+    links:links.map(l=>({...l,readers:new Set(rows.filter(r=>r.to===l.id&&r.status==='Allowed').map(r=>r.agent)).size}))}
 }
 
-// Many agents: one row for each app, with one entry for each tool that its runs can read or ask for. A run without an app
-// stays a row of its own. What ends first gives the time.
+// An app is one agent, and each time it connects it is a process of that agent. One row stands for the agent, and in it one
+// for each user that its processes name, with one entry for each tool that they can read or ask for. What ends first
+// gives the time. An agent without an app is its own process.
 export const crowd=12
-export function groups(runs){
+function gather(runs,within,part){
   const found=new Map()
   for(const run of runs){
-    const key=run.app||run.id
-    if(!found.has(key)) found.set(key,{id:'group/'+key,name:key===run.id?run.name:run.app,runs:[]})
+    const [key,name]=part(run)
+    if(!found.has(key)) found.set(key,{id:within+'/'+key,name,runs:[]})
     found.get(key).runs.push(run)
   }
   return [...found.values()].map(g=>{
@@ -64,6 +65,10 @@ export function groups(runs){
       fields:[...new Set(reads.flatMap(r=>r.fields||[]))]}))}
   })
 }
+export const groups=runs=>gather(runs,'group',r=>[r.agent,r.app||r.name]).map(g=>({...g,
+  users:g.runs.some(r=>r.about?.user)?gather(g.runs,g.id,r=>[r.about?.user||'',r.about?.user||'No user named']).map(u=>({...u,within:g.runs})):[]}))
+// What a process says about itself, for a line below its name.
+export const says=about=>[about?.user&&'For '+about.user,about?.purpose,about?.parent&&'Started by '+(about.parentName||'a process that is gone')].filter(Boolean).join(' · ')
 
 export const clock=ms=>{
   const s=Math.max(0,Math.ceil(ms/1000))

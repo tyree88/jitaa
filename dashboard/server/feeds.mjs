@@ -12,6 +12,7 @@ import {delimiter,dirname} from 'node:path'
 import {z} from 'zod'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {history as recorded} from './history.mjs'
+import {about} from './about.mjs'
 import {machine} from './machine.mjs'
 import {dashboardURL,directory,exposed,listMcpTools} from './sources.mjs'
 import {receive} from './telemetry.mjs'
@@ -114,7 +115,7 @@ export function feeds(file=':memory:',origin,deployed){
   const forOwner=owner=>[...sources.values()].filter(s=>s.owner===owner)
   function view(owner){
     return forOwner(owner).map(({id,cfg,state,updated,lastTrace,records,problem,gateway,dropped,decisions})=>({
-      id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,verified:cfg.verified,app:cfg.app,
+      id,name:cfg.name,type:cfg.type,address:cfg.type==='gateway'?'MCP gateway':access(cfg),context:cfg.context,profile:cfg.profile,machine:cfg.machine,verified:cfg.verified,app:cfg.app,about:cfg.about,
       state:gateway?.state||state,updated,lastTrace,records,problem,dropped,
       // Without a gateway the host does not hold these records any more.
       decisions:gateway&&{dropped:decisions.dropped,since:decisions.rows[0]?.seq??0},
@@ -358,12 +359,14 @@ export function feeds(file=':memory:',origin,deployed){
   }
   // An app keeps one key and opens a new execution each time it connects. The key gives no read: the owner approves each
   // one in each run, as for any other agent. The end of a run leaves the key and the other runs.
-  function run(app){
+  function run(app,claims){
     const {owner,cfg:{name,discover}}=app
     const all=runs(app),over=all.filter(s=>s.gateway?.over!==false)
-    if(all.length-over.length>=8) return
-    const cfg={type:'gateway',app:app.id,run:Math.max(0,...all.map(s=>s.cfg.run))+1,dynamic:true,discover}
-    cfg.name=name+' · run '+cfg.run
+    // One app cannot take all places of its workspace, and one workspace not all places of the host.
+    const open=[...sources.values()].filter(s=>s.cfg.app&&s.gateway?.over===false)
+    if(all.length-over.length>=100||open.filter(s=>s.owner===owner).length>=128||open.length>=512) return
+    const cfg={type:'gateway',app:app.id,run:Math.max(0,...all.map(s=>s.cfg.run))+1,dynamic:true,discover,about:claims}
+    cfg.name=name+' · process '+cfg.run
     // The last one that ended stays, so that the owner still sees how it ended. The app keeps the events of the others.
     const old=over.slice(0,-1)
     for(const s of old){
@@ -377,7 +380,7 @@ export function feeds(file=':memory:',origin,deployed){
     db.prepare('INSERT INTO sources VALUES(?,?,?,?)').run(id,owner,JSON.stringify(cfg),null)
     const source=attach(owner,id,cfg)
     // A new authority takes over when the shared one has no execution left to give.
-    execute(source,shared?.full?undefined:shared).emit('Registered')
+    execute(source,shared?.full?undefined:shared).emit('Registered',claims)
     return source
   }
   async function command(owner,input,reply,local,syncing,actor={}){
@@ -606,8 +609,13 @@ export function feeds(file=':memory:',origin,deployed){
     if(kind==='app'){
       const app=source,session=req.headers['mcp-session-id']
       if(body?.method==='initialize'&&!session){
-        source=run(app)
+        // Only a process of the same workspace has a name here.
+        const claims=about(body.params,id=>forOwner(app.owner).find(s=>s.gateway?.execution===id)?.cfg.name)
+        if(!claims) return reply(400)
+        source=run(app,claims)
         if(!source) return reply(429)
+        // The process passes this on to one that it starts, which then names it as its parent. It opens nothing.
+        res.setHeader('Jitaa-Process',source.gateway.execution)
         await source.gateway.http(req,res,body,reply)
         if(!source.gateway.transport?.sessionId) source.gateway.finish('Ended')
         return

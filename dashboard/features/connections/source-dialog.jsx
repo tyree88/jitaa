@@ -124,7 +124,7 @@ export function SourceDialog({intent,session,feeds,close}){
       </>:<>
         <h2>{action==='remove'?'Disconnect ':action==='retry'?'Retry ':source.type==='app'?'Issue a new key for ':'Issue a trace key for '}{source.name}?</h2>
         <p>{action==='remove'?'Stops collection, invalidates the key and removes this source’s local history. Remote services are unchanged.':
-          action==='rotate'?source.type==='app'?'The previous key stops working immediately and every open run of this app ends.':'Any previous exporter key for this connection stops working immediately.':'Restarts discovery with the saved settings.'}</p>
+          action==='rotate'?source.type==='app'?'The previous key stops working immediately and every open process of this app ends.':'Any previous exporter key for this connection stops working immediately.':'Restarts discovery with the saved settings.'}</p>
         {action==='remove'&&<Affected source={source} feeds={feeds}/>}
       </>}
       {error && <p role="alert">{error}</p>}

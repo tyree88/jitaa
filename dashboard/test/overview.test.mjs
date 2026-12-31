@@ -1,7 +1,7 @@
 // The access overview shows only what the host sent. What it does not know is not a zero.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {accessRows,board,groups} from '../features/overview/overview.mjs'
+import {accessRows,board,groups,says} from '../features/overview/overview.mjs'
 
 const now=Date.UTC(2030,0,1,12)
 const run=(id,state,gateway)=>({id,name:id,type:'gateway',app:'shop',state,gateway:{execution:'x-'+id,calls:0,closed:false,grants:[],...gateway}})
@@ -27,7 +27,7 @@ test('the board keeps the order of the host and counts an agent once for each co
   const held=(id,to,left)=>({...grant(id,left),source:to})
   const sources=[{id:'shop',type:'app',name:'Shop',state:'Ready'},{id:'orders',type:'mcp',name:'Orders',state:'Ready'},{id:'crm',type:'mcp',name:'CRM',state:'Ready'},
     run('first','Active',{grants:[held('g1','orders',200000),held('g2','orders',90000)]}),run('idle','Connected'),
-    run('asks','Needs approval',{request:'r1',requestedTool:'read',requestedSource:'gone',connection:'Old',deadline:now+40000,grants:[held('g3','orders',5000)]})]
+    {...run('asks','Needs approval',{request:'r1',requestedTool:'read',requestedSource:'gone',connection:'Old',deadline:now+40000,grants:[held('g3','orders',5000)]}),app:undefined}]
   const decisions=['g1','g2','g3'].map((id,i)=>record(i+1,id,'approve'))
   const at=time=>board(accessRows({state:'Connected',events:[],sources,decisions},time),sources)
   const {runs,links}=at(now)
@@ -59,4 +59,18 @@ test('many runs of one app share a row, with one entry for each tool and state a
   assert.deepEqual(found.map(g=>[g.name,g.runs.length]),[['Shop',4],['own',1]])
   assert.deepEqual(found[0].reads.map(r=>[r.status,r.reads.map(r=>r.source),r.deadline-now]),
     [['Allowed',['one','two'],90000],['Needs approval',['asks'],40000]])
+})
+
+test('an agent holds its processes by the user that each one names, and one without a user is not lost',()=>{
+  const process=(id,about)=>({...run(id,'Active',{grants:[{...grant('g-'+id,60000),source:'orders',fields:['status']}]}),about})
+  const sources=[{id:'shop',type:'app',name:'Shop',state:'Ready'},{id:'orders',type:'mcp',name:'Orders',state:'Ready'},
+    process('one',{user:'ana',purpose:'Refund 1042'}),process('two',{user:'ben'}),process('three',{user:'ana',parent:'x',parentName:'one'}),process('four',{})]
+  const decisions=['one','two','three','four'].map((id,i)=>record(i+1,'g-'+id,'approve'))
+  const {runs,links}=board(accessRows({state:'Connected',events:[],sources,decisions},now),sources),[agent]=groups(runs)
+  assert.deepEqual([agent.name,agent.runs.length,links[0].readers],['Shop',4,1])
+  assert.deepEqual(agent.users.map(u=>[u.name,u.runs.map(r=>r.id),u.reads[0].reads.length]),
+    [['ana',['one','three'],2],['ben',['two'],1],['No user named',['four'],1]])
+  const ids=[agent,...agent.users].flatMap(g=>[g.id,...g.reads.map(r=>r.id)])
+  assert.equal(new Set(ids).size,ids.length)
+  assert.deepEqual(runs.map(r=>says(r.about)),['For ana · Refund 1042','For ben','For ana · Started by one',''])
 })

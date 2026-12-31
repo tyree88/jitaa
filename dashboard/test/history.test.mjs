@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {history} from '../server/history.mjs'
 import {feeds} from '../server/feeds.mjs'
 
-const row=(at,operation,extra)=>({at,kind:'Gateway',actor:'Shop · run 1',operation,tool:'order_status',target:'Orders',...extra})
+const row=(at,operation,extra)=>({at,kind:'Gateway',actor:'Shop · process 1',operation,tool:'order_status',target:'Orders',...extra})
 
 test('the history finds, pages and counts the rows of one workspace, and drops the oldest',()=>{
   const log=history(new DatabaseSync(':memory:'),300)

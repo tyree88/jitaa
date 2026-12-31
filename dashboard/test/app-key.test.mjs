@@ -57,7 +57,7 @@ test('an app keeps its key, the owner approves each run, and the end of the key 
   assert.match(key,/^ea_app_[0-9a-f]{64}$/)
   const one=await connect(key),two=await connect(key)
   const [a,b]=runs(app).map(s=>s.id)
-  assert.deepEqual(runs(app).map(s=>s.name),['Shop · run 1','Shop · run 2'])
+  assert.deepEqual(runs(app).map(s=>s.name),['Shop · process 1','Shop · process 2'])
 
   // The approval of one run gives the other nothing.
   const first=read(one)
@@ -76,13 +76,13 @@ test('an app keeps its key, the owner approves each run, and the end of the key 
   assert.ok(!JSON.stringify([hub.snapshot('a')]).includes(secret))
   assert.ok(!JSON.stringify([hub.snapshot('a')]).includes(key))
 
-  // Another app cannot take over a session, and an app has a limit.
+  // Another app cannot take over a session.
   const other=await send({action:'add',config:{type:'app',name:'Other',discover:[tool.id]}})
   const taken=await fetch(origin+'/ops/mcp',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',id:9,method:'tools/list'}),headers:{
     Authorization:'Bearer '+other.token,'Content-Type':'application/json',Accept:'application/json, text/event-stream','mcp-session-id':two.transport.sessionId}})
   assert.equal(taken.status,403)
-  for(let i=0;i<7;i++) await connect(key)
-  await assert.rejects(connect(key),e=>e.code===429||/429/.test(e.message))
+
+  await connect(key)
 
   // A new key ends what the old one opened.
   const {token:fresh}=await send({action:'rotate',id:app})
@@ -92,7 +92,11 @@ test('an app keeps its key, the owner approves each run, and the end of the key 
   const three=await connect(fresh)
   assert.equal(runs(app).length,2) // The last one that ended, and this one.
   const history=()=>hub.snapshot('a').events.filter(e=>e.actor.startsWith('Shop'))
-  assert.deepEqual(history().filter(e=>e.operation==='Released').map(e=>[e.source,e.actor]),[[app,'Shop · run 2'],[app,'Shop · run 1']])
+  assert.deepEqual(history().filter(e=>e.operation==='Released').map(e=>[e.source,e.actor]),[[app,'Shop · process 2'],[app,'Shop · process 1']])
+
+  // One app cannot open more and more.
+  for(let i=0;i<99;i++) await connect(fresh)
+  await assert.rejects(connect(fresh),e=>e.code===429||/429/.test(e.message))
 
   assert.equal((await send({action:'remove',id:app},'b')).status,404)
   assert.equal((await send({action:'remove',id:app})).status,200)

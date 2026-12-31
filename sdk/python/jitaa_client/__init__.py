@@ -13,9 +13,18 @@ class Agent:
     """One execution per instance. No cached decisions, retries or provider credentials.
 
     `channel` is the connected socket, or its descriptor, that the host gave this process when it started it. The
-    channel is the execution, so it takes no endpoint and no key."""
+    channel is the execution, so it takes no endpoint and no key.
 
-    def __init__(self, endpoint=None, token=None, *, channel=None, timeout=90):
+    `user`, `purpose` and `parent` are shown to the owner of the dashboard, who can end all processes of one user.
+    They are what your app says, and they give no access. `parent` is the `process` of the agent that started this one."""
+
+    def __init__(self, endpoint=None, token=None, *, channel=None, timeout=90,
+                 name="ea-python", version="0.1.0", user=None, purpose=None, parent=None):
+        self.process = None  # The gateway's name for this execution, once it is open.
+        claims = {"user": user, "purpose": purpose, "parent": parent}
+        self._about = {"clientInfo": {"name": name, "version": version}}
+        if claims := {key: value for key, value in claims.items() if value is not None}:
+            self._about["_meta"] = {"jitaa": claims}
         self._timeout = timeout
         self._session = self._key = self._channel = None
         self._version = "2025-11-25"
@@ -109,6 +118,7 @@ class Agent:
             payload = self._answer(req, res.read(limit + 1), limit)
             if method == "initialize" and "result" in payload:
                 self._session = res.getheader("Mcp-Session-Id")
+                self.process = res.getheader("Jitaa-Process")
                 if not self._session:
                     raise RuntimeError("Missing MCP session")
             return payload
@@ -119,8 +129,7 @@ class Agent:
         if self._session or not (self._key or self._channel):
             raise RuntimeError("Use a fresh execution")
         try:
-            self._send("initialize", {"protocolVersion": self._version, "capabilities": {},
-                                      "clientInfo": {"name": "ea-python", "version": "0.1.0"}})
+            self._send("initialize", {"protocolVersion": self._version, "capabilities": {}, **self._about})
             self._send("notifications/initialized")
         except BaseException:
             with suppress(Exception):  # __exit__ never runs, so release the channel or the session here.

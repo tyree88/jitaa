@@ -6,11 +6,11 @@ const groups=[['','All'],['decision','Decisions'],['call','Calls'],['agent','Age
 const ranges=[['','Any time'],['1','Last hour'],['24','Last 24 hours'],['168','Last 7 days']]
 const tones={Approved:'on',Released:'on','Delegation allowed':'on',Withheld:'bad',Blocked:'bad',Failed:'bad',Denied:'bad',Revoked:'bad','End unconfirmed':'bad','Approval refused':'bad',Unavailable:'bad'}
 const stamp=at=>new Date(at).toISOString().replace('T',' ').slice(0,19)
-const columns=[['at','Time (UTC)'],['actor','Agent or connection'],['operation','Event'],['tool','Tool'],['target','Target'],['principal','Owner']]
+const columns=[['at','Time (UTC)'],['actor','Agent or connection'],['user','User'],['operation','Event'],['tool','Tool'],['target','Target'],['principal','Owner']]
 
 // A cell of a spreadsheet that starts with one of these signs runs as a formula there.
 export const csv=rows=>[[...columns.map(([,name])=>name),'Result','Execution','Call'],
-  ...rows.map(r=>[stamp(r.at),r.actor,r.operation,r.tool,r.target,r.principal,r.result,r.execution,r.call])]
+  ...rows.map(r=>[stamp(r.at),r.actor,r.user,r.operation,r.tool,r.target,r.principal,r.result,r.execution,r.call])]
   .map(cells=>cells.map(c=>'"'+String(c??'').replace(/^[=+\-@\t\r]/,"'$&").replaceAll('"','""')+'"').join(',')).join('\r\n')
 
 function save(rows){
@@ -76,7 +76,7 @@ export function Activity({session,feeds}){
           <Button key={key} aria-pressed={group===key} onClick={()=>setGroup(key)}>{name}</Button>)}</div>
         <label className="acSteps"><input type="checkbox" checked={steps} disabled={!!group} onChange={e=>setSteps(e.target.checked)}/> Every step</label>
         <select aria-label="Time range" value={hours} onChange={e=>setHours(e.target.value)}>{ranges.map(([value,name])=><option key={value} value={value}>{name}</option>)}</select>
-        <input type="search" aria-label="Search activity" maxLength={200} placeholder="Search agent, tool, owner or ID" value={query} onChange={e=>setQuery(e.target.value)}/>
+        <input type="search" aria-label="Search activity" maxLength={200} placeholder="Search agent, user, tool or ID" value={query} onChange={e=>setQuery(e.target.value)}/>
       </div>
       {state&&<p className="ovEmpty" role="status">{state}</p>}
       <div className="ovScroll"><table>
@@ -84,10 +84,10 @@ export function Activity({session,feeds}){
         <tbody>{page.rows.map(r=>[
           <tr key={r.seq}>
             <td><button className="ovName" aria-expanded={open===r.seq} onClick={()=>show(open===r.seq?undefined:r.seq)}>{stamp(r.at)}</button></td>
-            <td><b>{r.actor}</b></td><td><span className="ovStatus" data-tone={tones[r.operation]}><i/>{r.operation}</span></td>
+            <td><b>{r.actor}</b></td><td>{r.user||'–'}</td><td><span className="ovStatus" data-tone={tones[r.operation]}><i/>{r.operation}</span></td>
             <td>{r.tool||'–'}</td><td>{r.target||'–'}</td><td>{r.principal||'–'}</td>
           </tr>,
-          open===r.seq&&<tr key={r.seq+'/more'} className="acMore"><td colSpan={columns.length}><dl>{Object.entries({Result:r.result,Execution:r.execution,Call:r.call,Request:r.request,Assignment:r.assignment,
+          open===r.seq&&<tr key={r.seq+'/more'} className="acMore"><td colSpan={columns.length}><dl>{Object.entries({Result:r.result,Purpose:r.purpose,'Started by':r.parentName||r.parent,Program:r.client,Execution:r.execution,Call:r.call,Request:r.request,Assignment:r.assignment,
             Connection:r.provider,'Allowed fields':r.fields,Duration:r.duration!==undefined?r.duration+' ms':undefined}).filter(([,v])=>v).map(([name,value])=>
             <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
             {r.call&&<Button onClick={()=>trace(r.call)}>All steps of this call</Button>}

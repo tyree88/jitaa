@@ -232,7 +232,7 @@ export class Gateway {
   }
   emit(operation,detail={}){
     this.record({at:Date.now(),kind:'Gateway',actor:this.cfg.name,target:this.target,
-      operation,execution:this.execution,model:this.cfg.model,modelId:this.cfg.modelId,...detail})
+      operation,execution:this.execution,user:this.cfg.about?.user,model:this.cfg.model,modelId:this.cfg.modelId,...detail})
   }
   // One record of the engine, as it wrote it. The time is when it arrived, because the engine has its own clock. A record
   // of a use names the call. The other records have an ID that only the engine knows.

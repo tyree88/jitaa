@@ -8,7 +8,7 @@ export function AgentKey({credential,dynamic,app,done,finish='Done'}){
   const env='export EA_MCP_GATEWAY='+endpoint+'\nexport EA_MCP_KEY='+credential
   return <>
     <h2>Connect your {app?'app':'agent'}</h2>
-    <p>Use the Python SDK or any MCP client with Streamable HTTP and a Bearer header. {app?'Your app can use this key each time it starts. Each connection is a run of its own.':'This key opens one session. Connect within 5 minutes.'} Each new access request waits up to 45 seconds for your approval. A denial or a timeout refuses that read for the rest of the {app?'run':'session'}. The other reads go on.</p>
+    <p>Use the Python SDK or any MCP client with Streamable HTTP and a Bearer header. {app?'Your app can use this key each time it starts. Each connection is a process of its own.':'This key opens one session. Connect within 5 minutes.'} Each new access request waits up to 45 seconds for your approval. A denial or a timeout refuses that read for the rest of the {app?'process':'session'}. The other reads go on.</p>
     <code>{endpoint}</code>
     <details><summary>{app?'Show connection key':'Show one-time connection key'}</summary><pre>{credential}</pre></details>
     <p>{app&&'The key is shown once. '}{remote?'Install the client where your app runs':'Install from the repository root'} and provide the environment to your {app?'app':'agent'} process only. Keep the key out of code, prompts and shell history.</p>

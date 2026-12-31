@@ -25,7 +25,7 @@ For a framework integration, open `with Agent() as agent:` outside the model loo
 
 For MCP servers, match the returned tool title and connection label in `annotations.title`. Invoke the descriptor’s exact `name` with an empty argument object. A connection-specific name prevents collisions. The owner supplies the upstream inputs and allowed structured result fields during approval. The method returns the allowed structured fields. Run blocking calls off your async event loop.
 
-Keep the key out of prompts, logs, source files and command-line arguments. A one-time key initializes one MCP session, and a new run requires a new registration. A lasting key opens a new run each time. Closing the context ends the execution. Do not retry denials, timeouts or transport failures automatically. The provider may already have read the resource. The SDK does not intercept independent calls your process makes outside the gateway.
+Keep the key out of prompts, logs, source files and command-line arguments. A one-time key initializes one MCP session, and a new run requires a new registration. A lasting key opens a new process each time. `Agent(user=…, purpose=…, parent=…)` tells the owner who and what it works for, see [Connect your app](../../docs/deploy.md#4-connect-your-app). Closing the context ends the execution. Do not retry denials, timeouts or transport failures automatically. The provider may already have read the resource. The SDK does not intercept independent calls your process makes outside the gateway.
 
 ## Use an inherited channel
 

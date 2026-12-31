@@ -67,10 +67,18 @@ with Agent() as agent:
 
 Any MCP client with Streamable HTTP works too: use the address above and the header `Authorization: Bearer <EA_MCP_KEY>`.
 
-- **The key lasts.** Your app uses it each time it starts. Each connection is a run of its own, shown as *name · run 1*, *run 2* and so on, and up to 8 can be open at once. A run whose app stopped without closing it ends after 5 minutes at most.
-- **The key gives no access.** Each run asks for each read. An owner has 45 seconds to approve it. The approval then lasts 5 minutes or 20 calls. After a refusal, a missed request or an end, open a new `Agent` to ask again.
-- **See and end access** under **Access**. It draws a line from each agent through what it can read now to your data, with the calls and the time left. **Cut** stops that one read, and the board then counts the calls that were blocked. **End run** ends the whole run. The other runs go on. **Show list** gives the same as a table.
-- **End the app** with **Disconnect** under Connections. Its key and all its runs stop. **New key** replaces the key and ends the runs that used the old one.
+- **The key lasts.** Your app uses it each time it starts. The app is one agent on the board, and each connection is a process of it: *name · process 1*, *process 2* and so on. Up to 100 can be open at once for one app, and 128 for a workspace. A process that stopped without closing its connection ends after 5 minutes at most.
+- **Say who a process works for**, and the board groups the processes of the agent by user:
+
+  ```python
+  with Agent(name="support-desk", version="2.1", user="ana", purpose="Refund 1042") as agent:
+      ...  # A process that this one starts passes parent=agent.process
+  ```
+
+  Another MCP client sends its `clientInfo` by itself, and the rest in `initialize` as `"_meta": {"jitaa": {"user": …, "purpose": …, "parent": …}}`. The parent is the value of the response header `Jitaa-Process`. A process cannot change this after it connected. It is on the board, in each request for approval and in the history, so put no secret in it. **It is what your app says, not a proof**, and it gives no access. The end of a parent does not end the processes that it started.
+- **The key gives no access.** Each process asks for each read. An owner has 45 seconds to approve it. The approval then lasts 5 minutes or 20 calls. After a refusal, a missed request or an end, open a new `Agent` to ask again.
+- **See and end access** under **Access**. It draws a line from each agent through what it can read now to your data, with the calls and the time left. **Cut** stops that one read, and the board then counts the calls that were blocked. **End** ends one process, and **End all** ends all processes of an agent or of one user. The key still works after that, so a new process can connect and ask. **Show list** gives the same as a table.
+- **End the app** with **Disconnect** under Connections. Its key and all its processes stop. **New key** replaces the key and ends the processes that used the old one.
 
 An owner must be there to approve, so an app that has to work unattended does not fit yet.
 

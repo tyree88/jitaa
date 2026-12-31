@@ -75,7 +75,7 @@ function Register({session,inventory,feeds,close,created,discover}){
           <option value="app">Lasting key · an app that connects again and again</option>
           <option value="run">One-time key · one run, within 5 minutes</option>
         </Field>
-        {app&&<p>The key works until you disconnect the app or issue a new one. It gives no access: each run asks for its own reads, and you approve them.</p>}
+        {app&&<p>The key works until you disconnect the app or issue a new one. It gives no access: each process asks for its own reads, and you approve them.</p>}
       </>}
       {provider==='connected'?<>
         <code>{!deployed&&clusters.size+' Kubernetes '+(clusters.size===1?'context':'contexts')+' · '}{servers.length} synced MCP {servers.length===1?'server':'servers'}</code>

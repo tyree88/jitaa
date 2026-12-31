@@ -15,7 +15,7 @@ export function AgentAccess({session,source,feeds,selection={},select,hold}){
   const [error,fail]=useState('')
   const [busy,wait]=useState('')
   const aside=useId()
-  const {name,gateway:g,state}=source
+  const {name,about,gateway:g,state}=source
   const {events}=feeds,connected=feeds.state==='Connected',unknown=cut(feeds)
   const ends=ending(feeds,source),off=!connected||!!hold
   const requester=r=>(asked=>!asked||asked==='unknown'?'an agent that no record names':called(feeds,asked))(assignments(feeds).find(a=>a.assignment===r.assignment)?.requester)
@@ -46,6 +46,8 @@ export function AgentAccess({session,source,feeds,selection={},select,hold}){
           {busy==='revoke'?'Ending execution…':'End execution'}</Button>}
       </div>
     </div>
+    {about&&Object.keys(about).length>0&&<p className="gwAside">{[about.user&&'User '+about.user,about.purpose,about.parent&&'Started by '+(about.parentName||'process '+about.parent),
+      about.client&&'Program '+about.client].filter(Boolean).join(' · ')}. The app says so, and no access follows from it.</p>}
     <Now {...{events,source,unknown}}/>
     <Private session={session} source={source}/>
     <div className="gwTarget"><strong>{g.connection&&!g.uid&&!g.remote&&g.connection+' · '}{g.target}</strong>{g.sample&&<span>
@@ -64,7 +66,7 @@ export function AgentAccess({session,source,feeds,selection={},select,hold}){
       <Allowance allowance={r} {...{name,feeds,unknown}} below={ends.filter(a=>a.upstream===r.assignment)}
         busy={busy===r.assignment} end={()=>{if(busy!==r.assignment) decide('end',{assignment:r.assignment})}}/>}/>
     <Rows items={waiting?[{...g,state,id:g.request}]:[]} over={r=>short(r)+' · Request '+r.id+(g.grants?.some(a=>a.request===r.id)?' is approved':' is over')} row={r=>
-      <Request request={r} {...{name,busy,connected,hold,decide}} marked={!!selection.source&&r.requestedSource===selection.source}/>}/>
+      <Request request={r} {...{name,about,busy,connected,hold,decide}} marked={!!selection.source&&r.requestedSource===selection.source}/>}/>
     {!g.closed&&(g.engineTask!==undefined||ends.length>0)&&<p className="gwAside">{g.engineTask?'Task '+g.engineTask+'. ':g.engineTask===null?'This engine has no tasks and no delegation. ':'No task of its own yet. '}
       End execution ends {unknown?'what is open then. That is not known now.':ends.length?listed(ends,feeds)+'.':'no open assignment.'}</p>}
     {!g.closed&&<p id={aside} className="gwAside">End stops only what goes through the gateway. {direct}</p>}

@@ -9,7 +9,7 @@ import {Dialog} from '../../ui/dialog'
 import {useRefresh} from '../history/use-refresh'
 import {refusal,send} from '../agents/decide.mjs'
 import {Switchboard} from './switchboard'
-import {accessRows} from './overview.mjs'
+import {accessRows,says} from './overview.mjs'
 
 const clock=ms=>{
   const s=Math.max(0,Math.ceil(ms/1000))
@@ -80,11 +80,11 @@ function AccessTable({rows,now,known,open,end,busy}){
   const [limit,expand]=useState(25)
   return <div className="ovAccess">
     <div className="ovScroll"><table>
-      <thead><tr><th>Agent</th><th>Status</th><th>Tool</th><th>Connection</th><th className="ovNum">Calls used</th><th className="ovNum">Time left</th><th><span className="ovHide">Action</span></th></tr></thead>
+      <thead><tr><th>Agent</th><th>User</th><th>Status</th><th>Tool</th><th>Connection</th><th className="ovNum">Calls used</th><th className="ovNum">Time left</th><th><span className="ovHide">Action</span></th></tr></thead>
       <tbody>{rows.slice(0,limit).map(r=>{
         const left=r.deadline-now,wait=tones[r.status]==='wait'
         return <tr key={r.id} data-tone={tones[r.status]}>
-          <td><button className="ovName" onClick={()=>open(r.source)}>{r.name}</button></td>
+          <td><button className="ovName" onClick={()=>open(r.source)}>{r.name}</button></td><td>{r.about?.user||'–'}</td>
           <td><Status>{r.status}</Status></td>
           <td>{r.tool||'–'}</td><td>{r.connection||'–'}</td>
           <td className="ovNum">{r.limit?<><span className="ovMeter" aria-hidden="true"><i style={{width:Math.min(100,r.used/r.limit*100)+'%'}}/></span>{r.used} / {r.limit}</>:'–'}</td>
@@ -115,12 +115,12 @@ export function AccessOverview({session,feeds,inventory,focus}){
   const rows=accessRows(feeds,now),counts=useCounts(session,feeds,minutes)
   const chart=counts?.buckets&&counts
   const waiting=rows.filter(filters.waiting[1]),allowed=rows.filter(filters.on[1])
-  const runs=new Set(rows.map(r=>r.source)),reading=new Set(allowed.map(r=>r.source))
+  const agents=new Set(rows.map(r=>r.agent)),runs=new Set(rows.map(r=>r.source)),reading=new Set(allowed.map(r=>r.agent))
   const links=feeds.sources.filter(s=>!['gateway','app'].includes(s.type)),failed=links.filter(s=>s.problem)
   const sum=kind=>chart?chart.buckets.reduce((n,b)=>n+b[kind],0):'–'
   const source=feeds.sources.find(s=>s.id===chosen)
   const words=query.trim().toLowerCase()
-  const found=rows.filter(r=>filters[filter][1](r)&&[r.name,r.app,r.tool,r.connection,r.target,r.status].join(' ').toLowerCase().includes(words))
+  const found=rows.filter(r=>filters[filter][1](r)&&[r.name,r.app,says(r.about),r.about?.client,r.tool,r.connection,r.target,r.status].join(' ').toLowerCase().includes(words))
   const decided=feeds.decisions.filter(d=>!d.call&&verbs[d.operation]).slice(0,8)
   async function act(id,decision,run,assignment,texts){
     fail('')
@@ -140,6 +140,15 @@ export function AccessOverview({session,feeds,inventory,focus}){
     if(missed) fail('The end of '+missed+' of '+done.length+' reads is not confirmed. Check the board.')
     wait()
   }
+  // Each process ends on its own, for the same reason. The key of the app still works, so a new process can connect.
+  async function clear(group){
+    fail('')
+    wait(group.id)
+    const done=await Promise.allSettled(group.runs.map(r=>send(session,feeds.sources.find(s=>s.id===r.id),'revoke')))
+    const missed=done.filter(d=>d.status==='rejected'&&d.reason.status!==409).length
+    if(missed) fail('The end of '+missed+' of '+done.length+' processes is not confirmed. Check the board.')
+    wait()
+  }
   const n=value=>known?value:'–'
   return <div className="ov">
     <div className="ovTop">
@@ -152,7 +161,7 @@ export function AccessOverview({session,feeds,inventory,focus}){
     <div className="ovTiles">
       <Tile name="Needs approval" value={n(waiting.length)} tone={waiting.length?'wait':undefined} onClick={()=>setFilter('waiting')}
         note={waiting.length?'Next one ends in '+clock(Math.min(...waiting.map(r=>r.deadline))-now):'Nothing waits for you'}/>
-      <Tile name="Agents with access" value={n(reading.size)} note={'of '+runs.size+' connected'} onClick={()=>setFilter('on')}/>
+      <Tile name="Agents with access" value={n(reading.size)} note={'of '+agents.size+' connected'+(runs.size>agents.size?' · '+runs.size+' processes':'')} onClick={()=>setFilter('on')}/>
       <Tile name="Open reads" value={n(allowed.length)} note={allowed.length?'Next one ends in '+clock(Math.min(...allowed.map(r=>r.deadline))-now):'No read is allowed'} onClick={()=>setFilter('on')}/>
       <Tile name="Calls stopped" value={sum('stopped')} note={'Last '+ranges.find(r=>r[0]===minutes)[1]+' · '+sum('released')+' released'} onClick={()=>focus('Activity')}/>
       <Tile name="Connections" value={n(links.length-failed.length)} tone={failed.length?'bad':undefined} note={failed.length?failed.length+' of '+links.length+' failed':'of '+links.length+' working'} onClick={()=>focus('Connections')}/>
@@ -161,11 +170,11 @@ export function AccessOverview({session,feeds,inventory,focus}){
       <div className="ovHead"><h2>Who can read what now</h2>
         <div className="ovTabs" role="group" aria-label="Filter access">{Object.entries(filters).map(([key,[name,test]])=>
           <Button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{name} <code>{new Set(rows.filter(test).map(r=>r.source)).size}</code></Button>)}</div>
-        <input type="search" aria-label="Search access" placeholder="Search agent, tool or connection" value={query} onChange={e=>search(e.target.value)}/>
+        <input type="search" aria-label="Search access" placeholder="Search agent, user, tool or connection" value={query} onChange={e=>search(e.target.value)}/>
         <Button aria-pressed={list} onClick={()=>setList(!list)}>{list?'Show board':'Show list'}</Button>
       </div>
       {list?found.length>0&&<AccessTable {...{rows:found,now,known,open,end,busy}}/>:
-        found.length>0&&<Switchboard {...{session,feeds,rows:found,now,known,busy,end,cut,stop,open,fail,focus}}/>}
+        found.length>0&&<Switchboard {...{session,feeds,rows:found,now,known,busy,end,cut,stop,clear,open,fail,focus}}/>}
       {!found.length&&<p className="ovEmpty">{rows.length?'Nothing matches.':'No agent is connected. Connect one, or add the sample agent to see how it works.'}</p>}
     </section>
     <div className="ovGrid">
@@ -184,8 +193,8 @@ export function AccessOverview({session,feeds,inventory,focus}){
       </section>
     </div>
     {chosen&&<Dialog className="ovDrawer" label="Agent access" close={()=>open()}>
-      <div className="ovHead"><h2>{!source?'This run is gone':source.state==='Needs approval'?'Review request':'Agent access'}</h2><Button onClick={()=>open()}>Close</Button></div>
-      {source?.gateway?.closed?<p role="status">This run is over. It has no access.</p>:
+      <div className="ovHead"><h2>{!source?'This agent is gone':source.state==='Needs approval'?'Review request':'Agent access'}</h2><Button onClick={()=>open()}>Close</Button></div>
+      {source?.gateway?.closed?<p role="status">This process is over. It has no access.</p>:
         source&&<AgentAccess {...{session,feeds,source}}/>}
     </Dialog>}
   </div>
