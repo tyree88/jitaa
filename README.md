@@ -4,19 +4,23 @@
 
 **Give an AI agent access to one tool. See every call. End the access while the agent keeps running.**
 
-You run JITAA next to your agents. Agents call your tools through it, and it decides on every call whether that agent may still read.
+**Why:** Agents often read sensitive data with a token that stays valid until it expires. If one agent starts to read more than it should, it is hard to stop that agent without stopping the others. An approval step or an `if` in your tool decides before the call. If you change your mind while the query runs, the agent still gets the data.
+
+**What:** JITAA sits between your agents and your tools. It gives each agent limited, temporary access, and it decides on every call whether that agent may still read.
 
 ```text
 your agent  →  JITAA: may this agent still read this?  →  your tool or database
 ```
 
-**Use it when** several agents read sensitive data and you must be able to stop one of them. For example, two support agents each work on a customer's order, and one starts to read more than it should. You end its access to orders, and it can still finish its reply with what it has. Its next call is refused before it reaches the database, a result that is still on its way is held back, and the other agent keeps working.
+**How:** You approve one read for one agent, or your code does. JITAA checks that approval before the call and again before the result goes out. You can end it at any time, and it ends by itself after 5 minutes at most, unless you [approve a read for longer](docs/deploy.md#4-connect-your-app).
+
+**Goal:** Protect one real tool of your own. Then stop one agent while another keeps working.
+
+**Result:** The next call of the stopped agent is refused before it reaches your data, and a result that is still on its way is held back. The agent keeps running with what it already has, and the other agent keeps reading. This is how it looks in the dashboard:
 
 ![Dashboard, Access page. A line runs from sample agent 2 through order_status to Sample orders, with the time and calls left and a Cut button. Sample agent 1 was cut: its line stops, and 3 calls were blocked since.](docs/dashboard.png)
 
 *Agent 1 lost its access and is still running. Agent 2 keeps reading.*
-
-**Why not something simpler?** A scoped token often stays valid until it expires. A human approval step decides before a call, not during it. An `if` in the tool runs before the query: if you end access while the query runs, the agent still gets the data. JITAA checks again before the result goes out, for each agent, and keeps a list of its decisions in memory.
 
 ## Is it for you?
 
