@@ -18,6 +18,10 @@ const script=name=>fileURLToPath(new URL(name,import.meta.url))
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const providerName=rule=>rule.address||new URL(rule.provider).host
 const deny=()=>({isError:true,content:[{type:'text',text:'Access denied or result withheld'}]})
+// Only for a worker whose access still stands. It names no reason and repeats nothing that the tool said.
+const failed=call=>({isError:true,content:[{type:'text',text:'Tool failed. Reference: '+call}],
+  // Not structured content, because an MCP client checks that against the output schema of the tool.
+  _meta:{'jitaa/error':{code:'tool_failed',reference:call}}})
 const empty={type:'object',properties:{},additionalProperties:false}
 // A machine command belongs to its connection. Never lend its state to a second
 // execution, even after the first ends. Reconnecting creates a new client.
@@ -241,7 +245,7 @@ export class Gateway {
   // One record of the engine, as it wrote it. The time is when it arrived, because the engine has its own clock. A record
   // of a use names the call. The other records have an ID that only the engine knows.
   decided({number,phase,decision,reason,assignment,request,task,upstream,requester}){
-    const use=['invoke','release','failed'].includes(phase)
+    const use=['invoke','release','status','failed'].includes(phase)
     this.record({at:Date.now(),kind:'Engine',actor:this.cfg.name,target:assignment||'No assignment',execution:this.execution,
       operation:phase,result:reason,decision,assignment,task,upstream,requester,number,[use?'call':'engineRequest']:request})
     // Each approval of this execution names its task, or none when the engine has no tasks.
@@ -686,6 +690,8 @@ export class Gateway {
       provider:rule.provider,connection:rule.source,connectionName:rule.connection}:
       (rule?.remote||rule?.fixed)?{target:rule.connection,connection:rule.source,provider:providerName(rule)}:{}
     let grant,admitted=false,settled=false,outcome='Blocked',result,sample
+    // The clock of the authority can stop while the machine sleeps, so the deadline is checked on this one too.
+    const allowed=()=>this.live(signal)&&performance.now()<grant.until&&this.current(rule)&&this.current(grant.rule)
     const note=(op,details)=>this.emit(op,{tool,call,request:grant?.call,assignment:grant?.assignment,...target,...details})
     const blocked=(!rule&&!discover&&!passing)||task||!this.live(signal)||this.inFlight>=4||rule&&!this.current(rule)
     this.calls++
@@ -712,8 +718,6 @@ export class Gateway {
     }
     try{
       grant=await this.access(rule,call,note,signal)
-      // The clock of the authority can stop while the machine sleeps, so the deadline is checked on this one too.
-      const allowed=()=>this.live(signal)&&performance.now()<grant.until&&this.current(rule)&&this.current(grant.rule)
       if(!grant?.active||!allowed()) return deny()
       const client=await this.connect(grant.rule)
       if(!allowed()) return deny()
@@ -744,8 +748,10 @@ export class Gateway {
       outcome='Released'
       return response(result)
     }catch{
+      // The engine has the last word on the access, so an end that only it knows wins.
+      const stands=grant?.active&&allowed()&&await this.ask('status',grant,call)&&grant.active&&allowed()
       outcome=this.closed||grant?.ending?'Blocked':'Failed'
-      return deny()
+      return stands?failed(call):deny()
     }finally{
       this.inFlight--
       if(grant){
