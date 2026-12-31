@@ -11,7 +11,7 @@ from fractions import Fraction
 from functools import partial
 from pathlib import Path
 from threading import Barrier, Event, Thread, Timer, get_ident
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -4357,6 +4357,63 @@ class LocalWorkerCases:
 
 class AuthorizationTests(LocalWorkerCases, MemoryClockCases, AuthorizationCases, unittest.TestCase):
     pass
+
+
+class BusyAuthorityTests(unittest.TestCase):
+    """PFL-288. The Python engine alone: whoever asked last could go first, so an ending waited while its reads went on."""
+
+    PERMISSIONS = {("alpha-owner", "worker-a", "alpha")}
+
+    class SlowLog(list):
+        def append(self, event):
+            time.sleep(0.001)
+            super().append(event)
+
+    def test_busy_threads_do_not_hold_up_an_ending(self):
+        auth, stop, took = Authority(self.PERMISSIONS, time.monotonic), Event(), []
+        auth.events = self.SlowLog()
+        live, *ending = [auth.approve("alpha-owner", **dict(EXAMPLE, request_key=f"key-{n}")) for n in range(11)]
+
+        def ask():
+            while not stop.is_set():
+                auth.authorize("worker-a", live, "metadata.read", "alpha", "call", "invoke")
+
+        others = [Thread(target=ask) for _ in range(9)]
+        for other in others:
+            other.start()
+        try:
+            for handle in ending:
+                started = time.monotonic()
+                auth.close("alpha-owner", handle, "cancelled")
+                took.append(time.monotonic() - started)
+        finally:
+            stop.set()
+            for other in others:
+                other.join()
+        self.assertLess(max(took), 1)
+
+    def test_an_interrupt_leaves_the_lock_as_the_caller_expects(self):
+        # It can come once the lock is taken and before the caller's `with` can give it back.
+        lock = Authority(self.PERMISSIONS, time.monotonic)._lock
+
+        def taken(*, timeout=-1):
+            type(lock).__base__.acquire(lock, timeout=timeout)
+            raise KeyboardInterrupt
+
+        for held in 0, 1:
+            with self.subTest(held=held):
+                with patch.object(type(lock), "acquire", staticmethod(taken), create=True):
+                    with self.assertRaises(KeyboardInterrupt), lock:
+                        self.fail("The block ran")
+                self.assertEqual(lock._recursion_count(), held)
+                lock.acquire()
+        # After a wait on its Condition, the caller's `with` still gives the lock back, so it must be held.
+        state = lock._release_save()
+        with patch.object(lock, "_next", MagicMock()) as following:
+            following.__enter__.side_effect = KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                lock._acquire_restore(state)
+        self.assertEqual(lock._recursion_count(), 2)
 
 
 class EngineSelectionTests(unittest.TestCase):
