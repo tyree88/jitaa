@@ -119,7 +119,7 @@ The [Python guide](docs/python.md) covers async tools. To see access end in the 
 
 ## Connect your own agent and MCP tool
 
-Your MCP server must offer HTTP, on `127.0.0.1` or public HTTPS, and must mark the tool as read-only (`readOnlyHint`). A stdio server works if an app such as Claude Code or Cursor already has it in its user settings: under *Connections*, review it in *On this machine*.
+Your MCP server must offer HTTP, on `127.0.0.1` or public HTTPS, and must mark the tool as read-only (`readOnlyHint`). A stdio server works if an app such as Claude Code or Cursor already has it in its user settings: under *Connections*, review it in *On this machine*. Such a connection serves one agent only, so add one for each agent.
 
 1. **Add the tool.** Under *Connections*, choose *Connect source*, pick *MCP server* and enter its address, and its access token if it needs one. Leave the box under it empty: it refuses agents that connect with a key, as yours does.
 2. **Register the agent.** Choose *Connect agent*, name it, tick your tool and choose *Create connection key*. *Copy environment* gives you `EA_MCP_GATEWAY` and `EA_MCP_KEY`. Set them for the agent process only. A one-time key opens one session and must be used within 5 minutes. Choose *Lasting key* for an app that connects again and again.
@@ -151,6 +151,7 @@ Your program and the protected tool are trusted, and only they hold the credenti
 
 - **Records of decisions are kept in memory**, in the library and in the dashboard. A restart loses them. The dashboard keeps a history of approvals, calls and ends on disk, but it is not a signed audit log.
 - **No recall of delivered data or committed effects.** Cancellation stops subsequent calls and withholds unreleased results only.
+- **Every check uses synthetic data on one host.** None of them is a claim that JITAA is ready for production.
 - **Python is the default engine.** `Authority()` defaults to `engine="python"` (per-assignment grants). Explicit `Task` lifecycle and delegated grants require `engine="rust"`. The `examples/delegation` review runs on the Python engine by default and, on either engine, does not use delegated grants.
 - **Rust is in-memory only.** `engine="rust"` and `ephemeral-service` keep state in memory; restarting ends all live handles. SQLite persistence (`#139`) is Python-only today.
 - **Mediated access, not revoked provider tokens.** Kubernetes and PostgreSQL adapters keep host credentials valid after a task ends; enforcement lives at the host/tool boundary.
