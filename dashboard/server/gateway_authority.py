@@ -84,6 +84,9 @@ def serve(lines):
                 auth.authorize(cmd["worker"], handle, "metadata.read", RESOURCE, cmd["call"], phase, adapter)
             elif phase == "fail":
                 auth.fail(handle, cmd["call"])
+            elif phase == "status":
+                if not auth.status(cmd["worker"], handle, cmd["call"])["active"]:
+                    raise PermissionError("Access ended")
             elif phase == "end":
                 if holder != cmd["worker"]:
                     raise PermissionError("Closure denied")

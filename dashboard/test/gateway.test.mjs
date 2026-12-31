@@ -125,8 +125,10 @@ test('a worker with access learns that the tool failed and nothing more, and one
   breaks(true)
   const first=a.call()
   await a.approve()
-  assert.deepEqual(await first,{isError:true,content:[{type:'text',text:'Tool failed'}]})
-  assert.ok(a.events().some(e=>e.operation==='Failed'))
+  const answer=await first
+  const {call}=await until(()=>a.events().find(e=>e.operation==='Failed'))
+  assert.deepEqual(answer,{isError:true,content:[{type:'text',text:'Tool failed. Reference: '+call}],
+    _meta:{'jitaa/error':{code:'tool_failed',reference:call}}})
   breaks(false)
   assert.equal((await a.call()).structuredContent.ready,3)
   // The owner ends the access while the broken tool is still working.

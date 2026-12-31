@@ -8,8 +8,8 @@ with Agent() as agent:
     for _ in range(50):  # Five minutes, the longest that one approval lasts.
         try:
             print("read", agent.call_tool(tool["name"]), flush=True)
+        except ToolFailed as error:  # First, because it is a PermissionError too.
+            print("tool failed", error.reference, flush=True)
         except PermissionError:
             print("denied", flush=True)  # The agent keeps running. Only its access is over.
-        except ToolFailed:
-            print("tool failed", flush=True)
         time.sleep(6)

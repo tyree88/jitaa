@@ -71,13 +71,13 @@ runpy.run_path(script, run_name="__main__")
 // One thread for each call, because an Agent waits for its reply.
 const worker=`
 import json, sys, threading
-from jitaa_client import Agent, ToolFailed
+from jitaa_client import Agent
 
 def ask(agent, line):
     call, name, args = json.loads(line)
     try:
         value = agent.call_tool(name, args) if name else [agent.list_tools(), agent._session]
-    except (PermissionError, ToolFailed):
+    except PermissionError:
         value = None
     sys.stdout.write(json.dumps([call, value]) + "\\n")
     sys.stdout.flush()
@@ -669,6 +669,22 @@ for(const [first,second] of [['Python SDK','plain MCP client'],['plain MCP clien
     tick(1400)
     assert.equal(await a.call('beta'),null)
     assert.deepEqual(calls,{alpha:3,beta:2,change:0})
+  })
+
+  run('a tool that breaks after its assignment ended in the engine alone gives the generic denial',async t=>{
+    const {calls,login,tick,hold,fault,nowhere}=await setup(t)
+    const owner=await login()
+    const server=await owner.connect('Provider')
+    const a=await owner.agent('A',first)
+    await a.approve('alpha',server)
+    const open=hold()
+    fault({thrown:true,text:'broken'})
+    const late=a.call('alpha')
+    await until('the held call',()=>calls.alpha===2)
+    tick(1300) // The deadline in the engine. The gateway's own clock has most of the 300 seconds left.
+    open()
+    assert.equal(await late,null)
+    nowhere('Tool failed','tool_failed')
   })
 
   // The engine's clock stops while a Mac sleeps, and the gateway's clock goes on. Here it stays at 1000.
