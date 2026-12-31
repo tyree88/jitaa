@@ -722,7 +722,7 @@ for(const width of [1440,390]) test('the owner lets one agent pass a read on, fo
     const lineage=page.locator('.netLineage'),pass=card.getByText('Let Reader pass on')
     const own=async()=>(await source(page,id)).gateway
     if(process.env.EPHEMERAL_ENGINE!=='rust'){
-      await expect(card).toContainText('This engine has no tasks and no delegation. End execution ends alpha of Reader.')
+      await expect(card).toContainText('This engine has no tasks and no delegation. Install the Rust engine and start the dashboard with EPHEMERAL_ENGINE=rust for both. End execution ends alpha of Reader.')
       await expect(pass).toHaveCount(0)
       await press(page.locator('.netCall').filter({hasText:'Reader'}))
       await expect(lineage).toContainText('TaskThis engine has no tasks and no delegation')
