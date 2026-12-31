@@ -201,3 +201,20 @@ test('each type of connection says what it can show and stop, and missing eviden
     [{type:'app',state:'Ready'},[]],
   ]) assert.deepEqual(evidence(source),said)
 })
+
+test('with many sources, changes that come together reach the page as one message with every row',async t=>{
+  const hub=feeds()
+  t.after(()=>hub.close())
+  const {token}=await run(hub,{action:'add',config:{type:'agent',name:'Local reader'}})
+  for(let i=0;i<24;i++) await run(hub,{action:'add',config:{type:'agent',name:'Other '+i}},i<12?'b':'c')
+  const sent=[]
+  let close
+  hub.stream('a',{writeHead(){},flushHeaders(){},writableLength:0,write:text=>sent.push(text),once(_,done){close=done},end(){}})
+  t.after(()=>close())
+  for(let i=1;i<6;i++) await push(hub,token,[{...span,spanId:String(i).repeat(16)}])
+  await new Promise(done=>setTimeout(done,150))
+  const [first,...later]=sent.map(text=>JSON.parse(text.slice(6)))
+  assert.equal(later.length,1)
+  assert.equal(new Set(later[0].delta.map(row=>row.seq)).size,5)
+  assert.equal(merge(first,later[0]).events.length,first.events.length+5)
+})

@@ -1,7 +1,7 @@
 // The access overview shows only what the host sent. What it does not know is not a zero.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {accessRows,board} from '../features/overview/overview.mjs'
+import {accessRows,board,groups} from '../features/overview/overview.mjs'
 
 const now=Date.UTC(2030,0,1,12)
 const run=(id,state,gateway)=>({id,name:id,type:'gateway',app:'shop',state,gateway:{execution:'x-'+id,calls:0,closed:false,grants:[],...gateway}})
@@ -46,4 +46,17 @@ test('an ended read stays on the board with the calls stopped since, until the r
   assert.deepEqual(over(sources[1]).map(r=>[r.how,r.at,r.blocked.length]),[['Cut',now+3,2]])
   assert.equal(over(sources[1],[gate(3,'Assignment ended',{assignment:'g1',result:'expired'})])[0].how,'Time was up')
   assert.deepEqual(over(run('one','Needs approval',{request:'r1',requestedTool:'read',requestedSource:'orders',deadline:now+40000})),[])
+})
+
+test('many runs of one app share a row, with one entry for each tool and state and the end that comes first',()=>{
+  const held=(id,left)=>({...grant(id,left),source:'orders',fields:['status']})
+  const sources=[{id:'shop',type:'app',name:'Shop',state:'Ready'},{id:'orders',type:'mcp',name:'Orders',state:'Ready'},
+    run('one','Active',{grants:[held('g1',200000)]}),run('two','Active',{grants:[held('g2',90000)]}),run('idle','Connected'),
+    run('asks','Needs approval',{request:'r1',requestedTool:'read',requestedSource:'orders',connection:'Orders',deadline:now+40000}),
+    {...run('own','Connected'),app:undefined}]
+  const decisions=['g1','g2'].map((id,i)=>record(i+1,id,'approve'))
+  const found=groups(board(accessRows({state:'Connected',events:[],sources,decisions},now),sources).runs)
+  assert.deepEqual(found.map(g=>[g.name,g.runs.length]),[['Shop',4],['own',1]])
+  assert.deepEqual(found[0].reads.map(r=>[r.status,r.reads.map(r=>r.source),r.deadline-now]),
+    [['Allowed',['one','two'],90000],['Needs approval',['asks'],40000]])
 })

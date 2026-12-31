@@ -131,6 +131,15 @@ export function AccessOverview({session,feeds,inventory,focus}){
   }
   const end=r=>act(r.id,'end',r.source,r.assignment,[r.tool+' of '+r.name+' was over already or changed. Check the board.','The end of '+r.tool+' of '+r.name+' is not confirmed. Check the board.'])
   const stop=r=>act(r.id,'revoke',r.id,undefined,[r.name+' was over already or changed. Check the board.','The end of '+r.name+' is not confirmed. Check the board.'])
+  // All reads that one row stands for. Each is an end of its own, so one that fails does not keep the others.
+  async function cut(group){
+    fail('')
+    wait(group.id)
+    const done=await Promise.allSettled(group.reads.map(r=>send(session,feeds.sources.find(s=>s.id===r.source),'end',{assignment:r.assignment})))
+    const missed=done.filter(d=>d.status==='rejected'&&d.reason.status!==409).length
+    if(missed) fail('The end of '+missed+' of '+done.length+' reads is not confirmed. Check the board.')
+    wait()
+  }
   const n=value=>known?value:'–'
   return <div className="ov">
     <div className="ovTop">
@@ -156,7 +165,7 @@ export function AccessOverview({session,feeds,inventory,focus}){
         <Button aria-pressed={list} onClick={()=>setList(!list)}>{list?'Show board':'Show list'}</Button>
       </div>
       {list?found.length>0&&<AccessTable {...{rows:found,now,known,open,end,busy}}/>:
-        found.length>0&&<Switchboard {...{session,feeds,rows:found,now,known,busy,end,stop,open,fail,focus}}/>}
+        found.length>0&&<Switchboard {...{session,feeds,rows:found,now,known,busy,end,cut,stop,open,fail,focus}}/>}
       {!found.length&&<p className="ovEmpty">{rows.length?'Nothing matches.':'No agent is connected. Connect one, or add the sample agent to see how it works.'}</p>}
     </section>
     <div className="ovGrid">

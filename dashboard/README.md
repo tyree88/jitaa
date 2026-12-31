@@ -218,6 +218,8 @@ This is a single-host prototype. For a session-only agent, possession of the key
 
 **Activity** shows what the host itself recorded: requests for approval, decisions and the owner who made them, the outcome of each call, and connections that were added or removed. Reports of exporters are not in it, because the host cannot vouch for them. The search runs on the host over all kept entries. **Every step** adds the request and the dispatch of each call. **Export CSV** saves up to 10,000 entries of the current search. The chart under **Access** counts the outcomes of calls in the same history and marks the time that it has no entries for.
 
+With more than 12 agents the board under **Access** has one row for each app. **Cut 8** ends that read for all 8 agents, each as an end of its own, and **Show** lists them. With 25 or more agents and connections the live updates go out together, at most 0.3 seconds late.
+
 The history is the table `history` in the stored file, separate from the 300 rows of the live graph. It keeps about the latest 100,000 entries of each workspace, also after a restart and after **Disconnect**. It holds names, IDs and tool names, and no values of a tool. It is for reading only: nobody gets access from it, and it is not a signed audit.
 
 ### After a restart of the host

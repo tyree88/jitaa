@@ -43,6 +43,28 @@ export function board(rows,sources,events=[]){
     links:links.map(l=>({...l,readers:new Set(rows.filter(r=>r.to===l.id&&r.status==='Allowed').map(r=>r.source)).size}))}
 }
 
+// Many agents: one row for each app, with one entry for each tool that its runs can read or ask for. A run without an app
+// stays a row of its own. What ends first gives the time.
+export const crowd=12
+export function groups(runs){
+  const found=new Map()
+  for(const run of runs){
+    const key=run.app||run.id
+    if(!found.has(key)) found.set(key,{id:'group/'+key,name:key===run.id?run.name:run.app,runs:[]})
+    found.get(key).runs.push(run)
+  }
+  return [...found.values()].map(g=>{
+    const tools=new Map()
+    for(const r of g.runs.flatMap(run=>run.reads)){
+      if(!['on','wait'].includes(tones[r.status])) continue
+      const id=JSON.stringify([g.id,tones[r.status],r.to,r.tool])
+      tools.set(id,[...tools.get(id)||[],r])
+    }
+    return {...g,reads:[...tools].map(([id,reads])=>({...reads[0],id,reads,deadline:Math.min(...reads.map(r=>r.deadline)),
+      fields:[...new Set(reads.flatMap(r=>r.fields||[]))]}))}
+  })
+}
+
 export const clock=ms=>{
   const s=Math.max(0,Math.ceil(ms/1000))
   return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')

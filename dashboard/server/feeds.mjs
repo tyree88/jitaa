@@ -69,8 +69,10 @@ async function contexts(){
   return JSON.parse(stdout)
 }
 const capacity=300
-// The engine's records of all executions of one owner. One execution can use 24 grants of 20 calls and stay below.
-const history=1200
+// The engine's records of all executions of one owner. One execution can use 24 grants of 20 calls and stay below. With
+// many executions each keeps the records of two full reads, because without the record of a grant its state is unknown.
+// shortcut: 3 full reads open in every one of 100 executions go above this. Then the page shows the oldest as unknown.
+const history=executions=>Math.max(1200,executions*50)
 const managed=new Set(['mcp','a2a','aws'])
 const access=cfg=>cfg.address?cfg.address:cfg.type==='app'?'Connects with its own key':cfg.type==='k8s'?cfg.namespace+'/'+cfg.kind:
   cfg.type==='aws'?cfg.region:managed.has(cfg.type)?new URL(cfg.url).host:'OTLP / HTTP'
@@ -82,7 +84,9 @@ export function openStream(res){
 export const frame=data=>'data: '+JSON.stringify(data)+'\n\n'
 export function send(res,data){
   // Slow tabs reconnect to a bounded snapshot instead of queuing events.
-  if(!res.write(frame(data)) && res.writableLength>2*1024*1024) res.destroy()
+  // The first message can be larger than that, so only what waits before this one counts.
+  if(res.writableLength>2*1024*1024) return res.destroy()
+  res.write(frame(data))
 }
 
 // Store connector configuration and observations. Execution keys and grants stay in memory.
@@ -121,18 +125,34 @@ export function feeds(file=':memory:',origin,deployed){
     return {sources:view(owner),events:recent.all(owner,capacity).map(({seq,row})=>({...JSON.parse(row),seq})),
       decisions:forOwner(owner).flatMap(s=>s.decisions.rows).sort((a,b)=>b.seq-a.seq)}
   }
+  // Every message holds the full list of sources. With many of them the changes of a moment go out as one message.
+  const waiting=new Map()
+  function tell(owner,delta,decisions=[]){
+    if(!listeners.has(owner)) return
+    const next=waiting.get(owner)||{delta:[],decisions:[]}
+    next.delta.push(...delta)
+    next.decisions.push(...decisions)
+    if(waiting.has(owner)) return
+    waiting.set(owner,next)
+    const flush=()=>{
+      waiting.delete(owner)
+      for(const res of listeners.get(owner)||[]) send(res,{sources:view(owner),delta:next.delta.slice(-capacity),decisions:next.decisions})
+    }
+    if(sources.size<25) flush()
+    else setTimeout(flush,Math.min(300,2*sources.size)).unref()
+  }
   // The records of the engine stay in memory with their execution, so no other row can push them out of the feed.
   function decided(owner,s,row){
     row={...row,source:s.id,received:Date.now(),seq:++last}
     s.decisions.rows.push(row)
     const all=forOwner(owner).map(s=>s.decisions)
-    if(all.reduce((n,d)=>n+d.rows.length,0)>history){
+    if(all.reduce((n,d)=>n+d.rows.length,0)>history(all.filter(d=>d.rows.length).length)){
       // The longest history pays, so a busy execution takes nothing from the others.
       const most=all.reduce((a,b)=>b.rows.length>a.rows.length?b:a)
       most.rows.shift()
       most.dropped++
     }
-    for(const res of listeners.get(owner)||[]) send(res,{sources:view(owner),delta:[],decisions:[row]})
+    tell(owner,[],[row])
   }
   function publish(owner,source,rows=[]){
     const delta=[]
@@ -153,7 +173,7 @@ export function feeds(file=':memory:',origin,deployed){
         for(const row of old) if(sources.has(row.source)) sources.get(row.source).dropped++
       } catch(e){db.exec('ROLLBACK');throw e}
     }
-    for(const res of listeners.get(owner)||[]) send(res,{sources:view(owner),delta:delta.slice(-capacity),decisions:[]})
+    tell(owner,delta)
   }
   function stream(owner,res){
     const set=listeners.get(owner)||new Set()
