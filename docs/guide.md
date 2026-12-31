@@ -12,6 +12,8 @@ JITAA is an authorization layer that you run beside your agents. It is not a hos
 - **Python SDK.** Install the [core](python.md) to guard your own reads, or the [gateway client](../sdk/python/README.md) to connect an agent to the local dashboard.
 - **UI.** In the [Operations dashboard and Playground](../dashboard/README.md), an owner approves access, watches the calls that go through the host and revokes access.
 
+To connect a real agent, follow the [guide for your platform](platforms/README.md): LangGraph or Claude Managed Agents.
+
 Experiments on the product, such as the live red team, are in [ephemeral-agents-lab](https://github.com/tyree88/ephemeral-agents-lab), a separate repository.
 
 [Product requirements](../dev-docs/PRD.md) · [Principles](architecture-principles.md) · [Architecture](../dev-docs/ARD.md) · [Implementation spec](../dev-docs/SPEC.md) · [Build plan](../dev-docs/BUILD_PLAN.md)
