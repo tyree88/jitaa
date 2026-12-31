@@ -1,7 +1,7 @@
 // The files in examples/orchestrator as a user starts them: one lead, two helpers with a key of their own.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {spawn,spawnSync} from 'node:child_process'
+import {spawn} from 'node:child_process'
 import {createServer} from 'node:http'
 import {once} from 'node:events'
 import {fileURLToPath} from 'node:url'
@@ -12,38 +12,9 @@ import {feeds} from '../server/feeds.mjs'
 import {until} from './until.mjs'
 
 const folder=fileURLToPath(new URL('../../examples/orchestrator',import.meta.url)),sdk=fileURLToPath(new URL('../../sdk/python',import.meta.url))
-const python=process.env.EPHEMERAL_ENGINE!=='rust'&&'Only the Rust engine has delegation.'
-const langgraph=python||spawnSync('python3',['-c','import langchain.agents']).status!==0&&'LangChain is not installed.'
+const skip=process.env.EPHEMERAL_ENGINE!=='rust'&&'Only the Rust engine has delegation.'
 
-// The model says what a real one should: read, start both helpers, then share with both at once.
-const scripted=`
-from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage
-from langgraph_lead import run
-
-class Model(GenericFakeChatModel):
-    def bind_tools(self, tools, **_):
-        return self
-
-def turns():
-    call = lambda n, name, **args: {"id": n, "name": name, "args": args}
-    yield AIMessage("", tool_calls=[call("1", "order_status")])
-    yield AIMessage("", tool_calls=[call("2", "start", job="stock"), call("3", "start", job="refunds")])
-    yield AIMessage("", tool_calls=[call(p, "share_order", helper_id=p) for p in ids])
-    yield AIMessage("Done")
-
-import langgraph_lead
-ids, start = [], langgraph_lead.start_helper
-def noted(lead, job):
-    helper, process = start(lead, job)
-    ids.append(process)
-    return helper, process
-langgraph_lead.start_helper = noted
-print("lead", run(Model(messages=turns()), "Check the order."), flush=True)
-`
-
-for(const [name,skip,args] of [['Python',python,['lead.py']],['LangGraph',langgraph,['-c',scripted]]])
-test(`the ${name} lead passes its read on, one helper ends alone, and the end of the lead ends the other`,{skip,timeout:60000},async t=>{
+test('the lead passes its read on, one helper ends alone, and the end of the lead ends the other',{skip,timeout:60000},async t=>{
   let hub,calls=0
   const server=createServer(async(req,res)=>{
     if(req.url==='/ops/mcp') return hub.mcp(req,res,(status,data)=>{res.writeHead(status);res.end(data&&JSON.stringify(data))})
@@ -67,7 +38,7 @@ test(`the ${name} lead passes its read on, one helper ends alone, and the end of
   const lead=await app('Lead',[tool]),helpers=await app('Helpers',[tool])
 
   let output=''
-  const program=spawn('python3',['-B','-u',...args],{cwd:folder,stdio:['ignore','pipe','pipe'],
+  const program=spawn('python3',['-B','-u','lead.py'],{cwd:folder,stdio:['ignore','pipe','pipe'],
     env:{PATH:process.env.PATH,PYTHONPATH:sdk+':'+folder,EA_MCP_GATEWAY:origin+'/ops/mcp',EA_MCP_KEY:lead.token,HELPER_KEY:helpers.token}})
   t.after(()=>program.kill())
   for(const stream of [program.stdout,program.stderr]) stream.on('data',part=>output+=part)

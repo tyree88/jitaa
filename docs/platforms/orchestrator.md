@@ -16,6 +16,8 @@ docker compose up -d
 
 The second command prints your owner key once. Open <http://localhost:3100/operations?view=access>, sign in with that key and choose *Add sample agent*. This also adds *Sample orders*, a made-up MCP tool named `order_status`, which your agents use below. Ignore the request of the sample agent.
 
+If another program uses port 3100, put `PORT=3110` into a file `.env` in the repository root, run `docker compose up -d` again and open port 3110 instead.
+
 ## 2. Get one key for the lead and one for the helpers
 
 1. Choose *Connect agent* and name it `lead`.
@@ -88,11 +90,11 @@ export ANTHROPIC_API_KEY=...
 python3 examples/orchestrator/langgraph_lead.py
 ```
 
-Then do steps 3 to 5 in the dashboard again. For another provider, see the [LangGraph guide](langgraph.md#4-approve-it).
+Then do steps 3 to 5 in the dashboard again. Pick a helper by its name on the board: the model starts both at once, so `refunds` can be process 1. For another provider, see the [LangGraph guide](langgraph.md#4-approve-it).
 
 The model decides when to share and with which helper. It cannot share more calls, more time or other fields than you allowed, or choose an agent that you did not tick. That holds also when a text that it reads tells it to.
 
-We tested this lead with a scripted model, not yet with a real one.
+We ran this lead once with `anthropic:claude-sonnet-5-6`. It started both helpers, shared with each and reported correctly which one had lost its access. One run does not show how reliably a model leads.
 
 ## Use it in your own lead
 
