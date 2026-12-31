@@ -150,3 +150,16 @@ sequenceDiagram
 | **Fail closed** | Missing authority, unavailable verifier, broken clock, or host restart denies access. Only the protected tool holds provider credentials on the mediated path. |
 
 **Trust boundary:** The host, verifier, authority, clock, and protected tool are trusted. In a mediated deployment, the tool holds standing provider privilege as an outer bound. Compromise of the host or direct worker access to provider credentials bypasses JITAA. Full contract: [ARD.md](../dev-docs/ARD.md) and [SPEC.md](../dev-docs/SPEC.md).
+
+## Limits in detail
+
+The [README](../README.md#limitations) has the short version.
+
+- **Records of decisions are kept in memory**, in the library and in the dashboard. A restart loses them. The dashboard keeps a history of approvals, calls and ends on disk, but it is not a signed audit log.
+- **No recall of delivered data or committed effects.** Cancellation stops subsequent calls and withholds unreleased results only.
+- **Every check uses synthetic data on one host.** None of them is a claim that JITAA is ready for production.
+- **Python is the default engine.** `Authority()` defaults to `engine="python"` (per-assignment grants). Explicit `Task` lifecycle and delegated grants require `engine="rust"`. The `examples/delegation` review runs on the Python engine by default and, on either engine, does not use delegated grants.
+- **Rust is in-memory only.** `engine="rust"` and `ephemeral-service` keep state in memory; restarting ends all live handles. SQLite persistence (`#139`) is Python-only today.
+- **Mediated access, not revoked provider tokens.** Kubernetes and PostgreSQL adapters keep host credentials valid after a task ends; enforcement lives at the host/tool boundary.
+- **A write past its commit check can land after access ends.** Expiry does not wait for such a write, and no test bounds how late it lands. On both engines, cancellation, completion, surrender, restriction and suspension (and ending a `Task` on the Rust engine) wait up to `COMMIT_WAIT` (2 s) for it. That bounds the host's wait, not the effect: on a store without `revoke` the ending is then acknowledged, the write is kept as a failure, and it may still land later. A store that offers `revoke` is asked to refuse the write; access still ends, but the ending call, except a worker's surrender, raises `Unconfirmed` until the store reports the outcome ([P07](architecture-principles.md#p07)).
+- **One host decides.** Not a multi-tenant hosted platform, sandbox for hostile host code, or cross-host revocation service.
