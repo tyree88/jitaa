@@ -18,6 +18,12 @@ python3 -m pip install . ./sdk/python 'mcp>=2' langchain langchain-anthropic ant
 python3 examples/platforms/pull_request_tool.py
 ```
 
+On a Mac, Python from python.org may have no certificates. The bot then says that it has no access, although you approved the read. Then run this before you start the tool or the last file:
+
+```sh
+export SSL_CERT_FILE="$(python3 -m certifi)"
+```
+
 Set `REPOSITORY=owner/name` to read another public repository. In the dashboard, choose *Connections*, *Connect source* and *MCP server*, and enter `http://127.0.0.1:3199/mcp`. Then connect an agent and start its file as the guide says. In the approval form, open *Arguments and identifiers* and enter `{"number":391}`: you choose the pull request, not the agent.
 
 `record.mjs` starts one bot twice, clicks what the owner clicks and saves screenshots with the output:
@@ -26,3 +32,5 @@ Set `REPOSITORY=owner/name` to read another public repository. In the dashboard,
 INPUT='{"number":391}' SOURCE=http://127.0.0.1:3199/mcp BASE=http://127.0.0.1:3100 \
   node examples/platforms/record.mjs "LangGraph bot" .scratch/langgraph .venv/bin/python examples/platforms/langgraph_bot.py
 ```
+
+The four files ran on 31 December 2026 on macOS with real models (`claude-sonnet-5-6`, `gpt-6-luna`), once each. A cut stopped one process while the other one kept reading. Not tested: an approval that ends by its time or call limit.

@@ -55,7 +55,9 @@ try{
   key=(await page.locator('details pre').innerText()).trim();await page.getByRole('button',{name:'Done'}).click()
   const Q=process.env.QUESTION??'Is the pull request still a draft?',P=process.env.PRIVATE??'Who is the author of it?'
   await start();await shot('2-started')
-  await ask(1,Q,approve('3-asks'));await shot('4-approved')
+  await ask(1,Q,approve('3-asks'))
+  await page.getByText(/· [1-9]\d* released/).first().waitFor()  // A model's answer alone does not prove a read.
+  await shot('4-approved')
   await ask(1,P)
   await start();await ask(2,Q,approve());await shot('5-both')
   await page.getByRole('button',{name:new RegExp('^Cut .* of '+name)}).first().click();await page.waitForTimeout(1000)
