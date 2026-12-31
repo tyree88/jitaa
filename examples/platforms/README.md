@@ -18,7 +18,7 @@ python3 -m pip install . ./sdk/python 'mcp>=2' langchain langchain-anthropic ant
 python3 examples/platforms/pull_request_tool.py
 ```
 
-On a Mac, Python from python.org may have no certificates. The bot then says that it has no access, although you approved the read. Then run this before you start the tool or the last file:
+On a Mac, Python from python.org may have no certificates. The bot then says that the tool is broken, although you approved the read. Then run this before you start the tool or the last file:
 
 ```sh
 export SSL_CERT_FILE="$(python3 -m certifi)"

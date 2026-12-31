@@ -3,7 +3,7 @@ import json
 import os
 
 from anthropic import Anthropic
-from jitaa_client import Agent
+from jitaa_client import Agent, ToolFailed
 
 client = Anthropic()
 
@@ -14,6 +14,8 @@ def run(jitaa, read, call):
         if call.name != "pull_request" or call.evaluated_permission != "allow":
             raise PermissionError
         text, failed = json.dumps(jitaa.call_tool(read)), False  # The first call waits for your approval.
+    except ToolFailed as error:  # First, because it is a PermissionError too.
+        text, failed = "The tool is broken, but you have access. Say so and give the reference " + error.reference, True
     except PermissionError:
         text, failed = "You have no access to the pull request now. Say so.", True
     return {"type": "user.custom_tool_result", "custom_tool_use_id": call.id, "is_error": failed,

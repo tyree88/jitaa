@@ -8,7 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 REPOSITORY = os.environ.get("REPOSITORY", "tyree88/jitaa")  # Public, so it needs no token.
-server = MCPServer("GitHub pull requests", version="1.0.0")  # The dashboard refuses a server without a version.
+server = MCPServer("GitHub pull requests")
 
 
 class PullRequest(TypedDict):

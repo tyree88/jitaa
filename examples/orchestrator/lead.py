@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from subprocess import PIPE, Popen
 
-from jitaa_client import Agent
+from jitaa_client import Agent, ToolFailed
 
 
 def find(agent, title):
@@ -42,6 +42,8 @@ if __name__ == "__main__":
             for helper, _ in helpers:
                 helper.wait()
             print("lead", lead.call_tool(read), flush=True)
+        except ToolFailed as error:  # First, because it is a PermissionError too.
+            print("lead found the tool broken, reference", error.reference, flush=True)
         except PermissionError:
             print("lead has no access", flush=True)
         finally:

@@ -2,7 +2,7 @@
 import sys
 import time
 
-from jitaa_client import Agent
+from jitaa_client import Agent, ToolFailed
 
 job, parent = sys.argv[1:]
 with Agent(purpose=job, parent=parent) as helper:
@@ -12,6 +12,8 @@ with Agent(purpose=job, parent=parent) as helper:
         for _ in range(15):
             try:
                 print(job, helper.call_tool(read), file=sys.stderr, flush=True)
+            except ToolFailed as error:  # First, because it is a PermissionError too.
+                print(job, "found the tool broken, reference", error.reference, file=sys.stderr, flush=True)
             except PermissionError:
                 print(job, "has no access", file=sys.stderr, flush=True)
                 sys.exit(1)

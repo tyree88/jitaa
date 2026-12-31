@@ -2,7 +2,7 @@
 import os
 import sys
 
-from jitaa_client import Agent
+from jitaa_client import Agent, ToolFailed
 from langchain.agents import create_agent
 
 from lead import find, share_read, start_helper
@@ -21,6 +21,8 @@ def run(model, task):
             """Look up the current status of the order."""
             try:
                 return jitaa.call_tool(read)  # The first call waits for your approval.
+            except ToolFailed as error:  # First, because it is a PermissionError too.
+                return {"error": "The tool is broken, but you have access. Say so and give the reference " + error.reference}
             except PermissionError:
                 return {"error": "You have no access to the order now."}
 

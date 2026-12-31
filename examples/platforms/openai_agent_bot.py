@@ -2,7 +2,7 @@
 import json
 import os
 
-from jitaa_client import Agent
+from jitaa_client import Agent, ToolFailed
 from openai import OpenAI
 
 sessions = OpenAI().beta.agents.sessions
@@ -20,6 +20,8 @@ with Agent(purpose="OpenAI Agents API") as jitaa:  # One process on the board, u
     def pull_request(_):
         try:
             return json.dumps(jitaa.call_tool(read))  # The first call waits for your approval.
+        except ToolFailed as error:  # First, because it is a PermissionError too.
+            return "The tool is broken, but you have access. Say so and give the reference " + error.reference
         except PermissionError:
             return "You have no access to the pull request now. Say so."
 
