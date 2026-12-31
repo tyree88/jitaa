@@ -92,6 +92,7 @@ with Agent() as jitaa:  # One process on the board, until this block ends.
             answer = stream.get_final_result()  # Runs order_status when the agent calls it.
         session_id = answer.session_id
         print("Bot:", answer.output_text)
+    print("Session:", session_id)
 ```
 
 One program is one session at OpenAI and one process on the board.
@@ -113,6 +114,14 @@ The tool also returns an `email`. It never leaves your machine, because you did 
 3. Ask both again. The first one says that it has no access, and its session is still open. It can still repeat the status that it read before the cut, because that stays in its session. The second one still answers.
 
 To give the first one access again, choose *Ask again* on the board and ask it once more. An approval also ends by itself after 5 minutes or 20 calls. When the last approval of a process is over and 5 minutes have passed since it started, the process ends too, and every question gets the same "no access" answer. Then start the program again.
+
+## Delete what you created
+
+Each session stays at OpenAI until you delete it. The program prints its ID when it ends. Delete it with that ID:
+
+```sh
+python3 -c 'import sys; from openai import OpenAI; OpenAI().beta.agents.sessions.delete(sys.argv[1])' SESSION_ID
+```
 
 ## Use your own tool
 

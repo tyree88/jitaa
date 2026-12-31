@@ -148,6 +148,22 @@ The tool also returns an `email`. It never leaves your machine, because you did 
 
 To give the first one access again, choose *Ask again* on the board and ask it once more. An approval also ends by itself after 5 minutes or 20 calls. When the last approval of a process is over and 5 minutes have passed since it started, the process ends too, and every question gets the same "no access" answer. Then start the program again.
 
+## Delete what you created
+
+The agent, its environment and each session stay at Anthropic until you remove them. Save this as `delete_bot.py` and run it where the `export` lines from step 3 are set:
+
+```python
+import os
+
+from anthropic import Anthropic
+
+client = Anthropic()
+for session in list(client.beta.sessions.list(agent_id=os.environ["AGENT_ID"])):
+    client.beta.sessions.delete(session.id)
+client.beta.environments.delete(os.environ["ENVIRONMENT_ID"])
+client.beta.agents.archive(os.environ["AGENT_ID"])  # The package can archive an agent, not delete it.
+```
+
 ## Use your own tool
 
 Connect your MCP server in place of the sample, and change `order_status` in both files. [What your tool and agent need](../../dashboard/README.md#what-your-tool-and-agent-need) has the conditions. The important ones:
