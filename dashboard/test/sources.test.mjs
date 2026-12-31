@@ -55,6 +55,23 @@ test('Streamable HTTP discovery reads a real MCP tool listing without invoking a
   assert.equal(calls,0)
 })
 
+test('an MCP server without a version is listed, and one with too long a version is refused',async t=>{
+  const [server,origin]=await local(t)
+  let version=''
+  server.on('request',async (req,res)=>{
+    const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
+    const service=new McpServer({name:'test inventory',version})
+    service.registerTool('count',{inputSchema:{}},async ()=>({content:[]}))
+    res.on('close',()=>service.close())
+    await service.connect(transport)
+    await transport.handleRequest(req,res)
+  })
+  const list=()=>directory({type:'mcp',url:origin+'/mcp'},new AbortController().signal)
+  assert.deepEqual((await list()).rows,[{name:'count',detail:'Access unspecified'}])
+  version='1'.repeat(257)
+  await assert.rejects(list(),/Invalid name/)
+})
+
 test('AgentCore inventory follows continuation tokens and only projects runtime identity and state',async ()=>{
   const tokens=[]
   const client={send:async command=>{
