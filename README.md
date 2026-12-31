@@ -135,7 +135,7 @@ You need an MCP server with a read-only tool, and the dashboard running as above
        print(agent.call_tool(tool["name"]))  # Waits for your approval. PermissionError after you end access.
    ```
 
-4. **Approve, watch and end access** in the dashboard, as with the sample.
+4. **Approve, watch and end access** in the dashboard, as with the sample. If your tool takes inputs, enter them in the approval form.
 
 Then remove the direct connection to your tool from the agent. JITAA controls only the calls that go through it.
 
@@ -146,7 +146,7 @@ Something does not fit, or you use another MCP client? See [what your tool and a
 1. **Your code says who is calling**, never the agent or its prompt.
 2. **An approval works for one agent, one read and a limited time.** Another agent that copies it is refused.
 3. **JITAA checks twice:** before the call reaches your tool, and again before the result goes out.
-4. **If a check cannot run, access is refused.** A restart also ends all access.
+4. **If a check cannot run, access is refused.** A restart also ends all open access.
 
 Your program and the protected tool are trusted, and only they hold the credentials for the data. The [exact rules and the trust boundary](docs/reference.md#how-jitaa-decides) are in the reference.
 
@@ -154,8 +154,8 @@ Your program and the protected tool are trusted, and only they hold the credenti
 
 - **JITAA cannot take data back.** Ending access stops the next call and holds back a result that is still on its way. What the agent already received stays with it.
 - **JITAA does not cancel passwords or tokens.** It controls the calls that go through it. An agent with its own credentials can go around it.
-- **A write that has already started can still land** after you end access. This concerns the library only: the dashboard allows reads.
-- **A restart ends all access** and loses the list of decisions. The dashboard keeps a history on disk, but it is not a signed audit log.
+- **A write that has already started can still land** after you end access. This concerns the library, and repairs in the dashboard's local Kubernetes lab. Tools that you connect to the dashboard must be read-only.
+- **A restart ends all open access** and loses the list of decisions. An app can read again without asking only where you approved a read [for every process](docs/deploy.md). The dashboard keeps a history on disk, but it is not a signed audit log.
 - **One machine decides.** JITAA is not a hosted service for many customers, and not a sandbox for code that you do not trust.
 - **It is not proven in production.** Every check uses made-up data on one machine.
 

@@ -124,6 +124,8 @@ The [first steps](../README.md#connect-your-own-agent-and-mcp-tool) are in the m
 #### What your tool and agent need
 
 - **The tool is read-only.** Your MCP server must mark it with `readOnlyHint`.
+- **The tool returns `structuredContent`.** Only its top-level text, number and true/false fields can reach the agent. A tool that answers with plain text only is refused, and the agent sees a `PermissionError`.
+- **You enter the inputs of the tool** in the approval form, within 45 seconds. The agent cannot choose them.
 - **The server offers HTTP**, on `127.0.0.1` or public HTTPS. If it needs an access token, enter the token in the form. Leave the box under the token empty: it refuses agents that connect with a key, as yours does.
 - **A stdio server works** if an app such as Claude Code or Cursor already has it in its user settings. Under *Connections*, review it in *On this machine*. Such a connection serves one agent only, so add one for each agent.
 - **Set the key for the agent process only.** A one-time key opens one session and must be used within 5 minutes. After a client reconnects, a one-time key must be replaced. Choose *Lasting key* for an app that connects again and again.
