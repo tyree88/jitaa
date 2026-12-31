@@ -3,9 +3,10 @@
 //! disclosure gate, the host's release check.
 
 use crate::*;
+use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, ThreadId};
+use std::thread::{self, Thread, ThreadId};
 use std::time::{Duration, Instant};
 
 /// One reading in seconds, or `None` when it cannot be read. It is called while the host decides.
@@ -15,8 +16,9 @@ pub type Clock = Box<dyn Fn() -> Option<f64> + Send + Sync>;
 /// an interpreter lock.
 pub type Idle = fn(&(dyn Fn() + Sync));
 
-/// How long a thread waits for its turn before it looks again by itself. On macOS a signal can make `notify_one`
-/// pass one waiting thread over for as long as others come.
+/// How long others may take the turn before a waiting thread. After that it goes first, because an ending may be what
+/// waits. In strict order from the start, every call would pay for a change of threads. It is also how long a free
+/// turn is kept for that thread, and how long a thread waits before it looks again by itself.
 const PASSED_OVER: Duration = Duration::from_millis(20);
 
 /// Why a protected call gave the worker nothing. Only `Denied` may reach the worker.
@@ -47,8 +49,6 @@ pub struct Gate<T: Send = Host> {
     /// Only the thread whose turn it is locks the host, so nobody ever waits for this lock.
     host: Mutex<T>,
     turns: Mutex<Turns>,
-    /// Wakes one thread that waits for its turn.
-    free: Condvar,
     /// Wakes every ending that waits, after each decision.
     changed: Condvar,
     clock: Clock,
@@ -61,6 +61,33 @@ struct Turns {
     deciding: Option<ThreadId>,
     /// How many decisions are over.
     over: u64,
+    /// The threads that wait for their turn, and since when. The first one is woken when the turn is free.
+    waiting: VecDeque<(Instant, Thread)>,
+    /// When the last turn was given back.
+    freed: Option<Instant>,
+}
+
+impl Turns {
+    /// Whether nobody took the turn for so long that the first waiting thread may not come, as after a fork.
+    fn unclaimed(&self) -> bool {
+        self.freed.is_none_or(|at| at.elapsed() >= PASSED_OVER)
+    }
+
+    /// Whether this thread may take the turn now. Ask only once before `claim`: the answer changes with time.
+    fn open_to(&self, me: ThreadId) -> bool {
+        let first = self.waiting.front();
+        let owed = first.is_some_and(|(since, t)| t.id() != me && since.elapsed() >= PASSED_OVER);
+        self.deciding.is_none() && (!owed || self.unclaimed())
+    }
+
+    fn claim(&mut self, me: ThreadId) {
+        if self.unclaimed() {
+            // Whoever still waits adds itself again.
+            self.waiting.clear();
+        }
+        self.waiting.retain(|(_, thread)| thread.id() != me);
+        self.deciding = Some(me);
+    }
 }
 
 /// The host, held for one decision.
@@ -74,7 +101,6 @@ impl<T: Send> Gate<T> {
         Gate {
             host: Mutex::new(host),
             turns: Mutex::default(),
-            free: Condvar::new(),
             changed: Condvar::new(),
             clock,
             idle: None,
@@ -104,29 +130,45 @@ impl<T: Send> Gate<T> {
 
     /// Take the turn once no thread is deciding. A thread that had to wait has its turn before it leaves `idle`. It
     /// then competes for the interpreter lock only with threads that do not wait for this host.
-    fn take(&self, mut turns: MutexGuard<'_, Turns>) {
-        while turns.deciding.is_some() {
-            let woken = self.free.wait_timeout(turns, PASSED_OVER);
-            turns = woken.unwrap_or_else(PoisonError::into_inner).0;
+    fn take<'a>(&'a self, mut turns: MutexGuard<'a, Turns>) {
+        let me = thread::current();
+        let since = Instant::now();
+        while !turns.open_to(me.id()) {
+            if turns
+                .waiting
+                .iter()
+                .all(|(_, thread)| thread.id() != me.id())
+            {
+                turns.waiting.push_back((since, me.clone()));
+            }
+            drop(turns);
+            thread::park_timeout(PASSED_OVER);
+            turns = self.turns();
         }
-        turns.deciding = Some(thread::current().id());
+        turns.claim(me.id());
     }
 
     /// Give the turn back, after the host is unlocked.
     fn leave(&self, mut turns: MutexGuard<'_, Turns>) {
         turns.deciding = None;
+        turns.freed = Some(Instant::now());
+        let first = turns.waiting.front().map(|(_, thread)| thread.clone());
         drop(turns);
-        self.free.notify_one();
+        if let Some(first) = first {
+            first.unpark();
+        }
     }
 
     /// After a panic cut a decision short the host answers nothing, so every use is denied.
     fn enter(&self) -> Result<Turn<'_, T>, Refusal> {
-        if self.decider() == Some(thread::current().id()) {
+        let me = thread::current().id();
+        if self.decider() == Some(me) {
             return Err(Refusal::Unavailable);
         }
-        let turns = self.turns();
-        if turns.deciding.is_none() {
-            self.take(turns);
+        let mut turns = self.turns();
+        if turns.open_to(me) {
+            turns.claim(me);
+            drop(turns);
         } else {
             drop(turns);
             self.block(&|| self.take(self.turns()));
@@ -569,6 +611,26 @@ mod turn_tests {
             panic!("idle panicked during drain");
         }
         step();
+    }
+
+    #[test]
+    fn a_thread_that_waited_long_goes_first_but_only_if_it_comes() {
+        let gate = Gate::new((), Box::new(|| Some(0.0)));
+        // It waits in the list and never comes, as after a fork.
+        let gone = thread::spawn(thread::current).join().unwrap();
+        let mut turns = gate.turns();
+        let me = thread::current().id();
+        turns.freed = Some(Instant::now());
+        turns
+            .waiting
+            .push_back((Instant::now() - PASSED_OVER, gone.clone()));
+        assert!(turns.open_to(gone.id()));
+        assert!(!turns.open_to(me));
+        drop(turns);
+        let started = Instant::now();
+        assert!(gate.with(|()| ()).is_ok());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(gate.turns().waiting.is_empty());
     }
 
     #[test]
