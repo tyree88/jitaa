@@ -69,7 +69,7 @@ export function AgentAccess({session,source,feeds,selection={},select,hold}){
         busy={busy===r.assignment} end={()=>{if(busy!==r.assignment) decide('end',{assignment:r.assignment})}}/>}/>
     <Rows items={waiting?[{...g,state,id:g.request}]:[]} over={r=>short(r)+' · Request '+r.id+(g.grants?.some(a=>a.request===r.id)?' is approved':' is over')} row={r=>
       <Request request={r} app={feeds.sources.find(s=>s.id===source.app)?.name} {...{name,about,busy,connected,hold,decide}} marked={!!selection.source&&r.requestedSource===selection.source}/>}/>
-    {!g.closed&&(g.engineTask!==undefined||ends.length>0)&&<p className="gwAside">{g.engineTask?'Task '+g.engineTask+'. ':g.engineTask===null?'This engine has no tasks and no delegation. ':'No task of its own yet. '}
+    {!g.closed&&(g.engineTask!==undefined||ends.length>0)&&<p className="gwAside">{g.engineTask?'Task '+g.engineTask+'. ':g.engineTask===null?'This engine has no tasks and no delegation. Install the Rust engine and start the dashboard with EPHEMERAL_ENGINE=rust for both. ':'No task of its own yet. '}
       End execution ends {unknown?'what is open then. That is not known now.':ends.length?listed(ends,feeds)+'.':'no open assignment.'}</p>}
     {!g.closed&&<p id={aside} className="gwAside">End stops only what goes through the gateway. {direct}</p>}
     {error&&<p role="alert">{error}</p>}
