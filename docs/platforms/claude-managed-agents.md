@@ -26,6 +26,8 @@ npm run dev
 
 Open <http://127.0.0.1:3100/operations?view=access> and choose *Add sample agent*. This also adds *Sample orders*, a made-up MCP tool named `order_status`, which your own agent uses below. Ignore the request of the sample agent.
 
+If another program uses port 3100, start with `PORT=3110 npm run dev` and open port 3110 instead.
+
 ## 2. Get a key for your program
 
 1. Choose *Connect agent* and name it `support-bot`.
@@ -47,7 +49,7 @@ ant auth login
 export AGENT_MODEL=...
 ```
 
-`ant` is the [command line tool of the Claude API](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart). You can set `ANTHROPIC_API_KEY` instead. `AGENT_MODEL` is an ID from the [list of models](https://platform.claude.com/docs/en/about-claude/models/overview).
+`ant` is the [command line tool of the Claude API](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart). You can set `ANTHROPIC_API_KEY` instead. If you have both, the key is used. `AGENT_MODEL` is an ID from the [list of models](https://platform.claude.com/docs/en/about-claude/models/overview).
 
 Save this as `create_bot.py` and run `python3 create_bot.py`:
 
@@ -142,9 +144,9 @@ The tool also returns an `email`. It never leaves your machine, because you did 
 
 1. Start a second one. Open a third terminal, activate `.venv`, paste the same `export` lines and run `python3 support_bot.py` again. Ask the same question and approve it. The board now shows two processes of `support-bot`.
 2. Choose *Cut* on the `order_status` of the first process.
-3. Ask both again. The first one says that it has no access, and its session is still open. The second one still answers.
+3. Ask both again. The first one says that it has no access, and its session is still open. It can still repeat the status that it read before the cut, because that stays in its session. The second one still answers.
 
-To give the first one access again, choose *Ask again* on the board and ask it once more. An approval also ends by itself after 5 minutes or 20 calls. When the last approval of a process is over and 5 minutes have passed since it started, the process ends too, and every question gets the same "no access" answer. Then start the program again. What the agent already received stays in its session.
+To give the first one access again, choose *Ask again* on the board and ask it once more. An approval also ends by itself after 5 minutes or 20 calls. When the last approval of a process is over and 5 minutes have passed since it started, the process ends too, and every question gets the same "no access" answer. Then start the program again.
 
 ## Use your own tool
 
