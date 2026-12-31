@@ -70,6 +70,17 @@ export const groups=runs=>gather(runs,'group',r=>[r.agent,r.app||r.name]).map(g=
 // What a process says about itself, for a line below its name.
 export const says=about=>[about?.user&&'For '+about.user,about?.purpose,about?.parent&&'Started by '+(about.parentName||'a process that is gone')].filter(Boolean).join(' · ')
 
+// The same thing many times in a row is one line, with how often and since when. The rows are newest first.
+export function fold(rows){
+  const lines=[]
+  for(const r of rows){
+    const last=lines.at(-1)
+    if(last&&['operation','tool','target','principal'].every(k=>last[k]===r[k])) Object.assign(last,{n:last.n+1,since:r.at,first:r.seq})
+    else lines.push({...r,n:1,since:r.at,first:r.seq})
+  }
+  return lines
+}
+
 export const clock=ms=>{
   const s=Math.max(0,Math.ceil(ms/1000))
   return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')

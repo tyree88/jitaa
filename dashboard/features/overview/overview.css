@@ -77,6 +77,8 @@ td.ovNum>button:not([class]) { border:var(--line); color:var(--ink-dim) }
 .netDialog.ovDrawer::backdrop { background:#05060a99; backdrop-filter:none }
 .ovDrawer .ovHead h2 { margin:0 }
 .ovDrawer>:not(.ovHead) { margin:16px }
+.ops .ovTimeline h3 { text-transform:none; color:var(--ink); font-family:inherit; margin:18px 0 0; font-size:15px; font-weight:600; letter-spacing:0 }
+.ovTimeline .ovList li { padding-inline:0; min-height:36px }
 @media(max-width:1280px){
   .ovGrid { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .ovCalls { grid-column:1/-1 }

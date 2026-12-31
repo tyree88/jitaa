@@ -9,6 +9,7 @@ import {Dialog} from '../../ui/dialog'
 import {useRefresh} from '../history/use-refresh'
 import {refusal,send} from '../agents/decide.mjs'
 import {Switchboard} from './switchboard'
+import {Timeline} from './timeline'
 import {accessRows,says} from './overview.mjs'
 
 const clock=ms=>{
@@ -192,10 +193,11 @@ export function AccessOverview({session,feeds,inventory,focus}){
         {!links.length&&<p className="ovEmpty">No tool is connected yet.</p>}
       </section>
     </div>
-    {chosen&&<Dialog className="ovDrawer" label="Agent access" close={()=>open()}>
+    {chosen&&<Dialog key={chosen} className="ovDrawer" label="Agent access" close={()=>open()}>
       <div className="ovHead"><h2>{!source?'This agent is gone':source.state==='Needs approval'?'Review request':'Agent access'}</h2><Button onClick={()=>open()}>Close</Button></div>
       {source?.gateway?.closed?<p role="status">This process is over. It has no access.</p>:
         source&&<AgentAccess {...{session,feeds,source}}/>}
+      {source?.gateway?.execution&&<Timeline key={source.id} {...{session,feeds,source,open}}/>}
     </Dialog>}
   </div>
 }

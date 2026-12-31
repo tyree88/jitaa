@@ -23,6 +23,11 @@ test('a new user approves two sample agents under Access, ends one read and find
   await expect(agent(1)).toContainText(/\d+ calls? blocked since/,{timeout:15000})
   await expect(agent(2)).toContainText('1 read allowed')
   await expect(cut(2)).toBeVisible()
+  // The panel of one agent has its own history.
+  await page.getByRole('button',{name:'Open Sample agent 1',exact:true}).click()
+  const own=page.getByRole('region',{name:'History of this process'})
+  for(const event of ['Approved','Released','Assignment ended','Blocked']) await expect(own).toContainText(event)
+  await page.getByRole('button',{name:'Close',exact:true}).click()
   await page.locator('nav').getByRole('button',{name:'Activity'}).click()
   const log=page.getByRole('region',{name:'Activity log'}),found=log.locator('tbody tr')
   await page.getByLabel('Search activity').fill('sample agent 1 blocked')

@@ -88,6 +88,9 @@ with Agent(**json.loads(sys.argv[1])) as agent:
   assert.ok((await found('ana released')).length===2&&(await found('ana')).every(r=>r.user==='ana'))
   assert.deepEqual((await found('1042')).map(r=>[r.operation,r.actor]),[['Registered','Shop · process 1']])
 
+  // The processes that one started stay with it in the history.
+  assert.deepEqual((await found(one.process+' registered')).filter(r=>r.parent===one.process).map(r=>r.execution),[two.process])
+
   const refused=await fetch(origin+'/ops/mcp',{method:'POST',headers:{Authorization:'Bearer '+app.token,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'x',version:'1'},_meta:{jitaa:{user:'ana\nben'}}}})})
   assert.equal(refused.status,400)
