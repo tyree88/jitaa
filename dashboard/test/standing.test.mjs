@@ -21,8 +21,8 @@ async function setup(t,file,names=['order_status','stock']){
     const reply=(status,data)=>{res.writeHead(status);res.end(data&&JSON.stringify(data))}
     if(req.url==='/ops/mcp') return hub.mcp(req,res,reply)
     const mcp=new McpServer({name:'Orders',version:'1'})
-    for(const name of names) mcp.registerTool(name,{description:text,annotations:{readOnlyHint:true},outputSchema:{status:z.string(),email:z.string()}},
-      async()=>{calls++;await held;return {structuredContent:{status:'packed',email:'x@example.com'},content:[]}})
+    for(const name of names) mcp.registerTool(name,{description:text,annotations:{readOnlyHint:true},inputSchema:{order:z.string().optional()},outputSchema:{status:z.string(),email:z.string()}},
+      async input=>{calls++;await held;return {structuredContent:{status:input.order==='1042'?'shipped':'packed',email:'x@example.com'},content:[]}})
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
     res.on('close',()=>mcp.close())
     await mcp.connect(transport)
@@ -168,6 +168,52 @@ test('the owner lets a process ask again for a read that is over, and the proces
   read=process.read()
   assert.equal((await s.approve(process)).status,200)
   assert.deepEqual(await read,packed)
+})
+
+test('a process that has its own approval with other inputs or fields asks the owner, and never changes to the one for every process',async t=>{
+  const s=await setup(t,':memory:'),tool=await s.tool(),{id:app,token:key}=await s.app('Shop',[tool])
+  const scope=(order,...fields)=>({scope:{server:tool,tool:'order_status',input:{order},fields,trusted:true}}),shipped={status:'shipped'}
+  const decide=(p,decision,more)=>s.send({action:'decision',decision,id:p.id,execution:p.view().gateway.execution,...more})
+  const own=async(...what)=>{
+    const p=await s.connect(app,key),read=p.read()
+    assert.equal((await s.approve(p,scope(...what))).status,200)
+    return {p,first:await read}
+  }
+  // These two come before the approval for every process, which otherwise answers a new process.
+  const {p:ben,first}=await own('1043','status'),{p:more}=await own('1042','status','email')
+  assert.deepEqual(first,packed)
+  const ana=await s.connect(app,key),read=ana.read()
+  assert.equal((await s.approve(ana,{...scope('1042','status'),standing:3600})).status,200)
+  assert.deepEqual(await read,shipped)
+
+  // Its own 20 calls go on with its own order. Then it asks, and no call goes to the tool before the answer.
+  for(let i=0;i<19;i++) assert.deepEqual(await ben.read(),packed)
+  let calls=s.calls,next=ben.read()
+  await until('a request',()=>ben.view().state==='Needs approval')
+  assert.equal(s.calls,calls)
+  assert.equal((await s.approve(ben,scope('1043','status'))).status,200)
+  assert.deepEqual(await next,packed)
+
+  // Other fields count as well.
+  for(let i=0;i<19;i++) await more.read()
+  next=more.read()
+  await until('a request for other fields',()=>more.view().state==='Needs approval')
+  assert.equal((await decide(more,'deny',{request:more.view().gateway.request})).status,200)
+  assert.equal(await next,undefined)
+  assert.equal(await more.read(),undefined)
+
+  // Also after an end, when the owner lets it ask again. A new approval for every process does not answer it either.
+  const [grant]=ben.view().gateway.grants
+  assert.equal((await decide(ben,'end',{assignment:grant.assignment})).status,200)
+  assert.equal((await decide(ben,'reopen',{request:grant.request})).status,200)
+  calls=s.calls;next=ben.read()
+  await until('a request after the end',()=>ben.view().state==='Needs approval')
+  assert.equal(s.calls,calls)
+  // The owner can give it the same as every process. From then on it goes on by itself.
+  assert.equal((await s.approve(ben,scope('1042','status'))).status,200)
+  assert.deepEqual(await next,shipped)
+  for(let i=0;i<25;i++) assert.deepEqual(await ben.read(),shipped)
+  assert.deepEqual(await (await s.connect(app,key)).read(),shipped)
 })
 
 test('an end that comes while a read changes to its next assignment holds, until the owner lets the process ask again',async t=>{
