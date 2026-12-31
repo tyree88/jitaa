@@ -19,7 +19,7 @@ from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[2] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-from authorization import Authority, MetadataTool, Unconfirmed
+from jitaa import Authority, MetadataTool, Unconfirmed
 from examples.postgres import store
 from examples.postgres.fixture import docker, fixture, sql
 from examples.postgres.provider import Unavailable
@@ -36,7 +36,7 @@ STALLS = {
 # A whole host in its own process, so a test can kill it. It writes alpha once.
 HOST = """
 import sys, time
-from authorization import Authority, MetadataTool
+from jitaa import Authority, MetadataTool
 from examples.postgres.store import Writes
 from workers import ENGINE
 authority = Authority({("owner", "a", "alpha")}, time.monotonic, engine=ENGINE)
@@ -144,7 +144,7 @@ class CancelTests(EngineProof, unittest.TestCase):
         return self.authority.close("owner", handle, "cancelled")
 
     def test_cancelled_write_never_lands(self):
-        with patch("authorization.COMMIT_WAIT", 5), self.stalled(STALLS["at the row"]) as (handle, write):
+        with patch("jitaa.authorization.COMMIT_WAIT", 5), self.stalled(STALLS["at the row"]) as (handle, write):
             self.assertEqual(self.cancel(handle), "cancelled")
             acknowledged = self.status("alpha")
             self.assertEqual(self.write(self.b, self.approve("b", "beta"), "beta"), {"committed": True})
@@ -159,7 +159,7 @@ class CancelTests(EngineProof, unittest.TestCase):
     def test_the_server_ends_a_write_stuck_inside_commit(self):
         """A commit past its ledger entry makes the cancellation wait. PostgreSQL ends the commit, not the host."""
         self.limit(self.shipped)
-        with patch("authorization.COMMIT_WAIT", 5), self.stalled(STALLS["inside COMMIT"]) as (handle, write):
+        with patch("jitaa.authorization.COMMIT_WAIT", 5), self.stalled(STALLS["inside COMMIT"]) as (handle, write):
             self.assertEqual(self.cancel(handle), "cancelled")
             self.assertEqual(self.status("alpha"), "old")
         self.assertIsInstance(write.exception(), PermissionError)
@@ -172,7 +172,7 @@ class CancelTests(EngineProof, unittest.TestCase):
             with self.assertRaises(PermissionError):  # Access has ended even so.
                 self.write(self.a, handle, "alpha")
         write.exception()
-        with patch("authorization.COMMIT_WAIT", 5):
+        with patch("jitaa.authorization.COMMIT_WAIT", 5):
             self.assertEqual(self.cancel(handle), "cancelled")
         # It landed before the owner was told, so the row holds still from here on.
         self.assertEqual(self.status("alpha"), "new")
@@ -197,7 +197,7 @@ class CancelTests(EngineProof, unittest.TestCase):
                     self.write(self.a, handle, "alpha")
             finally:
                 docker("unpause", self.lab.db)
-            with patch("authorization.COMMIT_WAIT", 5):
+            with patch("jitaa.authorization.COMMIT_WAIT", 5):
                 self.assertEqual(self.cancel(handle), "cancelled")
             self.assertEqual(self.status("alpha"), "old")
         self.assertIsNotNone(write.exception())

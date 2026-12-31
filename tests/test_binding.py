@@ -14,7 +14,7 @@ from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-from authorization import Authority, MetadataTool
+from jitaa import Authority, MetadataTool
 from scenario import Scenario
 
 from workers import Host, StreamWorker
@@ -67,7 +67,7 @@ class WorkerStartTests(unittest.TestCase):
 
         # Spawn imports the target's module in every child (PFL-227).
         module = signature(LocalWorker).parameters["target"].default.__module__
-        code = f"import sys, {module}; print(*sorted({{'authorization', 'asyncio', 'unittest'}} & set(sys.modules)))"
+        code = f"import sys, {module}; print(*sorted({{'jitaa', 'asyncio', 'unittest'}} & set(sys.modules)))"
         loaded = subprocess.check_output([sys.executable, "-B", "-c", code], env={"PYTHONPATH": "../src:..:."},
                                          text=True, cwd=Path(__file__).resolve().parent)
         self.assertEqual(loaded, "\n")

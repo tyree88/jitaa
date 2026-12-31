@@ -15,7 +15,7 @@ import time
 from contextlib import closing
 from dataclasses import replace
 
-from authorization import IDENTIFIER, OPEN, TERMINAL, UNDATED, Assignment, Authority, Request, usable
+from jitaa.authorization import IDENTIFIER, OPEN, TERMINAL, UNDATED, Assignment, Authority, Request, usable
 
 
 # The revocation registry: one row per restricted or suspended resource and level, in its own file, so a

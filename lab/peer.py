@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from authorization import METHODS
+from jitaa.authorization import METHODS
 
 
 WORKLOADS = {"tool": 0, "worker-a": 10001, "worker-b": 10002, "intruder": 10004}

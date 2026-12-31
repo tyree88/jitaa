@@ -1,0 +1,15 @@
+*
+!LICENSE
+!NOTICE
+!src
+!sdk/python
+!dashboard
+dashboard/node_modules
+dashboard/.next
+dashboard/test
+dashboard/test-results
+dashboard/playwright-report
+**/.scratch
+**/.env*
+**/__pycache__
+**/.DS_Store

@@ -18,7 +18,7 @@ _src = str(Path(__file__).resolve().parents[1] / "src")
 if _src not in sys.path:
     sys.path.append(_src)
 
-import _ephemeral_authorization
+import _jitaa_rust
 
 
 class RustRequestTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class RustRequestTests(unittest.TestCase):
         uses = self.uses
         thread = lambda target, args, daemon: SimpleNamespace(
             start=lambda: uses.questions.update({args[0]: lambda: target(*args)}))
-        for changed in (patch("authorization.Thread", thread), patch("authorization.COMMIT_WAIT", 0)):
+        for changed in (patch("jitaa.authorization.Thread", thread), patch("jitaa.authorization.COMMIT_WAIT", 0)):
             changed.start()
             self.addCleanup(changed.stop)
 
@@ -151,8 +151,8 @@ class RustRequestTests(unittest.TestCase):
     def test_the_limits_of_a_case_are_those_of_rust_alone(self):
         # PFL-208, PFL-226: the Python engine reads both limits from the class or the object. Rust has its own, so a
         # subclass or an object that changed one would get an engine that ignores it.
-        from _rust_authority import RustAuthority
-        from authorization import Authority
+        from jitaa._rust_authority import RustAuthority
+        from jitaa import Authority
 
         authority = Authority(self.uses.permissions, self.lab.clock, engine="rust")
         for name in ("QUESTION_LIMIT", "ESCALATION_LIMIT"):
@@ -178,7 +178,7 @@ class RustRequestTests(unittest.TestCase):
 
     def flooded(self, engine, change=lambda authority: None, base=None):
         """Four cases of one worker, made once the authority exists and `change` was made. The reason of each."""
-        from authorization import Authority
+        from jitaa import Authority
 
         authority = (base or Authority)({("owner", "worker-a", "alpha")}, lambda: 0, engine=engine)
         change(authority)
@@ -190,8 +190,8 @@ class RustRequestTests(unittest.TestCase):
     def test_a_limit_of_a_case_changed_after_a_rust_authority_was_built_stops_its_calls(self):
         # PFL-238: the authority asked only when it was built, and it read both limits back from the class. One changed
         # afterwards was reported by the authority and ignored by Rust. Now it asks again at each call.
-        from _rust_authority import RustAuthority
-        from authorization import Authority, MetadataTool
+        from jitaa._rust_authority import RustAuthority
+        from jitaa import Authority, MetadataTool
 
         self.assertEqual(self.flooded("python"), self.flooded("rust"))
         for owner in (Authority, RustAuthority):
@@ -234,7 +234,7 @@ class RustRequestTests(unittest.TestCase):
     def test_a_value_that_only_says_it_is_the_shipped_one_builds_no_rust_authority(self):
         # PFL-238: the rule compared with `==` and read its table through the class. A value whose `__eq__` always
         # agrees passed it, and a replaced table turned it off: the authority read 2 back and Rust enforced 32.
-        from authorization import Authority
+        from jitaa import Authority
 
         lax = type("Lax", (int,), {"__eq__": lambda self, other: True, "__hash__": int.__hash__})(2)
         for value in (lax, 32.0):
@@ -250,7 +250,7 @@ class RustRequestTests(unittest.TestCase):
     def test_a_rule_that_skips_the_class_statement_stops_a_rust_authority(self):
         # PFL-238: the refusal of a replaced call ran when the class was made only. A parent whose own hook does not
         # pass the call on skipped it, and so did a call assigned after the class statement. Rust never asks either.
-        from _rust_authority import RustAuthority
+        from jitaa._rust_authority import RustAuthority
 
         class Quiet:
             def __init_subclass__(cls, **options):
@@ -277,7 +277,7 @@ class RustRequestTests(unittest.TestCase):
     def test_a_rust_authority_cannot_be_copied(self):
         # PFL-238: a shallow copy shared the compiled host. A policy set on the copy decided for the first authority,
         # which read back its old one.
-        from authorization import Authority
+        from jitaa import Authority
 
         authority = Authority({("owner", "worker-a", "alpha")}, lambda: 0, engine="rust")
         for copied in (copy.copy, copy.deepcopy, pickle.dumps):
@@ -286,7 +286,7 @@ class RustRequestTests(unittest.TestCase):
                     copied(authority)
 
     def test_threads_get_one_assignment_from_a_preapproval_and_from_an_offer(self):
-        host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, [].append, lambda: 0)
+        host = _jitaa_rust.Host({("owner", "worker-a", "alpha")}, [].append, lambda: 0)
         host.preapprove({("worker-a", "alpha"): ("owner", 10, 1)})
         case = host.escalate("worker-a", "alpha", "May I?", "r")
         host.offer("owner", case, 10, 1)
@@ -320,7 +320,7 @@ class RustRequestTests(unittest.TestCase):
                     except Exception as error:
                         heard[name] = type(error), str(error)
 
-        host = _ephemeral_authorization.Host(
+        host = _jitaa_rust.Host(
             {("owner", "worker-a", name) for name in ("alpha", "beta")}, log, lambda: 0)
         host.preapprove({("worker-a", "alpha"): ("owner", 10, 1)})
         case = host.escalate("worker-a", "beta", "May I?", "r")
@@ -344,7 +344,7 @@ class RustRequestTests(unittest.TestCase):
                 release.wait(5)
 
         # Two preapprovals. A request that asked again for the first would be denied with or without a withdrawal.
-        host = _ephemeral_authorization.Host(
+        host = _jitaa_rust.Host(
             {("owner", "worker-a", name) for name in ("alpha", "beta")}, log, lambda: 0)
         host.preapprove({("worker-a", name): ("owner", 10, 1) for name in ("alpha", "beta")})
         with ThreadPoolExecutor(2) as pool:
@@ -361,7 +361,7 @@ class RustRequestTests(unittest.TestCase):
     def test_one_reading_decides_and_dates_a_grant(self):
         # Python reads the clock again for the record of the worker's call. Here no fault can come between them.
         records, readings = [], []
-        host = _ephemeral_authorization.Host(
+        host = _jitaa_rust.Host(
             {("owner", "worker-a", "alpha")}, records.append, lambda: readings.append(None) or len(readings))
         host.preapprove({("worker-a", "alpha"): ("owner", 10, 1)})
         host.request("worker-a", "alpha", "ask", "r")
@@ -372,7 +372,7 @@ class RustRequestTests(unittest.TestCase):
             ("approve", 1), ("request", 1), ("escalate", 2), ("offer", 3), ("approve", 4), ("take", 4)])
 
     def test_a_preapproval_rust_refuses_changes_nothing(self):
-        host = _ephemeral_authorization.Host({("owner", "worker-a", "alpha")}, [].append, lambda: 0)
+        host = _jitaa_rust.Host({("owner", "worker-a", "alpha")}, [].append, lambda: 0)
         host.preapprove({("worker-a", "alpha"): ("owner", 30, 1)})
         for terms in (("", 30, 1), ("owner", 301, 1), ("owner", 30, None), ("owner", 30, True), ("owner", 30, 0)):
             with self.subTest(terms=terms), self.assertRaises(ValueError):

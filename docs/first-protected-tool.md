@@ -46,15 +46,15 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install . ./rust/python
 ```
 
-It takes less than a minute and prints `Successfully installed ephemeral-agents-0.1.0 ephemeral-authorization-python-0.1.0`. The first package is the Python side, with the import name `authorization`. The second is the Rust engine. You need both, from one commit. This command proves it, because it prints that commit and fails for a mixed pair:
+It takes less than a minute and prints `Successfully installed jitaa-0.1.0 jitaa-rust-0.1.0`. The first package is the Python side, with the import name `jitaa`. The second is the Rust engine. You need both, from one commit. This command proves it, because it prints that commit and fails for a mixed pair:
 
 ```sh
-.venv/bin/python -I -c "import _rust_authority; print(_rust_authority.BUILD)"
+.venv/bin/python -I -c "from jitaa import _rust_authority; print(_rust_authority.BUILD)"
 ```
 
 If it prints `$Format:%H$`, you installed from the clone and not from the export. Such a build cannot tell an old engine from a new one.
 
-The two packages do not hold everything. `workers.py`, which starts and checks the workers, the Kubernetes adapter and the throwaway API server are files of the export (not bundled inside the `ephemeral-agents` wheel). The example finds them by its own place, so leave it there.
+The two packages do not hold everything. `workers.py`, which starts and checks the workers, the Kubernetes adapter and the throwaway API server are files of the export (not bundled inside the `jitaa` wheel). The example finds them by its own place, so leave it there.
 
 ## 3. Run it
 
@@ -158,7 +158,7 @@ The engine decides twice: at `invoke`, before the provider is asked, and at `rel
 authority.end_task("ann", task_a)
 ```
 
-This stops every Grant of Task A for good. Task B goes on. If Task A ends while the provider is answering, the provider has served the request and the worker still gets nothing. [Another run](../apps/playground/README.md#prove-a-task-scoped-status-read) proves that case and more.
+This stops every Grant of Task A for good. Task B goes on. If Task A ends while the provider is answering, the provider has served the request and the worker still gets nothing. [Another run](../dashboard/README.md#prove-a-task-scoped-status-read) proves that case and more.
 
 ### Compare the two records
 
@@ -188,14 +188,14 @@ python3.12 -m venv "$APP/.venv"
 cp src/workers.py "$APP"
 ```
 
-Copy `workers.py` again whenever you install the packages from another commit. Nothing checks that it belongs to them. The same holds for the Kubernetes adapter, if you use it: `task_status.py`, `cluster.py` and `cluster_settings.py` from `apps/playground/runtime`.
+Copy `workers.py` again whenever you install the packages from another commit. Nothing checks that it belongs to them. The same holds for the Kubernetes adapter, if you use it: `task_status.py`, `cluster.py` and `cluster_settings.py` from `dashboard/server`.
 
 Start your program from a copy of `first_tool.py`, without the `ROOT` and `sys.path` lines. Keep `protect`, the Tasks, the Grants and the order of the calls. The parts to replace are in two files:
 
 | Part | Where it is now | What yours must do |
 | --- | --- | --- |
 | `Server` and `connect` | `first_tool.py` | Go away. Your host connects to your provider with its own credential. |
-| `TaskStatus` | [`task_status.py`](../apps/playground/runtime/task_status.py) | Write your own class with `read(resource, request_id)`. It gets the alias, finds the real object in its own configuration, makes one call and returns a dictionary such as `{"status": value}`. It raises an error for anything unexpected and never tries again. |
+| `TaskStatus` | [`task_status.py`](../dashboard/server/task_status.py) | Write your own class with `read(resource, request_id)`. It gets the alias, finds the real object in its own configuration, makes one call and returns a dictionary such as `{"status": value}`. It raises an error for anything unexpected and never tries again. |
 | `configuration` of the provider | `task_status.py` | A plain dictionary of what decides where a call goes: address, objects, options. Put no secret in it. |
 | `DEFINITION` | `task_status.py` | `Capability("your-name", 1, ("status",))`. The only fields are `status` and `region`. The value can be any JSON value. |
 | `status_tool` and `approve_status` | `task_status.py` | Write your own two. The adapter name, the field and the definition are fixed inside these. Make the same two calls, `MetadataTool(...)` and `authority.approve(...)`, with yours, and keep `task` required. |
@@ -209,7 +209,7 @@ This tool reads. A write needs more: see [reads and writes in the Rust host](../
 
 | You see | Cause | Do this |
 | --- | --- | --- |
-| `No module named '_ephemeral_authorization'` | The Rust engine is not in this environment. | Run the `pip install` line of step 2. |
+| `No module named '_jitaa_rust'` | The Rust engine is not in this environment. | Run the `pip install` line of step 2. |
 | `The Rust extension is from another build than this package. Install both from one build.` | The two packages are from two commits. | Run the `pip install` line of step 2 in one export. |
 | `Kubernetes API required: Docker could not get the k3s image.` | Docker does not run, or it cannot reach Docker Hub. The line above it is Docker's own message. | Start Docker, check the network and run again. |
 | `Kubernetes API required: the k3s container did not start.` | Often too little memory for Docker. The container may use up to 1500 MB. | Give Docker more memory and run again. |

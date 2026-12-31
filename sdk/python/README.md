@@ -1,19 +1,19 @@
 # JITAA Python SDK
 
-*Distribution name: `ephemeral-agents-local` (`0.1.0`), import name: `ephemeral_agents` (formerly Ephemeral Agents).*
+*Distribution name: `jitaa-client` (`0.1.0`), import name: `jitaa_client` (formerly Ephemeral Agents).*
 
-This package connects one Python execution to the local [MCP gateway](../../apps/playground/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
+This package connects one Python execution to the [MCP gateway](../../dashboard/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer.
 
 1. From the repository root install into your agent's environment with `python3 -m pip install ./sdk/python`.
 2. Open the [live graph](http://127.0.0.1:3100/operations?view=live-graph). Choose **Connect agent → Bring my own agent**, give this execution a name and choose under **What this agent can find** the connections that it may discover. It finds nothing in the others. No workload selection is required.
-3. Choose **Create connection key**. Pass `EA_MCP_GATEWAY` and `EA_MCP_KEY` to the agent through its private environment or use the constructor below. The endpoint defaults to the value shown in the dashboard. The connection must originate on the dashboard host.
-4. Start the agent within five minutes. Each new tool and UID pair waits up to 45 seconds for **Approve access**. Keep the graph open during approval.
+3. Choose **Create connection key**. Pass `EA_MCP_GATEWAY` and `EA_MCP_KEY` to the agent through its private environment or use the constructor below. The endpoint defaults to the value shown in the dashboard. The endpoint of a [deployed dashboard](../../docs/deploy.md) is `https://`, from any machine. Over `http://` the client connects to its own machine only.
+4. Start the agent, with a one-time key within five minutes. Each new tool and UID pair waits up to 45 seconds for **Approve access**. Keep the graph open during approval.
 
 This standalone check discovers the connected Deployment inventory and requests readiness for each match. Overlapping watches can return several routes to the same workload. Filter by source before calling the read tool if you intend to use only one connection.
 
 ```python
 from getpass import getpass
-from ephemeral_agents import Agent
+from jitaa_client import Agent
 
 with Agent("http://127.0.0.1:3100/ops/mcp", getpass("Connection key: ")) as agent:
     for item in agent.discover_workloads("Deployment"):
@@ -25,11 +25,11 @@ For a framework integration, open `with Agent() as agent:` outside the model loo
 
 For MCP servers, match the returned tool title and connection label in `annotations.title`. Invoke the descriptor’s exact `name` with an empty argument object. A connection-specific name prevents collisions. The owner supplies the upstream inputs and allowed structured result fields during approval. The method returns the allowed structured fields. Run blocking calls off your async event loop.
 
-Keep the key out of prompts, logs, source files and command-line arguments. A key initializes one MCP session. Closing the context ends the execution. A new run requires a new registration. Do not retry denials, timeouts or transport failures automatically. The provider may already have read the resource. The SDK does not intercept independent calls your process makes outside the gateway.
+Keep the key out of prompts, logs, source files and command-line arguments. A one-time key initializes one MCP session, and a new run requires a new registration. A lasting key opens a new process each time. `Agent(user=…, purpose=…, parent=…)` tells the owner who and what it works for, see [Connect your app](../../docs/deploy.md#4-connect-your-app). Closing the context ends the execution. Do not retry denials, timeouts or transport failures automatically. The provider may already have read the resource. The SDK does not intercept independent calls your process makes outside the gateway.
 
 ## Use an inherited channel
 
-A host that starts the agent itself can give it one end of a socket pair instead of an endpoint and a key. Use `Agent(channel=3)` with the inherited descriptor, or pass the socket object. The [gateway](../../apps/playground/README.md#who-is-behind-an-execution) does this for the agents that it starts and shows them as **Supervised**. The methods and their limits are the same.
+A host that starts the agent itself can give it one end of a socket pair instead of an endpoint and a key. Use `Agent(channel=3)` with the inherited descriptor, or pass the socket object. The [gateway](../../dashboard/README.md#who-is-behind-an-execution) does this for the agents that it starts and shows them as **Supervised**. The methods and their limits are the same.
 
 - Make the `Agent` before you start any other process. That keeps the channel from programs started with `exec`. A forked child shares it.
 - Threads that share an `Agent` wait for each other, because the channel carries one request at a time.
@@ -40,10 +40,10 @@ The channel is what the host checks. The client has no check of its own, and an 
 
 ## Read through the Rust host
 
-`ephemeral_agents.host` connects one worker process to the [Rust host](../../rust/README.md#the-rust-host-as-a-process). The supervisor that starts the worker passes down one connected socket and the handle of an approved assignment. The socket is the worker's identity, so the client has no name, key or provider credential to give.
+`jitaa_client.host` connects one worker process to the [Rust host](../../rust/README.md#the-rust-host-as-a-process). The supervisor that starts the worker passes down one connected socket and the handle of an approved assignment. The socket is the worker's identity, so the client has no name, key or provider credential to give.
 
 ```python
-from ephemeral_agents.host import Worker
+from jitaa_client.host import Worker
 
 with Worker(channel) as worker:  # The inherited socket or its descriptor
     assignment = worker.assignment(handle)
@@ -68,7 +68,7 @@ An object stays bound to the handle it was made with. After a cancellation it ke
 Limits of this client:
 
 - **A request has at most 256 bytes**, with its serial and handle. That leaves a resource about 120 ASCII characters, or 84 with a task. Any other character is sent escaped and takes 6 bytes or 12. A longer request gets `PermissionError`, and the host then ends the channel, so the next call is `ConnectionError`.
-- **A provider failure looks like a refusal.** The host records `failed` with `retry_permitted`, and the worker still sees only `Access denied`. The worker cannot tell the two apart. Its supervisor can, in the host's log ([PFL-223](../../PITFALLS.md)).
+- **A provider failure looks like a refusal.** The host records `failed` with `retry_permitted`, and the worker still sees only `Access denied`. The worker cannot tell the two apart. Its supervisor can, in the host's log ([PFL-223](../../dev-docs/PITFALLS.md)).
 - **It is not the other surfaces.** `Agent` above speaks to the MCP gateway and raises `PermissionError("Gateway session refused")` and `RuntimeError`. The in-process `MetadataTool` raises a provider's own exception again and records a value that is not text as `malformed_request`. This client has the errors of the table and no others.
 - **A forked child shares the channel**, and the serial count as it was at the fork. Only a program that the worker starts with `exec` is kept off the channel. Use a `Worker` in one process.
 - **Numbers.** A decimal with more digits than a Python float holds comes back rounded. A number that is not finite, such as `1e400`, is an unexpected answer, and so is an integer of more than 4,300 digits, which Python does not convert. The service sends neither: there a provider answer with a number beyond a 64-bit float is [no result](../../rust/README.md#the-rust-host-as-a-process).

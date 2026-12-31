@@ -40,14 +40,14 @@ licenses:
 B. External Rust Crate Dependencies in Compiled Native Builds
 
 The source repository vendors no Rust crates, and the pure-Python
-packages (ephemeral-agents, ephemeral-agents-local) and JavaScript
+packages (jitaa, jitaa-client) and JavaScript
 client (client.mjs) have zero third-party runtime dependencies. Compiled
-builds of ephemeral-service and ephemeral-authorization-python link
+builds of ephemeral-service and jitaa-rust link
 locked external crates from crates.io (recorded in rust/**/Cargo.lock)
 under their Apache License, Version 2.0 option (MIT OR Apache-2.0):
 
-- Linked into ephemeral-service and ephemeral-authorization-python:
+- Linked into ephemeral-service and jitaa-rust:
   getrandom, cfg-if, and libc.
-- Linked into ephemeral-authorization-python:
+- Linked into jitaa-rust:
   pyo3 and pyo3-ffi — Copyright (c) 2017-present PyO3 Project and
   Contributors (https://github.com/PyO3) — and once_cell.

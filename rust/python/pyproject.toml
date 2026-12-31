@@ -3,7 +3,7 @@ requires = ["maturin==1.16.0"]
 build-backend = "maturin"
 
 [project]
-name = "ephemeral-authorization-python"
+name = "jitaa-rust"
 version = "0.1.0"
 description = "Native PyO3 authorization engine extension for JITAA"
 license = "Apache-2.0"
