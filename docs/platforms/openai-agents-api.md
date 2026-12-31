@@ -45,10 +45,10 @@ python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install ./sdk/python 'openai>=3.77'
 export OPENAI_API_KEY=...
-export AGENT_MODEL=...   # A model ID from https://developers.openai.com/api/docs/models
+export AGENT_MODEL=...
 ```
 
-Save this as `support_bot.py`:
+`AGENT_MODEL` is an ID from the [list of models](https://developers.openai.com/api/docs/models). Save this as `support_bot.py`:
 
 ```python
 import json

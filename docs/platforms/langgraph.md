@@ -70,10 +70,12 @@ with Agent() as jitaa:  # One process on the board, until this block ends.
 Paste the two `export` lines from step 2, set the model and start the agent:
 
 ```sh
-export AGENT_MODEL=anthropic:...     # provider:model, as in the LangChain documentation.
-export ANTHROPIC_API_KEY=...         # Or the key of your provider.
+export AGENT_MODEL=anthropic:...
+export ANTHROPIC_API_KEY=...
 python3 support_bot.py
 ```
+
+`AGENT_MODEL` is `provider:model`, as in the LangChain documentation. For another provider, set its key instead.
 
 Ask `Where is my order?` The agent calls the tool and waits. In the dashboard, its request appears between the agent and your data. Choose the field `status`, tick the box and choose *Approve access* within 45 seconds. The agent answers that the order is packed.
 

@@ -43,9 +43,11 @@ In a second terminal, from the repository root:
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install ./sdk/python anthropic
-ant auth login   # Or set ANTHROPIC_API_KEY. ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-export AGENT_MODEL=...   # A model ID from https://platform.claude.com/docs/en/about-claude/models/overview
+ant auth login
+export AGENT_MODEL=...
 ```
+
+`ant` is the [command line tool of the Claude API](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart). You can set `ANTHROPIC_API_KEY` instead. `AGENT_MODEL` is an ID from the [list of models](https://platform.claude.com/docs/en/about-claude/models/overview).
 
 Save this as `create_bot.py` and run `python3 create_bot.py`:
 
