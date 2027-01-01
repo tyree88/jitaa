@@ -3,7 +3,7 @@
 `dev` is the default branch. All work enters `dev` by pull request. `main` holds releases and accepts only `dev`. If we need staging later, validate the release candidate in an environment without adding a permanent branch. A merge to `main` alone does not prove deployment.
 
 1. Check [ownership and file overlap](docs/agents/issue-tracker.md#select-one-eligible-issue) before branching. Branch from the latest `dev`. Set the target explicitly with `gh pr create --base dev`. Stack on another open pull request only if you need its code, and point yours at `dev` once that one merges.
-2. Before merging into `dev`, get a review from a second agent that wrote none of the change. The reviewer reads the current head commit, posts its findings as a pull request comment and names itself there. When nothing blocks the merge, the reviewer, never the author, marks that commit:
+2. Before merging into `dev`, get a review from a second agent that wrote none of the change. The reviewer reads the current head commit, posts its findings as a pull request comment and names itself there. For a [critical change](docs/agents/focus-group.md#1-decide-whether-the-change-is-critical), that agent leads a [focus group review](docs/agents/focus-group.md) instead of reviewing alone. When nothing blocks the merge, the reviewer, never the author, marks that commit:
 
    ```sh
    gh api repos/tyree88/jitaa/statuses/<full-head-sha> -f state=success -f context=agent-review -f description="Reviewed by <agent>, not the author"
@@ -18,7 +18,7 @@
 **Reviewer and maintainer responsibilities.** Neither branch requires a native approving review, except for a Copilot pull request that is not attributed to a person. Agents and the maintainer share one account.
 
 - The admin restriction cannot distinguish an agent using the maintainer's account from the maintainer. Only the maintainer may approve and merge a release.
-- The `agent-review` status has no required publisher. It cannot prove reviewer independence. Never set the review mark on your own work.
+- The `agent-review` status has no required publisher. It cannot prove reviewer independence, or that a focus group ran. Before merging a critical change, check that the comment for the head commit names the reviewers. Never set the review mark on your own work.
 - A pull request can edit the workflows that check it. The reviewer reads every change under `.github/workflows` and confirms that no check became weaker.
 - A push to `dev` triggers its own checks. It does not automatically rerun checks on open pull requests targeting `dev`. Record the current base, reviewed head and tested merge SHA. Before merging, confirm the base and head are still current and are the tested merge’s parents in that order. If the base moved, refresh your branch and rerun checks. Stop on a checkout mismatch or missing evidence. Runner admission alone cannot guarantee freshness at merge time. If the checks on `dev` fail after a merge, fix that before merging anything else.
 - Never change or bypass the branch rules.
