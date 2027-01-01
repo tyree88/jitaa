@@ -4,10 +4,6 @@
 
 `jitaa` is the Python library. It checks your approval before the query, and again before the result goes out. It needs Python 3.12 or newer and has no dependencies.
 
-```sh
-python3 -m pip install jitaa
-```
-
 This example gives each support ticket its own tool, which can read one order:
 
 ```python
@@ -55,5 +51,5 @@ Give `lookup_order` to your agent framework as an ordinary function tool. The ag
 
 - [Python guide](https://github.com/tyree88/jitaa/blob/main/docs/python.md): async tools, framework binding and the full API
 - [Exact rules and trust boundary](https://github.com/tyree88/jitaa/blob/main/docs/reference.md#how-jitaa-decides)
-- [Dashboard](https://github.com/tyree88/jitaa#try-it-in-the-dashboard): approve, watch and cut access to MCP tools. Agents connect to it with [`jitaa-client`](https://pypi.org/project/jitaa-client/).
+- [Dashboard](https://github.com/tyree88/jitaa#try-it-in-the-dashboard): approve, watch and cut access to MCP tools. Agents connect to it with [`jitaa-client`](https://github.com/tyree88/jitaa/blob/main/sdk/python/README.md).
 - [Report a vulnerability](https://github.com/tyree88/jitaa/blob/main/SECURITY.md)

@@ -77,7 +77,7 @@ Only the maintainer, `tyree88`, publishes. `jitaa` and `jitaa-client` go to PyPI
 2. On that commit, run `tools/build_python.sh NEW_DIRECTORY`. It builds both wheels, tries each in a new environment and prints their hashes. It publishes nothing.
 3. Push the tag `v<version>` on that commit. [publish.yml](.github/workflows/publish.yml) runs the same script and uploads the wheels.
 
-**Once, before the first release:** in the [PyPI publishing settings](https://pypi.org/manage/account/publishing/), add a pending publisher for each project: owner `tyree88`, repository `jitaa`, workflow `publish.yml`, environment `pypi-jitaa` for `jitaa` and `pypi-jitaa-client` for `jitaa-client`. In the GitHub settings of the repository, create both environments with `tyree88` as required reviewer. Without that, a tag publishes with no further question.
+**Once, before the first release:** in the [PyPI publishing settings](https://pypi.org/manage/account/publishing/), add a pending publisher for each project: owner `tyree88`, repository `jitaa`, workflow `publish.yml`, environment `pypi-jitaa` for `jitaa` and `pypi-jitaa-client` for `jitaa-client`. In the GitHub settings of the repository, create both environments with `tyree88` as required reviewer. Do this before any `v*` tag: GitHub creates a missing environment without protection, and the tag would then publish with no further question. A pending publisher does not reserve the name. So add no `pip install` line with a PyPI name to the README or the guides until the package is there.
 
 `jitaa-rust` is not published. Its build must come from the same commit as the `jitaa` that it runs with ([PFL-198](dev-docs/PITFALLS.md)).
 

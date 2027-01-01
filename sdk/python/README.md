@@ -4,7 +4,7 @@
 
 This package connects one Python execution to the [MCP gateway](https://github.com/tyree88/jitaa/blob/main/dashboard/README.md#mcp-enforcement-gateway). It uses Python's standard library and the gateway's JSON response mode. It is a client, not an authorization store. Use Python 3.10 or newer. You need a running [JITAA dashboard](https://github.com/tyree88/jitaa#try-it-in-the-dashboard), on your machine or your team's server.
 
-1. Install into your agent's environment with `python3 -m pip install jitaa-client`. From a checkout, use `python3 -m pip install ./sdk/python` in the repository root.
+1. Install this package into your agent's environment. From a checkout, run `python3 -m pip install ./sdk/python` in the repository root.
 2. Open the [live graph](http://127.0.0.1:3100/operations?view=live-graph). Choose **Connect agent → Bring my own agent**, give this execution a name and choose under **What this agent can find** the connections that it may discover. It finds nothing in the others. No workload selection is required.
 3. Choose **Create connection key**. Pass `EA_MCP_GATEWAY` and `EA_MCP_KEY` to the agent through its private environment or use the constructor below. The endpoint defaults to the value shown in the dashboard. The endpoint of a [deployed dashboard](https://github.com/tyree88/jitaa/blob/main/docs/deploy.md) is `https://`, from any machine. Over `http://` the client connects to its own machine only.
 4. Start the agent, with a one-time key within five minutes. Each new tool and UID pair waits up to 45 seconds for **Approve access**. Keep the graph open during approval.
