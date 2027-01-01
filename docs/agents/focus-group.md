@@ -45,7 +45,7 @@ Wait until the author asks for the review and no check has failed on that commit
 > Report at most five findings, the worst first. For each give: **blocks** or **can wait**; file and line; the steps; what happened and what should happen; and whether you ran it or only read the code. Keep problems that were there before this change apart. "Nothing found" is a good answer. End with what you did not check.
 > Only for a fork or another person's change: read the code and do not run it.
 
-Drop the last line for the maintainer's own changes, and for a machine with no login and no access to private systems.
+Drop the last line for the maintainer's own changes, and for a machine with no login and no access to private systems. The same limit holds for the lead in step 4.
 
 ## 4. Decide
 
@@ -62,7 +62,7 @@ Drop the last line for the maintainer's own changes, and for a machine with no l
 
 ## 5. After a fix
 
-Review each commit once. A new commit always needs a new comment and mark. If it does more than fix the findings, run step 1 on what is new, and start a new group if that is critical. Otherwise no new group is needed:
+Review each commit once. A new commit always needs a new comment and mark. If it does more than fix the findings or merge `dev`, list what is new with the paths of step 1 and `<last reviewed commit>..HEAD`, and start a new group if that is critical. Otherwise no new group is needed:
 
 - The lead reads everything since the last reviewed commit and repeats the findings that blocked.
 - Start a reviewer again only when the fix changes the part that it found broken, or when its condition in the table is true for the first time. Tell it what changed and nothing about the earlier findings.
