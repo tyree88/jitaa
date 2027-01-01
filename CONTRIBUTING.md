@@ -69,6 +69,18 @@ When changing documentation or UI files:
   - Exact commands run and any skipped checks.
 - [AGENTS.md](AGENTS.md) documents the maintainer's internal multi-agent review and `agent-review` status workflow.
 
+## Publish the Python packages
+
+Only the maintainer, `tyree88`, publishes. `jitaa` and `jitaa-client` go to PyPI together, with one version, from a release on `main`. PyPI never takes the same version twice, so a fix needs a new version.
+
+1. Raise `version` in `pyproject.toml` and `sdk/python/pyproject.toml`, and release that to `main`. The first release keeps `0.1.0`.
+2. On that commit, run `tools/build_python.sh NEW_DIRECTORY`. It builds both wheels, tries each in a new environment and prints their hashes. It publishes nothing.
+3. Push the tag `v<version>` on that commit. [publish.yml](.github/workflows/publish.yml) runs the same script and uploads the wheels.
+
+**Once, before the first release:** in the [PyPI publishing settings](https://pypi.org/manage/account/publishing/), add a pending publisher for each project: owner `tyree88`, repository `jitaa`, workflow `publish.yml`, environment `pypi-jitaa` for `jitaa` and `pypi-jitaa-client` for `jitaa-client`. In the GitHub settings of the repository, create both environments with `tyree88` as required reviewer. Without that, a tag publishes with no further question.
+
+`jitaa-rust` is not published. Its build must come from the same commit as the `jitaa` that it runs with ([PFL-198](dev-docs/PITFALLS.md)).
+
 ## Security Issues
 
 Please do not report security vulnerabilities in public issues or pull requests. See [SECURITY.md](SECURITY.md).
