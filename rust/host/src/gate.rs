@@ -634,6 +634,25 @@ mod turn_tests {
     }
 
     #[test]
+    fn a_turn_given_back_is_kept_for_a_thread_that_waited_long() {
+        let gate = Gate::new((), Box::new(|| Some(0.0)));
+        let long = thread::spawn(thread::current).join().unwrap();
+        let me = thread::current().id();
+        let mut turns = gate.turns();
+        turns.claim(me);
+        turns
+            .waiting
+            .push_back((Instant::now() - PASSED_OVER, long.clone()));
+        gate.leave(turns);
+        let turns = gate.turns();
+        // Another thread's pause here could outlast the time that the turn is kept.
+        if turns.freed.unwrap().elapsed() < PASSED_OVER / 2 {
+            assert!(!turns.open_to(me));
+        }
+        assert!(turns.open_to(long.id()));
+    }
+
+    #[test]
     fn turn_drop_does_not_release_another_threads_turn_after_block_panic() {
         let gate = Arc::new(
             Gate::new(crate::tests::host(), Box::new(|| Some(0.0)))

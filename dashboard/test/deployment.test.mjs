@@ -27,12 +27,14 @@ test('a deployed dashboard does not start without an owner and a safe address',(
 })
 
 test('the dashboard does not start on Rust without the engine',()=>{
-  // A python3 that has no extension, also where the suite runs on one that has it.
-  writeFileSync(join(folder,'python3'),'#!/bin/sh\nexit 1\n',{mode:0o755})
-  const {status,stderr}=spawnSync(process.execPath,['server.mjs'],{cwd,encoding:'utf8',timeout:20000,
-    env:{HOME:folder,PATH:folder+':'+env.PATH,PORT:'3162',EPHEMERAL_ENGINE:'rust'}})
-  assert.equal(status,1)
-  assert.match(stderr,/needs the package jitaa-rust/)
+  // A python3 that has no extension, also where the suite runs on one that has it. Then one that was killed, which has no status.
+  for(const end of ['exit 1','kill -9 $$']){
+    writeFileSync(join(folder,'python3'),'#!/bin/sh\n'+end+'\n',{mode:0o755})
+    const {status,stderr}=spawnSync(process.execPath,['server.mjs'],{cwd,encoding:'utf8',timeout:20000,
+      env:{HOME:folder,PATH:folder+':'+env.PATH,PORT:'3162',EPHEMERAL_ENGINE:'rust'}})
+    assert.equal(status,1,end)
+    assert.match(stderr,/needs the package jitaa-rust/)
+  }
 })
 
 test('only hosts that the operator names can be on a private network',t=>{

@@ -8,7 +8,7 @@ import secrets
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from math import isfinite
-from threading import Condition, Lock, RLock, Thread
+from threading import Condition, RLock, Thread
 from types import MappingProxyType
 from weakref import proxy, ref
 
@@ -40,17 +40,32 @@ class _FairLock(type(RLock())):
             return int(repr(self).split(" count=")[1].split()[0]) if self._is_owned() else 0
 
     def __init__(self):
-        self._next = Lock()
+        self._next = RLock()  # Reentrant: a signal handler can use the lock while its own thread waits in `_first`.
+        self._waited = False  # Whether a thread holds `_next`. Before Python 3.14 an RLock does not tell.
+
+    def _first(self, take, *state):
+        """Take the lock before every thread that comes later."""
+        nested = self._next._is_owned()
+        try:
+            with self._next:
+                self._waited = True
+                try:
+                    return take(*state)
+                finally:
+                    self._waited = nested
+        except BaseException:
+            while not nested and self._next._is_owned():
+                self._next.release()
+            raise
 
     def __enter__(self):
         held = self._recursion_count()
         try:
-            if held:
+            if held or self._next._is_owned():
                 return self.acquire()
-            if not self._next.locked() and self.acquire(timeout=PASSED_OVER):
+            if not self._waited and self.acquire(timeout=PASSED_OVER):
                 return True
-            with self._next:
-                return self.acquire()
+            return self._first(self.acquire)
         except BaseException:  # An interrupt may come once the lock is taken, and then no `with` gives it back.
             while self._recursion_count() > held:
                 self.release()
@@ -59,8 +74,7 @@ class _FairLock(type(RLock())):
     def _acquire_restore(self, state):
         """Take the lock again after a wait on its Condition. That wait was long enough, so it goes first."""
         try:
-            with self._next:
-                super()._acquire_restore(state)
+            self._first(super()._acquire_restore, state)
         finally:
             if not self._is_owned():  # An interrupt came first. The caller's `with` still gives the lock back.
                 super()._acquire_restore(state)

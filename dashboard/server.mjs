@@ -13,7 +13,7 @@ try {
   deployed = deployment()
   // Each approval would fail without it, and the owner would not see why.
   if (process.env.EPHEMERAL_ENGINE==='rust' && spawnSync('python3',['-B','-c','import jitaa._rust_authority'],
-    {env:{PATH:process.env.PATH,PYTHONPATH:fileURLToPath(new URL('../src',import.meta.url))},stdio:['ignore','ignore','inherit']}).status)
+    {env:{PATH:process.env.PATH,PYTHONPATH:fileURLToPath(new URL('../src',import.meta.url))},stdio:['ignore','ignore','inherit']}).status!==0) // null: python3 is missing or was killed.
     throw Error('EPHEMERAL_ENGINE=rust needs the package jitaa-rust from this checkout in the python3 on your PATH: pip install --no-deps ./rust/python')
 } catch (error) {
   console.error(error.message)
