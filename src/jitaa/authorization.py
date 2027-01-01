@@ -71,9 +71,17 @@ class _FairLock(type(RLock())):
                 self.release()
             raise
 
+    def _release_save(self):
+        """A wait on the Condition lets others decide, also in a signal handler whose own thread holds `_next`."""
+        ahead = self._next._release_save() if self._next._is_owned() else None
+        return super()._release_save(), ahead
+
     def _acquire_restore(self, state):
         """Take the lock again after a wait on its Condition. That wait was long enough, so it goes first."""
+        state, ahead = state
         try:
+            if ahead:
+                self._next._acquire_restore(ahead)
             self._first(super()._acquire_restore, state)
         finally:
             if not self._is_owned():  # An interrupt came first. The caller's `with` still gives the lock back.

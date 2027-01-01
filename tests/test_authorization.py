@@ -4416,15 +4416,25 @@ class BusyAuthorityTests(unittest.TestCase):
                 order.clear()
 
     def test_a_signal_handler_can_end_access_while_its_own_thread_waits(self):
-        # In a process of its own, because the fault stops it for good.
+        # Each in a process of its own, because the fault stops it for good.
         code = """if True:
             import signal, sys, threading, time
             from jitaa.authorization import Authority, PASSED_OVER
             auth = Authority({("alpha-owner", "worker-a", "alpha")}, time.monotonic)
             handle = auth.approve("alpha-owner", worker="worker-a", action="metadata.read", resource="alpha",
                                   recipient="worker-a", duration=60, request_key="key")
-            held, closed, main = threading.Event(), [], threading.get_ident()
-            signal.signal(signal.SIGUSR1, lambda *_: closed.append(auth.close("alpha-owner", handle, "cancelled")))
+            held, answers, landed, main = threading.Event(), [], [], threading.get_ident()
+            def end(*_):
+                answers.append(auth.close("alpha-owner", handle, "cancelled") == "cancelled")
+            def end_after_a_commit(*_):  # As an ending waits for a write: the other thread must get the lock for it.
+                threading.Thread(target=commit).start()
+                with auth._lock:
+                    answers.append(auth._commits_done.wait_for(lambda: landed, 10))
+            def commit():
+                with auth._lock:
+                    landed.append(True)
+                    auth._commits_done.notify_all()
+            signal.signal(signal.SIGUSR1, locals()[sys.argv[1]])
             def hold():
                 with auth._lock:
                     held.set()
@@ -4434,10 +4444,12 @@ class BusyAuthorityTests(unittest.TestCase):
             threading.Thread(target=hold).start()
             held.wait()
             with auth._lock:
-                sys.exit(len(closed) != 1)
+                sys.exit(not answers or not answers[0])
         """
         env = {**os.environ, "PYTHONPATH": str(Path(authorization.__file__).parents[1])}
-        self.assertEqual(subprocess.run([sys.executable, "-c", code], env=env, timeout=30).returncode, 0)
+        for handler in "end", "end_after_a_commit":
+            with self.subTest(handler=handler):
+                self.assertEqual(subprocess.run([sys.executable, "-c", code, handler], env=env, timeout=30).returncode, 0)
 
     def test_an_interrupt_leaves_the_lock_as_the_caller_expects(self):
         # It can come once the lock is taken and before the caller's `with` can give it back.

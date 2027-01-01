@@ -643,12 +643,12 @@ mod turn_tests {
         turns
             .waiting
             .push_back((Instant::now() - PASSED_OVER, long.clone()));
+        let given = Instant::now();
         gate.leave(turns);
         let turns = gate.turns();
-        // Another thread's pause here could outlast the time that the turn is kept.
-        if turns.freed.unwrap().elapsed() < PASSED_OVER / 2 {
-            assert!(!turns.open_to(me));
-        }
+        let open = turns.open_to(me);
+        // After a long pause of this thread the turn is free for all.
+        assert!(!open || given.elapsed() >= PASSED_OVER);
         assert!(turns.open_to(long.id()));
     }
 
