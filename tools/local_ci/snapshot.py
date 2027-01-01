@@ -27,6 +27,8 @@ HEX64 = re.compile(r"^[0-9a-f]{64}$")
 MANIFEST_NAME = "MANIFEST.json"
 REQUIRED_FILES = (
     ".github/workflows/offline.yml",
+    ".github/workflows/dev-integration.yml",
+    ".github/check-suite.sh",
     "tools/local_ci/controller.py",
     "tools/local_ci/guest-job.sh",
     "tools/local_ci/lima.yaml",

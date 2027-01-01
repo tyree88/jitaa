@@ -1,0 +1,56 @@
+name: Dev integration
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+# Keep both jobs in sync with release.yml. Only main checks the release source.
+jobs:
+  dev-docker:
+    runs-on: ea-dev-${{ github.run_id }}-${{ github.run_attempt }}-dev-docker
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Verify local interpreter under a restricted environment
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          expected="$(python3 -I -c 'import sys; print(sys.version)')"
+          actual="$(env -i PATH="$PATH" python3 -I -c 'import sys; print(sys.version)')"
+          test "$expected" = "$actual"
+          actual_lib="$(env -i PATH="$PATH" ldd "$(command -v python3)" | awk '/libpython3[.]12[.]so/ {print $3}')"
+          case "$actual_lib" in "$pythonLocation"/lib/*) ;; *) exit 1 ;; esac
+          test -f "$actual_lib"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - run: bash .github/check-suite.sh python3 -B -m unittest discover -s tests -p docker_suite.py -v
+      # Again with the compiled host deciding. tests/engine.py fails a case if any record came from another engine.
+      - run: python3 -m pip install --no-deps ./rust/python
+      - run: bash .github/check-suite.sh python3 -B -m unittest discover -s tests -p docker_suite.py -v
+        env:
+          EPHEMERAL_ENGINE: rust
+
+  dev-spire:
+    runs-on: ea-dev-${{ github.run_id }}-${{ github.run_attempt }}-dev-spire
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify local checkout
+        run: |
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = ARM64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - run: bash .github/check-suite.sh ./lab/run.sh
+      # Again with the compiled host deciding. This run builds the extension inside the lab image.
+      - run: bash .github/check-suite.sh ./lab/run.sh
+        env:
+          EPHEMERAL_ENGINE: rust

@@ -2,11 +2,17 @@
 
 The five existing required suites in `offline.yml` use a local ephemeral Linux ARM64 runner for the owner's own pull requests into `dev` and pushes to `dev`. Pull requests from forks or other people, and main, still use GitHub-hosted runners, and `release.yml` is unchanged. A missing runner leaves a job queued; it never fabricates or bypasses a required check.
 
+## Dev integration pilot
+
+Only an explicitly selected `dev-docker` or `dev-spire` job from a PR into `dev` can use this pilot. The watcher and `--run-id` alone still serve only `offline.yml`. Before any live attempt, independently review and verify a frozen snapshot of the exact PR head against Git, confirm the current base and merge parents, and agree on one operator across all hosts. The local lock and duplicate label checks cannot reserve the job across hosts.
+
+After separate authorization, use `--run-id RUN_ID --integration-job-id JOB_ID --verify-snapshot` on that snapshot for one queued job. Never combine it with `--watch`. Each attempt uses a fresh guest with rootless Docker. SPIRE also needs Buildx. Verify GitHub's actual runner, checkout, both engine results and cleanup before considering the next job. These jobs are experimental. Do not require them until execution and ongoing capacity are verified.
+
 ## Controller boundary
 
 Run `python3 tools/local_ci/controller.py --watch` on the maintainer's Mac from a **reviewed, frozen checkout**, outside iCloud. It requires Python 3.12, GitHub CLI with the maintainer's existing repo administration access, Lima 2.0+ with VZ, and enough space for one isolated 4-CPU/8-GiB VM. It uses the existing login on the Mac, never sends that login to the guest. No project dependencies, data migrations or application changes. A single instance owns the private local state directory and polls for authorized queued jobs. Use `--run-id RUN_ID` for a bounded validation of one workflow run. It refuses other repositories, actors, events, main, stale PR heads/bases and unmatched labels, and workflow bytes that differ from the reviewed controller snapshot. An authorized workflow change requires a new review and an operator update of that snapshot.
 
-Each VM is fresh, with no host mounts, forwarded SSH agent, host Docker socket or long-lived credentials. Its runner operates as non-root, with private-network egress blocked and ephemeral registration scoped to one unique run/attempt/job label. The PostgreSQL job uses guest rootless Docker. Provisioning uses the pinned Ubuntu image, runner and Rust versions. A failed or interrupted attempt is recorded and never automatically retried. The controller collects logs and destroys the guest and runner registration; cleanup failures stop the queue. Inspect the exact run, fix the cause and explicitly request a new attempt. A stopped or sleeping Mac means jobs wait.
+Each VM is fresh, with no host mounts, forwarded SSH agent, host Docker socket or long-lived credentials. Its runner operates as non-root, with private-network egress blocked and ephemeral registration scoped to one unique run/attempt/job label. PostgreSQL and the two pilot jobs use guest rootless Docker. Provisioning uses the pinned Ubuntu image, runner and Rust versions. A failed or interrupted attempt is recorded and never automatically retried. The controller collects logs and destroys the guest and runner registration; cleanup failures stop the queue. Inspect the exact run, fix the cause and explicitly request a new attempt. A stopped or sleeping Mac means jobs wait.
 
 ## Public repository
 
@@ -77,7 +83,8 @@ When `MANIFEST.json` is present at the snapshot root (or `--verify-snapshot` is
 passed), `controller.py` verifies `0500`/`0400` permissions, zero symlinks,
 exact file set, and SHA-256 digests of the six pinned runtime files under
 `tools/local_ci/` (`controller.py`, `snapshot.py`, `provision.sh`,
-`guest-job.sh`, `prejob.sh`, `lima.yaml`) plus `.github/workflows/offline.yml`
+`guest-job.sh`, `prejob.sh`, `lima.yaml`) plus `.github/workflows/offline.yml`,
+`.github/workflows/dev-integration.yml` and `.github/check-suite.sh`
 on startup. To drain a running `--watch`
 controller cleanly between jobs without leaving a `started` record, create
 `~/.local/share/ea-local-ci/STOP` (`touch ~/.local/share/ea-local-ci/STOP`).

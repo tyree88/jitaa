@@ -17,6 +17,9 @@ import time
 REPO = "tyree88/jitaa"
 REPO_ID = 1499025359
 OWNER_ID = 24638772
+OFFLINE = ".github/workflows/offline.yml"
+INTEGRATION = ".github/workflows/dev-integration.yml"
+INTEGRATION_JOBS = ("dev-docker", "dev-spire")
 JOBS = ("acceptance", "rust-decisions", "rust-python-binding", "postgres", "playground")
 HERE = Path(__file__).resolve().parent
 STATE = Path.home() / ".local/share/ea-local-ci"
@@ -55,11 +58,17 @@ def label_for(run, name):
 
 def eligible(run, job, pr=None, dev_sha=None):
     """No arbitrary code, event or cross-repository job can request a local runner."""
-    if (run.get("path") != ".github/workflows/offline.yml"
+    integration = run.get("path") == INTEGRATION
+    if integration and (run.get("event") != "pull_request"
+                        or run.get("status") not in ("queued", "in_progress")
+                        or type(job.get("runner_id")) is not int or job["runner_id"] != 0
+                        or job.get("runner_name") != ""):
+        return False
+    if (run.get("path") not in (OFFLINE, INTEGRATION)
             or run.get("head_repository", {}).get("id") != REPO_ID
             or run.get("actor", {}).get("id") != OWNER_ID
             or run.get("triggering_actor", {}).get("id") != OWNER_ID
-            or job.get("status") != "queued" or job.get("name") not in JOBS
+            or job.get("status") != "queued" or job.get("name") not in (INTEGRATION_JOBS if integration else JOBS)
             or job.get("run_id") != run.get("id")
             or job.get("run_attempt") != run.get("run_attempt")
             or job.get("head_sha") != run.get("head_sha")):
@@ -106,19 +115,22 @@ def authorize(run, job, *, fail_on_workflow_mismatch=False):
         if (commit.get("sha") != checkout
                 or [(parent or {}).get("sha") for parent in (commit.get("parents") or [])] != [dev_sha, run["head_sha"]]):
             return None
-    workflow = (HERE.parent.parent / ".github/workflows/offline.yml").read_bytes()
-    for ref in {run["head_sha"], checkout}:
-        actual = api(repo_path(f"contents/.github/workflows/offline.yml?ref={ref}"))
-        if actual["encoding"] != "base64" or base64.b64decode(actual["content"]) != workflow:
-            if fail_on_workflow_mismatch:
-                raise RuntimeError("Approved workflow snapshot no longer matches")
-            return None  # The controller operator must explicitly review changed workflow code.
+    path = run["path"]  # eligible() restricts this to the two exact workflow paths.
+    files = (path, ".github/check-suite.sh") if path == INTEGRATION else (path,)
+    for filename in files:
+        trusted = (HERE.parent.parent / filename).read_bytes()
+        for ref in {run["head_sha"], checkout}:
+            actual = api(repo_path(f"contents/{filename}?ref={ref}"))
+            if actual["encoding"] != "base64" or base64.b64decode(actual["content"]) != trusted:
+                if fail_on_workflow_mismatch:
+                    raise RuntimeError("Approved workflow snapshot no longer matches")
+                return None
     return {
         "GITHUB_REPOSITORY_ID": str(REPO_ID), "GITHUB_ACTOR_ID": str(OWNER_ID),
         "GITHUB_RUN_ID": str(run["id"]), "GITHUB_RUN_ATTEMPT": str(run["run_attempt"]),
         "GITHUB_JOB": job["name"], "GITHUB_EVENT_NAME": run["event"],
         "GITHUB_SHA": checkout, "GITHUB_WORKFLOW_SHA": checkout,
-        "GITHUB_WORKFLOW_REF": REPO + "/.github/workflows/offline.yml@" +
+        "GITHUB_WORKFLOW_REF": f"{REPO}/{path}@" +
         (f"refs/pull/{pr['number']}/merge" if pr else "refs/heads/dev"),
         "GITHUB_REF": f"refs/pull/{pr['number']}/merge" if pr else "refs/heads/dev",
         "GITHUB_BASE_REF": "dev" if pr else "",
@@ -128,6 +140,13 @@ def authorize(run, job, *, fail_on_workflow_mismatch=False):
 
 def guest(vm, *args, data=None, timeout=120):
     return command("limactl", "shell", "--workdir", "/tmp", vm, "--", *args, data=data, timeout=timeout)
+
+
+def matching_runners(vm, label=None):
+    """A duplicate pilot label is a stop signal, not a distributed reservation."""
+    return [runner for runner in pages(repo_path("actions/runners?per_page=100"), "runners")
+            if runner["name"] == vm or (label and any(
+                item["name"].casefold() == label.casefold() for item in runner["labels"]))]
 
 
 def lifecycle(vm, run, job, log):
@@ -150,7 +169,9 @@ def lifecycle(vm, run, job, log):
     if current.get("runner_id") or current.get("runner_name"):
         raise RuntimeError("Queued job was already claimed by an unexpected runner")
     expected = authorize(latest, current, fail_on_workflow_mismatch=True)
-    if not expected or latest["run_attempt"] != run["run_attempt"]:
+    if (not expected or latest["run_attempt"] != run["run_attempt"]
+            or latest["id"] != run["id"] or latest["head_sha"] != run["head_sha"]
+            or current["id"] != job["id"] or current["name"] != job["name"]):
         raise JobStaleError("Queued job no longer matches the approved run")
     guest(vm, "sudo", "install", "-m", "644", "/dev/null", "/etc/ea-ci-job.json")
     guest(vm, "sudo", "tee", "/etc/ea-ci-job.json", data=json.dumps(expected).encode())
@@ -162,14 +183,16 @@ def lifecycle(vm, run, job, log):
             raise
     else:
         raise RuntimeError("Pre-job identity hook admitted a missing identity")
+    pilot_label = label if run.get("path") == INTEGRATION else None
+    if pilot_label and matching_runners(vm, pilot_label):
+        raise RuntimeError("Integration label is already registered")
     guest(vm, "sudo", "install", "-m", "600", "/dev/null", "/root/ea-ci-token")
     token = command("gh", "api", "--method", "POST", repo_path("actions/runners/registration-token"), "--jq", ".token")
     guest(vm, "sudo", "tee", "/root/ea-ci-token", data=token)
     del token
     guest(vm, "sudo", "/bin/bash", "/root/ea-ci-job.sh", "register", job["name"], vm, label)
-    registered = [runner for runner in pages(repo_path("actions/runners?per_page=100"), "runners")
-                  if runner["name"] == vm]
-    if (len(registered) != 1 or registered[0]["busy"]
+    registered = matching_runners(vm, pilot_label)
+    if (len(registered) != 1 or registered[0]["name"] != vm or registered[0]["busy"]
             or {listed["name"] for listed in registered[0]["labels"]} != {label}):
         raise RuntimeError("Runner registration did not have exactly the one approved label")
     runner_id = registered[0]["id"]
@@ -179,7 +202,8 @@ def lifecycle(vm, run, job, log):
     prelisten_job = api(repo_path(f"actions/jobs/{job['id']}"))
     if prelisten_job.get("runner_id") or prelisten_job.get("runner_name"):
         raise RuntimeError("Queued job was claimed by an unexpected runner before listening")
-    if authorize(prelisten_run, prelisten_job, fail_on_workflow_mismatch=True) != expected:
+    if (prelisten_job["id"] != job["id"] or prelisten_run["head_sha"] != run["head_sha"]
+            or authorize(prelisten_run, prelisten_job, fail_on_workflow_mismatch=True) != expected):
         raise JobStaleError("Job changed after registration")
     guest(vm, "sudo", "systemd-run", "--unit=ea-ci-job", "--property=RuntimeMaxSec=30min",
           "--property=TimeoutStopSec=15s", "/bin/bash", "/root/ea-ci-job.sh", "run", job["name"], vm, label)
@@ -263,7 +287,20 @@ def run_job(run, job):
         finally:
             record.write_text(json.dumps(state))
             print(f"{job['name']}: {state['state']}", flush=True)
+    if run.get("path") == INTEGRATION and state["state"] != "success":
+        raise RuntimeError("Integration job did not succeed")
     return True
+
+
+def integration_candidate(run_id, job_id, reviewed_head):
+    """Admit one explicitly selected PR job from the reviewed snapshot commit."""
+    run = api(repo_path(f"actions/runs/{run_id}"))
+    job = api(repo_path(f"actions/jobs/{job_id}"))
+    if (run.get("id") != run_id or job.get("id") != job_id or run.get("path") != INTEGRATION
+            or run.get("head_sha") != reviewed_head
+            or not authorize(run, job, fail_on_workflow_mismatch=True)):
+        raise RuntimeError("Integration job is not eligible for this reviewed snapshot")
+    return run, job
 
 
 def candidates(run_id=None):
@@ -273,14 +310,14 @@ def candidates(run_id=None):
         runs = [run for status in ("queued", "in_progress")
                 for run in pages(repo_path(f"actions/workflows/offline.yml/runs?status={status}&per_page=100"), "workflow_runs")]
     for run in sorted(runs, key=lambda run: run["created_at"]):
-        if run["status"] == "completed":
+        if run["status"] == "completed" or run.get("path") != OFFLINE:
             continue
         for job in pages(repo_path(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"), "jobs"):
             if authorize(run, job):
                 yield run, job
 
 
-def check_kill_switch():
+def check_kill_switch(*, pilot=False):
     """Return True if host STOP kill switch exists (file or symlink); fail closed on lstat error."""
     stop = STATE / "STOP"
     try:
@@ -289,6 +326,8 @@ def check_kill_switch():
         return False
     except OSError:
         raise RuntimeError("Unable to verify kill-switch absence") from None
+    if pilot:
+        raise RuntimeError("Integration pilot stopped by STOP")
     return True
 
 
@@ -307,29 +346,40 @@ def verify_frozen_snapshot(*, require=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", type=int)
+    parser.add_argument("--integration-job-id", type=int,
+                        help="Pilot one dev integration job with --run-id and a verified snapshot")
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--verify-snapshot", action="store_true",
                         help="Require and verify MANIFEST.json frozen snapshot integrity before work")
     args = parser.parse_args()
     os.umask(0o077)
-    verify_frozen_snapshot(require=args.verify_snapshot)
+    pilot = args.integration_job_id is not None
+    if pilot and (args.watch or not args.run_id or args.run_id < 1 or args.integration_job_id < 1):
+        parser.error("--integration-job-id needs positive job and run IDs and cannot watch")
+    manifest = verify_frozen_snapshot(require=args.verify_snapshot or pilot)
     if STATE.is_symlink():
         raise RuntimeError("Local controller state must not be a symlink")
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     if STATE.stat().st_mode & 0o077:
         raise RuntimeError("Local controller state must be private")
-    if check_kill_switch():
+    if check_kill_switch(pilot=pilot):
         print("Controller halted cleanly by kill switch: STOP", flush=True)
         return
     with (STATE / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if check_kill_switch():
+        if check_kill_switch(pilot=pilot):
             print("Controller halted cleanly by kill switch: STOP", flush=True)
             return
         trusted_repo()
         stale = [p for p in STATE.glob("*.json") if json.loads(p.read_text())["state"] in {"started", "cleanup-error"}]
         if stale:
             raise RuntimeError("An interrupted runner needs cleanup before starting another job")
+        if pilot:
+            run, job = integration_candidate(args.run_id, args.integration_job_id, manifest["commit_sha"])
+            check_kill_switch(pilot=True)
+            if not run_job(run, job):
+                raise RuntimeError("Integration pilot already attempted")
+            return
         while True:
             if check_kill_switch():
                 print("Controller halted cleanly by kill switch: STOP", flush=True)
