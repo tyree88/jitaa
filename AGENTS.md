@@ -21,6 +21,7 @@
 - The `agent-review` status has no required publisher. It cannot prove reviewer independence. Never set the review mark on your own work.
 - A pull request can edit the workflows that check it. The reviewer reads every change under `.github/workflows` and confirms that no check became weaker.
 - A push to `dev` triggers its own checks. It does not automatically rerun checks on open pull requests targeting `dev`. Record the current base, reviewed head and tested merge SHA. Before merging, confirm the base and head are still current and are the tested merge’s parents in that order. If the base moved, refresh your branch and rerun checks. Stop on a checkout mismatch or missing evidence. Runner admission alone cannot guarantee freshness at merge time. If the checks on `dev` fail after a merge, fix that before merging anything else.
+- Agents never push a `v*` tag, which publishes the Python packages, and never approve a `pypi-*` environment.
 - Never change or bypass the branch rules.
 
 ## Build and test
