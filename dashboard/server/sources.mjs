@@ -130,7 +130,8 @@ export async function listMcpTools(client,host,signal) {
     cursor=result.nextCursor
     if(!cursor) {
       const server=client.getServerVersion()
-      return {name:label(server.name),host,version:label(server.version),rows}
+      // MCP allows an empty version, and the Python SDK sends one by default.
+      return {name:label(server.name),host,version:server.version&&label(server.version),rows}
     }
   }
   throw new Error('Tool listing incomplete')

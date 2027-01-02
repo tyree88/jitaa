@@ -4,6 +4,8 @@
 !src
 !sdk/python
 !dashboard
+!rust
+rust/**/target
 dashboard/node_modules
 dashboard/.next
 dashboard/test

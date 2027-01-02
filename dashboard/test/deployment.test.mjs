@@ -2,7 +2,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync,spawn,spawnSync} from 'node:child_process'
-import {mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs'
+import {mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs'
 import {request} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -24,6 +24,17 @@ test('a deployed dashboard does not start without an owner and a safe address',(
   assert.throws(()=>deployment(env),/No owner can sign in/)
   assert.throws(()=>deployment({...env,EA_OWNER_KEYS:''}),/EA_OWNER_KEYS/)
   for(const EA_PUBLIC_URL of ['http://jitaa.example.com','https://jitaa.example.com/path','jitaa']) assert.throws(()=>deployment({...env,EA_PUBLIC_URL}),/https/)
+})
+
+test('the dashboard does not start on Rust without the engine',()=>{
+  // A python3 that has no extension, also where the suite runs on one that has it. Then one that was killed, which has no status.
+  for(const end of ['exit 1','kill -9 $$']){
+    writeFileSync(join(folder,'python3'),'#!/bin/sh\n'+end+'\n',{mode:0o755})
+    const {status,stderr}=spawnSync(process.execPath,['server.mjs'],{cwd,encoding:'utf8',timeout:20000,
+      env:{HOME:folder,PATH:folder+':'+env.PATH,PORT:'3162',EPHEMERAL_ENGINE:'rust'}})
+    assert.equal(status,1,end)
+    assert.match(stderr,/needs the package jitaa-rust/)
+  }
 })
 
 test('only hosts that the operator names can be on a private network',t=>{

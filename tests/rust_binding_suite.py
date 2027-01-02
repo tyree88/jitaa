@@ -1225,7 +1225,7 @@ class RustHostTests(unittest.TestCase):
         self.assertEqual(ran, [True])
 
     def test_a_signal_leaves_no_waiting_thread_passed_over(self):
-        # PFL-268: on macOS one thread then got no turn for as long as the others came. Linux does not show the fault.
+        # PFL-268: one thread then got almost no turn for as long as the others came.
         host = self.bare(lambda event: sleep(0.001))
         handle = host.approve(self.owner, None, astuple(Request(**EXAMPLE)))[0]
         calls, end = [0] * 10, monotonic() + 20
@@ -1245,6 +1245,33 @@ class RustHostTests(unittest.TestCase):
         for other in others:
             other.join()
         self.assertGreaterEqual(min(calls), 50)
+
+    def test_busy_threads_do_not_hold_up_an_ending(self):
+        # PFL-268: whoever asked last could go first, so an ending waited for seconds while its reads went on.
+        for busy, pause in (9, 0.001), (99, 0):
+            with self.subTest(busy=busy):
+                host, stop, took = self.bare(lambda event: sleep(pause)), Event(), []
+                live, *ending = [host.approve(self.owner, None, astuple(Request(**dict(EXAMPLE, request_key=f"key-{n}"))))[0]
+                                 for n in range(11)]
+
+                def ask(n):
+                    while not stop.is_set():
+                        host.authorize("invoke", self.a, live, "metadata.read", "alpha", f"call-{n}")
+
+                others = [Thread(target=ask, args=(n,)) for n in range(busy)]
+                for other in others:
+                    other.start()
+                try:
+                    for handle in ending:
+                        started = monotonic()
+                        host.close(self.owner, handle, "cancelled", 0)
+                        took.append(monotonic() - started)
+                        self.assertEqual(host.state(handle), "cancelled")
+                finally:
+                    stop.set()
+                    for other in others:
+                        other.join()
+                self.assertLess(max(took), 1)
 
     def test_an_interrupt_reaches_the_caller_after_the_decision(self):
         written, interrupts = [], True
