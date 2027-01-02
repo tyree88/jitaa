@@ -2,7 +2,9 @@
 
 One container on one server. Your team opens the dashboard over HTTPS and signs in with a key. Your apps run on any machine, connect with a key of their own, and read your tools through the dashboard. You see each call and can end the access of an app at any time.
 
-You need Docker with Compose and a checkout of this repository. There is no published image yet, so Compose builds it. The first build downloads its packages from npm and Docker Hub.
+You need Docker with Compose and a checkout of this repository. There is no published image yet, so Compose builds it. The first build downloads its packages from npm, PyPI, crates.io and Docker Hub.
+
+The container decides with the [Rust engine](../rust/README.md), so one agent can also pass a part of its access on to its helpers. The build compiles the engine. You need no Rust on your machine.
 
 ## 1. Try it on your own machine
 
@@ -15,6 +17,8 @@ docker compose up -d
 ```
 
 Open <http://localhost:3100/operations>, sign in with the key and choose **Add sample agent** to see an approval, live calls and an end without a tool of your own.
+
+If another program uses port 3100, put `PORT=3110` into a file `.env` next to `compose.yaml`, run `docker compose up -d` again and open port 3110 instead.
 
 ## 2. Put it on a server
 
@@ -62,7 +66,7 @@ from jitaa_client import Agent
 
 with Agent() as agent:
     tool = next(t for t in agent.list_tools() if t.get("title") == "order_status")
-    print(agent.call_tool(tool["name"]))  # Waits for an owner. PermissionError after a denial or an end.
+    print(agent.call_tool(tool["name"]))  # Waits for an owner. PermissionError after a denial or an end, its kind ToolFailed if the tool broke.
 ```
 
 Any MCP client with Streamable HTTP works too: use the address above and the header `Authorization: Bearer <EA_MCP_KEY>`.
@@ -77,7 +81,8 @@ Any MCP client with Streamable HTTP works too: use the address above and the hea
 
   Another MCP client sends its `clientInfo` by itself, and the rest in `initialize` as `"_meta": {"jitaa": {"user": …, "purpose": …, "parent": …}}`. The parent is the value of the response header `Jitaa-Process`. A process cannot change this after it connected. It is on the board, in each request for approval and in the history, so put no secret in it. **It is what your app says, not a proof**, and it gives no access. The end of a parent does not end the processes that it started.
 - **The key gives no access.** Each process asks for each read. An owner has 45 seconds to approve it. The approval then lasts 5 minutes or 20 calls. After a refusal, a missed request or an end, that process cannot ask again by itself. Choose **Ask again** on the board, or open a new `Agent`.
-- **Approve once for every process.** In a request, set **Approve for** to *every process* for 1 hour, 1 day, 7 days or 30 days. Then the processes that wait, and each new one, get the same tool, arguments and fields without asking you, whoever they say they work for. Each still gets 5 minutes or 20 calls at a time, and the history shows each one. Another tool or other arguments still ask. The list **Approved for every process** under the board shows these approvals. The list shows the names of the arguments, not their values. **Stop** ends one with all its reads. When the end time comes, no process gets a new assignment, but one from just before it still runs for up to 5 minutes or 20 calls. **Cut** and **End all** on the whole agent stop them too, but on one process or one user they do not. An approval also ends when the tool changes or disappears, or when you disconnect the tool or the app.
+- **Approve once for every process.** In a request, set **Approve for** to *every process* for 1 hour, 1 day, 7 days or 30 days. Then the processes that wait, and each new one, get the same tool, arguments and fields without asking you, whoever they say they work for. Each still gets 5 minutes or 20 calls at a time, and the history shows each one. Another tool or other arguments still ask. A process that you approved with other arguments or fields keeps them for its 20 calls. After that it asks you, and does not change to the approval for every process. The list **Approved for every process** under the board shows these approvals. The list shows the names of the arguments, not their values. **Stop** ends one with all its reads. When the end time comes, no process gets a new assignment, but one from just before it still runs for up to 5 minutes or 20 calls. **Cut** and **End all** on the whole agent stop them too, but on one process or one user they do not. An approval also ends when the tool changes or disappears, or when you disconnect the tool or the app.
+- **Let an agent pass a read on.** Start its helpers, select the agent on the board and open **Let … pass on**. Choose the helpers, the calls and the time. The agent can then give each helper a smaller share of that read, and the helper reads without asking you. A share ends with the allowance, with the read of the agent or with the agent. [How it works](../dashboard/README.md#mcp-enforcement-gateway).
 - **See and end access** under **Access**. It draws a line from each agent through what it can read now to your data, with the calls and the time left. **Cut** stops that one read, and the board then counts the calls that were blocked. **End** ends one process, and **End all** ends all processes of an agent or of one user. The key still works after that, so a new process can connect and ask. Select a process to see its own history, the process that started it and those that it started. **Show list** gives the same as a table.
 - **End the app** with **Disconnect** under Connections. Its key and all its processes stop. **New key** replaces the key and ends the processes that used the old one. Approvals for every process stay, so a process with the new key reads at once. If the old key leaked, also choose **Stop** on those that you do not want.
 
@@ -109,6 +114,7 @@ Compose sets these. You need them only to run the server without Docker (`npm ci
 | `EA_OWNER_KEYS` | The file with the owners. The server does not start without an owner. |
 | `EA_DATA_DIR` | The folder for connections and events. |
 | `EA_LISTEN`, `PORT` | Where the server listens. `127.0.0.1` and `3100` without a setting. |
+| `EPHEMERAL_ENGINE` | `rust` in the container. Without a setting it is `python`, which cannot pass access on. Outside the container, `rust` needs `pip install --no-deps ./rust/python` and a Rust compiler. The server does not start with `rust` if the engine is missing. |
 | `EA_PRIVATE_HOSTS` | Private tools that owners may connect, as `host` or `host:port`. |
 
 ## What this does not do

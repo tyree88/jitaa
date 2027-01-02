@@ -21,8 +21,8 @@ async function setup(t,file,names=['order_status','stock']){
     const reply=(status,data)=>{res.writeHead(status);res.end(data&&JSON.stringify(data))}
     if(req.url==='/ops/mcp') return hub.mcp(req,res,reply)
     const mcp=new McpServer({name:'Orders',version:'1'})
-    for(const name of names) mcp.registerTool(name,{description:text,annotations:{readOnlyHint:true},outputSchema:{status:z.string(),email:z.string()}},
-      async()=>{calls++;await held;return {structuredContent:{status:'packed',email:'x@example.com'},content:[]}})
+    for(const name of names) mcp.registerTool(name,{description:text,annotations:{readOnlyHint:true},inputSchema:{order:z.string().optional()},outputSchema:{status:z.string(),email:z.string()}},
+      async input=>{calls++;await held;return {structuredContent:{status:input.order==='1042'?'shipped':'packed',email:'x@example.com'},content:[]}})
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true})
     res.on('close',()=>mcp.close())
     await mcp.connect(transport)
@@ -52,8 +52,9 @@ async function setup(t,file,names=['order_status','stock']){
       const client=new Client({name:'shop',version:'1'}),before=new Set(sources().map(s=>s.id))
       await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/ops/mcp'),{requestInit:{headers:{Authorization:'Bearer '+key}}}))
       clients.push(client)
-      const {id}=sources().find(s=>s.app===app&&!before.has(s.id)),names=new Map((await client.listTools()).tools.map(t=>[t.title,t.name]))
-      return {id,client,view:()=>source(id),read:async(tool='order_status')=>(await client.callTool({name:names.get(tool),arguments:{}})).structuredContent}
+      const {id}=sources().find(s=>s.app===app&&!before.has(s.id)),list=async()=>new Map((await client.listTools()).tools.map(t=>[t.title,t.name]))
+      let names=await list()
+      return {id,client,relist:async()=>{names=await list()},view:()=>source(id),read:async(tool='order_status')=>(await client.callTool({name:names.get(tool),arguments:{}})).structuredContent}
     },
     async approve(run,more={},actor){
       await until('request',()=>source(run.id).state==='Needs approval')
@@ -168,6 +169,88 @@ test('the owner lets a process ask again for a read that is over, and the proces
   read=process.read()
   assert.equal((await s.approve(process)).status,200)
   assert.deepEqual(await read,packed)
+})
+
+test('a process that has its own approval with other inputs or fields asks the owner, and never changes to the one for every process',async t=>{
+  const s=await setup(t,':memory:'),tool=await s.tool(),{id:app,token:key}=await s.app('Shop',[tool])
+  const scope=(order,...fields)=>({scope:{server:tool,tool:'order_status',input:{order},fields,trusted:true}}),shipped={status:'shipped'}
+  const decide=(p,decision,more)=>s.send({action:'decision',decision,id:p.id,execution:p.view().gateway.execution,...more})
+  const own=async(...what)=>{
+    const p=await s.connect(app,key),read=p.read()
+    assert.equal((await s.approve(p,scope(...what))).status,200)
+    return {p,first:await read}
+  }
+  // These two come before the approval for every process, which otherwise answers a new process.
+  const {p:ben,first}=await own('1043','status'),{p:more}=await own('1042','status','email')
+  assert.deepEqual(first,packed)
+  const ana=await s.connect(app,key),read=ana.read()
+  assert.equal((await s.approve(ana,{...scope('1042','status'),standing:3600})).status,200)
+  assert.deepEqual(await read,shipped)
+
+  // Its own 20 calls go on with its own order. Then it asks, and no call goes to the tool before the answer.
+  for(let i=0;i<19;i++) assert.deepEqual(await ben.read(),packed)
+  let calls=s.calls,next=ben.read()
+  await until('a request',()=>ben.view().state==='Needs approval')
+  assert.equal(s.calls,calls)
+  assert.equal((await s.approve(ben,scope('1043','status'))).status,200)
+  assert.deepEqual(await next,packed)
+
+  // Other fields count as well.
+  for(let i=0;i<19;i++) await more.read()
+  next=more.read()
+  await until('a request for other fields',()=>more.view().state==='Needs approval')
+  assert.equal((await decide(more,'deny',{request:more.view().gateway.request})).status,200)
+  assert.equal(await next,undefined)
+  assert.equal(await more.read(),undefined)
+
+  // Also after an end, when the owner lets it ask again. A new approval for every process does not answer it either.
+  const [grant]=ben.view().gateway.grants
+  assert.equal((await decide(ben,'end',{assignment:grant.assignment})).status,200)
+  assert.equal((await decide(ben,'reopen',{request:grant.request})).status,200)
+  calls=s.calls;next=ben.read()
+  await until('a request after the end',()=>ben.view().state==='Needs approval')
+  assert.equal(s.calls,calls)
+  // The owner can give it the same as every process. From then on it goes on by itself.
+  assert.equal((await s.approve(ben,scope('1042','status'))).status,200)
+  assert.deepEqual(await next,shipped)
+  for(let i=0;i<25;i++) assert.deepEqual(await ben.read(),shipped)
+  assert.deepEqual(await (await s.connect(app,key)).read(),shipped)
+})
+
+test('a process keeps asking the owner for other inputs, also when the definition of the tool changed or its read came by delegation',async t=>{
+  // The gateway lists the tools every 60 seconds. The test does it at once.
+  const original=globalThis.setTimeout
+  let refresh
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
+    if(ms===60000&&fn.name==='refreshFeed') refresh=fn
+    return original(fn,ms,...args)
+  })
+  const s=await setup(t,':memory:'),tool=await s.tool(),{id:app,token:key}=await s.app('Shop',[tool])
+  const scope=order=>({scope:{server:tool,tool:'order_status',input:{order},fields:['status'],trusted:true}})
+  const ben=await s.connect(app,key),processes=[ben],read=ben.read()
+  assert.equal((await s.approve(ben,scope('1043'))).status,200)
+  assert.deepEqual(await read,packed)
+  if(process.env.EPHEMERAL_ENGINE==='rust'){ // Only this engine has delegation.
+    const helper=await s.connect(app,key),worker=helper.view().gateway.execution,{execution,grants:[{assignment}]}=ben.view().gateway
+    const {assignment:allowance}=await s.send({action:'decision',decision:'delegate',id:ben.id,execution,assignment,recipients:[worker],grants:1,reads:3,seconds:60})
+    assert.ok(!(await ben.client.callTool({name:'delegate_read',arguments:{allowance,worker,reads:3,seconds:30}})).isError)
+    assert.deepEqual(await helper.read(),packed)
+    processes.push(helper)
+  }
+  s.change('Another text')
+  await refresh()
+  const ana=await s.connect(app,key),first=ana.read()
+  assert.equal((await s.approve(ana,{...scope('1042'),standing:3600})).status,200)
+  assert.deepEqual(await first,{status:'shipped'})
+  const calls=s.calls
+  for(const p of processes){
+    await p.relist()
+    const next=p.read()
+    await until('a request',()=>p.view().state==='Needs approval')
+    assert.equal(s.calls,calls)
+    assert.equal((await s.send({action:'decision',decision:'deny',id:p.id,execution:p.view().gateway.execution,request:p.view().gateway.request})).status,200)
+    assert.equal(await next,undefined)
+  }
 })
 
 test('an end that comes while a read changes to its next assignment holds, until the owner lets the process ask again',async t=>{

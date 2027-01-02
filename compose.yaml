@@ -11,12 +11,12 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       # The only address that the dashboard answers to: https://DOMAIN, or this machine.
-      EA_PUBLIC_URL: ${DOMAIN:+https://}${DOMAIN:-http://localhost:3100}
+      EA_PUBLIC_URL: ${DOMAIN:+https://}${DOMAIN:-http://localhost:${PORT:-3100}}
       # Tools on a private network that owners may connect, such as orders:8000,crm.internal
       EA_PRIVATE_HOSTS: ${EA_PRIVATE_HOSTS:-}
     volumes: ["data:/data"]
     # Other machines get in through HTTPS only.
-    ports: ["127.0.0.1:3100:3100"]
+    ports: ["127.0.0.1:${PORT:-3100}:3100"]
 
   https:
     profiles: [https]

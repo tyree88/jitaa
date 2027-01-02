@@ -4,7 +4,7 @@ import json
 import re
 import sys
 
-from jitaa_client import Agent
+from jitaa_client import Agent, ToolFailed
 from local_models import resolve_model
 from planner import LIMIT, LocalModel
 
@@ -193,6 +193,8 @@ def run():
 if __name__ == "__main__":
     try:
         sys.exit(run())
+    except ToolFailed:  # First, because it is a PermissionError too.
+        sys.exit(1)
     except PermissionError:
         sys.exit(2)
     except Exception:

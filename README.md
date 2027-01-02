@@ -43,7 +43,7 @@ Not supported: refunds and other calls that change something through an outside 
 | [`src/`](docs/python.md) | The Python library. `pip install .` installs it | Yes, for Python functions |
 | [`sdk/`](sdk/python/README.md) | The Python client that connects your agent to the dashboard. Also a [JavaScript client](sdk/js/README.md), for the Rust engine only | Yes, with the dashboard, unless you use an MCP client |
 | [`examples/`](docs/guide.md#examples--labs) | Example integrations to copy from | Optional |
-| [`docs/`](docs/guide.md) | Guides and reference | Optional |
+| [`docs/`](docs/README.md) | Tutorials, guides and reference | Optional |
 | [`rust/`](rust/README.md) | A second engine, which can end a whole task at once | Optional |
 | `dev-docs/`, `lab/`, `tests/`, `tools/` | Plans, specifications and checks for people who work on JITAA | No |
 
@@ -143,6 +143,8 @@ You need an MCP server with a read-only tool, and the dashboard running as above
 
 Then remove the direct connection to your tool from the agent. JITAA controls only the calls that go through it.
 
+**With a real agent, step by step:** [LangGraph](docs/platforms/langgraph.md), [Claude Managed Agents](docs/platforms/claude-managed-agents.md) or the [OpenAI Agents API](docs/platforms/openai-agents-api.md). For a lead agent that passes access on to helpers, see [Lead and helpers](docs/platforms/orchestrator.md). For another platform, see [which setup it needs](docs/platforms/README.md).
+
 Something does not fit, or you use another MCP client? See [what your tool and agent need](dashboard/README.md#what-your-tool-and-agent-need).
 
 ## How it works
@@ -169,6 +171,8 @@ The [exact limits](docs/reference.md#limits-in-detail) cover the two engines, wr
 
 | You want to | Go to |
 | --- | --- |
+| Follow six worked examples: helpers, revoking, a swarm, a gateway, any MCP client, A2A | [Tutorials](docs/tutorials/README.md) |
+| Use LangGraph, Claude Managed Agents, the OpenAI Agents API or another platform | [Platform guides](docs/platforms/README.md) |
 | Learn the dashboard | [Dashboard guide](dashboard/README.md) |
 | Run it for a team | [Deployment guide](docs/deploy.md) |
 | Protect Python code | [Python guide](docs/python.md) |

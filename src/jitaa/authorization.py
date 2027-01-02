@@ -23,9 +23,69 @@ FIELDS = ("region", "status")
 BUILD = "$Format:%H$"
 # Seconds an ending waits for writes already past their commit check (P07). Real time: it bounds I/O.
 COMMIT_WAIT = 2.0
+# Seconds that others may take an authority's lock before a thread that waits for it, such as an ending (PFL-288).
+PASSED_OVER = 0.02
 # The only tool methods a host may route from a worker channel. The worker never names one.
 METHODS = frozenset({"invoke", "request", "surrender", "status", "ask", "reply", "receive", "invite", "accept", "leave", "discover",
                      "propose", "collect", "recall", "escalate", "take", "write", "delegate"})
+
+
+class _FairLock(type(RLock())):
+    """An RLock on which a thread waits for a few others, not for as long as they keep coming.
+
+    Whoever waited PASSED_OVER seconds holds `_next` while it waits on. A thread that comes then queues behind it."""
+
+    if not hasattr(RLock(), "_recursion_count"):  # Python 3.12.0 tells the count only in the lock's text.
+        def _recursion_count(self):
+            return int(repr(self).split(" count=")[1].split()[0]) if self._is_owned() else 0
+
+    def __init__(self):
+        self._next = RLock()  # Reentrant: a signal handler can use the lock while its own thread waits in `_first`.
+        self._waited = False  # Whether a thread holds `_next`. Before Python 3.14 an RLock does not tell.
+
+    def _first(self, take, *state):
+        """Take the lock before every thread that comes later."""
+        nested = self._next._is_owned()
+        try:
+            with self._next:
+                self._waited = True
+                try:
+                    return take(*state)
+                finally:
+                    self._waited = nested
+        except BaseException:
+            while not nested and self._next._is_owned():
+                self._next.release()
+            raise
+
+    def __enter__(self):
+        held = self._recursion_count()
+        try:
+            if held or self._next._is_owned():
+                return self.acquire()
+            if not self._waited and self.acquire(timeout=PASSED_OVER):
+                return True
+            return self._first(self.acquire)
+        except BaseException:  # An interrupt may come once the lock is taken, and then no `with` gives it back.
+            while self._recursion_count() > held:
+                self.release()
+            raise
+
+    def _release_save(self):
+        """A wait on the Condition lets others decide, also in a signal handler whose own thread holds `_next`."""
+        ahead = self._next._release_save() if self._next._is_owned() else None
+        return super()._release_save(), ahead
+
+    def _acquire_restore(self, state):
+        """Take the lock again after a wait on its Condition. That wait was long enough, so it goes first."""
+        state, ahead = state
+        try:
+            if ahead:
+                self._next._acquire_restore(ahead)
+            self._first(super()._acquire_restore, state)
+        finally:
+            if not self._is_owned():  # An interrupt came first. The caller's `with` still gives the lock back.
+                super()._acquire_restore(state)
 
 
 def _plain(value, depth=0):
@@ -207,7 +267,7 @@ class Authority:
         if engine != "python":  # Only __new__ selects an engine, so a subclass that passes one on gets no silent Python.
             raise ValueError("This authority has no Rust engine" if engine == "rust" else "Unknown authorization engine")
         # Reentrant: a preapproved request approves while holding it.
-        self._lock = RLock()
+        self._lock = _FairLock()
         self._issued = {}  # (worker, resource) -> derived key of the one assignment its preapproval issued
         self._escalations = {}  # P39: case reference -> a worker's case for broader authority and the owner's answer
         self._references = {}   # P39: every reference a worker was given -> its case reference
@@ -1709,7 +1769,7 @@ class Conversations:
         self.preapproved = preapproved
         self.clock = clock
         self.verify = verify
-        self._lock = RLock()
+        self._lock = _FairLock()
         self._open = {}  # (sender, recipient, purpose) -> conversation opened under that preapproval
         self._conversations = {}
         self._inbox = {}  # worker -> [(conversation id, kind, sender, text)]

@@ -27,6 +27,13 @@
 
 [CONTRIBUTING.md](CONTRIBUTING.md#local-checks-before-opening-a-pull-request) lists the setup and the checks for each part of the repository. Run the ones for the code you change.
 
+## Build for production
+
+Do not simulate, mock or fake functionality, or build it only in theory. Always build the real thing, ready for production.
+
+- Work is done when it ran against the real thing: the real engine, tool, model or platform. A test with a scripted model or a stand-in service does not count as that proof.
+- If a real run needs a key, money or access that you do not have, ask the maintainer for it. Until it ran, keep the work open and name what was not real in the pull request.
+
 ## Agent skills
 
 ### Issue tracker

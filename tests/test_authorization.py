@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import subprocess
 import sys
 import time
 import traceback
@@ -11,14 +13,15 @@ from fractions import Fraction
 from functools import partial
 from pathlib import Path
 from threading import Barrier, Event, Thread, Timer, get_ident
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import sys as _sys
 from pathlib import Path as _Path
 _src = str(_Path(__file__).resolve().parents[1] / "src")
 if _src not in _sys.path:
     _sys.path.append(_src)
-from jitaa.authorization import UNDATED, Authority, Capability, MetadataTool, Request, Unconfirmed, binding
+from jitaa import authorization
+from jitaa.authorization import PASSED_OVER, UNDATED, Authority, Capability, MetadataTool, Request, Unconfirmed, binding
 from workers import Host
 from scenario import IssuanceSnapshot, LocalWorker, Scenario
 
@@ -4357,6 +4360,119 @@ class LocalWorkerCases:
 
 class AuthorizationTests(LocalWorkerCases, MemoryClockCases, AuthorizationCases, unittest.TestCase):
     pass
+
+
+class BusyAuthorityTests(unittest.TestCase):
+    """PFL-288. The Python engine alone: whoever asked last could go first, so an ending waited while its reads went on."""
+
+    PERMISSIONS = {("alpha-owner", "worker-a", "alpha")}
+
+    class SlowLog(list):
+        def append(self, event):
+            time.sleep(0.001)
+            super().append(event)
+
+    def test_busy_threads_do_not_hold_up_an_ending(self):
+        auth, stop, took = Authority(self.PERMISSIONS, time.monotonic), Event(), []
+        auth.events = self.SlowLog()
+        live, *ending = [auth.approve("alpha-owner", **dict(EXAMPLE, request_key=f"key-{n}")) for n in range(11)]
+
+        def ask():
+            while not stop.is_set():
+                auth.authorize("worker-a", live, "metadata.read", "alpha", "call", "invoke")
+
+        others = [Thread(target=ask) for _ in range(9)]
+        for other in others:
+            other.start()
+        try:
+            for handle in ending:
+                started = time.monotonic()
+                auth.close("alpha-owner", handle, "cancelled")
+                took.append(time.monotonic() - started)
+        finally:
+            stop.set()
+            for other in others:
+                other.join()
+        self.assertLess(max(took), 1)
+
+    def test_a_thread_that_waited_goes_before_one_that_asks_again_at_once(self):
+        # The timing above can come out short by luck without the queue.
+        lock, order = Authority(self.PERMISSIONS, time.monotonic)._lock, []
+
+        def wait():
+            with lock:
+                order.append("waited")
+
+        for _ in range(5):
+            with self.subTest():
+                waiter = Thread(target=wait)
+                with lock:
+                    waiter.start()
+                    time.sleep(5 * PASSED_OVER)
+                with lock:
+                    order.append("came later")
+                waiter.join()
+                self.assertEqual(order, ["waited", "came later"])
+                order.clear()
+
+    def test_a_signal_handler_can_end_access_while_its_own_thread_waits(self):
+        # Each in a process of its own, because the fault stops it for good.
+        code = """if True:
+            import signal, sys, threading, time
+            from jitaa.authorization import Authority, PASSED_OVER
+            auth = Authority({("alpha-owner", "worker-a", "alpha")}, time.monotonic)
+            handle = auth.approve("alpha-owner", worker="worker-a", action="metadata.read", resource="alpha",
+                                  recipient="worker-a", duration=60, request_key="key")
+            held, answers, landed, main = threading.Event(), [], [], threading.get_ident()
+            def end(*_):
+                answers.append(auth.close("alpha-owner", handle, "cancelled") == "cancelled")
+            def end_after_a_commit(*_):  # As an ending waits for a write: the other thread must get the lock for it.
+                threading.Thread(target=commit).start()
+                with auth._lock:
+                    answers.append(auth._commits_done.wait_for(lambda: landed, 10))
+            def commit():
+                with auth._lock:
+                    landed.append(True)
+                    auth._commits_done.notify_all()
+            signal.signal(signal.SIGUSR1, locals()[sys.argv[1]])
+            def hold():
+                with auth._lock:
+                    held.set()
+                    time.sleep(5 * PASSED_OVER)  # The main thread now waits in front.
+                    signal.pthread_kill(main, signal.SIGUSR1)
+                    time.sleep(5 * PASSED_OVER)
+            threading.Thread(target=hold).start()
+            held.wait()
+            with auth._lock:
+                sys.exit(not answers or not answers[0])
+        """
+        env = {**os.environ, "PYTHONPATH": str(Path(authorization.__file__).parents[1])}
+        for handler in "end", "end_after_a_commit":
+            with self.subTest(handler=handler):
+                self.assertEqual(subprocess.run([sys.executable, "-c", code, handler], env=env, timeout=30).returncode, 0)
+
+    def test_an_interrupt_leaves_the_lock_as_the_caller_expects(self):
+        # It can come once the lock is taken and before the caller's `with` can give it back.
+        lock = Authority(self.PERMISSIONS, time.monotonic)._lock
+
+        def taken(*, timeout=-1):
+            type(lock).__base__.acquire(lock, timeout=timeout)
+            raise KeyboardInterrupt
+
+        for held in 0, 1:
+            with self.subTest(held=held):
+                with patch.object(type(lock), "acquire", staticmethod(taken), create=True):
+                    with self.assertRaises(KeyboardInterrupt), lock:
+                        self.fail("The block ran")
+                self.assertEqual(lock._recursion_count(), held)
+                lock.acquire()
+        # After a wait on its Condition, the caller's `with` still gives the lock back, so it must be held.
+        state = lock._release_save()
+        with patch.object(lock, "_next", MagicMock()) as following:
+            following.__enter__.side_effect = KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                lock._acquire_restore(state)
+        self.assertEqual(lock._recursion_count(), 2)
 
 
 class EngineSelectionTests(unittest.TestCase):

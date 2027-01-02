@@ -285,7 +285,7 @@ GUARDS = [
     ("K", "workers: unbound while asked still proves", "let held = current.get(&alias)?.as_ref()?;\n            Arc::ptr_eq(held, &entry).then_some(alias)", "let _ = (&current, &entry);\n            Some(alias)"),
 
     ("K", "workers: the last hold on a worker goes under the lock", "        Ok(proven.and_then(|(alias, entry)| {\n            // `entry` may be the last hold on the worker. It goes after the lock, as in `unbind`.\n            let current = self.bound();\n", "        let current = self.bound();\n        Ok(proven.and_then(|(alias, entry)| {\n"),
-    ("G", "gate: log or clock calls the host back", "        if self.decider() == Some(thread::current().id()) {\n            return Err(Refusal::Unavailable);\n        }\n", ""),
+    ("G", "gate: log or clock calls the host back", "        if self.decider() == Some(me) {\n            return Err(Refusal::Unavailable);\n        }\n", ""),
     ("G", "gate: decides after a decision was cut short", "self.host.lock().map_err(|_| Refusal::Unavailable)?", "self.host.lock().unwrap_or_else(PoisonError::into_inner)"),
     ("G", "gate close: does not wait for a commit", "        host.drain(patience, |host| {\n            host.serial(handle, |held| held.owner.as_ref() == owner)\n        });\n", ""),
     ("G", "gate close: another owner's close waits", "host.serial(handle, |held| held.owner.as_ref() == owner)", "host.serial(handle, |_| true)"),
@@ -322,8 +322,7 @@ GUARDS = [
     ("G", "gate wait: log or clock calls the host back after a wait", "gate.take(woken.unwrap_or_else(PoisonError::into_inner).0);", "drop(woken);"),
     ("G", "gate wait: a decision wakes no ending", "        turns.over += 1;\n", ""),
     ("G", "gate: waits for its turn outside idle", "self.block(&|| self.take(self.turns()));", "self.take(self.turns());"),
-    # Only macOS shows this one.
-    ("G", "gate: a thread that a signal passed over waits on", "wait_timeout(turns, PASSED_OVER)", "wait_timeout(turns, Duration::MAX)"),
+    ("G", "gate: a thread that a signal passed over waits on", "thread::park_timeout(PASSED_OVER);", "thread::park();"),
     ("G", "gate drain: abandoned write not kept", "            self.abandon(&left, now);\n", ""),
     ("G", "gate drain: what it covers is not stopped", "let stopping = covered(self);", "let stopping: HashSet<u64> = HashSet::new();"),
     ("G", "gate drain: what it stopped stays stopped", "held.stopping -= 1;", "let _ = &held;"),
