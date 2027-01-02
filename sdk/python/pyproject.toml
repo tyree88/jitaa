@@ -1,11 +1,12 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "jitaa-client"
 version = "0.1.0"
 description = "Agent clients for the local JITAA MCP gateway and for the Rust host"
+readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
