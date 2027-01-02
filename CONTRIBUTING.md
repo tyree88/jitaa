@@ -56,6 +56,7 @@ npm run build
 When changing documentation or UI files:
 
 - Verify relative Markdown links resolve and keep `docs/python.md` and `docs/guide.md` first code blocks synchronized (`tests/test_read_bindings.py`).
+- Keep the links in `docs/` working, and the Python blocks in `docs/tutorials/` equal to the programs in `examples/tutorials/` (`tests/test_docs.py`).
 - Keep `docs/first-protected-tool.md` code blocks and expected stdout synchronized with `examples/task/first_tool.py` (`tests/test_first_tool.py`).
 - Keep `docs/architecture-principles.md` status headings and counts matching test tags (`npm test` in `dashboard`).
 
