@@ -19,9 +19,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: The tag is on main and names the version of both packages
+      - name: The tag is on a release commit of main and names the version of both packages
         run: |
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          # Only release commits: a release also brings every commit of dev into main.
+          git rev-list --first-parent origin/main | grep -x "$GITHUB_SHA"
           for file in pyproject.toml sdk/python/pyproject.toml; do grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" "$file"; done
       - run: tools/build_python.sh "$RUNNER_TEMP/packages"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
